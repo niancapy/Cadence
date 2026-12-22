@@ -1,11 +1,14 @@
 import 'dart:convert';
 
 import 'package:cadence_client/core/player/local_history_store.dart';
+import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/sync/space_api_client.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
+import 'package:cadence_client/features/home/widgets/solo_hero_section.dart';
 import 'package:cadence_client/features/home/widgets/space_cards.dart';
+import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
@@ -728,6 +731,401 @@ void main() {
         Brightness.light,
       );
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'Home Watch search respects plugin Switch disable state and shows soft partial-failure degradation bar',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final player = FakePlayer();
+      final localPlayer = createTestLocalPlayer(player: player);
+      final syncSession = TestSyncSessionController(localPlayer: localPlayer);
+      final hub = PluginHubController(
+        onSearchPlugin: (plugin, keyword) async {
+          if (plugin.id == 'broken_ext') {
+            throw StateError('源站暂不可达');
+          }
+          if (plugin.id == 'healthy_ext') {
+            return const [
+              MediaSearchItem(
+                mediaId: 'ext_sintel',
+                title: '外部扩展 Sintel 特别篇',
+                cover: '',
+                remark: '4K',
+              ),
+            ];
+          }
+          return LocalCatalogItem.searchBuiltIn(keyword);
+        },
+      );
+      await hub.importLocalPlugin(
+        name: '故障片源',
+        id: 'broken_ext',
+        code:
+            "globalThis.manifest = { id: 'broken_ext', name: '故障片源', version: '1.0.0', type: 'video' };\n"
+            'async function search(){} async function getDetail(){} async function getPlayUrl(){}',
+      );
+      await hub.importLocalPlugin(
+        name: '健康扩展源',
+        id: 'healthy_ext',
+        code:
+            "globalThis.manifest = { id: 'healthy_ext', name: '健康扩展源', version: '1.0.0', type: 'video' };\n"
+            'async function search(){} async function getDetail(){} async function getPlayUrl(){}',
+      );
+      addTearDown(() async {
+        hub.dispose();
+        syncSession.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: HomeHubPage(
+            localPlayer: localPlayer,
+            syncSession: syncSession,
+            deviceId: 'dev_home_partial',
+            pluginHub: hub,
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Search on Home Watch tab -> healthy built-in + healthy external shown + soft degradation bar
+      await tester.enterText(
+        find.byKey(const ValueKey('home_search_input')),
+        'Sintel',
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Sintel 寻龙奇旅'), findsOneWidget);
+      expect(find.text('外部扩展 Sintel 特别篇'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('partial_search_failure_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('部分片源暂不可用'), findsOneWidget);
+
+      // Disable built-in source via plugin Switch -> built-in card filtered out from Home search
+      await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
+      await tester.pumpAndSettle();
+      expect(find.text('Sintel 寻龙奇旅'), findsNothing);
+      expect(find.text('外部扩展 Sintel 特别篇'), findsOneWidget);
+    });
+
+    testWidgets(
+        'renders all 4 views across mobile portrait (390x844) and landscape (844x390) with SafeArea padding and >=48dp touch targets without overflow',
+        (tester) async {
+      for (final themeMode in const [ThemeMode.light, ThemeMode.dark]) {
+        for (final entry in const [
+          (size: Size(390, 844), padding: EdgeInsets.fromLTRB(0, 47, 0, 34), expectRail: false),
+          (size: Size(844, 390), padding: EdgeInsets.fromLTRB(47, 0, 47, 21), expectRail: true),
+        ]) {
+          tester.view.physicalSize = entry.size;
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(() {
+            tester.view.resetPhysicalSize();
+            tester.view.resetDevicePixelRatio();
+          });
+
+          final player = FakePlayer();
+          final localPlayer = createTestLocalPlayer(player: player);
+          final syncSession =
+              TestSyncSessionController(localPlayer: localPlayer);
+          final themeController = CadenceThemeController(
+            initialMode: themeMode,
+          );
+          addTearDown(() async {
+            themeController.dispose();
+            syncSession.dispose();
+            localPlayer.dispose();
+            await player.dispose();
+          });
+
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: buildCadenceLightTheme(SessionMode.solo),
+              darkTheme: buildCadenceDarkTheme(SessionMode.solo),
+              themeMode: themeMode,
+              home: MediaQuery(
+                data: MediaQueryData(
+                  size: entry.size,
+                  padding: entry.padding,
+                  viewPadding: entry.padding,
+                ),
+                child: HomeHubPage(
+                  localPlayer: localPlayer,
+                  syncSession: syncSession,
+                  deviceId: 'dev_mobile_layout',
+                  themeController: themeController,
+                  videoSurfaceBuilder: (_) => const SizedBox.expand(),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(
+            tester.takeException(),
+            isNull,
+            reason: 'Initial overflow @ ${entry.size} ($themeMode)',
+          );
+          if (entry.expectRail) {
+            expect(find.byType(NavigationRail), findsOneWidget);
+            expect(find.byType(NavigationBar), findsNothing);
+          } else {
+            expect(find.byType(NavigationBar), findsOneWidget);
+            expect(find.byType(NavigationRail), findsNothing);
+          }
+
+          final themeBtnSize = tester
+              .getSize(find.byKey(const ValueKey('home_theme_toggle_btn')));
+          expect(themeBtnSize.width, greaterThanOrEqualTo(48));
+          expect(themeBtnSize.height, greaterThanOrEqualTo(48));
+
+          for (final tabLabel in const ['同看', '片源', '设置', '观影']) {
+            await tester.tap(find.text(tabLabel).last);
+            await tester.pumpAndSettle();
+            expect(
+              tester.takeException(),
+              isNull,
+              reason: 'Overflow on $tabLabel @ ${entry.size} ($themeMode)',
+            );
+          }
+        }
+      }
+    });
+
+    testWidgets(
+        'BottomSheets for Party create, Duo create/join, and Sources dialogs clear 48dp Android 3-button navigation bar without occlusion',
+        (tester) async {
+      const screenSize = Size(390, 844);
+      const navBarHeight = 48.0;
+      tester.view.physicalSize = screenSize;
+      tester.view.devicePixelRatio = 1.0;
+      // Simulate Android 3-button navigation bar (48dp bottom viewPadding)
+      tester.view.viewPadding = const FakeViewPadding(
+        top: 32,
+        bottom: navBarHeight,
+      );
+      // Also verify the edge-to-edge ModalBottomSheet case where padding.bottom
+      // is consumed (0) while viewPadding.bottom remains 48dp.
+      tester.view.padding = const FakeViewPadding(top: 32, bottom: 0);
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.view.resetViewPadding();
+        tester.view.resetPadding();
+      });
+
+      final player = FakePlayer();
+      final localPlayer = createTestLocalPlayer(player: player);
+      final syncSession = TestSyncSessionController(localPlayer: localPlayer);
+      addTearDown(() async {
+        syncSession.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: HomeHubPage(
+            localPlayer: localPlayer,
+            syncSession: syncSession,
+            deviceId: 'dev_3button_nav',
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Together tab -> Party create bottom sheet submit button clears 48dp nav bar
+      await tester.tap(find.text('同看').last);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('home_party_create_btn')),
+      );
+      await tester.tap(find.byKey(const ValueKey('home_party_create_btn')));
+      await tester.pumpAndSettle();
+
+      final partySubmitRect = tester.getRect(
+        find.byKey(const ValueKey('party_create_submit_btn')),
+      );
+      expect(
+        partySubmitRect.bottom,
+        lessThanOrEqualTo(screenSize.height - navBarHeight),
+        reason: 'Party create CTA must stay strictly above 48dp 3-button nav bar',
+      );
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+
+      // 2. Duo create bottom sheet submit button clears 48dp nav bar
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('home_duo_create_cta')),
+      );
+      await tester.tap(find.byKey(const ValueKey('home_duo_create_cta')));
+      await tester.pumpAndSettle();
+
+      final duoSubmitRect = tester.getRect(
+        find.byKey(const ValueKey('duo_create_submit_btn')),
+      );
+      expect(
+        duoSubmitRect.bottom,
+        lessThanOrEqualTo(screenSize.height - navBarHeight),
+        reason: 'Duo create CTA must stay strictly above 48dp 3-button nav bar',
+      );
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+
+      // 3. Sources tab -> Add subscription & Import local bottom sheets clear 48dp nav bar
+      await tester.tap(find.text('片源').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('plugin_open_subscribe_btn')));
+      await tester.pumpAndSettle();
+
+      final subSubmitRect = tester.getRect(
+        find.byKey(const ValueKey('plugin_repo_subscribe_btn')),
+      );
+      expect(
+        subSubmitRect.bottom,
+        lessThanOrEqualTo(screenSize.height - navBarHeight),
+        reason: 'Subscribe CTA must stay strictly above 48dp 3-button nav bar',
+      );
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_local_import_btn')));
+      await tester.pumpAndSettle();
+
+      final importSubmitRect = tester.getRect(
+        find.byKey(const ValueKey('local_plugin_import_submit_btn')),
+      );
+      expect(
+        importSubmitRect.bottom,
+        lessThanOrEqualTo(screenSize.height - navBarHeight),
+        reason: 'Local import CTA must stay strictly above 48dp 3-button nav bar',
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'Home search does NOT loop when hub notifies during search, displays error when all sources fail, and stays on Watch tab when detail fails (P1-3, P1-6)',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final player = FakePlayer();
+      final localPlayer = createTestLocalPlayer(player: player);
+      final syncSession = TestSyncSessionController(localPlayer: localPlayer);
+
+      var failAllSources = false;
+      var searchInvocations = 0;
+      late PluginHubController hub;
+      hub = PluginHubController(
+        onSearchPlugin: (plugin, keyword) async {
+          if (plugin.id == 'ext_source') {
+            searchInvocations++;
+            // Simulate non-catalog listener notification during search (e.g.
+            // remote plugin verification); must NOT trigger re-search loop.
+            // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+            hub.notifyListeners();
+          }
+          if (failAllSources) {
+            throw StateError('全部片源服务维护中');
+          }
+          if (plugin.id == 'ext_source') {
+            return const [
+              MediaSearchItem(
+                mediaId: 'ext_99',
+                title: '星际远航测试片',
+                cover: '',
+                remark: 'HD',
+              ),
+            ];
+          }
+          return const [];
+        },
+        onGetDetail: (plugin, mediaId) async {
+          throw StateError('详情接口异常 500');
+        },
+      );
+      await hub.importLocalPlugin(
+        name: '扩展测试源',
+        id: 'ext_source',
+        code:
+            "globalThis.manifest = { id: 'ext_source', name: '扩展测试源', version: '1.0.0', type: 'video' };\n"
+            'async function search(){} async function getDetail(){} async function getPlayUrl(){}',
+      );
+      addTearDown(() async {
+        hub.dispose();
+        syncSession.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: HomeHubPage(
+            localPlayer: localPlayer,
+            syncSession: syncSession,
+            deviceId: 'dev_home_errors',
+            pluginHub: hub,
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Enter query -> executes search exactly ONCE (zero infinite loop)
+      await tester.enterText(
+        find.byKey(const ValueKey('home_search_input')),
+        '星际',
+      );
+      await tester.pumpAndSettle();
+      expect(searchInvocations, 1);
+      expect(find.text('星际远航测试片'), findsOneWidget);
+
+      // 2. Tap external hit whose getDetail throws -> shows error and stays on Watch tab (no WatchPage push or tab jump)
+      await tester
+          .tap(find.byKey(const ValueKey('home_external_hit_ext_source_ext_99')));
+      await tester.pumpAndSettle();
+      expect(find.byType(WatchPage), findsNothing);
+      expect(find.byKey(const ValueKey('home_search_input')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('home_detail_error_banner')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('详情接口异常 500'), findsWidgets);
+
+      // 3. All sources fail -> surfaces clear search error banner (never swallowed)
+      failAllSources = true;
+      await tester.enterText(
+        find.byKey(const ValueKey('home_search_input')),
+        '星际2',
+      );
+      await tester.pumpAndSettle();
+      expect(searchInvocations, 2);
+      expect(
+        find.byKey(const ValueKey('home_search_error_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('全部片源服务维护中'), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_search_retry_btn')), findsOneWidget);
     });
   });
 }

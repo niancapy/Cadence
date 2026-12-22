@@ -75,14 +75,21 @@ class PartyCreateConfig {
   });
 }
 
+/// True when the viewport is large enough in BOTH width and height for a
+/// centered Material 3 dialog (desktop/tablet). Phone landscape (e.g. 844x390)
+/// falls back to a safe scrollable modal bottom sheet to avoid cramping.
+bool isCadenceDialogViewport(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  return size.width >= 680 && size.height >= 500;
+}
+
 /// Opens a centered Material 3 dialog on desktop or rounded modal bottom sheet
-/// on narrow screens for progressive-disclosure forms.
+/// on narrow/short screens for progressive-disclosure forms.
 Future<T?> showCadenceFormModal<T>({
   required BuildContext context,
   required WidgetBuilder builder,
 }) {
-  final width = MediaQuery.sizeOf(context).width;
-  if (width >= 680) {
+  if (isCadenceDialogViewport(context)) {
     return showDialog<T>(
       context: context,
       builder: builder,
@@ -93,10 +100,19 @@ Future<T?> showCadenceFormModal<T>({
     isScrollControlled: true,
     useSafeArea: true,
     builder: (sheetCtx) {
-      final bottomInset = MediaQuery.viewInsetsOf(sheetCtx).bottom;
-      return Padding(
-        padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + bottomInset),
-        child: builder(sheetCtx),
+      final size = MediaQuery.sizeOf(sheetCtx);
+      final extraBottom = cadenceExtraBottomClearance(sheetCtx);
+      return ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: size.height * 0.90,
+        ),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + extraBottom),
+            child: builder(sheetCtx),
+          ),
+        ),
       );
     },
   );
@@ -157,9 +173,11 @@ class PrivateDuoCard extends StatelessWidget {
     final colorScheme = theme.colorScheme;
     final bound = boundSpace;
 
+    final isCompact = MediaQuery.sizeOf(context).width < 480;
+
     return Container(
       key: const ValueKey('home_private_duo_card'),
-      padding: const EdgeInsets.all(28),
+      padding: EdgeInsets.all(isCompact ? 20 : 28),
       decoration: BoxDecoration(
         color: colorScheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(16),
@@ -493,9 +511,11 @@ class PartyRoomCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
+    final isCompact = MediaQuery.sizeOf(context).width < 480;
+
     return Container(
       key: const ValueKey('home_party_room_card'),
-      padding: const EdgeInsets.all(28),
+      padding: EdgeInsets.all(isCompact ? 20 : 28),
       decoration: BoxDecoration(
         color: colorScheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(16),
@@ -665,7 +685,7 @@ class _DuoCreateDialogState extends State<DuoCreateDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isWide = MediaQuery.sizeOf(context).width >= 680;
+    final isWide = isCadenceDialogViewport(context);
     final body = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -716,13 +736,13 @@ class _DuoCreateDialogState extends State<DuoCreateDialog> {
       ],
     );
 
-    if (!isWide) return body;
+    if (!isWide) return SingleChildScrollView(child: body);
 
     return AlertDialog(
       title: const Text('创建私密双人空间'),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 380),
-        child: body,
+        child: SingleChildScrollView(child: body),
       ),
       actions: [
         TextButton(
@@ -788,7 +808,7 @@ class _SpaceJoinDialogState extends State<SpaceJoinDialog> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isWide = MediaQuery.sizeOf(context).width >= 680;
+    final isWide = isCadenceDialogViewport(context);
     final title = widget.isDuo ? '输入邀请码' : '加入放映厅';
     final codeKey = widget.isDuo
         ? const ValueKey('duo_join_code_input')
@@ -859,13 +879,13 @@ class _SpaceJoinDialogState extends State<SpaceJoinDialog> {
       ],
     );
 
-    if (!isWide) return body;
+    if (!isWide) return SingleChildScrollView(child: body);
 
     return AlertDialog(
       title: Text(title),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 380),
-        child: body,
+        child: SingleChildScrollView(child: body),
       ),
       actions: [
         TextButton(
@@ -932,7 +952,7 @@ class _PartyCreateDialogState extends State<PartyCreateDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final isWide = MediaQuery.sizeOf(context).width >= 680;
+    final isWide = isCadenceDialogViewport(context);
 
     final body = Column(
       mainAxisSize: MainAxisSize.min,
@@ -1099,7 +1119,7 @@ class _SyncConnectionDialogState extends State<SyncConnectionDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isWide = MediaQuery.sizeOf(context).width >= 680;
+    final isWide = isCadenceDialogViewport(context);
     final body = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1150,13 +1170,13 @@ class _SyncConnectionDialogState extends State<SyncConnectionDialog> {
       ],
     );
 
-    if (!isWide) return body;
+    if (!isWide) return SingleChildScrollView(child: body);
 
     return AlertDialog(
       title: const Text('同步服务器与昵称'),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 400),
-        child: body,
+        child: SingleChildScrollView(child: body),
       ),
       actions: [
         TextButton(

@@ -299,5 +299,408 @@ void main() {
       expect(playedLines, isNotNull);
       expect(playedLines!.length, 2);
     });
+
+    testWidgets(
+        'plugin Switch toggle disables a source and filters it out of search immediately',
+        (tester) async {
+      tester.view.physicalSize = const Size(1100, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final hub = PluginHubController();
+      addTearDown(hub.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: hub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Initially enabled -> built-in movies are listed in search results
+      expect(
+        find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
+        findsOneWidget,
+      );
+
+      // Toggle built-in demo Switch OFF
+      final toggleFinder = find.byKey(
+        const ValueKey('plugin_switch__mock_vod_demo'),
+      );
+      expect(toggleFinder, findsOneWidget);
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+
+      expect(
+        hub.isPluginEnabled(PluginHubController.builtInDemoManifest),
+        isFalse,
+      );
+      expect(
+        find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('plugin_hub_no_enabled_sources')),
+        findsOneWidget,
+      );
+
+      // Toggle back ON -> results immediately restored
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets(
+        'Import Local Plugin dialog blocks empty/invalid script and imports valid JS plugin cleanly',
+        (tester) async {
+      tester.view.physicalSize = const Size(1100, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final hub = PluginHubController();
+      addTearDown(hub.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: hub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Progressive disclosure: local import form is NOT on the main canvas
+      expect(find.byKey(const ValueKey('local_plugin_code_input')), findsNothing);
+
+      // Open Import Local Plugin dialog
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_local_import_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('local_plugin_safety_hint')),
+        findsOneWidget,
+      );
+
+      // Fill name & id but leave code empty -> intercepted with clear error
+      await tester.enterText(
+        find.byKey(const ValueKey('local_plugin_name_input')),
+        '我的测试片源',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('local_plugin_id_input')),
+        'my_local_vod',
+      );
+      await tester
+          .tap(find.byKey(const ValueKey('local_plugin_import_submit_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('local_plugin_error_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('请粘贴插件脚本代码'), findsOneWidget);
+
+      // Enter valid JS plugin script -> imports cleanly and renders row
+      await tester.enterText(
+        find.byKey(const ValueKey('local_plugin_code_input')),
+        '''
+globalThis.manifest = { id: 'my_local_vod', name: '我的测试片源', version: '1.0.0', type: 'video' };
+async function search(k) { return []; }
+async function getDetail(id) { return { title: '', cover: '', desc: '', lines: [] }; }
+async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', format: 'hls' }; }
+''',
+      );
+      await tester
+          .tap(find.byKey(const ValueKey('local_plugin_import_submit_btn')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('local_plugin_code_input')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('plugin_local_card_my_local_vod')),
+        findsOneWidget,
+      );
+      expect(find.text('我的测试片源'), findsWidgets);
+      expect(hub.localPlugins.length, 1);
+    });
+
+    testWidgets(
+        'partial search failure displays soft dismissible notice bar with retry while keeping healthy results',
+        (tester) async {
+      tester.view.physicalSize = const Size(1100, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      var failSecondary = true;
+      final hub = PluginHubController(
+        onSearchPlugin: (plugin, keyword) async {
+          if (plugin.id == 'flaky_local') {
+            if (failSecondary) {
+              throw StateError('网络超时');
+            }
+            return const [
+              MediaSearchItem(
+                mediaId: 'remote_99',
+                title: '星际迷航示例片',
+                cover: '',
+                remark: 'HD',
+              ),
+            ];
+          }
+          return const [
+            MediaSearchItem(
+              mediaId: 'bbb_demo',
+              title: 'Big Buck Bunny 开源测试片',
+              cover: '',
+              remark: '第01集 · 1080P 正片',
+            ),
+          ];
+        },
+      );
+      addTearDown(hub.dispose);
+
+      await hub.importLocalPlugin(
+        name: '波动片源',
+        id: 'flaky_local',
+        code:
+            "globalThis.manifest = { id: 'flaky_local', name: '波动片源', version: '1.0.0', type: 'video' };\n"
+            'async function search(){} async function getDetail(){} async function getPlayUrl(){}',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: hub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Healthy result renders normally; no full-page error; soft banner visible
+      expect(
+        find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('plugin_hub_search_error')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('partial_search_failure_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('部分片源暂不可用'), findsOneWidget);
+
+      // Dismiss hides the banner without losing healthy hits
+      await tester.tap(find.byKey(const ValueKey('partial_search_dismiss_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('partial_search_failure_banner')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
+        findsOneWidget,
+      );
+
+      // Trigger search again -> banner returns -> retry after source recovers
+      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('partial_search_failure_banner')),
+        findsOneWidget,
+      );
+
+      failSecondary = false;
+      await tester.tap(find.byKey(const ValueKey('partial_search_retry_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('partial_search_failure_banner')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('plugin_search_hit_remote_99')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets(
+        'header Check Updates shows up-to-date toast when clean and subtle badge/dialog when updates exist',
+        (tester) async {
+      tester.view.physicalSize = const Size(1100, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      var simulateUpdate = false;
+      final hub = PluginHubController(
+        onCheckUpdates: (_) async {
+          if (!simulateUpdate) return const PluginUpdateCheckResult();
+          return const PluginUpdateCheckResult(
+            updates: [
+              PluginUpdateItem(
+                repoUrl: 'https://plugins.cadence.test/index.json',
+                current: PluginManifest(
+                  id: 'vod_x',
+                  name: '精选测试源',
+                  version: '1.0.0',
+                  type: 'video',
+                  repoUrl: 'https://plugins.cadence.test/index.json',
+                ),
+                latest: PluginManifest(
+                  id: 'vod_x',
+                  name: '精选测试源',
+                  version: '2.0.0',
+                  type: 'video',
+                  repoUrl: 'https://plugins.cadence.test/index.json',
+                ),
+              ),
+            ],
+          );
+        },
+        onApplyUpdates: (_) async {},
+      );
+      addTearDown(hub.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: hub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // No updates -> quiet toast "已是最新"
+      await tester.tap(find.byKey(const ValueKey('plugin_check_updates_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('已是最新'), findsOneWidget);
+      expect(find.byKey(const ValueKey('plugin_updates_badge')), findsNothing);
+
+      // Now updates exist -> dialog opens with version diff and badge appears
+      simulateUpdate = true;
+      await tester.tap(find.byKey(const ValueKey('plugin_check_updates_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('片源更新'), findsOneWidget);
+      expect(find.text('v1.0.0 → v2.0.0'), findsOneWidget);
+      expect(find.byKey(const ValueKey('plugin_updates_badge')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('plugin_apply_updates_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('已更新 1 个片源'), findsOneWidget);
+      expect(find.byKey(const ValueKey('plugin_updates_badge')), findsNothing);
+    });
+
+    testWidgets(
+        'Import Local Plugin dialog blocks mismatched manifest.id and corrupted storage banner requires explicit reset',
+        (tester) async {
+      tester.view.physicalSize = const Size(1100, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      SharedPreferences.setMockInitialValues({
+        'cadence_local_plugins_v1': '{invalid-json',
+      });
+      final hub = PluginHubController();
+      await hub.loadSavedRepositories();
+      addTearDown(hub.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: hub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Corrupted storage banner is shown and raw key is preserved
+      expect(
+        find.byKey(const ValueKey('plugin_corrupted_storage_banner')),
+        findsOneWidget,
+      );
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('cadence_local_plugins_v1'), '{invalid-json');
+
+      // Explicit reset clears the banner
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_reset_corrupted_storage_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('plugin_corrupted_storage_banner')),
+        findsNothing,
+      );
+
+      // Mismatched manifest.id is rejected in Import Local Plugin dialog
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_local_import_btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('local_plugin_name_input')),
+        '越权测试源',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('local_plugin_id_input')),
+        'alias_id',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('local_plugin_code_input')),
+        "globalThis.manifest = { id: 'real_target_id', name: '越权测试源', version: '1.0.0', type: 'video' };\n"
+        'async function search(){} async function getDetail(){} async function getPlayUrl(){}',
+      );
+      await tester
+          .tap(find.byKey(const ValueKey('local_plugin_import_submit_btn')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('local_plugin_error_banner')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('local_plugin_error_banner')),
+          matching: find.textContaining('real_target_id'),
+        ),
+        findsOneWidget,
+      );
+      expect(hub.localPlugins, isEmpty);
+    });
   });
 }

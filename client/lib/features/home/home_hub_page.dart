@@ -78,6 +78,16 @@ class _HomeHubPageState extends State<HomeHubPage> {
   String? _partyError;
   _HomeTab _activeTab = _HomeTab.watch;
 
+  // Multi-source Home search state (external/local plugins + partial/all failures)
+  int _lastObservedCatalogRevision = 0;
+  bool _homeExternalSearching = false;
+  List<PluginSearchHit> _homeExternalHits = const [];
+  List<PluginHubSearchFailure> _homePartialFailures = const [];
+  bool _homePartialBannerDismissed = false;
+  String? _homeSearchError;
+  String? _homeDetailError;
+  int _homeSearchGeneration = 0;
+
   @override
   void initState() {
     super.initState();
@@ -99,6 +109,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
       _pluginHub = _ownedPluginHub!;
       unawaited(_pluginHub.loadSavedRepositories());
     }
+    _lastObservedCatalogRevision = _pluginHub.catalogRevision;
     _pluginHub.addListener(_onDependencyChanged);
     widget.themeController?.addListener(_onDependencyChanged);
 
@@ -116,7 +127,113 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   void _onDependencyChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final currentRevision = _pluginHub.catalogRevision;
+    if (currentRevision != _lastObservedCatalogRevision) {
+      _lastObservedCatalogRevision = currentRevision;
+      if (_searchCtrl.text.trim().isNotEmpty) {
+        unawaited(_runHomeAggregatedSearch(_searchCtrl.text));
+      }
+    }
+    setState(() {});
+  }
+
+  Future<void> _runHomeAggregatedSearch(String rawQuery) async {
+    final query = rawQuery.trim();
+    final generation = ++_homeSearchGeneration;
+    if (query.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _homeExternalSearching = false;
+          _homeExternalHits = const [];
+          _homePartialFailures = const [];
+          _homePartialBannerDismissed = false;
+          _homeSearchError = null;
+          _homeDetailError = null;
+        });
+      }
+      return;
+    }
+
+    final enabledNonBuiltIn = _pluginHub.enabledPlugins
+        .where((p) => !PluginHubController.isBuiltInPlugin(p))
+        .toList();
+    if (enabledNonBuiltIn.isEmpty && _pluginHub.onSearchPlugin == null) {
+      if (mounted) {
+        setState(() {
+          _homeExternalSearching = false;
+          _homeExternalHits = const [];
+          _homePartialFailures = const [];
+          _homePartialBannerDismissed = false;
+          _homeSearchError = null;
+          _homeDetailError = null;
+        });
+      }
+      return;
+    }
+
+    if (mounted) {
+      setState(() {
+        _homeExternalSearching = true;
+        _homePartialBannerDismissed = false;
+        _homeSearchError = null;
+        _homeDetailError = null;
+      });
+    }
+
+    final result = await _pluginHub.searchEnabled(query);
+    if (!mounted || generation != _homeSearchGeneration) return;
+    if (result.allFailed) {
+      setState(() {
+        _homeExternalSearching = false;
+        _homeExternalHits = const [];
+        _homePartialFailures = const [];
+        _homeSearchError = result.failures.first.message;
+      });
+      return;
+    }
+    final externalOnly = result.hits
+        .where((h) => !PluginHubController.isBuiltInPlugin(h.plugin))
+        .toList();
+    setState(() {
+      _homeExternalSearching = false;
+      _homeExternalHits = externalOnly;
+      _homePartialFailures =
+          result.hasPartialFailure ? result.failures : const [];
+      _homeSearchError = null;
+    });
+  }
+
+  Future<void> _openExternalHitFromHome(PluginSearchHit hit) async {
+    if (mounted && _homeDetailError != null) {
+      setState(() => _homeDetailError = null);
+    }
+    try {
+      final detail = await _pluginHub.getDetail(hit.plugin, hit.item.mediaId);
+      if (!mounted) return;
+      if (detail.lines.isEmpty || detail.lines.first.episodes.isEmpty) {
+        const msg = '该影片暂无可播线路或剧集';
+        setState(() => _homeDetailError = msg);
+        _showSnack(msg);
+        return;
+      }
+      final ep = detail.lines.first.episodes.first;
+      final descriptor = SharedMediaDescriptor(
+        pluginId: hit.plugin.id,
+        repoUrl: hit.plugin.repoUrl,
+        mediaId: hit.item.mediaId,
+        lineIndex: 0,
+        epId: ep.epId,
+        title: detail.title.isNotEmpty ? detail.title : hit.item.title,
+        episodeTitle: ep.title,
+      );
+      await _openSolo(descriptor, lines: detail.lines);
+    } catch (e) {
+      if (!mounted) return;
+      final msg = '加载影片详情失败：${PluginHubController.formatPluginError(e)}';
+      setState(() => _homeDetailError = msg);
+      _showSnack(msg);
+    }
   }
 
   Future<void> _loadPreferences() async {
@@ -531,22 +648,29 @@ class _HomeHubPageState extends State<HomeHubPage> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final isDesktop = constraints.maxWidth >= 900;
+        final isCompactLandscape =
+            !isDesktop && constraints.maxWidth >= 600 && constraints.maxHeight < 500;
+        final useSideRail = isDesktop || isCompactLandscape;
 
         return Scaffold(
-          bottomNavigationBar: isDesktop ? null : _buildBottomNav(),
+          bottomNavigationBar: useSideRail ? null : _buildBottomNav(),
           body: SafeArea(
-            bottom: false,
+            bottom: useSideRail,
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (isDesktop) ...[
-                  _buildNavigationRail(context),
+                if (useSideRail) ...[
+                  _buildNavigationRail(
+                    context,
+                    compact: isCompactLandscape,
+                  ),
                   const VerticalDivider(width: 1, thickness: 1),
                 ],
                 Expanded(
                   child: _buildActiveView(
                     context: context,
                     isDesktop: isDesktop,
+                    isCompactLandscape: isCompactLandscape,
                     hasServerUrl: hasServerUrl,
                   ),
                 ),
@@ -558,34 +682,39 @@ class _HomeHubPageState extends State<HomeHubPage> {
     );
   }
 
-  Widget _buildNavigationRail(BuildContext context) {
+  Widget _buildNavigationRail(
+    BuildContext context, {
+    bool compact = false,
+  }) {
     final colorScheme = Theme.of(context).colorScheme;
-    return NavigationRail(
-      minWidth: 84,
-      groupAlignment: -0.88,
+    final rail = NavigationRail(
+      minWidth: compact ? 72 : 84,
+      groupAlignment: compact ? 0.0 : -0.88,
       labelType: NavigationRailLabelType.all,
       selectedIndex: _activeTab.index,
       onDestinationSelected: (index) =>
           setState(() => _activeTab = _HomeTab.values[index]),
-      leading: Padding(
-        padding: const EdgeInsets.only(top: 12, bottom: 20),
-        child: Tooltip(
-          message: 'Cadence',
-          child: Container(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color: colorScheme.primary,
-              borderRadius: BorderRadius.circular(11),
+      leading: compact
+          ? null
+          : Padding(
+              padding: const EdgeInsets.only(top: 12, bottom: 20),
+              child: Tooltip(
+                message: 'Cadence',
+                child: Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: colorScheme.primary,
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  child: Icon(
+                    Icons.play_arrow_rounded,
+                    color: colorScheme.onPrimary,
+                    size: 22,
+                  ),
+                ),
+              ),
             ),
-            child: Icon(
-              Icons.play_arrow_rounded,
-              color: colorScheme.onPrimary,
-              size: 22,
-            ),
-          ),
-        ),
-      ),
       destinations: const [
         NavigationRailDestination(
           icon: Icon(Icons.movie_outlined),
@@ -608,6 +737,19 @@ class _HomeHubPageState extends State<HomeHubPage> {
           label: Text('设置'),
         ),
       ],
+    );
+
+    if (!compact) return rail;
+
+    return LayoutBuilder(
+      builder: (context, railConstraints) {
+        return SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: railConstraints.maxHeight),
+            child: IntrinsicHeight(child: rail),
+          ),
+        );
+      },
     );
   }
 
@@ -653,6 +795,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     return IconButton(
       key: const ValueKey('home_theme_toggle_btn'),
       tooltip: themeTooltip,
+      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
       onPressed: themeCtrl == null
           ? null
           : () => unawaited(themeCtrl.cycleThemeMode()),
@@ -670,38 +813,45 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
     return Tooltip(
       message: hasServerUrl ? '同步服务器：$_serverUrl' : '点击配置同步服务器',
-      child: Material(
-        color: colorScheme.surfaceContainerLow,
-        shape: StadiumBorder(
-          side: BorderSide(color: colorScheme.outlineVariant),
-        ),
-        child: InkWell(
-          key: const ValueKey('home_sync_status_capsule'),
-          onTap: _openSyncSettings,
-          customBorder: const StadiumBorder(),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(
-                    color: hasServerUrl
-                        ? tokens.semanticSuccess
-                        : colorScheme.outline,
-                    shape: BoxShape.circle,
-                  ),
+      child: InkWell(
+        key: const ValueKey('home_sync_status_capsule'),
+        onTap: _openSyncSettings,
+        customBorder: const StadiumBorder(),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+          child: Center(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: colorScheme.outlineVariant),
+              ),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        color: hasServerUrl
+                            ? tokens.semanticSuccess
+                            : colorScheme.outline,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                    Text(
+                      hasServerUrl ? '服务就绪' : '未配置服务',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: colorScheme.onSurface,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 7),
-                Text(
-                  hasServerUrl ? '服务就绪' : '未配置服务',
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    color: colorScheme.onSurface,
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -712,13 +862,19 @@ class _HomeHubPageState extends State<HomeHubPage> {
   Widget _buildActiveView({
     required BuildContext context,
     required bool isDesktop,
+    required bool isCompactLandscape,
     required bool hasServerUrl,
   }) {
     return switch (_activeTab) {
-      _HomeTab.watch => _buildWatchTab(context, isDesktop: isDesktop),
+      _HomeTab.watch => _buildWatchTab(
+          context,
+          isDesktop: isDesktop,
+          isCompactLandscape: isCompactLandscape,
+        ),
       _HomeTab.together => _buildTogetherTab(
           context,
           isDesktop: isDesktop,
+          isCompactLandscape: isCompactLandscape,
           hasServerUrl: hasServerUrl,
         ),
       _HomeTab.sources => PluginHubPanel(
@@ -729,16 +885,29 @@ class _HomeHubPageState extends State<HomeHubPage> {
             unawaited(_openSolo(descriptor, lines: lines));
           },
         ),
-      _HomeTab.settings => _buildSettingsView(context, isDesktop: isDesktop),
+      _HomeTab.settings => _buildSettingsView(
+          context,
+          isDesktop: isDesktop,
+          isCompactLandscape: isCompactLandscape,
+        ),
     };
   }
 
-  Widget _buildWatchTab(BuildContext context, {required bool isDesktop}) {
+  Widget _buildWatchTab(
+    BuildContext context, {
+    required bool isDesktop,
+    required bool isCompactLandscape,
+  }) {
     final theme = Theme.of(context);
     final horizontalPad = isDesktop ? 36.0 : 20.0;
+    final topPad = isCompactLandscape ? 16.0 : 28.0;
+    final bottomPad = isCompactLandscape ? 20.0 : 36.0;
+    final builtInEnabled =
+        _pluginHub.isPluginEnabled(PluginHubController.builtInDemoManifest);
+    final hasAnyEnabled = _pluginHub.enabledPlugins.isNotEmpty;
 
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(horizontalPad, 28, horizontalPad, 36),
+      padding: EdgeInsets.fromLTRB(horizontalPad, topPad, horizontalPad, bottomPad),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 1080),
@@ -747,7 +916,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
             children: [
               LayoutBuilder(
                 builder: (context, constraints) {
-                  final wideHeader = constraints.maxWidth >= 620;
+                  final wideHeader = constraints.maxWidth >= 600;
                   if (wideHeader) {
                     return Row(
                       children: [
@@ -783,16 +952,35 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   );
                 },
               ),
-              const SizedBox(height: 32),
+              SizedBox(height: isCompactLandscape ? 20 : 32),
               SoloHeroSection(
                 savedSoloMedia: _savedSoloMedia,
                 recentHistory: _recentHistory,
                 searchQuery: _searchCtrl.text,
+                builtInEnabled: builtInEnabled,
+                hasAnyEnabledSources: hasAnyEnabled,
+                externalSearching: _homeExternalSearching,
+                externalHits: _homeExternalHits,
+                partialFailureCount: _homePartialFailures.length,
+                showPartialFailureBanner:
+                    _homePartialFailures.isNotEmpty &&
+                    !_homePartialBannerDismissed,
+                searchError: _homeSearchError,
+                detailError: _homeDetailError,
                 onPlaySolo: (desc) => _openSolo(desc),
+                onOpenExternalHit: (hit) =>
+                    unawaited(_openExternalHitFromHome(hit)),
                 onClearSearch: () {
                   _searchCtrl.clear();
+                  unawaited(_runHomeAggregatedSearch(''));
                   setState(() {});
                 },
+                onRetrySearch: () =>
+                    unawaited(_runHomeAggregatedSearch(_searchCtrl.text)),
+                onDismissPartialFailure: () =>
+                    setState(() => _homePartialBannerDismissed = true),
+                onDismissDetailError: () =>
+                    setState(() => _homeDetailError = null),
                 onOpenPluginTab: () =>
                     setState(() => _activeTab = _HomeTab.sources),
               ),
@@ -808,9 +996,13 @@ class _HomeHubPageState extends State<HomeHubPage> {
     return TextField(
       key: const ValueKey('home_search_input'),
       controller: _searchCtrl,
-      onChanged: (_) => setState(() {}),
-      onSubmitted: (_) {
-        if (_searchCtrl.text.trim().isNotEmpty) {
+      onChanged: (value) {
+        setState(() {});
+        unawaited(_runHomeAggregatedSearch(value));
+      },
+      onSubmitted: (value) {
+        if (value.trim().isNotEmpty) {
+          unawaited(_runHomeAggregatedSearch(value));
           setState(() {});
         }
       },
@@ -826,9 +1018,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
         suffixIcon: _searchCtrl.text.isNotEmpty
             ? IconButton(
                 tooltip: '清除搜索',
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                 icon: const Icon(Icons.close_rounded, size: 18),
                 onPressed: () {
                   _searchCtrl.clear();
+                  unawaited(_runHomeAggregatedSearch(''));
                   setState(() {});
                 },
               )
@@ -847,7 +1041,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
         ),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 16,
-          vertical: 10,
+          vertical: 12,
         ),
       ),
     );
@@ -856,10 +1050,13 @@ class _HomeHubPageState extends State<HomeHubPage> {
   Widget _buildTogetherTab(
     BuildContext context, {
     required bool isDesktop,
+    required bool isCompactLandscape,
     required bool hasServerUrl,
   }) {
     final theme = Theme.of(context);
     final horizontalPad = isDesktop ? 36.0 : 20.0;
+    final topPad = isCompactLandscape ? 16.0 : 28.0;
+    final bottomPad = isCompactLandscape ? 20.0 : 36.0;
 
     final duoCard = PrivateDuoCard(
       boundSpace: _boundDuo,
@@ -895,7 +1092,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     );
 
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(horizontalPad, 28, horizontalPad, 36),
+      padding: EdgeInsets.fromLTRB(horizontalPad, topPad, horizontalPad, bottomPad),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 1080),
@@ -914,10 +1111,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   _buildThemeToggleButton(context),
                 ],
               ),
-              const SizedBox(height: 32),
+              SizedBox(height: isCompactLandscape ? 20 : 32),
               LayoutBuilder(
                 builder: (context, constraints) {
-                  if (constraints.maxWidth >= 720) {
+                  if (constraints.maxWidth >= 680) {
                     return Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -944,7 +1141,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
     );
   }
 
-  Widget _buildSettingsView(BuildContext context, {required bool isDesktop}) {
+  Widget _buildSettingsView(
+    BuildContext context, {
+    required bool isDesktop,
+    required bool isCompactLandscape,
+  }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final tokens = context.cadence;
@@ -954,9 +1155,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
             ? ThemeMode.dark
             : ThemeMode.light);
     final horizontalPad = isDesktop ? 36.0 : 20.0;
+    final topPad = isCompactLandscape ? 16.0 : 28.0;
+    final bottomPad = isCompactLandscape ? 20.0 : 36.0;
 
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(horizontalPad, 28, horizontalPad, 36),
+      padding: EdgeInsets.fromLTRB(horizontalPad, topPad, horizontalPad, bottomPad),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 640),

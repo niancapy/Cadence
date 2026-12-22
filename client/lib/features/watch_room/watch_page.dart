@@ -1058,10 +1058,30 @@ class _WatchPageState extends State<WatchPage>
                             : SystemMouseCursors.none,
                         child: LayoutBuilder(
                           builder: (context, constraints) {
+                            final isShortLandscape =
+                                constraints.maxHeight < 480;
+                            final isCompactBottom =
+                                constraints.maxWidth < 680 && !session.isSolo;
                             final subtitleSafeBottom =
-                                (constraints.maxHeight * 0.22)
-                                    .clamp(96.0, 220.0);
-                            final isWideOverlay = constraints.maxWidth >= 720;
+                                (constraints.maxHeight * 0.22).clamp(
+                              isShortLandscape ? 72.0 : 96.0,
+                              220.0,
+                            );
+                            final isWideOverlay = constraints.maxWidth >= 680;
+                            final sideDrawerWidth =
+                                (constraints.maxWidth * 0.44)
+                                    .clamp(300.0, 360.0);
+                            final bottomDrawerHeight =
+                                (constraints.maxHeight * 0.62).clamp(
+                              260.0,
+                              (constraints.maxHeight * 0.78)
+                                  .clamp(260.0, 480.0),
+                            );
+                            final topHudMargin = isShortLandscape ? 4.0 : 10.0;
+                            final bottomHudMargin =
+                                isShortLandscape ? 4.0 : 10.0;
+                            final sideHudMargin =
+                                isShortLandscape ? 10.0 : 14.0;
 
                             return Stack(
                               children: [
@@ -1123,7 +1143,7 @@ class _WatchPageState extends State<WatchPage>
                                   top: 0,
                                   left: 0,
                                   right: 0,
-                                  height: 120,
+                                  height: isShortLandscape ? 92 : 120,
                                   child: IgnorePointer(
                                     child: AnimatedOpacity(
                                       opacity: _hudVisible ? 1 : 0,
@@ -1142,7 +1162,7 @@ class _WatchPageState extends State<WatchPage>
                                   bottom: 0,
                                   left: 0,
                                   right: 0,
-                                  height: 150,
+                                  height: isShortLandscape ? 112 : 150,
                                   child: IgnorePointer(
                                     child: AnimatedOpacity(
                                       opacity: _hudVisible ? 1 : 0,
@@ -1161,129 +1181,268 @@ class _WatchPageState extends State<WatchPage>
                                 // Z3: Empty-room media selection guide (above Z0 persistent Video surface)
                                 if (showEmptyMediaGuide)
                                   Positioned.fill(
-                                    child: Center(
-                                      child: WatchEmptyMediaGuide(
-                                        mode: session.mode,
-                                        canControl: session.canControlRoom,
-                                        onOpenEpisodes: () =>
-                                            _openDrawer(_ActiveDrawer.episodes),
-                                        onOpenPluginSearch:
-                                            widget.pluginHub != null
-                                                ? _openPluginSearchSheet
-                                                : null,
-                                      ),
-                                    ),
-                                  ),
-
-                                // Z3: Top-Right Floating Bubbles (strictly above bottom 22% subtitle band)
-                                if (!session.isSolo && !_bubblesHidden)
-                                  Positioned(
-                                    top: 68,
-                                    right: 16,
-                                    bottom: subtitleSafeBottom,
-                                    child: Align(
-                                      alignment: Alignment.topRight,
-                                      child: FloatingBubbleOverlay(
-                                        bubbles: _activeBubbles,
-                                        mode: session.mode,
-                                      ),
-                                    ),
-                                  ),
-
-                                // Z4: Private Duo POKE Ripple Overlay
-                                if (session.isDuoPrivate)
-                                  Positioned.fill(
-                                    child: DuoPokeRippleOverlay(
-                                      progress: _pokeRippleCtrl,
-                                      toastText: _pokeToastText,
-                                    ),
-                                  ),
-
-                                // Z4: Smart Buffering Barrier HUD (stays visible even when HUD hides)
-                                if (!session.isSolo &&
-                                    session.isWaitingRoomReady)
-                                  Positioned(
-                                    top: 64,
-                                    left: 16,
-                                    right: 16,
                                     child: SafeArea(
-                                      bottom: false,
                                       child: Center(
-                                        child: PartyBarrierHud(
-                                          progress: session.barrierProgress,
-                                          members: session.members,
-                                          canForceStart: session.canControlRoom,
-                                          countdownSeconds: _barrierCountdown,
-                                          onForceStart:
-                                              session.forceStartBarrier,
+                                        child: WatchEmptyMediaGuide(
+                                          mode: session.mode,
+                                          canControl: session.canControlRoom,
+                                          onOpenEpisodes: () => _openDrawer(
+                                              _ActiveDrawer.episodes),
+                                          onOpenPluginSearch:
+                                              widget.pluginHub != null
+                                                  ? _openPluginSearchSheet
+                                                  : null,
                                         ),
                                       ),
                                     ),
                                   ),
 
-                                // Z4: Weak-Network Reconnect Micro Pill
-                                if (reconnectMsg != null)
-                                  Positioned(
-                                    top: session.isWaitingRoomReady ? 128 : 68,
-                                    right: 16,
-                                    child: SafeArea(
-                                      bottom: false,
-                                      child: ReconnectStatusPill(
-                                        message: reconnectMsg,
-                                      ),
+                                // Z3 + Z4 + Z5: Unified top cinema layout flow inside SafeArea so
+                                // wrapped multi-row WatchTopHud NEVER overlaps PartyBarrierHud,
+                                // notice/reconnect pills, duo poke toast, or floating bubbles.
+                                Positioned(
+                                  top: topHudMargin,
+                                  left: sideHudMargin,
+                                  right: sideHudMargin,
+                                  bottom: subtitleSafeBottom,
+                                  child: SafeArea(
+                                    bottom: false,
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        AnimatedOpacity(
+                                          key: const ValueKey(
+                                              'watch_top_hud_opacity'),
+                                          opacity: _hudVisible ? 1 : 0,
+                                          duration: CadenceTokens
+                                              .modeTransitionDuration,
+                                          curve:
+                                              CadenceTokens.modeTransitionCurve,
+                                          child: IgnorePointer(
+                                            ignoring: !_hudVisible,
+                                            child: WatchTopHud(
+                                              key: const ValueKey(
+                                                  'watch_top_hud'),
+                                              session: session,
+                                              currentMedia: activeMedia,
+                                              displayControlMode:
+                                                  _desiredInitialControlMode ??
+                                                      session.controlMode,
+                                              pokeCooldownSeconds:
+                                                  _pokeCooldownSeconds,
+                                              bubblesHidden: _bubblesHidden,
+                                              onBack: () =>
+                                                  Navigator.of(context)
+                                                      .maybePop(),
+                                              onOpenHotPromote: () =>
+                                                  _openDrawer(
+                                                      _ActiveDrawer.hotPromote),
+                                              onOpenEpisodes: () => _openDrawer(
+                                                  _ActiveDrawer.episodes),
+                                              onTriggerPoke: _triggerDuoPoke,
+                                              onDetachToSolo: _detachToSolo,
+                                              onCopyCode: _copyInviteCode,
+                                              onOpenMembers: _openMembersDialog,
+                                              onToggleBubbles: () => setState(
+                                                () => _bubblesHidden =
+                                                    !_bubblesHidden,
+                                              ),
+                                              onToggleControlMode:
+                                                  _handleToggleControlMode,
+                                            ),
+                                          ),
+                                        ),
+                                        if (!session.isSolo &&
+                                            session.isWaitingRoomReady) ...[
+                                          const SizedBox(height: 8),
+                                          Center(
+                                            child: PartyBarrierHud(
+                                              progress: session.barrierProgress,
+                                              members: session.members,
+                                              canForceStart:
+                                                  session.canControlRoom,
+                                              countdownSeconds:
+                                                  _barrierCountdown,
+                                              onForceStart:
+                                                  session.forceStartBarrier,
+                                            ),
+                                          ),
+                                        ],
+                                        if ((failure == null &&
+                                                (_localToast ??
+                                                        session.latestNotice) !=
+                                                    null) ||
+                                            reconnectMsg != null ||
+                                            (session.isDuoPrivate &&
+                                                _pokeToastText != null)) ...[
+                                          const SizedBox(height: 8),
+                                          Wrap(
+                                            spacing: 8,
+                                            runSpacing: 6,
+                                            alignment:
+                                                WrapAlignment.spaceBetween,
+                                            crossAxisAlignment:
+                                                WrapCrossAlignment.center,
+                                            children: [
+                                              if (failure == null &&
+                                                  (_localToast ??
+                                                          session
+                                                              .latestNotice) !=
+                                                      null)
+                                                IgnorePointer(
+                                                  child: Container(
+                                                    key: const ValueKey(
+                                                        'watch_notice_pill'),
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 12,
+                                                      vertical: 6,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: tokens
+                                                          .overlayHudStrong,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                        tokens.radiusPill,
+                                                      ),
+                                                      border: Border.all(
+                                                        color: tokens
+                                                            .videoHudBorder,
+                                                      ),
+                                                    ),
+                                                    child: Text(
+                                                      _localToast ??
+                                                          session.latestNotice!,
+                                                      style: CadenceTypography
+                                                          .labelCaption(
+                                                        tokens,
+                                                        color: tokens
+                                                            .videoHudForeground,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              if (session.isDuoPrivate &&
+                                                  _pokeToastText != null)
+                                                IgnorePointer(
+                                                  child: Container(
+                                                    key: const ValueKey(
+                                                        'watch_duo_poke_toast'),
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 12,
+                                                      vertical: 6,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: tokens
+                                                          .overlayHudStrong,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                        tokens.radiusPill,
+                                                      ),
+                                                      border: Border.all(
+                                                        color: const Color(
+                                                                0xFFEBA8B7)
+                                                            .withValues(
+                                                                alpha: 0.5),
+                                                      ),
+                                                    ),
+                                                    child: Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        const Icon(
+                                                          Icons
+                                                              .touch_app_rounded,
+                                                          size: 14,
+                                                          color:
+                                                              Color(0xFFEBA8B7),
+                                                        ),
+                                                        const SizedBox(
+                                                            width: 6),
+                                                        Text(
+                                                          _pokeToastText!,
+                                                          style:
+                                                              CadenceTypography
+                                                                  .labelCaption(
+                                                            tokens,
+                                                            color: tokens
+                                                                .videoHudForeground,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                              if (reconnectMsg != null)
+                                                ReconnectStatusPill(
+                                                  message: reconnectMsg,
+                                                ),
+                                            ],
+                                          ),
+                                        ],
+                                        if (!session.isSolo &&
+                                            !_bubblesHidden &&
+                                            _activeBubbles.isNotEmpty)
+                                          Expanded(
+                                            child: IgnorePointer(
+                                              child: Padding(
+                                                padding: const EdgeInsets.only(
+                                                    top: 8),
+                                                child: Align(
+                                                  alignment: Alignment.topRight,
+                                                  child: SingleChildScrollView(
+                                                    physics:
+                                                        const NeverScrollableScrollPhysics(),
+                                                    child:
+                                                        FloatingBubbleOverlay(
+                                                      bubbles: _activeBubbles,
+                                                      mode: session.mode,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+
+                                // Z4: Private Duo POKE Ripple Overlay (toast moved into top flow above)
+                                if (session.isDuoPrivate)
+                                  Positioned.fill(
+                                    child: DuoPokeRippleOverlay(
+                                      progress: _pokeRippleCtrl,
+                                      toastText: null,
                                     ),
                                   ),
 
                                 // Z4: Detached Catch-Up Pill (HOST_ONLY local pause/seek)
                                 if (!session.isSolo && session.isDetached)
                                   Positioned(
-                                    bottom: 102,
-                                    left: 16,
-                                    right: 16,
-                                    child: Center(
-                                      child: DetachedCatchUpPill(
-                                        detachedDuration: _detachedDuration,
-                                        onResync: () {
-                                          HapticFeedback.lightImpact();
-                                          session.resyncToRoom();
-                                        },
-                                      ),
-                                    ),
-                                  ),
-
-                                // Z4: Transient Notice Pill
-                                if (failure == null &&
-                                    (_localToast ?? session.latestNotice) != null)
-                                  Positioned(
-                                    top: session.isWaitingRoomReady ? 128 : 68,
-                                    left: 16,
+                                    bottom: isCompactBottom
+                                        ? 136
+                                        : (isShortLandscape ? 88 : 104),
+                                    left: sideHudMargin,
+                                    right: sideHudMargin,
                                     child: SafeArea(
-                                      bottom: false,
-                                      child: IgnorePointer(
-                                        child: Container(
-                                          key: const ValueKey(
-                                              'watch_notice_pill'),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 12,
-                                            vertical: 6,
+                                      top: false,
+                                      child: Padding(
+                                        padding: EdgeInsets.only(
+                                          bottom: cadenceExtraBottomClearance(
+                                            context,
+                                            includeKeyboard: false,
                                           ),
-                                          decoration: BoxDecoration(
-                                            color: tokens.overlayHudStrong,
-                                            borderRadius: BorderRadius.circular(
-                                              tokens.radiusPill,
-                                            ),
-                                            border: Border.all(
-                                              color: tokens.videoHudBorder,
-                                            ),
-                                          ),
-                                          child: Text(
-                                            _localToast ??
-                                                session.latestNotice!,
-                                            style:
-                                                CadenceTypography.labelCaption(
-                                              tokens,
-                                              color: tokens.videoHudForeground,
-                                            ),
+                                        ),
+                                        child: Center(
+                                          child: DetachedCatchUpPill(
+                                            detachedDuration: _detachedDuration,
+                                            onResync: () {
+                                              HapticFeedback.lightImpact();
+                                              session.resyncToRoom();
+                                            },
                                           ),
                                         ),
                                       ),
@@ -1319,85 +1478,50 @@ class _WatchPageState extends State<WatchPage>
                                     ),
                                   ),
 
-                                // Z5: Top Cinema HUD Bar
-                                Positioned(
-                                  top: 12,
-                                  left: 16,
-                                  right: 16,
-                                  child: SafeArea(
-                                    bottom: false,
-                                    child: AnimatedOpacity(
-                                      key: const ValueKey(
-                                          'watch_top_hud_opacity'),
-                                      opacity: _hudVisible ? 1 : 0,
-                                      duration:
-                                          CadenceTokens.modeTransitionDuration,
-                                      curve: CadenceTokens.modeTransitionCurve,
-                                      child: IgnorePointer(
-                                        ignoring: !_hudVisible,
-                                        child: WatchTopHud(
-                                          session: session,
-                                          currentMedia: activeMedia,
-                                          displayControlMode:
-                                              _desiredInitialControlMode ??
-                                                  session.controlMode,
-                                          pokeCooldownSeconds:
-                                              _pokeCooldownSeconds,
-                                          bubblesHidden: _bubblesHidden,
-                                          onBack: () =>
-                                              Navigator.of(context).maybePop(),
-                                          onOpenHotPromote: () => _openDrawer(
-                                              _ActiveDrawer.hotPromote),
-                                          onOpenEpisodes: () => _openDrawer(
-                                              _ActiveDrawer.episodes),
-                                          onTriggerPoke: _triggerDuoPoke,
-                                          onDetachToSolo: _detachToSolo,
-                                          onCopyCode: _copyInviteCode,
-                                          onOpenMembers: _openMembersDialog,
-                                          onToggleBubbles: () => setState(() =>
-                                              _bubblesHidden = !_bubblesHidden),
-                                          onToggleControlMode:
-                                              _handleToggleControlMode,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-
                                 // Z5: Bottom Cinema Controls Bar
                                 Positioned(
-                                  left: 16,
-                                  right: 16,
-                                  bottom: 12,
+                                  left: sideHudMargin,
+                                  right: sideHudMargin,
+                                  bottom: bottomHudMargin,
                                   child: SafeArea(
                                     top: false,
-                                    child: AnimatedOpacity(
-                                      key: const ValueKey(
-                                          'watch_bottom_hud_opacity'),
-                                      opacity: _hudVisible ? 1 : 0,
-                                      duration:
-                                          CadenceTokens.modeTransitionDuration,
-                                      curve: CadenceTokens.modeTransitionCurve,
-                                      child: IgnorePointer(
-                                        ignoring: !_hudVisible,
-                                        child: WatchBottomControls(
-                                          mode: session.mode,
-                                          isPlaying: _isPlaying,
-                                          position: _position,
-                                          duration: _duration,
-                                          playbackSpeed: lp.baseSpeed,
-                                          isMuted: _isMuted,
-                                          bubbleController: _bubbleInput,
-                                          bubbleFocusNode: _bubbleFocusNode,
-                                          onTogglePlay: _togglePlayPause,
-                                          onSeek: (pos) => lp.seekByUser(pos),
-                                          onSpeedSelected: (rate) =>
-                                              lp.setSpeedByUser(rate),
-                                          onToggleMute: _toggleMute,
-                                          onToggleFullscreen:
-                                              _toggleImmersiveHud,
-                                          onSendBubble: _sendQuickBubble,
-                                          onUserInteraction: () => _revealHud(),
+                                    child: Padding(
+                                      padding: EdgeInsets.only(
+                                        bottom: cadenceExtraBottomClearance(
+                                          context,
+                                          includeKeyboard: false,
+                                        ),
+                                      ),
+                                      child: AnimatedOpacity(
+                                        key: const ValueKey(
+                                            'watch_bottom_hud_opacity'),
+                                        opacity: _hudVisible ? 1 : 0,
+                                        duration: CadenceTokens
+                                            .modeTransitionDuration,
+                                        curve:
+                                            CadenceTokens.modeTransitionCurve,
+                                        child: IgnorePointer(
+                                          ignoring: !_hudVisible,
+                                          child: WatchBottomControls(
+                                            mode: session.mode,
+                                            isPlaying: _isPlaying,
+                                            position: _position,
+                                            duration: _duration,
+                                            playbackSpeed: lp.baseSpeed,
+                                            isMuted: _isMuted,
+                                            bubbleController: _bubbleInput,
+                                            bubbleFocusNode: _bubbleFocusNode,
+                                            onTogglePlay: _togglePlayPause,
+                                            onSeek: (pos) => lp.seekByUser(pos),
+                                            onSpeedSelected: (rate) =>
+                                                lp.setSpeedByUser(rate),
+                                            onToggleMute: _toggleMute,
+                                            onToggleFullscreen:
+                                                _toggleImmersiveHud,
+                                            onSendBubble: _sendQuickBubble,
+                                            onUserInteraction: () =>
+                                                _revealHud(),
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -1456,11 +1580,12 @@ class _WatchPageState extends State<WatchPage>
                                     bottom: 0,
                                     right: 0,
                                     left: isWideOverlay ? null : 0,
-                                    width: isWideOverlay ? 360 : null,
+                                    width: isWideOverlay
+                                        ? sideDrawerWidth
+                                        : null,
                                     height: isWideOverlay
                                         ? null
-                                        : (constraints.maxHeight * 0.62)
-                                            .clamp(280.0, 460.0),
+                                        : bottomDrawerHeight,
                                     child: Material(
                                       elevation: 6,
                                       color: Theme.of(themedContext)
@@ -1479,6 +1604,7 @@ class _WatchPageState extends State<WatchPage>
                                               currentMedia: activeMedia,
                                               canControl:
                                                   session.canControlRoom,
+                                              isSidePanel: isWideOverlay,
                                               onClose: () => setState(() =>
                                                   _activeDrawer =
                                                       _ActiveDrawer.none),
@@ -1502,6 +1628,7 @@ class _WatchPageState extends State<WatchPage>
                                                       '当前播放内容',
                                               busy: _promoteBusy,
                                               errorText: _promoteError,
+                                              isSidePanel: isWideOverlay,
                                               onClose: () => setState(() =>
                                                   _activeDrawer =
                                                       _ActiveDrawer.none),

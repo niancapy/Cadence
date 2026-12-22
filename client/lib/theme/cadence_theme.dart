@@ -891,7 +891,8 @@ ThemeData buildCadenceTheme(
       style: FilledButton.styleFrom(
         elevation: 0,
         shape: controlShape,
-        minimumSize: const Size(0, 42),
+        minimumSize: const Size(48, 44),
+        tapTargetSize: MaterialTapTargetSize.padded,
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
         textStyle: const TextStyle(
           fontSize: 13.5,
@@ -903,7 +904,8 @@ ThemeData buildCadenceTheme(
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         shape: controlShape,
-        minimumSize: const Size(0, 42),
+        minimumSize: const Size(48, 44),
+        tapTargetSize: MaterialTapTargetSize.padded,
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
         side: BorderSide(color: colorScheme.outlineVariant),
         textStyle: const TextStyle(
@@ -916,6 +918,8 @@ ThemeData buildCadenceTheme(
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         shape: controlShape,
+        minimumSize: const Size(48, 44),
+        tapTargetSize: MaterialTapTargetSize.padded,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       ),
     ),
@@ -1116,6 +1120,25 @@ class CadenceModeTheme extends StatelessWidget {
       child: child,
     );
   }
+}
+
+/// Computes extra bottom clearance needed beyond what an ancestor `SafeArea`
+/// (`MediaQuery.paddingOf(context).bottom`) already reserves, ensuring modal
+/// sheets, drawers, and controls clear Android 3-button navigation bars
+/// (`viewPadding.bottom`) and soft keyboards (`viewInsets.bottom`) without
+/// double-counting.
+double cadenceExtraBottomClearance(
+  BuildContext context, {
+  bool includeKeyboard = true,
+}) {
+  final mq = MediaQuery.of(context);
+  final handledBySafeArea = mq.padding.bottom;
+  final navBar = mq.viewPadding.bottom;
+  final requiredBottom = includeKeyboard
+      ? (mq.viewInsets.bottom > navBar ? mq.viewInsets.bottom : navBar)
+      : navBar;
+  final extra = requiredBottom - handledBySafeArea;
+  return extra > 0 ? extra : 0;
 }
 
 /// Shorthand accessor for `CadenceTokens` from `BuildContext`.

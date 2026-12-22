@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/plugin/js_plugin_runtime.dart';
 import '../../core/plugin/plugin_models.dart';
 import '../../core/plugin/plugin_repository_service.dart';
 import '../../core/protocol/ws_models.dart';
@@ -47,6 +48,99 @@ class SubscribedRepoRecord {
       };
 }
 
+/// Persisted record of a locally imported JS plugin script.
+@immutable
+class LocalPluginRecord {
+  final PluginManifest manifest;
+  final String code;
+  final int importedAtMs;
+
+  const LocalPluginRecord({
+    required this.manifest,
+    required this.code,
+    required this.importedAtMs,
+  });
+
+  factory LocalPluginRecord.fromJson(Map<String, dynamic> json) {
+    final rawManifest = json['manifest'];
+    if (rawManifest is! Map) {
+      throw const FormatException('Invalid local plugin manifest');
+    }
+    final manifestMap = Map<String, dynamic>.from(rawManifest);
+    final id = manifestMap['id'];
+    final name = manifestMap['name'];
+    final code = json['code'];
+    if (id is! String ||
+        id.trim().isEmpty ||
+        name is! String ||
+        name.trim().isEmpty ||
+        code is! String ||
+        code.trim().isEmpty) {
+      throw const FormatException('Invalid local plugin record');
+    }
+    return LocalPluginRecord(
+      manifest: PluginManifest.fromJson(
+        manifestMap,
+        repoUrl: PluginHubController.localPluginRepoUrl,
+      ),
+      code: code,
+      importedAtMs: (json['imported_at_ms'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'manifest': manifest.toJson(),
+        'code': code,
+        'imported_at_ms': importedAtMs,
+      };
+}
+
+/// Validation result for the local JS plugin import dialog.
+@immutable
+class LocalPluginDraftValidation {
+  final String? error;
+
+  const LocalPluginDraftValidation._(this.error);
+
+  static const valid = LocalPluginDraftValidation._(null);
+
+  factory LocalPluginDraftValidation.invalid(String message) =>
+      LocalPluginDraftValidation._(message);
+
+  bool get isValid => error == null;
+}
+
+/// Describes an available plugin update discovered from a subscribed repo.
+@immutable
+class PluginUpdateItem {
+  final String repoUrl;
+  final PluginManifest? current;
+  final PluginManifest latest;
+
+  const PluginUpdateItem({
+    required this.repoUrl,
+    required this.latest,
+    this.current,
+  });
+
+  bool get isNewPlugin => current == null;
+}
+
+/// Summary returned by [PluginHubController.checkForUpdates].
+@immutable
+class PluginUpdateCheckResult {
+  final List<PluginUpdateItem> updates;
+  final List<String> failedRepos;
+
+  const PluginUpdateCheckResult({
+    this.updates = const [],
+    this.failedRepos = const [],
+  });
+
+  bool get hasUpdates => updates.isNotEmpty;
+  bool get hasFailures => failedRepos.isNotEmpty;
+}
+
 /// Aggregated search hit associating a [MediaSearchItem] with its source plugin.
 @immutable
 class PluginSearchHit {
@@ -57,6 +151,48 @@ class PluginSearchHit {
     required this.plugin,
     required this.item,
   });
+}
+
+/// Feature-layer failure captured from a single source during multi-source
+/// search (named distinctly from core `PluginSearchFailure` to avoid
+/// `ambiguous_import`).
+@immutable
+class PluginHubSearchFailure {
+  final PluginManifest plugin;
+  final String message;
+
+  const PluginHubSearchFailure({
+    required this.plugin,
+    required this.message,
+  });
+}
+
+/// Aggregated multi-source search result supporting graceful partial failure.
+@immutable
+class AggregatedSearchResult {
+  final List<PluginSearchHit> hits;
+  final List<PluginHubSearchFailure> failures;
+  final int searchedSourceCount;
+
+  const AggregatedSearchResult({
+    this.hits = const [],
+    this.failures = const [],
+    this.searchedSourceCount = 0,
+  });
+
+  bool get hasFailures => failures.isNotEmpty;
+
+  /// True when at least one source failed while another source succeeded
+  /// (or returned hits), so UI should show a soft dismissible notice instead
+  /// of blocking the whole page.
+  bool get hasPartialFailure =>
+      failures.isNotEmpty &&
+      (hits.isNotEmpty || failures.length < searchedSourceCount);
+
+  bool get allFailed =>
+      searchedSourceCount > 0 &&
+      failures.length >= searchedSourceCount &&
+      hits.isEmpty;
 }
 
 enum MediaResolvePhase {
@@ -100,7 +236,8 @@ class MediaResolveState {
       };
 }
 
-/// User-facing validation or network error raised by plugin hub operations.
+/// User-facing validation, persistence, or network error raised by plugin hub
+/// operations.
 class PluginHubException implements Exception {
   final String message;
 
@@ -110,10 +247,49 @@ class PluginHubException implements Exception {
   String toString() => message;
 }
 
+/// Optional bridge callbacks reserved for `wave4-plugins-core` wiring without
+/// coupling the UI layer to unmerged core APIs.
+typedef PluginToggleBridge = Future<void> Function(
+  PluginManifest plugin,
+  bool enabled,
+);
+typedef RepoUnsubscribeBridge = Future<void> Function(String repoUrl);
+typedef PluginUpdateCheckBridge = Future<PluginUpdateCheckResult> Function(
+  List<SubscribedRepoRecord> repositories,
+);
+typedef PluginUpdateApplyBridge = Future<void> Function(
+  List<PluginUpdateItem> updates,
+);
+typedef LocalPluginImportBridge = Future<PluginManifest> Function({
+  required String id,
+  required String name,
+  required String code,
+});
+typedef LocalPluginRemoveBridge = Future<void> Function(PluginManifest plugin);
+typedef PluginSearchBridge = Future<List<MediaSearchItem>> Function(
+  PluginManifest plugin,
+  String keyword,
+);
+typedef PluginDetailBridge = Future<MediaDetail> Function(
+  PluginManifest plugin,
+  String mediaId,
+);
+typedef PluginResolveBridge = Future<PlayStreamSource> Function(
+  SharedMediaDescriptor descriptor,
+);
+
 /// Feature-layer coordinator bridging `PluginRepositoryService`, built-in
-/// offline demo catalog, UI search/detail panels, and `LocalPlayerController`.
+/// offline demo catalog, UI search/detail panels, local script imports,
+/// enable/disable toggles, read-only update checks, and `LocalPlayerController`.
 class PluginHubController extends ChangeNotifier {
   static const String _reposStorageKey = 'cadence_subscribed_plugin_repos_v1';
+  static const String _disabledPluginsStorageKey =
+      'cadence_disabled_plugins_v1';
+  static const String _localPluginsStorageKey = 'cadence_local_plugins_v1';
+
+  /// Canonical namespace for user-imported standalone JS scripts, aligned with
+  /// the core plugin runtime convention.
+  static const String localPluginRepoUrl = 'local://custom';
 
   static const PluginManifest builtInDemoManifest = PluginManifest(
     id: 'mock_vod_demo',
@@ -125,16 +301,55 @@ class PluginHubController extends ChangeNotifier {
 
   PluginRepositoryService? _repositoryService;
   bool _ownsRepositoryService = false;
+  final Dio? _readOnlyDio;
+  final Future<SharedPreferences> Function() _prefsProvider;
   final ValueNotifier<MediaResolveState> resolveState =
       ValueNotifier<MediaResolveState>(MediaResolveState.idle);
 
+  // Reserved optional core-layer bridges for seamless Wave 4 integration.
+  final PluginToggleBridge? onPluginToggle;
+  final RepoUnsubscribeBridge? onUnsubscribeRepo;
+  final PluginUpdateCheckBridge? onCheckUpdates;
+  final PluginUpdateApplyBridge? onApplyUpdates;
+  final LocalPluginImportBridge? onImportLocalPlugin;
+  final LocalPluginRemoveBridge? onRemoveLocalPlugin;
+  final PluginSearchBridge? onSearchPlugin;
+  final PluginDetailBridge? onGetDetail;
+  final PluginResolveBridge? onResolveStream;
+
   List<SubscribedRepoRecord> _repositories = const [];
+  List<LocalPluginRecord> _localPlugins = const [];
+  final Set<String> _disabledPlugins = <String>{};
   final Set<String> _verifiedRemotePlugins = <String>{};
+  List<PluginUpdateItem> _availableUpdates = const [];
+  final Map<String, SubscribedRepoRecord> _pendingRepoUpdates =
+      <String, SubscribedRepoRecord>{};
+  bool _checkingUpdates = false;
+  bool _applyingUpdates = false;
   bool _loaded = false;
+  int _catalogRevision = 0;
+
+  bool _localPluginsStorageCorrupted = false;
+  String? _localPluginsStorageError;
+  bool _reposStorageCorrupted = false;
+  String? _reposStorageError;
 
   PluginHubController({
     PluginRepositoryService? repositoryService,
-  }) : _repositoryService = repositoryService;
+    Dio? readOnlyHttpClient,
+    Future<SharedPreferences> Function()? prefsProvider,
+    this.onPluginToggle,
+    this.onUnsubscribeRepo,
+    this.onCheckUpdates,
+    this.onApplyUpdates,
+    this.onImportLocalPlugin,
+    this.onRemoveLocalPlugin,
+    this.onSearchPlugin,
+    this.onGetDetail,
+    this.onResolveStream,
+  })  : _repositoryService = repositoryService,
+        _readOnlyDio = readOnlyHttpClient,
+        _prefsProvider = prefsProvider ?? SharedPreferences.getInstance;
 
   PluginRepositoryService get repositoryService {
     final existing = _repositoryService;
@@ -145,59 +360,422 @@ class PluginHubController extends ChangeNotifier {
     return created;
   }
 
-  List<SubscribedRepoRecord> get repositories => List.unmodifiable(_repositories);
+  List<SubscribedRepoRecord> get repositories =>
+      List.unmodifiable(_repositories);
+
+  List<LocalPluginRecord> get localPlugins => List.unmodifiable(_localPlugins);
+
+  List<PluginUpdateItem> get availableUpdates =>
+      List.unmodifiable(_availableUpdates);
+
+  bool get hasAvailableUpdates => _availableUpdates.isNotEmpty;
+
+  bool get isCheckingUpdates => _checkingUpdates;
+
+  bool get isApplyingUpdates => _applyingUpdates;
 
   bool get isLoaded => _loaded;
 
-  /// All available video plugins: built-in offline demo first, then subscribed.
+  /// Monotonically increasing revision bumped ONLY when the installed/enabled
+  /// source catalog changes (add/remove/toggle/subscribe/update). Never bumped
+  /// by search or detail calls, preventing listener re-search loops.
+  int get catalogRevision => _catalogRevision;
+
+  bool get hasCorruptedLocalPluginsStorage => _localPluginsStorageCorrupted;
+
+  String? get localPluginsStorageError => _localPluginsStorageError;
+
+  bool get hasCorruptedReposStorage => _reposStorageCorrupted;
+
+  String? get reposStorageError => _reposStorageError;
+
+  /// All available video plugins: built-in demo, locally imported, then repos.
   List<PluginManifest> get allPlugins => [
         builtInDemoManifest,
+        for (final local in _localPlugins) local.manifest,
         for (final repo in _repositories) ...repo.plugins,
       ];
 
-  bool isPluginInstalled(PluginManifest manifest) {
-    if (manifest.repoUrl.isEmpty && manifest.id == builtInDemoManifest.id) {
-      return true;
-    }
-    return _verifiedRemotePlugins.contains(_pluginKey(manifest.repoUrl, manifest.id));
-  }
+  /// Only plugins currently enabled via the Material 3 Switch toggle.
+  List<PluginManifest> get enabledPlugins =>
+      allPlugins.where(isPluginEnabled).toList();
 
-  static String _pluginKey(String repoUrl, String pluginId) =>
+  static bool isBuiltInPlugin(PluginManifest manifest) =>
+      manifest.repoUrl.isEmpty && manifest.id == builtInDemoManifest.id;
+
+  static bool isLocalPlugin(PluginManifest manifest) =>
+      manifest.repoUrl == localPluginRepoUrl;
+
+  static String pluginKey(String repoUrl, String pluginId) =>
       '$repoUrl::$pluginId';
 
-  Future<void> loadSavedRepositories() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_reposStorageKey);
-    if (raw == null || raw.isEmpty) {
-      _repositories = const [];
-      _loaded = true;
-      notifyListeners();
-      return;
+  bool isPluginEnabled(PluginManifest manifest) =>
+      !_disabledPlugins.contains(pluginKey(manifest.repoUrl, manifest.id));
+
+  bool isPluginInstalled(PluginManifest manifest) {
+    if (isBuiltInPlugin(manifest) || isLocalPlugin(manifest)) {
+      return true;
     }
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is List) {
+    return _verifiedRemotePlugins
+        .contains(pluginKey(manifest.repoUrl, manifest.id));
+  }
+
+  void _bumpCatalogRevision() {
+    _catalogRevision++;
+  }
+
+  Future<void> loadSavedRepositories() async {
+    final prefs = await _prefsProvider();
+
+    _reposStorageCorrupted = false;
+    _reposStorageError = null;
+    final rawRepos = prefs.getString(_reposStorageKey);
+    if (rawRepos == null || rawRepos.isEmpty) {
+      _repositories = const [];
+    } else {
+      try {
+        final decoded = jsonDecode(rawRepos);
+        if (decoded is! List) {
+          throw const FormatException('Invalid repositories JSON root');
+        }
         _repositories = decoded
-            .whereType<Map>()
-            .map((e) => SubscribedRepoRecord.fromJson(Map<String, dynamic>.from(e)))
+            .map((e) {
+              if (e is! Map) {
+                throw const FormatException('Invalid repository record');
+              }
+              return SubscribedRepoRecord.fromJson(
+                Map<String, dynamic>.from(e),
+              );
+            })
             .where((r) => r.repoUrl.isNotEmpty)
             .toList();
+      } on FormatException {
+        _repositories = const [];
+        _reposStorageCorrupted = true;
+        _reposStorageError = '本机订阅仓库记录已损坏，未自动清空原始数据';
+      } on TypeError {
+        _repositories = const [];
+        _reposStorageCorrupted = true;
+        _reposStorageError = '本机订阅仓库记录已损坏，未自动清空原始数据';
       }
-    } on FormatException {
-      _repositories = const [];
-    } on TypeError {
-      _repositories = const [];
     }
+
+    _localPluginsStorageCorrupted = false;
+    _localPluginsStorageError = null;
+    final rawLocal = prefs.getString(_localPluginsStorageKey);
+    if (rawLocal == null || rawLocal.isEmpty) {
+      _localPlugins = const [];
+    } else {
+      try {
+        final decoded = jsonDecode(rawLocal);
+        if (decoded is! List) {
+          throw const FormatException('Invalid local plugins JSON root');
+        }
+        _localPlugins = decoded.map((e) {
+          if (e is! Map) {
+            throw const FormatException('Invalid local plugin entry');
+          }
+          return LocalPluginRecord.fromJson(Map<String, dynamic>.from(e));
+        }).toList();
+      } on FormatException {
+        _localPlugins = const [];
+        _localPluginsStorageCorrupted = true;
+        _localPluginsStorageError =
+            '本机自定义片源清单已损坏，为保留原始数据已暂停本地导入，请先确认重置';
+      } on TypeError {
+        _localPlugins = const [];
+        _localPluginsStorageCorrupted = true;
+        _localPluginsStorageError =
+            '本机自定义片源清单已损坏，为保留原始数据已暂停本地导入，请先确认重置';
+      }
+    }
+
+    _disabledPlugins.clear();
+    final rawDisabled = prefs.getStringList(_disabledPluginsStorageKey);
+    if (rawDisabled != null) {
+      _disabledPlugins.addAll(rawDisabled);
+    }
+
     _loaded = true;
+    _bumpCatalogRevision();
+    notifyListeners();
+  }
+
+  /// Explicitly clears a corrupted local-plugin manifest storage entry only
+  /// after user confirmation.
+  Future<void> resetCorruptedLocalPluginsStorage() async {
+    final prefs = await _prefsProvider();
+    final removed = await prefs.remove(_localPluginsStorageKey);
+    if (!removed) {
+      throw const PluginHubException('重置损坏的本地片源清单失败，请检查存储权限后重试');
+    }
+    _localPlugins = const [];
+    _localPluginsStorageCorrupted = false;
+    _localPluginsStorageError = null;
+    _bumpCatalogRevision();
     notifyListeners();
   }
 
   Future<void> _persistRepositories() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
+    final prefs = await _prefsProvider();
+    final saved = await prefs.setString(
       _reposStorageKey,
       jsonEncode(_repositories.map((r) => r.toJson()).toList()),
     );
+    if (!saved) {
+      throw const PluginHubException('保存订阅仓库记录失败，请检查存储空间或权限后重试');
+    }
+  }
+
+  Future<void> _persistDisabledPlugins() async {
+    final prefs = await _prefsProvider();
+    final saved = await prefs.setStringList(
+      _disabledPluginsStorageKey,
+      _disabledPlugins.toList()..sort(),
+    );
+    if (!saved) {
+      throw const PluginHubException('保存片源启停状态失败，请检查存储空间或权限后重试');
+    }
+  }
+
+  Future<void> _persistLocalPlugins() async {
+    if (_localPluginsStorageCorrupted) {
+      throw PluginHubException(
+        _localPluginsStorageError ?? '本机自定义片源清单已损坏，请先重置后再写入',
+      );
+    }
+    final prefs = await _prefsProvider();
+    final saved = await prefs.setString(
+      _localPluginsStorageKey,
+      jsonEncode(_localPlugins.map((r) => r.toJson()).toList()),
+    );
+    if (!saved) {
+      throw const PluginHubException('保存本地片源清单失败，请检查存储空间或权限后重试');
+    }
+  }
+
+  /// Toggles an installed plugin on/off. Calls [onPluginToggle] FIRST to ensure
+  /// underlying authorization matches UI state, rolling back on any failure.
+  Future<void> setPluginEnabled(PluginManifest manifest, bool enabled) async {
+    final key = pluginKey(manifest.repoUrl, manifest.id);
+    final wasDisabled = _disabledPlugins.contains(key);
+    if (wasDisabled == !enabled) return;
+
+    if (onPluginToggle != null) {
+      try {
+        await onPluginToggle!(manifest, enabled);
+      } catch (e) {
+        if (e is PluginHubException) rethrow;
+        throw PluginHubException(formatPluginError(e));
+      }
+    }
+
+    if (enabled) {
+      _disabledPlugins.remove(key);
+    } else {
+      _disabledPlugins.add(key);
+    }
+
+    try {
+      await _persistDisabledPlugins();
+    } catch (e) {
+      // Roll back in-memory state and best-effort revert core bridge on
+      // persistence failure so UI and core remain consistent.
+      if (wasDisabled) {
+        _disabledPlugins.add(key);
+      } else {
+        _disabledPlugins.remove(key);
+      }
+      if (onPluginToggle != null) {
+        try {
+          await onPluginToggle!(manifest, !enabled);
+        } catch (_) {
+          // Preserve original persistence error.
+        }
+      }
+      if (e is PluginHubException) rethrow;
+      throw PluginHubException(formatPluginError(e));
+    }
+
+    _bumpCatalogRevision();
+    notifyListeners();
+  }
+
+  /// Validates local JS plugin metadata, syntax, required exports, and strict
+  /// agreement between user-provided [id] and the script's declared
+  /// `manifest.id` to prevent cross-plugin storage namespace spoofing.
+  LocalPluginDraftValidation validateLocalPluginDraft({
+    required String name,
+    required String id,
+    required String code,
+  }) {
+    if (_localPluginsStorageCorrupted) {
+      return LocalPluginDraftValidation.invalid(
+        _localPluginsStorageError ?? '本机自定义片源清单已损坏，请先重置后再导入',
+      );
+    }
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) {
+      return LocalPluginDraftValidation.invalid('请输入片源名称');
+    }
+    final trimmedId = id.trim();
+    if (trimmedId.isEmpty) {
+      return LocalPluginDraftValidation.invalid('请输入片源标识');
+    }
+    if (!RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{1,47}$').hasMatch(trimmedId)) {
+      return LocalPluginDraftValidation.invalid(
+        '片源标识需为 2–48 位字母、数字、下划线或连字符',
+      );
+    }
+    if (trimmedId == builtInDemoManifest.id ||
+        _localPlugins.any((item) => item.manifest.id == trimmedId)) {
+      return LocalPluginDraftValidation.invalid('已存在相同标识的片源，请更换标识');
+    }
+
+    final trimmedCode = code.trim();
+    if (trimmedCode.isEmpty) {
+      return LocalPluginDraftValidation.invalid('请粘贴插件脚本代码');
+    }
+    if (!_hasBalancedBrackets(trimmedCode)) {
+      return LocalPluginDraftValidation.invalid('脚本语法校验未通过：括号未正确闭合');
+    }
+    if (!_hasRequiredVideoExports(trimmedCode)) {
+      return LocalPluginDraftValidation.invalid(
+        '脚本缺少必需的检索或解析函数（search / getDetail / getPlayUrl）',
+      );
+    }
+
+    final declaredManifestId = extractDeclaredManifestId(trimmedCode);
+    if (declaredManifestId == null || declaredManifestId.isEmpty) {
+      return LocalPluginDraftValidation.invalid(
+        '脚本缺少明确的 manifest.id 声明，已拒绝导入',
+      );
+    }
+    if (declaredManifestId != trimmedId) {
+      return LocalPluginDraftValidation.invalid(
+        '脚本内声明的 manifest.id（$declaredManifestId）与填写的片源标识（$trimmedId）不一致，已拒绝导入',
+      );
+    }
+
+    return LocalPluginDraftValidation.valid;
+  }
+
+  /// Imports a local standalone JS plugin after strict validation, optionally
+  /// delegating registration to [onImportLocalPlugin].
+  Future<PluginManifest> importLocalPlugin({
+    required String name,
+    required String id,
+    required String code,
+  }) async {
+    final check = validateLocalPluginDraft(name: name, id: id, code: code);
+    if (!check.isValid) {
+      throw PluginHubException(check.error!);
+    }
+
+    final trimmedName = name.trim();
+    final trimmedId = id.trim();
+    final trimmedCode = code.trim();
+
+    final prevLocalPlugins = List<LocalPluginRecord>.from(_localPlugins);
+    final prevDisabled = Set<String>.from(_disabledPlugins);
+
+    try {
+      final manifest = onImportLocalPlugin != null
+          ? await onImportLocalPlugin!(
+              id: trimmedId,
+              name: trimmedName,
+              code: trimmedCode,
+            )
+          : PluginManifest(
+              id: trimmedId,
+              name: trimmedName,
+              version: '1.0.0',
+              type: 'video',
+              repoUrl: localPluginRepoUrl,
+            );
+
+      if (manifest.id != trimmedId) {
+        throw PluginHubException(
+          '脚本内声明的 manifest.id（${manifest.id}）与填写的片源标识（$trimmedId）不一致，已拒绝导入',
+        );
+      }
+
+      final normalizedManifest = manifest.repoUrl == localPluginRepoUrl
+          ? manifest
+          : PluginManifest(
+              id: manifest.id,
+              name: manifest.name,
+              version: manifest.version,
+              type: manifest.type,
+              repoUrl: localPluginRepoUrl,
+            );
+
+      final record = LocalPluginRecord(
+        manifest: normalizedManifest,
+        code: trimmedCode,
+        importedAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      _localPlugins = [
+        record,
+        ..._localPlugins.where((item) => item.manifest.id != trimmedId),
+      ];
+      _disabledPlugins.remove(
+        pluginKey(normalizedManifest.repoUrl, normalizedManifest.id),
+      );
+      await _persistLocalPlugins();
+      await _persistDisabledPlugins();
+      _bumpCatalogRevision();
+      notifyListeners();
+      return normalizedManifest;
+    } catch (e) {
+      _localPlugins = prevLocalPlugins;
+      _disabledPlugins
+        ..clear()
+        ..addAll(prevDisabled);
+      if (e is PluginHubException) rethrow;
+      throw PluginHubException(formatPluginError(e));
+    }
+  }
+
+  /// Removes a locally imported plugin. Invokes [onRemoveLocalPlugin] FIRST to
+  /// revoke underlying core registration before mutating UI state.
+  Future<void> removeLocalPlugin(String pluginId) async {
+    final target = _localPlugins
+        .where((item) => item.manifest.id == pluginId)
+        .firstOrNull;
+    if (target == null) return;
+
+    if (onRemoveLocalPlugin != null) {
+      try {
+        await onRemoveLocalPlugin!(target.manifest);
+      } catch (e) {
+        if (e is PluginHubException) rethrow;
+        throw PluginHubException(formatPluginError(e));
+      }
+    }
+
+    final prevLocalPlugins = List<LocalPluginRecord>.from(_localPlugins);
+    final prevDisabled = Set<String>.from(_disabledPlugins);
+
+    _localPlugins =
+        _localPlugins.where((item) => item.manifest.id != pluginId).toList();
+    _disabledPlugins.remove(
+      pluginKey(target.manifest.repoUrl, target.manifest.id),
+    );
+    try {
+      await _persistLocalPlugins();
+      await _persistDisabledPlugins();
+    } catch (e) {
+      _localPlugins = prevLocalPlugins;
+      _disabledPlugins
+        ..clear()
+        ..addAll(prevDisabled);
+      if (e is PluginHubException) rethrow;
+      throw PluginHubException(formatPluginError(e));
+    }
+
+    _bumpCatalogRevision();
+    notifyListeners();
   }
 
   /// Validates and subscribes an HTTPS repository `index.json` via
@@ -218,6 +796,11 @@ class PluginHubController extends ChangeNotifier {
       throw const PluginHubException('仓库地址不得包含凭证或 # 片段');
     }
 
+    final prevRepos = List<SubscribedRepoRecord>.from(_repositories);
+    final prevPending =
+        Map<String, SubscribedRepoRecord>.from(_pendingRepoUpdates);
+    final prevUpdates = List<PluginUpdateItem>.from(_availableUpdates);
+
     try {
       final manifests = await repositoryService.subscribe(trimmed);
       final normalizedUrl = parsed.toString();
@@ -230,19 +813,330 @@ class PluginHubController extends ChangeNotifier {
         record,
         ..._repositories.where((r) => r.repoUrl != normalizedUrl),
       ];
+      _pendingRepoUpdates.remove(normalizedUrl);
+      _availableUpdates = _availableUpdates
+          .where((item) => item.repoUrl != normalizedUrl)
+          .toList();
       await _persistRepositories();
+      _reposStorageCorrupted = false;
+      _reposStorageError = null;
+      _bumpCatalogRevision();
       notifyListeners();
       return manifests;
     } catch (e) {
+      _repositories = prevRepos;
+      _pendingRepoUpdates
+        ..clear()
+        ..addAll(prevPending);
+      _availableUpdates = prevUpdates;
+      if (e is PluginHubException) rethrow;
       throw PluginHubException(formatPluginError(e));
     }
   }
 
+  /// Removes a subscribed repository. Calls [onUnsubscribeRepo] FIRST so
+  /// underlying authorization is revoked before mutating UI state; rolls back
+  /// on failure.
   Future<void> removeRepository(String repoUrl) async {
+    final exists = _repositories.any((r) => r.repoUrl == repoUrl);
+    if (!exists) return;
+
+    if (onUnsubscribeRepo != null) {
+      try {
+        await onUnsubscribeRepo!(repoUrl);
+      } catch (e) {
+        if (e is PluginHubException) rethrow;
+        throw PluginHubException(formatPluginError(e));
+      }
+    }
+
+    final prevRepos = List<SubscribedRepoRecord>.from(_repositories);
+    final prevVerified = Set<String>.from(_verifiedRemotePlugins);
+    final prevDisabled = Set<String>.from(_disabledPlugins);
+    final prevPending =
+        Map<String, SubscribedRepoRecord>.from(_pendingRepoUpdates);
+    final prevUpdates = List<PluginUpdateItem>.from(_availableUpdates);
+
     _repositories = _repositories.where((r) => r.repoUrl != repoUrl).toList();
     _verifiedRemotePlugins.removeWhere((k) => k.startsWith('$repoUrl::'));
-    await _persistRepositories();
+    _disabledPlugins.removeWhere((k) => k.startsWith('$repoUrl::'));
+    _pendingRepoUpdates.remove(repoUrl);
+    _availableUpdates =
+        _availableUpdates.where((item) => item.repoUrl != repoUrl).toList();
+    try {
+      await _persistRepositories();
+      await _persistDisabledPlugins();
+    } catch (e) {
+      _repositories = prevRepos;
+      _verifiedRemotePlugins
+        ..clear()
+        ..addAll(prevVerified);
+      _disabledPlugins
+        ..clear()
+        ..addAll(prevDisabled);
+      _pendingRepoUpdates
+        ..clear()
+        ..addAll(prevPending);
+      _availableUpdates = prevUpdates;
+      if (e is PluginHubException) rethrow;
+      throw PluginHubException(formatPluginError(e));
+    }
+
+    _bumpCatalogRevision();
     notifyListeners();
+  }
+
+  /// Performs a strictly READ-ONLY check across all subscribed repositories for
+  /// version updates or newly added plugins. Never invokes
+  /// `PluginRepositoryService.subscribe` or mutates active persisted indexes.
+  Future<PluginUpdateCheckResult> checkForUpdates() async {
+    if (_checkingUpdates) {
+      return PluginUpdateCheckResult(updates: _availableUpdates);
+    }
+    _checkingUpdates = true;
+    notifyListeners();
+    try {
+      if (onCheckUpdates != null) {
+        final result = await onCheckUpdates!(_repositories);
+        _availableUpdates = List.unmodifiable(result.updates);
+        notifyListeners();
+        return result;
+      }
+
+      if (_repositories.isEmpty) {
+        _availableUpdates = const [];
+        _pendingRepoUpdates.clear();
+        notifyListeners();
+        return const PluginUpdateCheckResult();
+      }
+
+      final foundUpdates = <PluginUpdateItem>[];
+      final failedRepos = <String>[];
+      final pending = <String, SubscribedRepoRecord>{};
+
+      final ownsClient = _readOnlyDio == null;
+      final client = _readOnlyDio ??
+          Dio(
+            BaseOptions(
+              connectTimeout: const Duration(seconds: 10),
+              receiveTimeout: const Duration(seconds: 15),
+            ),
+          );
+
+      try {
+        for (final repo in _repositories) {
+          try {
+            final latestManifests =
+                await _fetchReadOnlyIndex(client, repo.repoUrl);
+            final currentById = {
+              for (final p in repo.plugins) p.id: p,
+            };
+            var repoChanged = false;
+            for (final latest in latestManifests) {
+              final current = currentById[latest.id];
+              if (current == null || current.version != latest.version) {
+                repoChanged = true;
+                foundUpdates.add(
+                  PluginUpdateItem(
+                    repoUrl: repo.repoUrl,
+                    current: current,
+                    latest: latest,
+                  ),
+                );
+              }
+            }
+            if (repoChanged) {
+              pending[repo.repoUrl] = SubscribedRepoRecord(
+                repoUrl: repo.repoUrl,
+                plugins: latestManifests,
+                subscribedAtMs: DateTime.now().millisecondsSinceEpoch,
+              );
+            }
+          } catch (_) {
+            failedRepos.add(repo.repoUrl);
+          }
+        }
+      } finally {
+        if (ownsClient) client.close(force: true);
+      }
+
+      _pendingRepoUpdates
+        ..clear()
+        ..addAll(pending);
+      _availableUpdates = List.unmodifiable(foundUpdates);
+      notifyListeners();
+      return PluginUpdateCheckResult(
+        updates: foundUpdates,
+        failedRepos: failedRepos,
+      );
+    } finally {
+      _checkingUpdates = false;
+      notifyListeners();
+    }
+  }
+
+  Future<List<PluginManifest>> _fetchReadOnlyIndex(
+    Dio client,
+    String repoUrl,
+  ) async {
+    final repo = pluginHttpUri(repoUrl);
+    if (repo.scheme != 'https' || repo.hasFragment) {
+      throw const FormatException('Expected HTTPS repository index');
+    }
+    final response = await client.getUri<String>(
+      repo,
+      options: Options(
+        responseType: ResponseType.plain,
+        followRedirects: false,
+      ),
+    );
+    if (response.statusCode != 200 || response.data == null) {
+      throw StateError('Plugin repository HTTP ${response.statusCode}');
+    }
+    final data = jsonDecode(response.data!);
+    if (data is! Map || data['plugins'] is! List) {
+      throw const FormatException('Invalid plugin index');
+    }
+    final seenIds = <String>{};
+    final manifests = <PluginManifest>[];
+    for (final item in data['plugins'] as List) {
+      if (item is! Map<String, dynamic> || item['script_url'] is! String) {
+        throw const FormatException('Invalid plugin entry');
+      }
+      final manifest = PluginManifest.video(item, repoUrl: repo.toString());
+      final path = item['script_url'] as String;
+      final script = repo.resolve(path);
+      if (path.trim().isEmpty ||
+          script.scheme != 'https' ||
+          script.host.isEmpty ||
+          script.origin != repo.origin ||
+          script.userInfo.isNotEmpty ||
+          script.hasFragment) {
+        throw const FormatException('Invalid script URL');
+      }
+      if (!seenIds.add(manifest.id)) {
+        throw const FormatException('Duplicate plugin ID');
+      }
+      manifests.add(manifest);
+    }
+    return manifests;
+  }
+
+  /// Applies pending updates discovered by [checkForUpdates] only after explicit
+  /// user confirmation.
+  Future<int> applyAvailableUpdates() async {
+    if (_availableUpdates.isEmpty || _applyingUpdates) return 0;
+    _applyingUpdates = true;
+    notifyListeners();
+
+    final prevRepos = List<SubscribedRepoRecord>.from(_repositories);
+    try {
+      final appliedCount = _availableUpdates.length;
+      if (onApplyUpdates != null) {
+        await onApplyUpdates!(_availableUpdates);
+        if (_pendingRepoUpdates.isNotEmpty) {
+          _repositories = _repositories.map((repo) {
+            return _pendingRepoUpdates[repo.repoUrl] ?? repo;
+          }).toList();
+        } else {
+          final byRepo = <String, Map<String, PluginManifest>>{};
+          for (final item in _availableUpdates) {
+            byRepo.putIfAbsent(item.repoUrl, () => {})[item.latest.id] =
+                item.latest;
+          }
+          _repositories = _repositories.map((repo) {
+            final repoPatch = byRepo[repo.repoUrl];
+            if (repoPatch == null) return repo;
+            final updated = <PluginManifest>[
+              for (final p in repo.plugins) repoPatch[p.id] ?? p,
+              for (final entry in repoPatch.entries)
+                if (!repo.plugins.any((p) => p.id == entry.key)) entry.value,
+            ];
+            return SubscribedRepoRecord(
+              repoUrl: repo.repoUrl,
+              plugins: updated,
+              subscribedAtMs: DateTime.now().millisecondsSinceEpoch,
+            );
+          }).toList();
+        }
+      } else {
+        // Commit the updated index into PluginRepositoryService only now that
+        // the user explicitly confirmed applying updates.
+        final targetRepos = {
+          for (final item in _availableUpdates) item.repoUrl,
+        };
+        final committed = <String, SubscribedRepoRecord>{};
+        for (final repoUrl in targetRepos) {
+          final latestManifests = await repositoryService.subscribe(repoUrl);
+          committed[repoUrl] = SubscribedRepoRecord(
+            repoUrl: repoUrl,
+            plugins: latestManifests,
+            subscribedAtMs: DateTime.now().millisecondsSinceEpoch,
+          );
+        }
+        _repositories = _repositories.map((repo) {
+          return committed[repo.repoUrl] ?? repo;
+        }).toList();
+      }
+
+      await _persistRepositories();
+      _pendingRepoUpdates.clear();
+      _availableUpdates = const [];
+      _bumpCatalogRevision();
+      notifyListeners();
+      return appliedCount;
+    } catch (e) {
+      _repositories = prevRepos;
+      if (e is PluginHubException) rethrow;
+      throw PluginHubException(formatPluginError(e));
+    } finally {
+      _applyingUpdates = false;
+      notifyListeners();
+    }
+  }
+
+  /// Searches across all enabled plugins (or a specific [onlyPlugin] if enabled)
+  /// without letting a failing source abort healthy ones.
+  Future<AggregatedSearchResult> searchEnabled(
+    String keyword, {
+    PluginManifest? onlyPlugin,
+  }) async {
+    final trimmed = keyword.trim();
+    final List<PluginManifest> targets;
+    if (onlyPlugin != null) {
+      targets = isPluginEnabled(onlyPlugin) ? [onlyPlugin] : const [];
+    } else {
+      targets = enabledPlugins;
+    }
+
+    if (targets.isEmpty) {
+      return const AggregatedSearchResult(searchedSourceCount: 0);
+    }
+
+    final hits = <PluginSearchHit>[];
+    final failures = <PluginHubSearchFailure>[];
+
+    for (final plugin in targets) {
+      try {
+        final items = await _searchSinglePlugin(plugin, trimmed);
+        for (final item in items) {
+          hits.add(PluginSearchHit(plugin: plugin, item: item));
+        }
+      } catch (e) {
+        failures.add(
+          PluginHubSearchFailure(
+            plugin: plugin,
+            message: formatPluginError(e),
+          ),
+        );
+      }
+    }
+
+    return AggregatedSearchResult(
+      hits: hits,
+      failures: failures,
+      searchedSourceCount: targets.length,
+    );
   }
 
   /// Searches across the selected plugin (or built-in demo when null).
@@ -251,43 +1145,113 @@ class PluginHubController extends ChangeNotifier {
     PluginManifest? plugin,
   }) async {
     final target = plugin ?? builtInDemoManifest;
+    if (!isPluginEnabled(target)) return const [];
     final trimmed = keyword.trim();
-
-    if (target.repoUrl.isEmpty && target.id == builtInDemoManifest.id) {
-      final items = LocalCatalogItem.searchBuiltIn(trimmed);
+    try {
+      final items = await _searchSinglePlugin(target, trimmed);
       return items
-          .map((item) => PluginSearchHit(plugin: builtInDemoManifest, item: item))
+          .map((item) => PluginSearchHit(plugin: target, item: item))
           .toList();
+    } catch (e) {
+      if (e is PluginHubException) rethrow;
+      throw PluginHubException(formatPluginError(e));
+    }
+  }
+
+  Future<List<MediaSearchItem>> _searchSinglePlugin(
+    PluginManifest target,
+    String keyword,
+  ) async {
+    if (onSearchPlugin != null) {
+      return onSearchPlugin!(target, keyword);
     }
 
-    try {
-      final runtime = await repositoryService.ensureInstalled(
-        repoUrl: target.repoUrl,
-        pluginId: target.id,
-      );
+    if (isBuiltInPlugin(target)) {
+      return LocalCatalogItem.searchBuiltIn(keyword);
+    }
+
+    if (isLocalPlugin(target)) {
+      final record = _localPlugins
+          .where((item) => item.manifest.id == target.id)
+          .firstOrNull;
+      if (record == null) {
+        throw const PluginHubException('未找到该本地片源脚本');
+      }
+      final runtime = JsPluginRuntime();
       try {
-        _verifiedRemotePlugins.add(_pluginKey(target.repoUrl, target.id));
-        final items = await runtime.search(trimmed);
-        notifyListeners();
-        return items
-            .map((item) => PluginSearchHit(plugin: target, item: item))
-            .toList();
+        final loaded = await runtime.loadPluginScript(
+          record.code,
+          repoUrl: localPluginRepoUrl,
+        );
+        if (loaded.id != target.id) {
+          throw const PluginHubException('本地脚本声明标识与已安装记录不一致，已拒绝执行');
+        }
+        return await runtime.search(keyword);
       } finally {
         runtime.dispose();
       }
-    } catch (e) {
-      throw PluginHubException(formatPluginError(e));
+    }
+
+    final runtime = await repositoryService.ensureInstalled(
+      repoUrl: target.repoUrl,
+      pluginId: target.id,
+    );
+    try {
+      final newlyVerified =
+          _verifiedRemotePlugins.add(pluginKey(target.repoUrl, target.id));
+      final items = await runtime.search(keyword);
+      if (newlyVerified) {
+        // Verified cache changed without altering catalogRevision.
+        notifyListeners();
+      }
+      return items;
+    } finally {
+      runtime.dispose();
     }
   }
 
   /// Loads media detail (description, play lines, episodes) for a search hit.
   Future<MediaDetail> getDetail(PluginManifest plugin, String mediaId) async {
-    if (plugin.repoUrl.isEmpty && plugin.id == builtInDemoManifest.id) {
+    if (onGetDetail != null) {
+      try {
+        return await onGetDetail!(plugin, mediaId);
+      } catch (e) {
+        if (e is PluginHubException) rethrow;
+        throw PluginHubException(formatPluginError(e));
+      }
+    }
+
+    if (isBuiltInPlugin(plugin)) {
       final detail = LocalCatalogItem.detailForBuiltIn(mediaId);
       if (detail == null) {
         throw const PluginHubException('未在内置演示源中找到该剧目');
       }
       return detail;
+    }
+
+    if (isLocalPlugin(plugin)) {
+      final record = _localPlugins
+          .where((item) => item.manifest.id == plugin.id)
+          .firstOrNull;
+      if (record == null) {
+        throw const PluginHubException('未找到该本地片源脚本');
+      }
+      final runtime = JsPluginRuntime();
+      try {
+        final loaded = await runtime.loadPluginScript(
+          record.code,
+          repoUrl: localPluginRepoUrl,
+        );
+        if (loaded.id != plugin.id) {
+          throw const PluginHubException('本地脚本声明标识与已安装记录不一致，已拒绝执行');
+        }
+        return await runtime.getDetail(mediaId);
+      } catch (e) {
+        if (e is PluginHubException) rethrow;
+        throw PluginHubException(formatPluginError(e));
+      } finally {
+        runtime.dispose();
+      }
     }
 
     try {
@@ -296,9 +1260,12 @@ class PluginHubController extends ChangeNotifier {
         pluginId: plugin.id,
       );
       try {
-        _verifiedRemotePlugins.add(_pluginKey(plugin.repoUrl, plugin.id));
+        final newlyVerified =
+            _verifiedRemotePlugins.add(pluginKey(plugin.repoUrl, plugin.id));
         final detail = await runtime.getDetail(mediaId);
-        notifyListeners();
+        if (newlyVerified) {
+          notifyListeners();
+        }
         return detail;
       } finally {
         runtime.dispose();
@@ -309,9 +1276,30 @@ class PluginHubController extends ChangeNotifier {
   }
 
   /// Stream resolver wired directly into `LocalPlayerController.resolveStream`.
-  /// Supports built-in offline demo catalog and subscribed QuickJS plugins,
-  /// updating [resolveState] so `WatchPage` can display alignment & retry UI.
+  /// Supports built-in offline demo catalog, locally imported JS scripts, and
+  /// subscribed QuickJS plugins, updating [resolveState] so `WatchPage` can
+  /// display alignment & retry UI.
   Future<PlayStreamSource> resolveStream(SharedMediaDescriptor descriptor) async {
+    if (onResolveStream != null) {
+      resolveState.value = MediaResolveState(
+        phase: MediaResolvePhase.resolvingStream,
+        descriptor: descriptor,
+        message: '正在本地解析播放地址…',
+      );
+      try {
+        final source = await onResolveStream!(descriptor);
+        resolveState.value = MediaResolveState.idle;
+        return source;
+      } catch (e) {
+        resolveState.value = MediaResolveState(
+          phase: MediaResolvePhase.error,
+          descriptor: descriptor,
+          message: formatPluginError(e),
+        );
+        rethrow;
+      }
+    }
+
     final effectiveRepo = _resolveRepoUrlFor(descriptor);
 
     // Built-in offline demo source (zero server / zero subscription required)
@@ -335,6 +1323,49 @@ class PluginHubController extends ChangeNotifier {
       return source;
     }
 
+    // Locally imported standalone JS script
+    if (effectiveRepo == localPluginRepoUrl) {
+      final record = _localPlugins
+          .where((item) => item.manifest.id == descriptor.pluginId)
+          .firstOrNull;
+      if (record == null) {
+        final msg = '本地片源「${descriptor.pluginId}」已被移除，请重新导入';
+        resolveState.value = MediaResolveState(
+          phase: MediaResolvePhase.error,
+          descriptor: descriptor,
+          message: msg,
+        );
+        throw StateError(msg);
+      }
+      resolveState.value = MediaResolveState(
+        phase: MediaResolvePhase.resolvingStream,
+        descriptor: descriptor,
+        message: '正在本地解析播放地址…',
+      );
+      final runtime = JsPluginRuntime();
+      try {
+        final loaded = await runtime.loadPluginScript(
+          record.code,
+          repoUrl: localPluginRepoUrl,
+        );
+        if (loaded.id != descriptor.pluginId) {
+          throw const PluginHubException('本地脚本声明标识与已安装记录不一致，已拒绝执行');
+        }
+        final source = await runtime.getPlayUrl(descriptor.epId);
+        resolveState.value = MediaResolveState.idle;
+        return source;
+      } catch (e) {
+        resolveState.value = MediaResolveState(
+          phase: MediaResolvePhase.error,
+          descriptor: descriptor,
+          message: formatPluginError(e),
+        );
+        rethrow;
+      } finally {
+        runtime.dispose();
+      }
+    }
+
     if (effectiveRepo.isEmpty) {
       final msg = '插件「${descriptor.pluginId}」尚未订阅仓库源，请先在插件中心订阅 HTTPS 仓库';
       resolveState.value = MediaResolveState(
@@ -345,7 +1376,7 @@ class PluginHubController extends ChangeNotifier {
       throw StateError(msg);
     }
 
-    final key = _pluginKey(effectiveRepo, descriptor.pluginId);
+    final key = pluginKey(effectiveRepo, descriptor.pluginId);
     final needsAlign = !_verifiedRemotePlugins.contains(key);
 
     resolveState.value = MediaResolveState(
@@ -413,12 +1444,191 @@ class PluginHubController extends ChangeNotifier {
       return descriptor.repoUrl.trim();
     }
     if (descriptor.pluginId == builtInDemoManifest.id) return '';
+    if (_localPlugins.any((p) => p.manifest.id == descriptor.pluginId)) {
+      return localPluginRepoUrl;
+    }
     for (final repo in _repositories) {
       if (repo.plugins.any((p) => p.id == descriptor.pluginId)) {
         return repo.repoUrl;
       }
     }
     return '';
+  }
+
+  /// Extracts the statically declared `manifest.id` string literal from a JS
+  /// plugin script (supporting `globalThis.manifest = { id: '...' }` and
+  /// `const/let/var manifest = { "id": "..." }`, ignoring comments).
+  static String? extractDeclaredManifestId(String code) {
+    final stripped = _stripJsComments(code);
+    final match = RegExp(
+      r'(?:globalThis\.|(?:var|let|const)\s+)?manifest\s*=\s*\{',
+    ).firstMatch(stripped);
+    if (match == null) return null;
+
+    final startBrace = match.end - 1;
+    final endBrace = _findMatchingBrace(stripped, startBrace);
+    if (endBrace == -1) return null;
+
+    final objectBody = stripped.substring(startBrace + 1, endBrace);
+    final idMatch = RegExp(
+      r'''(?:^|[,{\s])(?:id|'id'|"id")\s*:\s*(?:'([^'\\\r\n]+)'|"([^"\\\r\n]+)")''',
+    ).firstMatch(objectBody);
+    if (idMatch == null) return null;
+    final raw = idMatch.group(1) ?? idMatch.group(2);
+    return raw?.trim();
+  }
+
+  static String _stripJsComments(String code) {
+    final buf = StringBuffer();
+    String? quote;
+    var inLineComment = false;
+    var inBlockComment = false;
+
+    for (int i = 0; i < code.length; i++) {
+      final ch = code[i];
+      final next = i + 1 < code.length ? code[i + 1] : '';
+
+      if (inLineComment) {
+        if (ch == '\n') {
+          inLineComment = false;
+          buf.write('\n');
+        }
+        continue;
+      }
+      if (inBlockComment) {
+        if (ch == '*' && next == '/') {
+          inBlockComment = false;
+          i++;
+        }
+        continue;
+      }
+      if (quote != null) {
+        buf.write(ch);
+        if (ch == r'\' && i + 1 < code.length) {
+          buf.write(code[++i]);
+          continue;
+        }
+        if (ch == quote) quote = null;
+        continue;
+      }
+
+      if (ch == '/' && next == '/') {
+        inLineComment = true;
+        i++;
+        continue;
+      }
+      if (ch == '/' && next == '*') {
+        inBlockComment = true;
+        i++;
+        continue;
+      }
+      if (ch == "'" || ch == '"' || ch == '`') {
+        quote = ch;
+        buf.write(ch);
+        continue;
+      }
+      buf.write(ch);
+    }
+    return buf.toString();
+  }
+
+  static int _findMatchingBrace(String code, int openIndex) {
+    var depth = 0;
+    String? quote;
+    for (int i = openIndex; i < code.length; i++) {
+      final ch = code[i];
+      if (quote != null) {
+        if (ch == r'\') {
+          i++;
+          continue;
+        }
+        if (ch == quote) quote = null;
+        continue;
+      }
+      if (ch == "'" || ch == '"' || ch == '`') {
+        quote = ch;
+        continue;
+      }
+      if (ch == '{') {
+        depth++;
+      } else if (ch == '}') {
+        depth--;
+        if (depth == 0) return i;
+      }
+    }
+    return -1;
+  }
+
+  static bool _hasBalancedBrackets(String code) {
+    final stack = <String>[];
+    String? quote;
+    var inLineComment = false;
+    var inBlockComment = false;
+
+    for (int i = 0; i < code.length; i++) {
+      final ch = code[i];
+      final next = i + 1 < code.length ? code[i + 1] : '';
+
+      if (inLineComment) {
+        if (ch == '\n') inLineComment = false;
+        continue;
+      }
+      if (inBlockComment) {
+        if (ch == '*' && next == '/') {
+          inBlockComment = false;
+          i++;
+        }
+        continue;
+      }
+      if (quote != null) {
+        if (ch == r'\') {
+          i++;
+          continue;
+        }
+        if (ch == quote) quote = null;
+        continue;
+      }
+
+      if (ch == '/' && next == '/') {
+        inLineComment = true;
+        i++;
+        continue;
+      }
+      if (ch == '/' && next == '*') {
+        inBlockComment = true;
+        i++;
+        continue;
+      }
+      if (ch == "'" || ch == '"' || ch == '`') {
+        quote = ch;
+        continue;
+      }
+
+      if (ch == '(' || ch == '{' || ch == '[') {
+        stack.add(ch);
+      } else if (ch == ')' || ch == '}' || ch == ']') {
+        if (stack.isEmpty) return false;
+        final open = stack.removeLast();
+        final matches = (open == '(' && ch == ')') ||
+            (open == '{' && ch == '}') ||
+            (open == '[' && ch == ']');
+        if (!matches) return false;
+      }
+    }
+
+    return quote == null && !inBlockComment && stack.isEmpty;
+  }
+
+  static bool _hasRequiredVideoExports(String code) {
+    bool declares(String fn) {
+      return RegExp(
+        '(?:function\\s+$fn\\b|(?:globalThis\\.|var\\s+|let\\s+|const\\s+)?$fn\\s*=)',
+      ).hasMatch(code);
+    }
+
+    return declares('search') &&
+        declares('getDetail') &&
+        declares('getPlayUrl');
   }
 
   static String formatPluginError(Object error) {

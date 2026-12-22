@@ -16,6 +16,7 @@ class EpisodeSelectorPanel extends StatefulWidget {
   final void Function(SharedMediaDescriptor descriptor, List<PlayLine> lines)?
       onSelectCatalogMedia;
   final VoidCallback? onOpenPluginSearch;
+  final bool isSidePanel;
 
   const EpisodeSelectorPanel({
     super.key,
@@ -27,6 +28,7 @@ class EpisodeSelectorPanel extends StatefulWidget {
     this.quickCatalog = LocalCatalogItem.builtInCatalog,
     this.onSelectCatalogMedia,
     this.onOpenPluginSearch,
+    this.isSidePanel = true,
   });
 
   @override
@@ -74,14 +76,35 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
       key: const ValueKey('watch_episode_selector_panel'),
       decoration: BoxDecoration(
         color: colorScheme.surface,
-        border: Border(left: BorderSide(color: colorScheme.outlineVariant)),
+        border: widget.isSidePanel
+            ? Border(left: BorderSide(color: colorScheme.outlineVariant))
+            : Border(top: BorderSide(color: colorScheme.outlineVariant)),
       ),
       child: SafeArea(
+        top: widget.isSidePanel,
+        left: !widget.isSidePanel,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (!widget.isSidePanel)
+              Center(
+                child: Container(
+                  margin: const EdgeInsets.only(top: 10),
+                  width: 34,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: colorScheme.outlineVariant,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+              ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 12, 12),
+              padding: EdgeInsets.fromLTRB(
+                20,
+                widget.isSidePanel ? 12 : 8,
+                8,
+                8,
+              ),
               child: Row(
                 children: [
                   Expanded(
@@ -109,11 +132,19 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
                       !isEmptyRoomMode)
                     IconButton(
                       tooltip: '搜索片源',
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
                       onPressed: widget.onOpenPluginSearch,
                       icon: const Icon(Icons.search_rounded, size: 20),
                     ),
                   IconButton(
                     tooltip: '关闭',
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
                     onPressed: widget.onClose,
                     icon: const Icon(Icons.close_rounded, size: 20),
                   ),
@@ -175,7 +206,12 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
                         ),
                       )
                     : ListView.separated(
-                        padding: const EdgeInsets.all(16),
+                        padding: EdgeInsets.fromLTRB(
+                          16,
+                          16,
+                          16,
+                          16 + cadenceExtraBottomClearance(context),
+                        ),
                         itemCount: activeLine.episodes.length,
                         separatorBuilder: (_, __) => const SizedBox(height: 8),
                         itemBuilder: (context, idx) {
@@ -280,7 +316,12 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
 
     return ListView(
       key: const ValueKey('episode_empty_room_guide'),
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        20,
+        20,
+        20 + cadenceExtraBottomClearance(context),
+      ),
       children: [
         if (widget.onOpenPluginSearch != null && widget.canControl) ...[
           SizedBox(
