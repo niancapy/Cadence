@@ -1058,10 +1058,30 @@ class _WatchPageState extends State<WatchPage>
                             : SystemMouseCursors.none,
                         child: LayoutBuilder(
                           builder: (context, constraints) {
+                            final isShortLandscape =
+                                constraints.maxHeight < 480;
+                            final isCompactBottom =
+                                constraints.maxWidth < 680 && !session.isSolo;
                             final subtitleSafeBottom =
-                                (constraints.maxHeight * 0.22)
-                                    .clamp(96.0, 220.0);
-                            final isWideOverlay = constraints.maxWidth >= 720;
+                                (constraints.maxHeight * 0.22).clamp(
+                              isShortLandscape ? 72.0 : 96.0,
+                              220.0,
+                            );
+                            final isWideOverlay = constraints.maxWidth >= 680;
+                            final sideDrawerWidth =
+                                (constraints.maxWidth * 0.44)
+                                    .clamp(300.0, 360.0);
+                            final bottomDrawerHeight =
+                                (constraints.maxHeight * 0.62).clamp(
+                              260.0,
+                              (constraints.maxHeight * 0.78)
+                                  .clamp(260.0, 480.0),
+                            );
+                            final topHudMargin = isShortLandscape ? 4.0 : 10.0;
+                            final bottomHudMargin =
+                                isShortLandscape ? 4.0 : 10.0;
+                            final sideHudMargin =
+                                isShortLandscape ? 10.0 : 14.0;
 
                             return Stack(
                               children: [
@@ -1123,7 +1143,7 @@ class _WatchPageState extends State<WatchPage>
                                   top: 0,
                                   left: 0,
                                   right: 0,
-                                  height: 120,
+                                  height: isShortLandscape ? 92 : 120,
                                   child: IgnorePointer(
                                     child: AnimatedOpacity(
                                       opacity: _hudVisible ? 1 : 0,
@@ -1142,7 +1162,7 @@ class _WatchPageState extends State<WatchPage>
                                   bottom: 0,
                                   left: 0,
                                   right: 0,
-                                  height: 150,
+                                  height: isShortLandscape ? 112 : 150,
                                   child: IgnorePointer(
                                     child: AnimatedOpacity(
                                       opacity: _hudVisible ? 1 : 0,
@@ -1161,16 +1181,18 @@ class _WatchPageState extends State<WatchPage>
                                 // Z3: Empty-room media selection guide (above Z0 persistent Video surface)
                                 if (showEmptyMediaGuide)
                                   Positioned.fill(
-                                    child: Center(
-                                      child: WatchEmptyMediaGuide(
-                                        mode: session.mode,
-                                        canControl: session.canControlRoom,
-                                        onOpenEpisodes: () =>
-                                            _openDrawer(_ActiveDrawer.episodes),
-                                        onOpenPluginSearch:
-                                            widget.pluginHub != null
-                                                ? _openPluginSearchSheet
-                                                : null,
+                                    child: SafeArea(
+                                      child: Center(
+                                        child: WatchEmptyMediaGuide(
+                                          mode: session.mode,
+                                          canControl: session.canControlRoom,
+                                          onOpenEpisodes: () => _openDrawer(
+                                              _ActiveDrawer.episodes),
+                                          onOpenPluginSearch:
+                                              widget.pluginHub != null
+                                                  ? _openPluginSearchSheet
+                                                  : null,
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -1178,14 +1200,18 @@ class _WatchPageState extends State<WatchPage>
                                 // Z3: Top-Right Floating Bubbles (strictly above bottom 22% subtitle band)
                                 if (!session.isSolo && !_bubblesHidden)
                                   Positioned(
-                                    top: 68,
-                                    right: 16,
+                                    top: isShortLandscape ? 56 : 68,
+                                    right: sideHudMargin,
                                     bottom: subtitleSafeBottom,
-                                    child: Align(
-                                      alignment: Alignment.topRight,
-                                      child: FloatingBubbleOverlay(
-                                        bubbles: _activeBubbles,
-                                        mode: session.mode,
+                                    child: SafeArea(
+                                      left: false,
+                                      bottom: false,
+                                      child: Align(
+                                        alignment: Alignment.topRight,
+                                        child: FloatingBubbleOverlay(
+                                          bubbles: _activeBubbles,
+                                          mode: session.mode,
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -1237,16 +1263,21 @@ class _WatchPageState extends State<WatchPage>
                                 // Z4: Detached Catch-Up Pill (HOST_ONLY local pause/seek)
                                 if (!session.isSolo && session.isDetached)
                                   Positioned(
-                                    bottom: 102,
-                                    left: 16,
-                                    right: 16,
-                                    child: Center(
-                                      child: DetachedCatchUpPill(
-                                        detachedDuration: _detachedDuration,
-                                        onResync: () {
-                                          HapticFeedback.lightImpact();
-                                          session.resyncToRoom();
-                                        },
+                                    bottom: isCompactBottom
+                                        ? 136
+                                        : (isShortLandscape ? 88 : 104),
+                                    left: sideHudMargin,
+                                    right: sideHudMargin,
+                                    child: SafeArea(
+                                      top: false,
+                                      child: Center(
+                                        child: DetachedCatchUpPill(
+                                          detachedDuration: _detachedDuration,
+                                          onResync: () {
+                                            HapticFeedback.lightImpact();
+                                            session.resyncToRoom();
+                                          },
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -1321,9 +1352,9 @@ class _WatchPageState extends State<WatchPage>
 
                                 // Z5: Top Cinema HUD Bar
                                 Positioned(
-                                  top: 12,
-                                  left: 16,
-                                  right: 16,
+                                  top: topHudMargin,
+                                  left: sideHudMargin,
+                                  right: sideHudMargin,
                                   child: SafeArea(
                                     bottom: false,
                                     child: AnimatedOpacity(
@@ -1366,9 +1397,9 @@ class _WatchPageState extends State<WatchPage>
 
                                 // Z5: Bottom Cinema Controls Bar
                                 Positioned(
-                                  left: 16,
-                                  right: 16,
-                                  bottom: 12,
+                                  left: sideHudMargin,
+                                  right: sideHudMargin,
+                                  bottom: bottomHudMargin,
                                   child: SafeArea(
                                     top: false,
                                     child: AnimatedOpacity(
@@ -1456,11 +1487,12 @@ class _WatchPageState extends State<WatchPage>
                                     bottom: 0,
                                     right: 0,
                                     left: isWideOverlay ? null : 0,
-                                    width: isWideOverlay ? 360 : null,
+                                    width: isWideOverlay
+                                        ? sideDrawerWidth
+                                        : null,
                                     height: isWideOverlay
                                         ? null
-                                        : (constraints.maxHeight * 0.62)
-                                            .clamp(280.0, 460.0),
+                                        : bottomDrawerHeight,
                                     child: Material(
                                       elevation: 6,
                                       color: Theme.of(themedContext)
@@ -1479,6 +1511,7 @@ class _WatchPageState extends State<WatchPage>
                                               currentMedia: activeMedia,
                                               canControl:
                                                   session.canControlRoom,
+                                              isSidePanel: isWideOverlay,
                                               onClose: () => setState(() =>
                                                   _activeDrawer =
                                                       _ActiveDrawer.none),
@@ -1502,6 +1535,7 @@ class _WatchPageState extends State<WatchPage>
                                                       '当前播放内容',
                                               busy: _promoteBusy,
                                               errorText: _promoteError,
+                                              isSidePanel: isWideOverlay,
                                               onClose: () => setState(() =>
                                                   _activeDrawer =
                                                       _ActiveDrawer.none),

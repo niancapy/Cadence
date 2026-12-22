@@ -1,11 +1,14 @@
 import 'dart:convert';
 
 import 'package:cadence_client/core/player/local_history_store.dart';
+import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/sync/space_api_client.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
+import 'package:cadence_client/features/home/widgets/solo_hero_section.dart';
 import 'package:cadence_client/features/home/widgets/space_cards.dart';
+import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
@@ -728,6 +731,175 @@ void main() {
         Brightness.light,
       );
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'Home Watch search respects plugin Switch disable state and shows soft partial-failure degradation bar',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final player = FakePlayer();
+      final localPlayer = createTestLocalPlayer(player: player);
+      final syncSession = TestSyncSessionController(localPlayer: localPlayer);
+      final hub = PluginHubController(
+        onSearchPlugin: (plugin, keyword) async {
+          if (plugin.id == 'broken_ext') {
+            throw StateError('源站暂不可达');
+          }
+          if (plugin.id == 'healthy_ext') {
+            return const [
+              MediaSearchItem(
+                mediaId: 'ext_sintel',
+                title: '外部扩展 Sintel 特别篇',
+                cover: '',
+                remark: '4K',
+              ),
+            ];
+          }
+          return LocalCatalogItem.searchBuiltIn(keyword);
+        },
+      );
+      await hub.importLocalPlugin(
+        name: '故障片源',
+        id: 'broken_ext',
+        code:
+            'async function search(){} async function getDetail(){} async function getPlayUrl(){}',
+      );
+      await hub.importLocalPlugin(
+        name: '健康扩展源',
+        id: 'healthy_ext',
+        code:
+            'async function search(){} async function getDetail(){} async function getPlayUrl(){}',
+      );
+      addTearDown(() async {
+        hub.dispose();
+        syncSession.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: HomeHubPage(
+            localPlayer: localPlayer,
+            syncSession: syncSession,
+            deviceId: 'dev_home_partial',
+            pluginHub: hub,
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Search on Home Watch tab -> healthy built-in + healthy external shown + soft degradation bar
+      await tester.enterText(
+        find.byKey(const ValueKey('home_search_input')),
+        'Sintel',
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Sintel 寻龙奇旅'), findsOneWidget);
+      expect(find.text('外部扩展 Sintel 特别篇'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('partial_search_failure_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('部分片源暂不可用'), findsOneWidget);
+
+      // Disable built-in source via plugin Switch -> built-in card filtered out from Home search
+      await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
+      await tester.pumpAndSettle();
+      expect(find.text('Sintel 寻龙奇旅'), findsNothing);
+      expect(find.text('外部扩展 Sintel 特别篇'), findsOneWidget);
+    });
+
+    testWidgets(
+        'renders all 4 views across mobile portrait (390x844) and landscape (844x390) with SafeArea padding and >=48dp touch targets without overflow',
+        (tester) async {
+      for (final themeMode in const [ThemeMode.light, ThemeMode.dark]) {
+        for (final entry in const [
+          (size: Size(390, 844), padding: EdgeInsets.fromLTRB(0, 47, 0, 34), expectRail: false),
+          (size: Size(844, 390), padding: EdgeInsets.fromLTRB(47, 0, 47, 21), expectRail: true),
+        ]) {
+          tester.view.physicalSize = entry.size;
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(() {
+            tester.view.resetPhysicalSize();
+            tester.view.resetDevicePixelRatio();
+          });
+
+          final player = FakePlayer();
+          final localPlayer = createTestLocalPlayer(player: player);
+          final syncSession =
+              TestSyncSessionController(localPlayer: localPlayer);
+          final themeController = CadenceThemeController(
+            initialMode: themeMode,
+          );
+          addTearDown(() async {
+            themeController.dispose();
+            syncSession.dispose();
+            localPlayer.dispose();
+            await player.dispose();
+          });
+
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: buildCadenceLightTheme(SessionMode.solo),
+              darkTheme: buildCadenceDarkTheme(SessionMode.solo),
+              themeMode: themeMode,
+              home: MediaQuery(
+                data: MediaQueryData(
+                  size: entry.size,
+                  padding: entry.padding,
+                  viewPadding: entry.padding,
+                ),
+                child: HomeHubPage(
+                  localPlayer: localPlayer,
+                  syncSession: syncSession,
+                  deviceId: 'dev_mobile_layout',
+                  themeController: themeController,
+                  videoSurfaceBuilder: (_) => const SizedBox.expand(),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(
+            tester.takeException(),
+            isNull,
+            reason: 'Initial overflow @ ${entry.size} ($themeMode)',
+          );
+          if (entry.expectRail) {
+            expect(find.byType(NavigationRail), findsOneWidget);
+            expect(find.byType(NavigationBar), findsNothing);
+          } else {
+            expect(find.byType(NavigationBar), findsOneWidget);
+            expect(find.byType(NavigationRail), findsNothing);
+          }
+
+          final themeBtnSize = tester
+              .getSize(find.byKey(const ValueKey('home_theme_toggle_btn')));
+          expect(themeBtnSize.width, greaterThanOrEqualTo(48));
+          expect(themeBtnSize.height, greaterThanOrEqualTo(48));
+
+          for (final tabLabel in const ['同看', '片源', '设置', '观影']) {
+            await tester.tap(find.text(tabLabel).last);
+            await tester.pumpAndSettle();
+            expect(
+              tester.takeException(),
+              isNull,
+              reason: 'Overflow on $tabLabel @ ${entry.size} ($themeMode)',
+            );
+          }
+        }
+      }
     });
   });
 }

@@ -61,11 +61,12 @@ class WatchTopHud extends StatelessWidget {
     return Row(
       children: [
         _HudIconButton(
+          key: const ValueKey('watch_back_btn'),
           icon: Icons.arrow_back_rounded,
           tooltip: '返回',
           onTap: onBack,
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 4),
         Expanded(
           child: Text(
             fullTitle,
@@ -77,14 +78,13 @@ class WatchTopHud extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 4),
         _HudIconButton(
           key: const ValueKey('watch_hot_promote_btn'),
           icon: Icons.group_add_outlined,
           tooltip: '邀请一起看',
           onTap: onOpenHotPromote,
         ),
-        const SizedBox(width: 6),
         _HudIconButton(
           key: const ValueKey('watch_episodes_btn'),
           icon: Icons.playlist_play_rounded,
@@ -104,78 +104,139 @@ class WatchTopHud extends StatelessWidget {
     final ep = currentMedia?.episodeTitle ?? '';
     final fullTitle = ep.isNotEmpty ? '$title · $ep' : title;
 
-    return Row(
-      children: [
-        _HudIconButton(
-          icon: Icons.arrow_back_rounded,
-          tooltip: '返回',
-          onTap: onBack,
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Row(
+    final statusWidget = partner != null
+        ? _DuoCompactPill(partner: partner)
+        : (code != null && code.isNotEmpty)
+            ? _HudPill(
+                key: const ValueKey('watch_duo_copy_code_btn'),
+                icon: Icons.copy_rounded,
+                iconColor: _hudDuoAccent,
+                label: CadenceTypography.formatRoomCode(code),
+                tabularLabel: true,
+                borderColor: _hudDuoAccent.withValues(alpha: 0.45),
+                onTap: onCopyCode,
+              )
+            : const _HudPill(
+                icon: Icons.favorite_rounded,
+                iconColor: _hudDuoAccent,
+                label: '等待伴侣',
+                onTap: null,
+              );
+
+    final pokeWidget = _HudPill(
+      key: const ValueKey('watch_duo_poke_btn'),
+      icon: Icons.touch_app_rounded,
+      iconColor: _hudDuoAccent,
+      label: pokeCooldownSeconds > 0
+          ? '戳一戳 (${pokeCooldownSeconds}s)'
+          : '戳一戳',
+      tabularLabel: pokeCooldownSeconds > 0,
+      borderColor: _hudDuoAccent.withValues(alpha: 0.4),
+      onTap: pokeCooldownSeconds > 0 ? null : onTriggerPoke,
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isNarrow = constraints.maxWidth < 560;
+        if (isNarrow) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Flexible(
-                child: Text(
-                  fullTitle,
-                  style: CadenceTypography.bodyCompact(
-                    tokens,
-                    color: tokens.videoHudForeground,
-                  ).copyWith(fontSize: 14.5, fontWeight: FontWeight.w600),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+              Row(
+                children: [
+                  _HudIconButton(
+                    key: const ValueKey('watch_back_btn'),
+                    icon: Icons.arrow_back_rounded,
+                    tooltip: '返回',
+                    onTap: onBack,
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      fullTitle,
+                      style: CadenceTypography.bodyCompact(
+                        tokens,
+                        color: tokens.videoHudForeground,
+                      ).copyWith(fontSize: 14.5, fontWeight: FontWeight.w600),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  _HudIconButton(
+                    key: const ValueKey('watch_episodes_btn'),
+                    icon: Icons.playlist_play_rounded,
+                    tooltip: '选集',
+                    onTap: onOpenEpisodes,
+                  ),
+                  _HudIconButton(
+                    key: const ValueKey('watch_detach_solo_btn'),
+                    icon: Icons.logout_rounded,
+                    tooltip: '退出同看',
+                    onTap: onDetachToSolo,
+                  ),
+                ],
               ),
-              const SizedBox(width: 10),
-              if (partner != null)
-                _DuoCompactPill(partner: partner)
-              else if (code != null && code.isNotEmpty)
-                _HudPill(
-                  key: const ValueKey('watch_duo_copy_code_btn'),
-                  icon: Icons.copy_rounded,
-                  iconColor: _hudDuoAccent,
-                  label: CadenceTypography.formatRoomCode(code),
-                  tabularLabel: true,
-                  borderColor: _hudDuoAccent.withValues(alpha: 0.45),
-                  onTap: onCopyCode,
-                )
-              else
-                const _HudPill(
-                  icon: Icons.favorite_rounded,
-                  iconColor: _hudDuoAccent,
-                  label: '等待伴侣',
-                  onTap: null,
-                ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  statusWidget,
+                  pokeWidget,
+                ],
+              ),
             ],
-          ),
-        ),
-        const SizedBox(width: 8),
-        _HudPill(
-          key: const ValueKey('watch_duo_poke_btn'),
-          icon: Icons.touch_app_rounded,
-          iconColor: _hudDuoAccent,
-          label: pokeCooldownSeconds > 0
-              ? '戳一戳 (${pokeCooldownSeconds}s)'
-              : '戳一戳',
-          tabularLabel: pokeCooldownSeconds > 0,
-          borderColor: _hudDuoAccent.withValues(alpha: 0.4),
-          onTap: pokeCooldownSeconds > 0 ? null : onTriggerPoke,
-        ),
-        const SizedBox(width: 6),
-        _HudIconButton(
-          key: const ValueKey('watch_episodes_btn'),
-          icon: Icons.playlist_play_rounded,
-          tooltip: '选集',
-          onTap: onOpenEpisodes,
-        ),
-        const SizedBox(width: 6),
-        _HudIconButton(
-          key: const ValueKey('watch_detach_solo_btn'),
-          icon: Icons.logout_rounded,
-          tooltip: '退出同看',
-          onTap: onDetachToSolo,
-        ),
-      ],
+          );
+        }
+
+        return Row(
+          children: [
+            _HudIconButton(
+              key: const ValueKey('watch_back_btn'),
+              icon: Icons.arrow_back_rounded,
+              tooltip: '返回',
+              onTap: onBack,
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      fullTitle,
+                      style: CadenceTypography.bodyCompact(
+                        tokens,
+                        color: tokens.videoHudForeground,
+                      ).copyWith(fontSize: 14.5, fontWeight: FontWeight.w600),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  statusWidget,
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            pokeWidget,
+            const SizedBox(width: 4),
+            _HudIconButton(
+              key: const ValueKey('watch_episodes_btn'),
+              icon: Icons.playlist_play_rounded,
+              tooltip: '选集',
+              onTap: onOpenEpisodes,
+            ),
+            _HudIconButton(
+              key: const ValueKey('watch_detach_solo_btn'),
+              icon: Icons.logout_rounded,
+              tooltip: '退出同看',
+              onTap: onDetachToSolo,
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -183,131 +244,145 @@ class WatchTopHud extends StatelessWidget {
     final tokens = context.cadence;
     final onlineMembers = session.members.where((m) => m.isOnline).toList();
     final visibleAvatars = onlineMembers.take(5).toList();
-    final overflowCount = onlineMembers.length - visibleAvatars.length;
     final code = session.activeCredentials?.inviteCode;
     final roomTitle =
         session.spaceName.isNotEmpty ? session.spaceName : '好友放映厅';
     final effectiveMode = displayControlMode ?? session.controlMode;
     final isHostOnly = effectiveMode == 'HOST_ONLY';
 
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        _HudIconButton(
-          icon: Icons.arrow_back_rounded,
-          tooltip: '返回',
-          onTap: onBack,
-        ),
-        InkWell(
-          key: const ValueKey('watch_party_roster_pill'),
-          onTap: onOpenMembers,
-          borderRadius: BorderRadius.circular(tokens.radiusPill),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-            decoration: BoxDecoration(
-              color: tokens.overlayHud,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isNarrow = constraints.maxWidth < 520;
+        final shownAvatars =
+            isNarrow ? visibleAvatars.take(3).toList() : visibleAvatars;
+        final adjustedOverflow = onlineMembers.length - shownAvatars.length;
+
+        return Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            _HudIconButton(
+              key: const ValueKey('watch_back_btn'),
+              icon: Icons.arrow_back_rounded,
+              tooltip: '返回',
+              onTap: onBack,
+            ),
+            InkWell(
+              key: const ValueKey('watch_party_roster_pill'),
+              onTap: onOpenMembers,
               borderRadius: BorderRadius.circular(tokens.radiusPill),
-              border: Border.all(color: tokens.videoHudBorder),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  session.isRoomLocked
-                      ? Icons.lock_rounded
-                      : Icons.groups_rounded,
-                  size: 15,
-                  color: session.isRoomLocked ? _hudWarning : _hudPartyAccent,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                decoration: BoxDecoration(
+                  color: tokens.overlayHud,
+                  borderRadius: BorderRadius.circular(tokens.radiusPill),
+                  border: Border.all(color: tokens.videoHudBorder),
                 ),
-                const SizedBox(width: 6),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 140),
-                  child: Text(
-                    roomTitle,
-                    style: CadenceTypography.bodyCompact(
-                      tokens,
-                      color: tokens.videoHudForeground,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      session.isRoomLocked
+                          ? Icons.lock_rounded
+                          : Icons.groups_rounded,
+                      size: 15,
+                      color:
+                          session.isRoomLocked ? _hudWarning : _hudPartyAccent,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  '${onlineMembers.length}人',
-                  style: CadenceTypography.tabular(
-                    CadenceTypography.labelCaption(
-                      tokens,
-                      color: _hudPartyAccent,
+                    const SizedBox(width: 6),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: isNarrow ? 92 : 140,
+                      ),
+                      child: Text(
+                        roomTitle,
+                        style: CadenceTypography.bodyCompact(
+                          tokens,
+                          color: tokens.videoHudForeground,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '${onlineMembers.length}人',
+                      style: CadenceTypography.tabular(
+                        CadenceTypography.labelCaption(
+                          tokens,
+                          color: _hudPartyAccent,
+                        ),
+                      ),
+                    ),
+                    if (shownAvatars.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      _AvatarCluster(
+                        members: shownAvatars,
+                        overflowCount: adjustedOverflow,
+                      ),
+                    ],
+                  ],
                 ),
-                if (visibleAvatars.isNotEmpty) ...[
-                  const SizedBox(width: 8),
-                  _AvatarCluster(
-                    members: visibleAvatars,
-                    overflowCount: overflowCount,
-                  ),
-                ],
-              ],
+              ),
             ),
-          ),
-        ),
-        if (code != null && code.isNotEmpty && !session.isRoomLocked)
-          _HudPill(
-            key: const ValueKey('watch_party_copy_code_btn'),
-            icon: Icons.copy_rounded,
-            iconColor: _hudPartyAccent,
-            label: CadenceTypography.formatRoomCode(code),
-            tabularLabel: true,
-            onTap: onCopyCode,
-          ),
-        _HudPill(
-          key: const ValueKey('watch_party_control_mode_btn'),
-          icon: isHostOnly ? Icons.shield_outlined : Icons.sync_alt_rounded,
-          iconColor: isHostOnly ? _hudWarning : _hudPartyAccent,
-          label: isHostOnly ? '房主控场' : '自由协同',
-          onTap: session.isHost
-              ? (onToggleControlMode ?? session.toggleControlMode)
-              : null,
-        ),
-        if (session.isHost)
-          _HudPill(
-            key: const ValueKey('watch_party_lock_btn'),
-            icon: session.isRoomLocked
-                ? Icons.lock_rounded
-                : Icons.lock_open_rounded,
-            iconColor:
-                session.isRoomLocked ? _hudWarning : tokens.videoHudSecondary,
-            label: session.isRoomLocked ? '已锁房' : '锁房',
-            borderColor: session.isRoomLocked
-                ? _hudWarning.withValues(alpha: 0.5)
-                : tokens.videoHudBorder,
-            onTap: session.toggleRoomLock,
-          ),
-        _HudIconButton(
-          key: const ValueKey('watch_toggle_bubbles_btn'),
-          icon: bubblesHidden
-              ? Icons.comments_disabled_outlined
-              : Icons.chat_bubble_outline_rounded,
-          tooltip: bubblesHidden ? '开启弹幕' : '关闭弹幕',
-          onTap: onToggleBubbles,
-        ),
-        _HudIconButton(
-          key: const ValueKey('watch_episodes_btn'),
-          icon: Icons.playlist_play_rounded,
-          tooltip: '选集',
-          onTap: onOpenEpisodes,
-        ),
-        _HudIconButton(
-          key: const ValueKey('watch_detach_solo_btn'),
-          icon: Icons.logout_rounded,
-          tooltip: '退出同看',
-          onTap: onDetachToSolo,
-        ),
-      ],
+            if (code != null && code.isNotEmpty && !session.isRoomLocked)
+              _HudPill(
+                key: const ValueKey('watch_party_copy_code_btn'),
+                icon: Icons.copy_rounded,
+                iconColor: _hudPartyAccent,
+                label: CadenceTypography.formatRoomCode(code),
+                tabularLabel: true,
+                onTap: onCopyCode,
+              ),
+            _HudPill(
+              key: const ValueKey('watch_party_control_mode_btn'),
+              icon: isHostOnly ? Icons.shield_outlined : Icons.sync_alt_rounded,
+              iconColor: isHostOnly ? _hudWarning : _hudPartyAccent,
+              label: isHostOnly ? '房主控场' : '自由协同',
+              onTap: session.isHost
+                  ? (onToggleControlMode ?? session.toggleControlMode)
+                  : null,
+            ),
+            if (session.isHost)
+              _HudPill(
+                key: const ValueKey('watch_party_lock_btn'),
+                icon: session.isRoomLocked
+                    ? Icons.lock_rounded
+                    : Icons.lock_open_rounded,
+                iconColor: session.isRoomLocked
+                    ? _hudWarning
+                    : tokens.videoHudSecondary,
+                label: session.isRoomLocked ? '已锁房' : '锁房',
+                borderColor: session.isRoomLocked
+                    ? _hudWarning.withValues(alpha: 0.5)
+                    : tokens.videoHudBorder,
+                onTap: session.toggleRoomLock,
+              ),
+            _HudIconButton(
+              key: const ValueKey('watch_toggle_bubbles_btn'),
+              icon: bubblesHidden
+                  ? Icons.comments_disabled_outlined
+                  : Icons.chat_bubble_outline_rounded,
+              tooltip: bubblesHidden ? '开启弹幕' : '关闭弹幕',
+              onTap: onToggleBubbles,
+            ),
+            _HudIconButton(
+              key: const ValueKey('watch_episodes_btn'),
+              icon: Icons.playlist_play_rounded,
+              tooltip: '选集',
+              onTap: onOpenEpisodes,
+            ),
+            _HudIconButton(
+              key: const ValueKey('watch_detach_solo_btn'),
+              icon: Icons.logout_rounded,
+              tooltip: '退出同看',
+              onTap: onDetachToSolo,
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -535,18 +610,30 @@ class _HudIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.cadence;
+    // Guarantees >= 48x48dp touch hit target while keeping the circular chrome
+    // visually whisper-quiet at 38x38dp over video frames.
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: tokens.overlayHud,
-        shape: CircleBorder(side: BorderSide(color: tokens.videoHudBorder)),
+        type: MaterialType.transparency,
         child: InkWell(
           onTap: onTap,
           customBorder: const CircleBorder(),
           child: SizedBox(
-            width: 36,
-            height: 36,
-            child: Icon(icon, size: 19, color: tokens.videoHudForeground),
+            width: 48,
+            height: 48,
+            child: Center(
+              child: Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: tokens.overlayHud,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: tokens.videoHudBorder),
+                ),
+                child: Icon(icon, size: 19, color: tokens.videoHudForeground),
+              ),
+            ),
           ),
         ),
       ),

@@ -2,7 +2,9 @@ import '../../../core/plugin/plugin_models.dart';
 import '../../../core/protocol/ws_models.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
+import '../../plugins/plugin_hub_controller.dart';
 import '../solo_history_controller.dart';
+import 'plugin_hub_sheet.dart';
 
 /// Built-in local demo media catalog so Solo viewing works immediately offline
 /// without any relay server or external plugin download.
@@ -251,8 +253,17 @@ class SoloHeroSection extends StatelessWidget {
   final SharedMediaDescriptor? savedSoloMedia;
   final List<SoloHistoryEntry> recentHistory;
   final String searchQuery;
+  final bool builtInEnabled;
+  final bool hasAnyEnabledSources;
+  final bool externalSearching;
+  final List<PluginSearchHit> externalHits;
+  final int partialFailureCount;
+  final bool showPartialFailureBanner;
   final ValueChanged<SharedMediaDescriptor> onPlaySolo;
+  final ValueChanged<PluginSearchHit>? onOpenExternalHit;
   final VoidCallback onClearSearch;
+  final VoidCallback? onRetrySearch;
+  final VoidCallback? onDismissPartialFailure;
   final VoidCallback? onOpenPluginTab;
 
   const SoloHeroSection({
@@ -260,12 +271,22 @@ class SoloHeroSection extends StatelessWidget {
     required this.savedSoloMedia,
     this.recentHistory = const [],
     required this.searchQuery,
+    this.builtInEnabled = true,
+    this.hasAnyEnabledSources = true,
+    this.externalSearching = false,
+    this.externalHits = const [],
+    this.partialFailureCount = 0,
+    this.showPartialFailureBanner = false,
     required this.onPlaySolo,
+    this.onOpenExternalHit,
     required this.onClearSearch,
+    this.onRetrySearch,
+    this.onDismissPartialFailure,
     this.onOpenPluginTab,
   });
 
   List<LocalCatalogItem> get _filteredCatalog {
+    if (!builtInEnabled) return const [];
     final q = searchQuery.trim().toLowerCase();
     if (q.isEmpty) return LocalCatalogItem.builtInCatalog;
     return LocalCatalogItem.builtInCatalog.where((item) {
@@ -309,7 +330,8 @@ class SoloHeroSection extends StatelessWidget {
   Widget _buildSearchResults(BuildContext context, String query) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final results = _filteredCatalog;
+    final builtInResults = _filteredCatalog;
+    final totalCount = builtInResults.length + externalHits.length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -318,7 +340,7 @@ class SoloHeroSection extends StatelessWidget {
           children: [
             Expanded(
               child: Text(
-                '搜索「$query」(${results.length})',
+                '搜索「$query」($totalCount)',
                 style: theme.textTheme.titleMedium,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
@@ -326,12 +348,66 @@ class SoloHeroSection extends StatelessWidget {
             ),
             TextButton(
               onPressed: onClearSearch,
+              style: TextButton.styleFrom(
+                minimumSize: const Size(48, 48),
+              ),
               child: const Text('清除'),
             ),
           ],
         ),
+        if (showPartialFailureBanner && partialFailureCount > 0) ...[
+          const SizedBox(height: 10),
+          PartialSearchFailureBanner(
+            failedCount: partialFailureCount,
+            onRetry: onRetrySearch ?? () {},
+            onDismiss: onDismissPartialFailure ?? () {},
+          ),
+        ],
         const SizedBox(height: 16),
-        if (results.isEmpty)
+        if (!hasAnyEnabledSources)
+          Container(
+            key: const ValueKey('home_empty_search_state'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 36),
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: colorScheme.outlineVariant),
+            ),
+            child: Column(
+              children: [
+                Icon(
+                  Icons.layers_clear_outlined,
+                  size: 32,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '当前未启用任何片源',
+                  style: theme.textTheme.titleSmall,
+                ),
+                if (onOpenPluginTab != null) ...[
+                  const SizedBox(height: 16),
+                  OutlinedButton(
+                    onPressed: onOpenPluginTab,
+                    child: const Text('前往片源开启'),
+                  ),
+                ],
+              ],
+            ),
+          )
+        else if (totalCount == 0 && externalSearching)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 32),
+            child: Center(
+              child: SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          )
+        else if (totalCount == 0)
           Container(
             key: const ValueKey('home_empty_search_state'),
             width: double.infinity,
@@ -363,8 +439,72 @@ class SoloHeroSection extends StatelessWidget {
               ],
             ),
           )
-        else
-          _buildCatalogGrid(context, items: results, attachPrimaryKey: false),
+        else ...[
+          if (builtInResults.isNotEmpty)
+            _buildCatalogGrid(
+              context,
+              items: builtInResults,
+              attachPrimaryKey: false,
+            ),
+          if (externalHits.isNotEmpty) ...[
+            if (builtInResults.isNotEmpty) const SizedBox(height: 20),
+            Material(
+              key: const ValueKey('home_external_search_results'),
+              color: colorScheme.surfaceContainerLow,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(color: colorScheme.outlineVariant),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  for (int i = 0; i < externalHits.length; i++) ...[
+                    if (i > 0) const Divider(height: 1),
+                    ListTile(
+                      key: ValueKey(
+                        'home_external_hit_${externalHits[i].plugin.id}_${externalHits[i].item.mediaId}',
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 4,
+                      ),
+                      onTap: onOpenExternalHit != null
+                          ? () => onOpenExternalHit!(externalHits[i])
+                          : onOpenPluginTab,
+                      title: Text(
+                        externalHits[i].item.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        externalHits[i].item.remark.isNotEmpty
+                            ? '${externalHits[i].item.remark} · ${externalHits[i].plugin.name}'
+                            : externalHits[i].plugin.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+          if (externalSearching) ...[
+            const SizedBox(height: 16),
+            const Center(
+              child: SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          ],
+        ],
       ],
     );
   }

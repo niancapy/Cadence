@@ -1,3 +1,4 @@
+import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/features/home/widgets/solo_hero_section.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
@@ -105,6 +106,171 @@ void main() {
       expect(LocalCatalogItem.linesForMedia('bbb_demo').length, 2);
       expect(LocalCatalogItem.linesForMedia('sintel_demo').length, 1);
       expect(LocalCatalogItem.linesForMedia('tos_demo').length, 2);
+    });
+  });
+
+  group('PluginHubController toggles, local import, updates & partial search', () {
+    const validLocalScript = '''
+globalThis.manifest = { id: 'custom_local', name: '本地自定义源', version: '1.0.0', type: 'video' };
+async function search(keyword) { return []; }
+async function getDetail(mediaId) { return { title: '', cover: '', desc: '', lines: [] }; }
+async function getPlayUrl(epId) { return { url: 'https://example.test/a.m3u8', format: 'hls' }; }
+''';
+
+    test('persists plugin enable/disable state and invokes optional toggle bridge',
+        () async {
+      final toggled = <(String, bool)>[];
+      final hub = PluginHubController(
+        onPluginToggle: (plugin, enabled) async {
+          toggled.add((plugin.id, enabled));
+        },
+      );
+      addTearDown(hub.dispose);
+
+      expect(hub.isPluginEnabled(PluginHubController.builtInDemoManifest), isTrue);
+      await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
+      expect(hub.isPluginEnabled(PluginHubController.builtInDemoManifest), isFalse);
+      expect(hub.enabledPlugins, isEmpty);
+      expect(toggled, [('mock_vod_demo', false)]);
+
+      final result = await hub.searchEnabled('Sintel');
+      expect(result.searchedSourceCount, 0);
+      expect(result.hits, isEmpty);
+
+      // Rehydrates disabled state in a fresh controller instance
+      final restored = PluginHubController();
+      addTearDown(restored.dispose);
+      await restored.loadSavedRepositories();
+      expect(
+        restored.isPluginEnabled(PluginHubController.builtInDemoManifest),
+        isFalse,
+      );
+    });
+
+    test('validates and persists locally imported JS plugin drafts', () async {
+      final hub = PluginHubController();
+      addTearDown(hub.dispose);
+
+      expect(
+        hub.validateLocalPluginDraft(name: '', id: 'a1', code: validLocalScript).isValid,
+        isFalse,
+      );
+      expect(
+        hub.validateLocalPluginDraft(name: '测试源', id: 'bad id!', code: validLocalScript).isValid,
+        isFalse,
+      );
+      expect(
+        hub.validateLocalPluginDraft(name: '测试源', id: 'local_1', code: '   ').isValid,
+        isFalse,
+      );
+      expect(
+        hub.validateLocalPluginDraft(
+          name: '测试源',
+          id: 'local_1',
+          code: 'function search() { return [; } function getDetail(){} function getPlayUrl(){}',
+        ).isValid,
+        isFalse,
+      );
+      expect(
+        hub.validateLocalPluginDraft(
+          name: '测试源',
+          id: 'local_1',
+          code: 'function search() { return []; }',
+        ).isValid,
+        isFalse,
+      );
+
+      final manifest = await hub.importLocalPlugin(
+        name: '本地自定义源',
+        id: 'custom_local',
+        code: validLocalScript,
+      );
+      expect(manifest.id, 'custom_local');
+      expect(manifest.repoUrl, PluginHubController.localPluginRepoUrl);
+      expect(hub.localPlugins.length, 1);
+
+      final restored = PluginHubController();
+      addTearDown(restored.dispose);
+      await restored.loadSavedRepositories();
+      expect(restored.localPlugins.length, 1);
+      expect(restored.localPlugins.first.manifest.name, '本地自定义源');
+    });
+
+    test('aggregates search results across enabled sources with partial failure isolation',
+        () async {
+      final hub = PluginHubController(
+        onSearchPlugin: (plugin, keyword) async {
+          if (plugin.id == 'broken_local') {
+            throw StateError('源站超时');
+          }
+          return LocalCatalogItem.searchBuiltIn(keyword);
+        },
+      );
+      addTearDown(hub.dispose);
+
+      await hub.importLocalPlugin(
+        name: '异常测试源',
+        id: 'broken_local',
+        code: validLocalScript,
+      );
+
+      final partial = await hub.searchEnabled('Sintel');
+      expect(partial.searchedSourceCount, 2);
+      expect(partial.hits.length, 1);
+      expect(partial.hits.first.item.mediaId, 'sintel_demo');
+      expect(partial.failures.length, 1);
+      expect(partial.failures.first.plugin.id, 'broken_local');
+      expect(partial.hasPartialFailure, isTrue);
+      expect(partial.allFailed, isFalse);
+
+      // Disabling the failing plugin removes the failure cleanly
+      await hub.setPluginEnabled(hub.localPlugins.first.manifest, false);
+      final clean = await hub.searchEnabled('Sintel');
+      expect(clean.searchedSourceCount, 1);
+      expect(clean.hits.length, 1);
+      expect(clean.failures, isEmpty);
+      expect(clean.hasPartialFailure, isFalse);
+    });
+
+    test('checkForUpdates & applyAvailableUpdates support core bridge callbacks',
+        () async {
+      var applied = false;
+      final hub = PluginHubController(
+        onCheckUpdates: (_) async => const PluginUpdateCheckResult(
+          updates: [
+            PluginUpdateItem(
+              repoUrl: 'https://plugins.cadence.test/index.json',
+              current: PluginManifest(
+                id: 'vod_a',
+                name: '测试影视源',
+                version: '1.0.0',
+                type: 'video',
+                repoUrl: 'https://plugins.cadence.test/index.json',
+              ),
+              latest: PluginManifest(
+                id: 'vod_a',
+                name: '测试影视源',
+                version: '1.2.0',
+                type: 'video',
+                repoUrl: 'https://plugins.cadence.test/index.json',
+              ),
+            ),
+          ],
+        ),
+        onApplyUpdates: (_) async {
+          applied = true;
+        },
+      );
+      addTearDown(hub.dispose);
+
+      final check = await hub.checkForUpdates();
+      expect(check.hasUpdates, isTrue);
+      expect(hub.hasAvailableUpdates, isTrue);
+
+      final count = await hub.applyAvailableUpdates();
+      expect(count, 1);
+      expect(applied, isTrue);
+      expect(hub.hasAvailableUpdates, isFalse);
     });
   });
 }

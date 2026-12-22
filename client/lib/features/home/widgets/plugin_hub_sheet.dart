@@ -3,11 +3,90 @@ import '../../../core/protocol/ws_models.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../plugins/plugin_hub_controller.dart';
+import 'space_cards.dart';
 
 typedef PlayPluginEpisodeCallback = void Function(
   SharedMediaDescriptor descriptor,
   List<PlayLine> lines,
 );
+
+/// Soft, dismissible partial-failure degradation bar shared by Home and Sources
+/// search views. Never blocks healthy results with a full-page error.
+class PartialSearchFailureBanner extends StatelessWidget {
+  final int failedCount;
+  final VoidCallback onRetry;
+  final VoidCallback onDismiss;
+
+  const PartialSearchFailureBanner({
+    super.key,
+    required this.failedCount,
+    required this.onRetry,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final tokens = context.cadence;
+
+    return Container(
+      key: const ValueKey('partial_search_failure_banner'),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colorScheme.outlineVariant),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(
+              color: tokens.semanticWarning,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              failedCount > 1
+                  ? '部分片源暂不可用（$failedCount 个）'
+                  : '部分片源暂不可用',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colorScheme.onSurface,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('partial_search_retry_btn'),
+            onPressed: onRetry,
+            style: TextButton.styleFrom(
+              minimumSize: const Size(48, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+            ),
+            child: const Text('重试'),
+          ),
+          IconButton(
+            key: const ValueKey('partial_search_dismiss_btn'),
+            tooltip: '关闭提示',
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            onPressed: onDismiss,
+            icon: Icon(
+              Icons.close_rounded,
+              size: 17,
+              color: colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 /// Opens the Source & Plugin Hub in a clean centered Material 3 dialog on
 /// desktop or rounded modal bottom sheet on mobile.
@@ -17,8 +96,8 @@ Future<void> showPluginHubSheet(
   required PlayPluginEpisodeCallback onPlayEpisode,
   String initialQuery = '',
 }) {
-  final width = MediaQuery.sizeOf(context).width;
-  if (width >= 760) {
+  final size = MediaQuery.sizeOf(context);
+  if (size.width >= 760 && size.height >= 500) {
     return showDialog<void>(
       context: context,
       builder: (dialogCtx) {
@@ -49,7 +128,7 @@ Future<void> showPluginHubSheet(
     useSafeArea: true,
     builder: (sheetCtx) {
       return SizedBox(
-        height: MediaQuery.sizeOf(sheetCtx).height * 0.86,
+        height: MediaQuery.sizeOf(sheetCtx).height * 0.88,
         child: PluginHubPanel(
           pluginHub: pluginHub,
           initialQuery: initialQuery,
@@ -65,9 +144,11 @@ Future<void> showPluginHubSheet(
   );
 }
 
-/// Refined Sources & Subscription management panel.
-/// Uses a clean grouped list + single top-right "添加订阅" dialog trigger
-/// instead of stacking raw URL forms and debug metadata on screen.
+/// Refined Sources & Plugin Hub panel:
+/// - Restrained header with Check Updates (+ subtle badge), Import Local, and Add Subscription
+/// - Native Material 3 Switch toggle per installed source
+/// - Progressive-disclosure dialogs for subscription and local JS plugin import
+/// - Multi-source search with soft partial-failure degradation bar
 class PluginHubPanel extends StatefulWidget {
   final PluginHubController pluginHub;
   final PlayPluginEpisodeCallback onPlayEpisode;
@@ -93,7 +174,8 @@ class PluginHubPanel extends StatefulWidget {
 class _PluginHubPanelState extends State<PluginHubPanel> {
   final _searchCtrl = TextEditingController();
 
-  PluginManifest _selectedPlugin = PluginHubController.builtInDemoManifest;
+  /// Null means searching across all enabled plugins.
+  PluginManifest? _selectedPlugin;
   bool _refreshing = false;
   String? _statusNotice;
   bool _statusIsError = false;
@@ -101,6 +183,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   bool _searching = false;
   String? _searchError;
   List<PluginSearchHit> _hits = const [];
+  List<PluginSearchFailure> _partialFailures = const [];
+  bool _partialBannerDismissed = false;
+  int _searchGeneration = 0;
 
   PluginSearchHit? _activeHit;
   MediaDetail? _activeDetail;
@@ -118,18 +203,20 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
 
   void _onHubChanged() {
     if (!mounted) return;
-    final available = widget.pluginHub.allPlugins;
-    final stillExists = available.any(
-      (p) => p.id == _selectedPlugin.id && p.repoUrl == _selectedPlugin.repoUrl,
-    );
-    if (!stillExists) {
-      _selectedPlugin = PluginHubController.builtInDemoManifest;
+    final selected = _selectedPlugin;
+    if (selected != null) {
+      final stillEnabled = widget.pluginHub.enabledPlugins.any(
+        (p) => p.id == selected.id && p.repoUrl == selected.repoUrl,
+      );
+      if (!stillEnabled) {
+        _selectedPlugin = null;
+      }
     }
     setState(() {});
   }
 
   Future<void> _openAddSubscriptionDialog() async {
-    final addedCount = await showDialog<int>(
+    final addedCount = await showCadenceFormModal<int>(
       context: context,
       builder: (_) => _AddSubscriptionDialog(pluginHub: widget.pluginHub),
     );
@@ -139,6 +226,76 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
         _statusNotice = '订阅成功，已加载 $addedCount 个片源';
       });
     }
+  }
+
+  Future<void> _openImportLocalPluginDialog() async {
+    final imported = await showCadenceFormModal<PluginManifest>(
+      context: context,
+      builder: (_) => _ImportLocalPluginDialog(pluginHub: widget.pluginHub),
+    );
+    if (imported != null && mounted) {
+      setState(() {
+        _statusIsError = false;
+        _statusNotice = '已导入本地片源「${imported.name}」';
+      });
+    }
+  }
+
+  Future<void> _handleCheckUpdates() async {
+    if (widget.pluginHub.hasAvailableUpdates) {
+      await _openUpdatesDialog();
+      return;
+    }
+    final result = await widget.pluginHub.checkForUpdates();
+    if (!mounted) return;
+    if (result.hasUpdates) {
+      await _openUpdatesDialog();
+      return;
+    }
+    if (result.hasFailures) {
+      setState(() {
+        _statusIsError = false;
+        _statusNotice = '部分订阅检查失败，请稍后重试';
+      });
+      return;
+    }
+    setState(() {
+      _statusIsError = false;
+      _statusNotice = '已是最新';
+    });
+  }
+
+  Future<void> _openUpdatesDialog() async {
+    final appliedCount = await showCadenceFormModal<int>(
+      context: context,
+      builder: (_) => _PluginUpdatesDialog(pluginHub: widget.pluginHub),
+    );
+    if (appliedCount != null && mounted) {
+      setState(() {
+        _statusIsError = false;
+        _statusNotice = appliedCount > 0 ? '已更新 $appliedCount 个片源' : '已是最新';
+      });
+    }
+  }
+
+  Future<void> _togglePlugin(PluginManifest plugin, bool enabled) async {
+    await widget.pluginHub.setPluginEnabled(plugin, enabled);
+    if (!mounted) return;
+    if (!enabled &&
+        _selectedPlugin != null &&
+        _selectedPlugin!.id == plugin.id &&
+        _selectedPlugin!.repoUrl == plugin.repoUrl) {
+      _selectedPlugin = null;
+    }
+    if (!enabled &&
+        _activeHit != null &&
+        _activeHit!.plugin.id == plugin.id &&
+        _activeHit!.plugin.repoUrl == plugin.repoUrl) {
+      _activeHit = null;
+      _activeDetail = null;
+      _detailError = null;
+    }
+    await _runSearch(_searchCtrl.text);
   }
 
   Future<void> _refreshRepo(String repoUrl) async {
@@ -166,28 +323,48 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   }
 
   Future<void> _runSearch(String query) async {
+    final generation = ++_searchGeneration;
     setState(() {
       _searching = true;
       _searchError = null;
+      _partialFailures = const [];
+      _partialBannerDismissed = false;
       _activeHit = null;
       _activeDetail = null;
       _detailError = null;
     });
     try {
-      final results = await widget.pluginHub.search(
+      final result = await widget.pluginHub.searchEnabled(
         query,
-        plugin: _selectedPlugin,
+        onlyPlugin: _selectedPlugin,
       );
-      if (!mounted) return;
-      setState(() => _hits = results);
+      if (!mounted || generation != _searchGeneration) return;
+      if (result.allFailed) {
+        setState(() {
+          _hits = const [];
+          _partialFailures = const [];
+          _searchError = result.failures.first.message;
+        });
+      } else {
+        setState(() {
+          _hits = result.hits;
+          _partialFailures =
+              result.hasPartialFailure ? result.failures : const [];
+          _searchError = null;
+        });
+      }
     } on PluginHubException catch (e) {
-      if (mounted) setState(() => _searchError = e.message);
+      if (mounted && generation == _searchGeneration) {
+        setState(() => _searchError = e.message);
+      }
     } catch (e) {
-      if (mounted) {
+      if (mounted && generation == _searchGeneration) {
         setState(() => _searchError = PluginHubController.formatPluginError(e));
       }
     } finally {
-      if (mounted) setState(() => _searching = false);
+      if (mounted && generation == _searchGeneration) {
+        setState(() => _searching = false);
+      }
     }
   }
 
@@ -240,6 +417,13 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     return uri.host;
   }
 
+  String _displayPluginName(PluginManifest plugin) {
+    if (PluginHubController.isBuiltInPlugin(plugin)) {
+      return '内置示例片库';
+    }
+    return plugin.name;
+  }
+
   @override
   void dispose() {
     widget.pluginHub.removeListener(_onHubChanged);
@@ -251,17 +435,23 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final size = MediaQuery.sizeOf(context);
+    final isCompactLandscape = size.width >= 600 && size.height < 500;
     final horizontalPad = widget.isModal
-        ? 24.0
-        : (MediaQuery.sizeOf(context).width >= 900 ? 36.0 : 20.0);
+        ? 20.0
+        : (size.width >= 900 ? 36.0 : 20.0);
+    final topPad = widget.isModal
+        ? 18.0
+        : (isCompactLandscape ? 16.0 : 28.0);
+    final bottomPad = isCompactLandscape ? 24.0 : 36.0;
 
     return SingleChildScrollView(
       key: const ValueKey('plugin_hub_panel'),
       padding: EdgeInsets.fromLTRB(
         horizontalPad,
-        widget.isModal ? 22 : 28,
+        topPad,
         horizontalPad,
-        36,
+        bottomPad,
       ),
       child: Center(
         child: ConstrainedBox(
@@ -269,34 +459,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      widget.isModal ? '搜索片源' : '片源',
-                      style: theme.textTheme.headlineSmall,
-                    ),
-                  ),
-                  FilledButton.tonalIcon(
-                    key: const ValueKey('plugin_open_subscribe_btn'),
-                    onPressed: _openAddSubscriptionDialog,
-                    icon: const Icon(Icons.add_rounded, size: 18),
-                    label: const Text('添加订阅'),
-                  ),
-                  if (widget.trailingHeaderAction != null) ...[
-                    const SizedBox(width: 8),
-                    widget.trailingHeaderAction!,
-                  ],
-                  if (widget.onClose != null) ...[
-                    const SizedBox(width: 4),
-                    IconButton(
-                      tooltip: '关闭',
-                      onPressed: widget.onClose,
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ],
-                ],
-              ),
+              _buildHeader(context),
               if (_statusNotice != null) ...[
                 const SizedBox(height: 16),
                 Container(
@@ -306,8 +469,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                         : 'plugin_repo_success_banner',
                   ),
                   width: double.infinity,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
                   decoration: BoxDecoration(
                     color: _statusIsError
                         ? colorScheme.errorContainer
@@ -337,7 +499,11 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                         ),
                       ),
                       IconButton(
-                        visualDensity: VisualDensity.compact,
+                        tooltip: '关闭提示',
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
                         onPressed: () => setState(() => _statusNotice = null),
                         icon: Icon(
                           Icons.close_rounded,
@@ -362,16 +528,164 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     );
   }
 
+  Widget _buildHeader(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final updateCount = widget.pluginHub.availableUpdates.length;
+    final checking = widget.pluginHub.isCheckingUpdates;
+
+    final checkUpdatesBtn = TextButton.icon(
+      key: const ValueKey('plugin_check_updates_btn'),
+      onPressed: checking ? null : _handleCheckUpdates,
+      style: TextButton.styleFrom(
+        minimumSize: const Size(48, 48),
+      ),
+      icon: checking
+          ? const SizedBox(
+              width: 15,
+              height: 15,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Badge(
+              key: updateCount > 0
+                  ? const ValueKey('plugin_updates_badge')
+                  : null,
+              isLabelVisible: updateCount > 0,
+              backgroundColor: colorScheme.tertiary,
+              textColor: colorScheme.onTertiary,
+              label: Text('$updateCount'),
+              child: const Icon(Icons.update_rounded, size: 18),
+            ),
+      label: Text(updateCount > 0 ? '有更新' : '检查更新'),
+    );
+
+    final importLocalBtn = OutlinedButton.icon(
+      key: const ValueKey('plugin_open_local_import_btn'),
+      onPressed: _openImportLocalPluginDialog,
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      ),
+      icon: const Icon(Icons.code_rounded, size: 17),
+      label: const Text('导入本地'),
+    );
+
+    final addSubBtn = FilledButton.tonalIcon(
+      key: const ValueKey('plugin_open_subscribe_btn'),
+      onPressed: _openAddSubscriptionDialog,
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      ),
+      icon: const Icon(Icons.add_rounded, size: 18),
+      label: const Text('添加订阅'),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 600;
+        if (wide) {
+          return Row(
+            children: [
+              Expanded(
+                child: Text(
+                  widget.isModal ? '搜索片源' : '片源',
+                  style: theme.textTheme.headlineSmall,
+                ),
+              ),
+              checkUpdatesBtn,
+              const SizedBox(width: 8),
+              importLocalBtn,
+              const SizedBox(width: 8),
+              addSubBtn,
+              if (widget.trailingHeaderAction != null) ...[
+                const SizedBox(width: 4),
+                widget.trailingHeaderAction!,
+              ],
+              if (widget.onClose != null) ...[
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: '关闭',
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  onPressed: widget.onClose,
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ],
+          );
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    widget.isModal ? '搜索片源' : '片源',
+                    style: theme.textTheme.headlineSmall,
+                  ),
+                ),
+                if (widget.trailingHeaderAction != null)
+                  widget.trailingHeaderAction!,
+                if (widget.onClose != null)
+                  IconButton(
+                    tooltip: '关闭',
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
+                    onPressed: widget.onClose,
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                addSubBtn,
+                importLocalBtn,
+                checkUpdatesBtn,
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   Widget _buildSourcesSection(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final tokens = context.cadence;
     final repos = widget.pluginHub.repositories;
+    final locals = widget.pluginHub.localPlugins;
+    final builtIn = PluginHubController.builtInDemoManifest;
+    final builtInEnabled = widget.pluginHub.isPluginEnabled(builtIn);
+    final enabledCount = widget.pluginHub.enabledPlugins.length;
+    final totalCount = widget.pluginHub.allPlugins.length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('已启用片源', style: theme.textTheme.titleMedium),
+        Row(
+          children: [
+            Text('已安装片源', style: theme.textTheme.titleMedium),
+            const SizedBox(width: 10),
+            Text(
+              '已启用 $enabledCount / $totalCount',
+              style: CadenceTypography.tabular(
+                theme.textTheme.bodySmall ?? const TextStyle(),
+              ),
+            ),
+          ],
+        ),
         const SizedBox(height: 12),
         Material(
           color: colorScheme.surfaceContainerLow,
@@ -382,6 +696,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
           clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
+              // Built-in demo source row with native M3 Switch
               ListTile(
                 key: const ValueKey('plugin_builtin_demo_card'),
                 contentPadding:
@@ -390,43 +705,69 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                   width: 38,
                   height: 38,
                   decoration: BoxDecoration(
-                    color: colorScheme.primaryContainer,
+                    color: builtInEnabled
+                        ? colorScheme.primaryContainer
+                        : colorScheme.surfaceContainerHigh,
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Icon(
                     Icons.video_library_outlined,
                     size: 19,
-                    color: colorScheme.onPrimaryContainer,
+                    color: builtInEnabled
+                        ? colorScheme.onPrimaryContainer
+                        : colorScheme.onSurfaceVariant,
                   ),
                 ),
-                title: const Text('内置示例片库'),
-                subtitle: const Text('3 部精选示例影片'),
-                trailing: Row(
+                title: Text(
+                  '内置示例片库',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: builtInEnabled
+                        ? colorScheme.onSurface
+                        : colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                subtitle: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Container(
-                      width: 7,
-                      height: 7,
+                      width: 6.5,
+                      height: 6.5,
                       decoration: BoxDecoration(
-                        color: tokens.semanticSuccess,
+                        color: builtInEnabled
+                            ? tokens.semanticSuccess
+                            : colorScheme.outline,
                         shape: BoxShape.circle,
                       ),
                     ),
                     const SizedBox(width: 6),
-                    Text(
-                      '就绪',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
+                    Flexible(
+                      child: Text(
+                        builtInEnabled ? '3 部精选示例影片 · 就绪' : '已停用，不参与搜索',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
                   ],
                 ),
+                trailing: Switch(
+                  key: ValueKey(
+                    'plugin_switch_${builtIn.repoUrl}_${builtIn.id}',
+                  ),
+                  value: builtInEnabled,
+                  onChanged: (v) => _togglePlugin(builtIn, v),
+                ),
               ),
+              // Locally imported JS plugins
+              for (final local in locals) ...[
+                const Divider(height: 1),
+                _buildLocalPluginRow(context, local),
+              ],
+              // Subscribed HTTPS repositories and their per-source switches
               for (final repo in repos) ...[
                 const Divider(height: 1),
                 Padding(
                   key: ValueKey('plugin_repo_card_${repo.repoUrl}'),
-                  padding: const EdgeInsets.fromLTRB(18, 14, 10, 14),
+                  padding: const EdgeInsets.fromLTRB(18, 12, 10, 12),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -466,6 +807,10 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                           ),
                           IconButton(
                             tooltip: '刷新订阅',
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
                             onPressed: _refreshing
                                 ? null
                                 : () => _refreshRepo(repo.repoUrl),
@@ -473,6 +818,10 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                           ),
                           IconButton(
                             tooltip: '移除订阅',
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
                             onPressed: () =>
                                 widget.pluginHub.removeRepository(repo.repoUrl),
                             icon: const Icon(
@@ -483,20 +832,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                         ],
                       ),
                       if (repo.plugins.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        Padding(
-                          padding: const EdgeInsets.only(left: 52),
-                          child: Wrap(
-                            spacing: 8,
-                            runSpacing: 6,
-                            children: repo.plugins.map((plugin) {
-                              return Chip(
-                                visualDensity: VisualDensity.compact,
-                                label: Text(plugin.name),
-                              );
-                            }).toList(),
-                          ),
-                        ),
+                        const SizedBox(height: 8),
+                        for (final plugin in repo.plugins)
+                          _buildRepoPluginRow(context, plugin),
                       ],
                     ],
                   ),
@@ -509,40 +847,164 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     );
   }
 
+  Widget _buildLocalPluginRow(BuildContext context, LocalPluginRecord local) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final tokens = context.cadence;
+    final plugin = local.manifest;
+    final enabled = widget.pluginHub.isPluginEnabled(plugin);
+
+    return ListTile(
+      key: ValueKey('plugin_local_card_${plugin.id}'),
+      contentPadding: const EdgeInsets.fromLTRB(18, 6, 12, 6),
+      leading: Container(
+        width: 38,
+        height: 38,
+        decoration: BoxDecoration(
+          color: enabled
+              ? colorScheme.tertiaryContainer
+              : colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Icon(
+          Icons.extension_outlined,
+          size: 19,
+          color: enabled
+              ? colorScheme.onTertiaryContainer
+              : colorScheme.onSurfaceVariant,
+        ),
+      ),
+      title: Text(
+        plugin.name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.textTheme.titleSmall?.copyWith(
+          color:
+              enabled ? colorScheme.onSurface : colorScheme.onSurfaceVariant,
+        ),
+      ),
+      subtitle: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 6.5,
+            height: 6.5,
+            decoration: BoxDecoration(
+              color: enabled ? tokens.semanticSuccess : colorScheme.outline,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              enabled ? '本地导入 · v${plugin.version}' : '本地导入 · 已停用',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            tooltip: '移除本地片源',
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            onPressed: () => widget.pluginHub.removeLocalPlugin(plugin.id),
+            icon: const Icon(Icons.delete_outline_rounded, size: 19),
+          ),
+          Switch(
+            key: ValueKey('plugin_switch_${plugin.repoUrl}_${plugin.id}'),
+            value: enabled,
+            onChanged: (v) => _togglePlugin(plugin, v),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRepoPluginRow(BuildContext context, PluginManifest plugin) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final enabled = widget.pluginHub.isPluginEnabled(plugin);
+
+    return Padding(
+      padding: const EdgeInsets.only(left: 52, right: 6, top: 2, bottom: 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  plugin.name,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: enabled
+                        ? colorScheme.onSurface
+                        : colorScheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  enabled ? 'v${plugin.version}' : 'v${plugin.version} · 已停用',
+                  style: CadenceTypography.tabular(
+                    theme.textTheme.bodySmall ?? const TextStyle(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            key: ValueKey('plugin_switch_${plugin.repoUrl}_${plugin.id}'),
+            value: enabled,
+            onChanged: (v) => _togglePlugin(plugin, v),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSearchAndDetailSection(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final plugins = widget.pluginHub.allPlugins;
+    final enabledPlugins = widget.pluginHub.enabledPlugins;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text('片源检索', style: theme.textTheme.titleMedium),
         const SizedBox(height: 12),
-        if (plugins.length > 1) ...[
+        if (enabledPlugins.length > 1) ...[
           Wrap(
             spacing: 8,
             runSpacing: 8,
-            children: plugins.map((plugin) {
-              final selected = plugin.id == _selectedPlugin.id &&
-                  plugin.repoUrl == _selectedPlugin.repoUrl;
-              return ChoiceChip(
-                key: ValueKey(
-                  'plugin_source_chip_${plugin.repoUrl}_${plugin.id}',
-                ),
-                selected: selected,
-                label: Text(
-                  plugin.id == PluginHubController.builtInDemoManifest.id &&
-                          plugin.repoUrl.isEmpty
-                      ? '内置示例片库'
-                      : plugin.name,
-                ),
+            children: [
+              ChoiceChip(
+                key: const ValueKey('plugin_source_chip_all'),
+                selected: _selectedPlugin == null,
+                label: const Text('全部片源'),
                 onSelected: (_) {
-                  setState(() => _selectedPlugin = plugin);
+                  setState(() => _selectedPlugin = null);
                   _runSearch(_searchCtrl.text);
                 },
-              );
-            }).toList(),
+              ),
+              for (final plugin in enabledPlugins)
+                ChoiceChip(
+                  key: ValueKey(
+                    'plugin_source_chip_${plugin.repoUrl}_${plugin.id}',
+                  ),
+                  selected: _selectedPlugin != null &&
+                      plugin.id == _selectedPlugin!.id &&
+                      plugin.repoUrl == _selectedPlugin!.repoUrl,
+                  label: Text(_displayPluginName(plugin)),
+                  onSelected: (_) {
+                    setState(() => _selectedPlugin = plugin);
+                    _runSearch(_searchCtrl.text);
+                  },
+                ),
+            ],
           ),
           const SizedBox(height: 12),
         ],
@@ -571,7 +1033,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                   ),
                   contentPadding: const EdgeInsets.symmetric(
                     horizontal: 16,
-                    vertical: 11,
+                    vertical: 12,
                   ),
                 ),
               ),
@@ -579,11 +1041,22 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
             const SizedBox(width: 10),
             FilledButton(
               key: const ValueKey('plugin_hub_search_btn'),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(64, 48),
+              ),
               onPressed: _searching ? null : () => _runSearch(_searchCtrl.text),
               child: const Text('搜索'),
             ),
           ],
         ),
+        if (_partialFailures.isNotEmpty && !_partialBannerDismissed) ...[
+          const SizedBox(height: 12),
+          PartialSearchFailureBanner(
+            failedCount: _partialFailures.length,
+            onRetry: () => _runSearch(_searchCtrl.text),
+            onDismiss: () => setState(() => _partialBannerDismissed = true),
+          ),
+        ],
         const SizedBox(height: 16),
         if (_activeHit != null)
           _buildDetailView(context, _activeHit!)
@@ -596,6 +1069,29 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   Widget _buildSearchResultsList(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+
+    if (widget.pluginHub.enabledPlugins.isEmpty) {
+      return Container(
+        key: const ValueKey('plugin_hub_no_enabled_sources'),
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: colorScheme.outlineVariant),
+        ),
+        child: Column(
+          children: [
+            Text('暂无已启用的片源', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 4),
+            Text(
+              '开启上方任意片源开关即可恢复检索',
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
+        ),
+      );
+    }
 
     if (_searching) {
       return const Padding(
@@ -662,6 +1158,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
       );
     }
 
+    final showSourceLabel =
+        _selectedPlugin == null && widget.pluginHub.enabledPlugins.length > 1;
+
     return Material(
       key: const ValueKey('plugin_hub_results'),
       color: colorScheme.surfaceContainerLow,
@@ -674,28 +1173,37 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
         children: [
           for (int i = 0; i < _hits.length; i++) ...[
             if (i > 0) const Divider(height: 1),
-            ListTile(
-              key: ValueKey('plugin_search_hit_${_hits[i].item.mediaId}'),
-              contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
-              onTap: () => _openHitDetail(_hits[i]),
-              title: Text(
-                _hits[i].item.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: _hits[i].item.remark.isNotEmpty
-                  ? Text(
-                      _hits[i].item.remark,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    )
-                  : null,
-              trailing: Icon(
-                Icons.chevron_right_rounded,
-                size: 20,
-                color: colorScheme.onSurfaceVariant,
-              ),
+            Builder(
+              builder: (context) {
+                final hit = _hits[i];
+                final subtitleParts = <String>[
+                  if (hit.item.remark.isNotEmpty) hit.item.remark,
+                  if (showSourceLabel) _displayPluginName(hit.plugin),
+                ];
+                return ListTile(
+                  key: ValueKey('plugin_search_hit_${hit.item.mediaId}'),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+                  onTap: () => _openHitDetail(hit),
+                  title: Text(
+                    hit.item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: subtitleParts.isNotEmpty
+                      ? Text(
+                          subtitleParts.join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        )
+                      : null,
+                  trailing: Icon(
+                    Icons.chevron_right_rounded,
+                    size: 20,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                );
+              },
             ),
           ],
         ],
@@ -727,6 +1235,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
               _detailError = null;
             }),
             style: TextButton.styleFrom(
+              minimumSize: const Size(48, 48),
               padding: const EdgeInsets.symmetric(horizontal: 8),
             ),
             icon: const Icon(Icons.arrow_back_rounded, size: 16),
@@ -817,7 +1326,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   }
 }
 
-/// Focused dialog for adding an HTTPS plugin repository subscription.
+/// Focused progressive-disclosure dialog for adding an HTTPS repository.
 class _AddSubscriptionDialog extends StatefulWidget {
   final PluginHubController pluginHub;
 
@@ -844,7 +1353,8 @@ class _AddSubscriptionDialogState extends State<_AddSubscriptionDialog> {
       _error = null;
     });
     try {
-      final manifests = await widget.pluginHub.subscribeRepository(_urlCtrl.text);
+      final manifests =
+          await widget.pluginHub.subscribeRepository(_urlCtrl.text);
       if (!mounted) return;
       Navigator.of(context).pop(manifests.length);
     } on PluginHubException catch (e) {
@@ -862,46 +1372,82 @@ class _AddSubscriptionDialogState extends State<_AddSubscriptionDialog> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final isWide = isCadenceDialogViewport(context);
+
+    final body = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!isWide) ...[
+          Text('添加片源订阅', style: theme.textTheme.titleLarge),
+          const SizedBox(height: 16),
+        ],
+        TextField(
+          key: const ValueKey('plugin_repo_url_input'),
+          controller: _urlCtrl,
+          autofocus: true,
+          onSubmitted: (_) => _subscribing ? null : _submit(),
+          decoration: const InputDecoration(
+            labelText: '订阅地址',
+            hintText: 'https://example.com/plugins/index.json',
+          ),
+        ),
+        if (_error != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            key: const ValueKey('plugin_repo_error_banner'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: colorScheme.errorContainer,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              _error!,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colorScheme.onErrorContainer,
+              ),
+            ),
+          ),
+        ],
+        if (!isWide) ...[
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed:
+                      _subscribing ? null : () => Navigator.of(context).pop(),
+                  child: const Text('取消'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton(
+                  key: const ValueKey('plugin_repo_subscribe_btn'),
+                  onPressed: _subscribing ? null : _submit,
+                  child: _subscribing
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('添加'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+
+    if (!isWide) return SingleChildScrollView(child: body);
 
     return AlertDialog(
       title: const Text('添加片源订阅'),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              key: const ValueKey('plugin_repo_url_input'),
-              controller: _urlCtrl,
-              autofocus: true,
-              onSubmitted: (_) => _subscribing ? null : _submit(),
-              decoration: const InputDecoration(
-                labelText: '订阅地址',
-                hintText: 'https://example.com/plugins/index.json',
-              ),
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 12),
-              Container(
-                key: const ValueKey('plugin_repo_error_banner'),
-                width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                decoration: BoxDecoration(
-                  color: colorScheme.errorContainer,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  _error!,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onErrorContainer,
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
+        child: SingleChildScrollView(child: body),
       ),
       actions: [
         TextButton(
@@ -919,6 +1465,333 @@ class _AddSubscriptionDialogState extends State<_AddSubscriptionDialog> {
                 )
               : const Text('添加'),
         ),
+      ],
+    );
+  }
+}
+
+/// Progressive-disclosure dialog for importing a local JS plugin script with
+/// lightweight syntax/export validation and restrained security hint.
+class _ImportLocalPluginDialog extends StatefulWidget {
+  final PluginHubController pluginHub;
+
+  const _ImportLocalPluginDialog({required this.pluginHub});
+
+  @override
+  State<_ImportLocalPluginDialog> createState() =>
+      _ImportLocalPluginDialogState();
+}
+
+class _ImportLocalPluginDialogState extends State<_ImportLocalPluginDialog> {
+  final _nameCtrl = TextEditingController();
+  final _idCtrl = TextEditingController();
+  final _codeCtrl = TextEditingController();
+  bool _importing = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _idCtrl.dispose();
+    _codeCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    setState(() {
+      _importing = true;
+      _error = null;
+    });
+    try {
+      final manifest = await widget.pluginHub.importLocalPlugin(
+        name: _nameCtrl.text,
+        id: _idCtrl.text,
+        code: _codeCtrl.text,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop(manifest);
+    } on PluginHubException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = PluginHubController.formatPluginError(e));
+      }
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final isWide = isCadenceDialogViewport(context);
+
+    final body = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!isWide) ...[
+          Text('导入本地插件', style: theme.textTheme.titleLarge),
+          const SizedBox(height: 16),
+        ],
+        TextField(
+          key: const ValueKey('local_plugin_name_input'),
+          controller: _nameCtrl,
+          decoration: const InputDecoration(
+            labelText: '片源名称',
+            hintText: '例如：我的片源',
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const ValueKey('local_plugin_id_input'),
+          controller: _idCtrl,
+          decoration: const InputDecoration(
+            labelText: '片源标识',
+            hintText: '例如：my_source_01',
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const ValueKey('local_plugin_code_input'),
+          controller: _codeCtrl,
+          minLines: 4,
+          maxLines: 7,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: colorScheme.onSurface,
+            fontFamily: 'monospace',
+          ),
+          decoration: const InputDecoration(
+            labelText: '脚本代码',
+            hintText: '粘贴包含 search / getDetail / getPlayUrl 的脚本代码…',
+            alignLabelWithHint: true,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Container(
+          key: const ValueKey('local_plugin_safety_hint'),
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            color: colorScheme.surfaceContainer,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.verified_user_outlined,
+                size: 16,
+                color: colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '本地脚本仅在本机沙箱运行，请仅导入信任来源的代码',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_error != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            key: const ValueKey('local_plugin_error_banner'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: colorScheme.errorContainer,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              _error!,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colorScheme.onErrorContainer,
+              ),
+            ),
+          ),
+        ],
+        if (!isWide) ...[
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed:
+                      _importing ? null : () => Navigator.of(context).pop(),
+                  child: const Text('取消'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton(
+                  key: const ValueKey('local_plugin_import_submit_btn'),
+                  onPressed: _importing ? null : _submit,
+                  child: _importing
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('导入'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+
+    if (!isWide) return SingleChildScrollView(child: body);
+
+    return AlertDialog(
+      title: const Text('导入本地插件'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 480),
+        child: SingleChildScrollView(child: body),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _importing ? null : () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          key: const ValueKey('local_plugin_import_submit_btn'),
+          onPressed: _importing ? null : _submit,
+          child: _importing
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('导入'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Restrained update overview & apply dialog triggered from the header check.
+class _PluginUpdatesDialog extends StatefulWidget {
+  final PluginHubController pluginHub;
+
+  const _PluginUpdatesDialog({required this.pluginHub});
+
+  @override
+  State<_PluginUpdatesDialog> createState() => _PluginUpdatesDialogState();
+}
+
+class _PluginUpdatesDialogState extends State<_PluginUpdatesDialog> {
+  bool _applying = false;
+
+  Future<void> _applyAll() async {
+    setState(() => _applying = true);
+    try {
+      final count = await widget.pluginHub.applyAvailableUpdates();
+      if (!mounted) return;
+      Navigator.of(context).pop(count);
+    } finally {
+      if (mounted) setState(() => _applying = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final updates = widget.pluginHub.availableUpdates;
+    final isWide = isCadenceDialogViewport(context);
+
+    final body = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!isWide) ...[
+          Text('片源更新', style: theme.textTheme.titleLarge),
+          const SizedBox(height: 16),
+        ],
+        if (updates.isEmpty)
+          Text('所有片源均为最新版本', style: theme.textTheme.bodyMedium)
+        else
+          Material(
+            color: colorScheme.surfaceContainer,
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (int i = 0; i < updates.length; i++) ...[
+                  if (i > 0) const Divider(height: 1),
+                  ListTile(
+                    dense: true,
+                    title: Text(updates[i].latest.name),
+                    subtitle: Text(
+                      updates[i].isNewPlugin
+                          ? '新增片源 · v${updates[i].latest.version}'
+                          : 'v${updates[i].current!.version} → v${updates[i].latest.version}',
+                      style: CadenceTypography.tabular(
+                        theme.textTheme.bodySmall ?? const TextStyle(),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        if (!isWide) ...[
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed:
+                      _applying ? null : () => Navigator.of(context).pop(),
+                  child: const Text('稍后'),
+                ),
+              ),
+              if (updates.isNotEmpty) ...[
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton(
+                    key: const ValueKey('plugin_apply_updates_btn'),
+                    onPressed: _applying ? null : _applyAll,
+                    child: const Text('全部更新'),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ],
+    );
+
+    if (!isWide) return SingleChildScrollView(child: body);
+
+    return AlertDialog(
+      title: const Text('片源更新'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: SingleChildScrollView(child: body),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _applying ? null : () => Navigator.of(context).pop(),
+          child: const Text('稍后'),
+        ),
+        if (updates.isNotEmpty)
+          FilledButton(
+            key: const ValueKey('plugin_apply_updates_btn'),
+            onPressed: _applying ? null : _applyAll,
+            child: _applying
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Text('全部更新'),
+          ),
       ],
     );
   }

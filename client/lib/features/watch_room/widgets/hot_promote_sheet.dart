@@ -11,6 +11,7 @@ class HotPromotePanel extends StatefulWidget {
   final String mediaTitle;
   final bool busy;
   final String? errorText;
+  final bool isSidePanel;
   final VoidCallback onClose;
   final Future<void> Function({
     required SessionMode targetMode,
@@ -29,6 +30,7 @@ class HotPromotePanel extends StatefulWidget {
     required this.onClose,
     required this.onPromote,
     this.errorText,
+    this.isSidePanel = true,
   });
 
   @override
@@ -62,18 +64,41 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
     final colorScheme = theme.colorScheme;
     final posStr = CadenceTypography.formatDuration(widget.currentPosition);
 
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+
     return Container(
       key: const ValueKey('watch_hot_promote_panel'),
       decoration: BoxDecoration(
         color: colorScheme.surface,
-        border: Border(left: BorderSide(color: colorScheme.outlineVariant)),
+        border: widget.isSidePanel
+            ? Border(left: BorderSide(color: colorScheme.outlineVariant))
+            : Border(top: BorderSide(color: colorScheme.outlineVariant)),
       ),
       child: SafeArea(
+        top: widget.isSidePanel,
+        left: !widget.isSidePanel,
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            widget.isSidePanel ? 12 : 8,
+            20,
+            24 + keyboardInset,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (!widget.isSidePanel)
+                Center(
+                  child: Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    width: 34,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: colorScheme.outlineVariant,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
               Row(
                 children: [
                   Expanded(
@@ -81,6 +106,10 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                   ),
                   IconButton(
                     tooltip: '关闭',
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
                     onPressed: widget.onClose,
                     icon: const Icon(Icons.close_rounded, size: 20),
                   ),

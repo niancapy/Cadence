@@ -891,7 +891,8 @@ ThemeData buildCadenceTheme(
       style: FilledButton.styleFrom(
         elevation: 0,
         shape: controlShape,
-        minimumSize: const Size(0, 42),
+        minimumSize: const Size(48, 44),
+        tapTargetSize: MaterialTapTargetSize.padded,
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
         textStyle: const TextStyle(
           fontSize: 13.5,
@@ -903,7 +904,8 @@ ThemeData buildCadenceTheme(
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
         shape: controlShape,
-        minimumSize: const Size(0, 42),
+        minimumSize: const Size(48, 44),
+        tapTargetSize: MaterialTapTargetSize.padded,
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
         side: BorderSide(color: colorScheme.outlineVariant),
         textStyle: const TextStyle(
@@ -916,6 +918,8 @@ ThemeData buildCadenceTheme(
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
         shape: controlShape,
+        minimumSize: const Size(48, 44),
+        tapTargetSize: MaterialTapTargetSize.padded,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       ),
     ),

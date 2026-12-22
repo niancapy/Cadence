@@ -1140,5 +1140,228 @@ void main() {
       expect(initCount, 1);
       expect(disposeCount, 0);
     });
+
+    testWidgets(
+        'WatchPage renders zero overflow across mobile portrait (390x844) and landscape (844x390) with notch SafeArea, >=48dp controls, drawers, and Red Line 1 invariance',
+        (tester) async {
+      int initCount = 0;
+      int disposeCount = 0;
+
+      final player = FakePlayer(
+        playing: false,
+        position: const Duration(minutes: 2, seconds: 15),
+        duration: const Duration(minutes: 14, seconds: 48),
+      );
+      final localPlayer = createTestLocalPlayer(
+        player: player,
+        initialMedia: sampleMedia,
+      );
+      final session = TestSyncSessionController(localPlayer: localPlayer);
+      addTearDown(() async {
+        session.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      final mediaQueryNotifier = ValueNotifier<MediaQueryData>(
+        const MediaQueryData(
+          size: Size(390, 844),
+          padding: EdgeInsets.fromLTRB(0, 47, 0, 34),
+          viewPadding: EdgeInsets.fromLTRB(0, 47, 0, 34),
+        ),
+      );
+      addTearDown(mediaQueryNotifier.dispose);
+
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          darkTheme: buildCadenceDarkTheme(SessionMode.solo),
+          themeMode: ThemeMode.dark,
+          home: ValueListenableBuilder<MediaQueryData>(
+            valueListenable: mediaQueryNotifier,
+            builder: (context, mq, child) => MediaQuery(data: mq, child: child!),
+            child: WatchPage(
+              localPlayer: localPlayer,
+              syncSession: session,
+              deviceId: 'dev_mobile_watch',
+              availableLines: sampleLines,
+              videoSurfaceBuilder: (_) => _LifecycleTrackingVideoSurface(
+                onInit: () => initCount++,
+                onDispose: () => disposeCount++,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      // Verify primary touch targets >= 48x48dp in mobile portrait
+      for (final key in const [
+        ValueKey('watch_back_btn'),
+        ValueKey('watch_episodes_btn'),
+        ValueKey('watch_play_pause_btn'),
+        ValueKey('watch_speed_btn'),
+        ValueKey('watch_mute_btn'),
+        ValueKey('watch_fullscreen_btn'),
+      ]) {
+        final targetSize = tester.getSize(find.byKey(key));
+        expect(
+          targetSize.width,
+          greaterThanOrEqualTo(48),
+          reason: '$key width < 48dp',
+        );
+        expect(
+          targetSize.height,
+          greaterThanOrEqualTo(48),
+          reason: '$key height < 48dp',
+        );
+      }
+
+      // Open Episode bottom drawer on portrait 390x844
+      await tester.tap(find.byKey(const ValueKey('watch_episodes_btn')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const ValueKey('watch_episode_selector_panel')),
+        findsOneWidget,
+      );
+
+      // Rotate live to mobile landscape (844x390) with notch/home-indicator insets
+      tester.view.physicalSize = const Size(844, 390);
+      mediaQueryNotifier.value = const MediaQueryData(
+        size: Size(844, 390),
+        padding: EdgeInsets.fromLTRB(47, 0, 47, 21),
+        viewPadding: EdgeInsets.fromLTRB(47, 0, 47, 21),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      // Red Line 1: rotation NEVER rebuilds the underlying Video surface
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      // Close drawer, check Duo & Party HUDs on both landscape (844x390) and portrait (390x844)
+      await tester.tap(find.descendant(
+        of: find.byKey(const ValueKey('watch_episode_selector_panel')),
+        matching: find.byIcon(Icons.close_rounded),
+      ));
+      await tester.pumpAndSettle();
+
+      // Switch to Duo on landscape
+      session.applyState(
+        mode: SessionMode.duoPrivate,
+        spaceName: '我们的二人影院',
+        members: const [
+          RoomMemberPresence(
+            deviceId: 'dev_mobile_watch',
+            nickname: '念念',
+            colorHex: '#E08A7B',
+            role: 'HOST',
+            state: 'ONLINE',
+            isOnline: true,
+          ),
+          RoomMemberPresence(
+            deviceId: 'dev_partner',
+            nickname: '小葵',
+            colorHex: '#F4B8A8',
+            role: 'MEMBER',
+            state: 'ONLINE',
+            isOnline: true,
+          ),
+        ],
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // Rotate back to portrait (390x844) while in Duo mode
+      tester.view.physicalSize = const Size(390, 844);
+      mediaQueryNotifier.value = const MediaQueryData(
+        size: Size(390, 844),
+        padding: EdgeInsets.fromLTRB(0, 47, 0, 34),
+        viewPadding: EdgeInsets.fromLTRB(0, 47, 0, 34),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // Switch to Party Room on portrait (390x844) and landscape (844x390)
+      session.applyState(
+        mode: SessionMode.partyRoom,
+        spaceName: '周末多人超级影院',
+        hostDeviceId: 'dev_mobile_watch',
+        controlMode: 'HOST_ONLY',
+        isDetached: true,
+        activeCredentials: const SpaceCredentials(
+          serverBaseUrl: 'http://127.0.0.1:8080',
+          spaceId: 'party_m',
+          spaceName: '周末多人超级影院',
+          mode: SessionMode.partyRoom,
+          deviceId: 'dev_mobile_watch',
+          nickname: '念念',
+          token: 'tok',
+          inviteCode: '482910',
+        ),
+        members: const [
+          RoomMemberPresence(
+            deviceId: 'dev_mobile_watch',
+            nickname: '念念',
+            colorHex: '#6CC4B2',
+            role: 'HOST',
+            state: 'ONLINE',
+            isOnline: true,
+          ),
+          RoomMemberPresence(
+            deviceId: 'p2',
+            nickname: '小葵',
+            colorHex: '#E39C7E',
+            role: 'MEMBER',
+            state: 'ONLINE',
+            isOnline: true,
+          ),
+          RoomMemberPresence(
+            deviceId: 'p3',
+            nickname: '阿强',
+            colorHex: '#7FAEE8',
+            role: 'MEMBER',
+            state: 'ONLINE',
+            isOnline: true,
+          ),
+          RoomMemberPresence(
+            deviceId: 'p4',
+            nickname: '小林',
+            colorHex: '#D8B86A',
+            role: 'MEMBER',
+            state: 'ONLINE',
+            isOnline: true,
+          ),
+        ],
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      tester.view.physicalSize = const Size(844, 390);
+      mediaQueryNotifier.value = const MediaQueryData(
+        size: Size(844, 390),
+        padding: EdgeInsets.fromLTRB(47, 0, 47, 21),
+        viewPadding: EdgeInsets.fromLTRB(47, 0, 47, 21),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      session.detachToSoloMode();
+      await tester.pump(const Duration(seconds: 4));
+    });
   });
 }

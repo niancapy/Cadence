@@ -779,91 +779,93 @@ class PluginAlignLoadingOverlay extends StatelessWidget {
     final tokens = context.cadence;
     final activeStep = state.stepIndex;
 
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Card(
-            key: const ValueKey('watch_plugin_align_overlay'),
-            elevation: 4,
-            color: tokens.surfaceElevated,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(tokens.radiusSheet),
-              side: BorderSide(color: colorScheme.outlineVariant),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: colorScheme.primary,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          state.isMissingPluginAlignment
-                              ? '正在准备所需片源'
-                              : '正在解析播放地址',
-                          style: theme.textTheme.titleMedium,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    state.message ?? '请稍候…',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 16),
-                  for (int i = 0; i < _steps.length; i++)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: Row(
-                        children: [
-                          Icon(
-                            i < activeStep
-                                ? Icons.check_circle_rounded
-                                : i == activeStep
-                                    ? Icons.radio_button_checked_rounded
-                                    : Icons.radio_button_unchecked_rounded,
-                            size: 16,
-                            color: i < activeStep
-                                ? tokens.semanticSuccess
-                                : i == activeStep
-                                    ? colorScheme.primary
-                                    : colorScheme.outline,
+    return SafeArea(
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: Card(
+              key: const ValueKey('watch_plugin_align_overlay'),
+              elevation: 4,
+              color: tokens.surfaceElevated,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(tokens.radiusSheet),
+                side: BorderSide(color: colorScheme.outlineVariant),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: colorScheme.primary,
                           ),
-                          const SizedBox(width: 8),
-                          Text(
-                            _steps[i],
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: i <= activeStep
-                                  ? colorScheme.onSurface
-                                  : colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            state.isMissingPluginAlignment
+                                ? '正在准备所需片源'
+                                : '正在解析播放地址',
+                            style: theme.textTheme.titleMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      state.message ?? '请稍候…',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 16),
+                    for (int i = 0; i < _steps.length; i++)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Row(
+                          children: [
+                            Icon(
+                              i < activeStep
+                                  ? Icons.check_circle_rounded
+                                  : i == activeStep
+                                      ? Icons.radio_button_checked_rounded
+                                      : Icons.radio_button_unchecked_rounded,
+                              size: 16,
+                              color: i < activeStep
+                                  ? tokens.semanticSuccess
+                                  : i == activeStep
+                                      ? colorScheme.primary
+                                      : colorScheme.outline,
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 8),
+                            Text(
+                              _steps[i],
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: i <= activeStep
+                                    ? colorScheme.onSurface
+                                    : colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: onCancel,
+                        child: Text(isSolo ? '取消' : '退出同看'),
                       ),
                     ),
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton(
-                      onPressed: onCancel,
-                      child: Text(isSolo ? '取消' : '退出同看'),
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -893,61 +895,63 @@ class MediaResolveErrorOverlay extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final tokens = context.cadence;
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          child: Card(
-            key: const ValueKey('watch_media_error_overlay'),
-            elevation: 4,
-            color: tokens.surfaceElevated,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(tokens.radiusSheet),
-              side: BorderSide(color: colorScheme.outlineVariant),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.error_outline_rounded,
-                        size: 20,
-                        color: colorScheme.error,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '片源解析失败',
-                          style: theme.textTheme.titleMedium,
+    return SafeArea(
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400),
+            child: Card(
+              key: const ValueKey('watch_media_error_overlay'),
+              elevation: 4,
+              color: tokens.surfaceElevated,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(tokens.radiusSheet),
+                side: BorderSide(color: colorScheme.outlineVariant),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.error_outline_rounded,
+                          size: 20,
+                          color: colorScheme.error,
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Text(message, style: theme.textTheme.bodyMedium),
-                  const SizedBox(height: 20),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      OutlinedButton(
-                        onPressed: onFallback,
-                        child: Text(isSolo ? '返回' : '退出同看'),
-                      ),
-                      const SizedBox(width: 10),
-                      FilledButton.icon(
-                        key: const ValueKey('watch_media_retry_btn'),
-                        onPressed: onRetry,
-                        icon: const Icon(Icons.refresh_rounded, size: 17),
-                        label: const Text('重试'),
-                      ),
-                    ],
-                  ),
-                ],
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '片源解析失败',
+                            style: theme.textTheme.titleMedium,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Text(message, style: theme.textTheme.bodyMedium),
+                    const SizedBox(height: 20),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        OutlinedButton(
+                          onPressed: onFallback,
+                          child: Text(isSolo ? '返回' : '退出同看'),
+                        ),
+                        const SizedBox(width: 10),
+                        FilledButton.icon(
+                          key: const ValueKey('watch_media_retry_btn'),
+                          onPressed: onRetry,
+                          icon: const Icon(Icons.refresh_rounded, size: 17),
+                          label: const Text('重试'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -981,11 +985,16 @@ class WatchEmptyMediaGuide extends StatelessWidget {
     final palette = tokens.modePalette;
     final headline = canControl ? '选择影片开始观看' : '等待房主选择影片';
 
-    return ConstrainedBox(
-      key: const ValueKey('watch_empty_media_guide'),
-      constraints: const BoxConstraints(maxWidth: 340),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20),
+    final isShort = MediaQuery.sizeOf(context).height < 460;
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.symmetric(
+        horizontal: 20,
+        vertical: isShort ? 10 : 16,
+      ),
+      child: ConstrainedBox(
+        key: const ValueKey('watch_empty_media_guide'),
+        constraints: const BoxConstraints(maxWidth: 340),
         child: Card(
           elevation: 4,
           color: tokens.surfaceElevated,
@@ -994,31 +1003,34 @@ class WatchEmptyMediaGuide extends StatelessWidget {
             side: BorderSide(color: colorScheme.outlineVariant),
           ),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 30),
+            padding: EdgeInsets.symmetric(
+              horizontal: 28,
+              vertical: isShort ? 18 : 30,
+            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
-                  width: 52,
-                  height: 52,
+                  width: isShort ? 44 : 52,
+                  height: isShort ? 44 : 52,
                   decoration: BoxDecoration(
                     color: palette.accentSurface,
                     shape: BoxShape.circle,
                   ),
                   child: Icon(
                     Icons.movie_outlined,
-                    size: 26,
+                    size: isShort ? 22 : 26,
                     color: palette.onAccentSurface,
                   ),
                 ),
-                const SizedBox(height: 18),
+                SizedBox(height: isShort ? 12 : 18),
                 Text(
                   headline,
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleMedium,
                 ),
                 if (canControl) ...[
-                  const SizedBox(height: 22),
+                  SizedBox(height: isShort ? 14 : 22),
                   SizedBox(
                     width: double.infinity,
                     child: FilledButton(
@@ -1028,7 +1040,7 @@ class WatchEmptyMediaGuide extends StatelessWidget {
                     ),
                   ),
                   if (onOpenPluginSearch != null) ...[
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     TextButton(
                       key: const ValueKey('watch_empty_open_plugin_search_btn'),
                       onPressed: onOpenPluginSearch,
