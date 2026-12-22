@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 Uri pluginHttpUri(Object? value) {
   final uri = value is String ? Uri.tryParse(value) : null;
   if (uri == null ||
@@ -62,14 +64,24 @@ class PluginManifest {
 
   factory PluginManifest.video(Map<String, dynamic> json,
       {required String repoUrl}) {
+    if (json['type'] != 'video') {
+      throw const FormatException('Expected video plugin');
+    }
+    return PluginManifest.validated(json, repoUrl: repoUrl);
+  }
+
+  factory PluginManifest.validated(Map<String, dynamic> json,
+      {required String repoUrl}) {
     for (final key in ['id', 'name', 'version']) {
       final value = json[key];
       if (value is! String || value.trim().isEmpty) {
         throw FormatException('Invalid plugin $key');
       }
     }
-    if (json['type'] != 'video') {
-      throw const FormatException('Expected video plugin');
+    if (json['type'] == 'comic') {
+      logicalComicId(json['id']);
+    } else if (json['type'] != 'video') {
+      throw const FormatException('Unsupported plugin type');
     }
     // Only the host can choose the storage namespace, even for standalone scripts.
     return PluginManifest.fromJson({...json, 'repo_url': repoUrl});
@@ -143,6 +155,171 @@ class MediaSearchItem {
         'cover': cover,
         'remark': remark,
       };
+}
+
+String logicalComicId(Object? value) {
+  if (value is! String ||
+      value.isEmpty ||
+      RegExp(r'[\s/\\?#&%]|^(data|file|https?|blob):|\.(png|jpe?g|webp|gif|avif|svg|mp4|m3u8)$',
+              caseSensitive: false)
+          .hasMatch(value)) {
+    throw const FormatException('Invalid logical comic ID');
+  }
+  return value;
+}
+
+class ComicChapter {
+  final String chapterId;
+  final String title;
+  final int index;
+  final int? updatedAtMs;
+
+  const ComicChapter({
+    required this.chapterId,
+    required this.title,
+    required this.index,
+    this.updatedAtMs,
+  });
+
+  factory ComicChapter.fromJson(Map<String, dynamic> json) {
+    final updated = json['updated_at_ms'];
+    if (json case {'title': String title, 'index': int index}
+        when title.trim().isNotEmpty &&
+            index >= 0 &&
+            (updated == null || updated is int)) {
+      return ComicChapter(
+        chapterId: logicalComicId(json['chapter_id']),
+        title: title,
+        index: index,
+        updatedAtMs: updated as int?,
+      );
+    }
+    throw const FormatException('Invalid comic chapter');
+  }
+}
+
+class ComicDetail {
+  final String title;
+  final String cover;
+  final String desc;
+  final List<ComicChapter> chapters;
+
+  const ComicDetail({
+    required this.title,
+    required this.chapters,
+    this.cover = '',
+    this.desc = '',
+  });
+
+  factory ComicDetail.fromJson(Map<String, dynamic> json) {
+    final rows = json['chapters'];
+    final title = json['title'];
+    if (rows is! List ||
+        rows.isEmpty ||
+        title is! String ||
+        title.trim().isEmpty) {
+      throw const FormatException('Invalid comic detail');
+    }
+    final chapters = <ComicChapter>[];
+    final ids = <String>{};
+    for (final row in rows) {
+      if (row is! Map<String, dynamic>) {
+        throw const FormatException('Invalid comic chapter');
+      }
+      final chapter = ComicChapter.fromJson(row);
+      if (chapter.index != chapters.length || !ids.add(chapter.chapterId)) {
+        throw const FormatException('Invalid comic chapter order or ID');
+      }
+      chapters.add(chapter);
+    }
+    return ComicDetail(
+      title: title,
+      cover: json['cover'] as String? ?? '',
+      desc: json['desc'] as String? ?? '',
+      chapters: List.unmodifiable(chapters),
+    );
+  }
+}
+
+/// Local image request only. Never serialize this into room or history data.
+class ComicPage {
+  final int index;
+  final String url;
+  final Map<String, String> httpHeaders;
+  final int? width;
+  final int? height;
+
+  Map<String, String> get headers => httpHeaders;
+
+  const ComicPage({
+    required this.index,
+    required this.url,
+    this.httpHeaders = const {},
+    this.width,
+    this.height,
+  });
+
+  static List<ComicPage> parsePages(Map<String, dynamic> json,
+      {required String pluginId}) {
+    final rows = json['pages'];
+    if (rows is! List || rows.isEmpty) {
+      throw const FormatException('Expected non-empty comic pages');
+    }
+    final pages = <ComicPage>[];
+    for (final row in rows) {
+      if (row is! Map<String, dynamic> ||
+          row['index'] is! int ||
+          row['index'] != pages.length) {
+        throw const FormatException('Invalid comic page order');
+      }
+      pages.add(ComicPage.fromJson(row, pluginId: pluginId));
+    }
+    return List.unmodifiable(pages);
+  }
+
+  factory ComicPage.fromJson(Map<String, dynamic> json,
+      {required String pluginId}) {
+    final url = json['url'];
+    final index = json['index'];
+    final width = json['width'];
+    final height = json['height'];
+    if (url is! String ||
+        index is! int ||
+        index < 0 ||
+        (width != null && (width is! int || width <= 0)) ||
+        (height != null && (height is! int || height <= 0)) ||
+        (json.containsKey('httpHeaders') && json.containsKey('headers'))) {
+      throw const FormatException('Invalid comic page');
+    }
+    final headers = pluginHeaders(json['httpHeaders'] ?? json['headers']);
+    const prefix = 'data:image/png;base64,';
+    if (pluginId == 'mock_comic_demo' && url.startsWith(prefix)) {
+      if (headers.isNotEmpty || url.length > 128 * 1024) {
+        throw const FormatException('Invalid offline page');
+      }
+      final bytes = base64Decode(url.substring(prefix.length));
+      final data = bytes.buffer.asByteData();
+      if (bytes.length < 33 ||
+          data.getUint32(0) != 0x89504e47 ||
+          data.getUint32(4) != 0x0d0a1a0a ||
+          data.getUint32(12) != 0x49484452 ||
+          data.getUint32(16) != width ||
+          data.getUint32(20) != height ||
+          data.getUint32(16) > 2048 ||
+          data.getUint32(20) > 2048) {
+        throw const FormatException('Invalid offline PNG');
+      }
+    } else {
+      pluginHttpUri(url);
+    }
+    return ComicPage(
+      index: index,
+      url: url,
+      httpHeaders: Map.unmodifiable(headers),
+      width: width as int?,
+      height: height as int?,
+    );
+  }
 }
 
 class EpisodeItem {

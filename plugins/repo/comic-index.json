@@ -1,0 +1,14 @@
+{
+  "repo_name": "Cadence Comic Repository",
+  "updated_at": "2026-12-22T00:00:00Z",
+  "plugins": [
+    {
+      "id": "mock_comic_demo",
+      "name": "离线漫画演示源",
+      "version": "1.0.0",
+      "type": "comic",
+      "script_url": "./examples/mock_comic_demo.js",
+      "description": "内嵌原创 PNG，断网可读《沿河》和《星夜列车》。"
+    }
+  ]
+}
