@@ -1,10 +1,10 @@
 .PHONY: server-run server-build-linux client-get validate-json
 
 server-run:
-	cd server && go run ./cmd/duosync-server -addr :8080 -data ./data
+	cd server && go run ./cmd/cadence-server -addr :8080 -data ./data
 
 server-build-linux:
-	cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o ../dist/duosync-server-linux-amd64 ./cmd/duosync-server
+	cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o ../dist/cadence-server-linux-amd64 ./cmd/cadence-server
 
 client-get:
 	cd client && flutter pub get

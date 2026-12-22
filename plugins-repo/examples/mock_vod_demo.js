@@ -3,7 +3,7 @@ globalThis.manifest = {
   name: "公开测试流联调源",
   version: "1.0.0",
   type: "video",
-  author: "duosync"
+  author: "cadence"
 };
 
 const DEMO_ITEMS = [
@@ -54,6 +54,6 @@ globalThis.getPlayUrl = async function(epId) {
   return {
     url: found.url,
     format: found.format,
-    headers: { "User-Agent": "Mozilla/5.0 (DuoSync AllModes Client)" }
+    headers: { "User-Agent": "Mozilla/5.0 (Cadence Client)" }
   };
 };

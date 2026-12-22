@@ -2,7 +2,7 @@ class AppConfig {
   /// Optional compile-time relay server URL.
   /// Note: Solo mode works completely offline even if this server is unreachable!
   static const String defaultServerUrl = String.fromEnvironment(
-    'DUOSYNC_SERVER_URL',
+    'CADENCE_SERVER_URL',
     defaultValue: 'http://127.0.0.1:8080',
   );
 

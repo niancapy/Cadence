@@ -4,6 +4,11 @@
 
 | 规则 | 读取时机 | 适用路径 |
 | --- | --- | --- |
-| [Cadence 架构不变量](../architecture/invariants.md) | 所有代码改动前，特别是状态归属、模块边界与跨端协议变更。 | `server/**`<br>`client/**`<br>`plugins-repo/**`<br>`protocol/**` |
-| [Cadence 子系统索引](../architecture/subsystems/README.md) | 跨轨开发、变更模块边界或交接协议时。 | `server/**`<br>`client/lib/**`<br>`plugins-repo/**`<br>`protocol/**` |
-| [Cadence 测试规范](test-standards.md) | 新增或修改测试前。 | `server/**/*_test.go`<br>`client/**/*_test.dart`<br>`plugins-repo/**/*.test.js`<br>`plugins-repo/**/*.spec.js` |
+| [架构不变量](../architecture/invariants.md) | 修改模块依赖边界、核心状态真源、高风险模块或跨模块重构前 | `server/**`<br>`client/**`<br>`plugins-repo/**`<br>`protocol/**` |
+| [开源参考与选型](../architecture/oss-references.md) | 评估播放器、插件宿主、空间模型或互动方案时 | 按主题 |
+| [客户端播放与同步](../architecture/subsystems/player-sync-client.md) | 修改播放器生命周期、会话切换、对时或进度校正时 | `client/lib/core/player/**`<br>`client/lib/core/sync/**` |
+| [QuickJS 插件 SDK](../architecture/subsystems/plugin-sdk.md) | 更改插件导出、宿主能力、仓库订阅或媒体坐标时 | `client/lib/core/plugin/**`<br>`plugins-repo/**` |
+| [子系统设计索引](../architecture/subsystems/README.md) | 跨模块协作、变更边界或交接接口时 | `server/**`<br>`client/lib/**`<br>`plugins-repo/**`<br>`protocol/**`<br>`docs/design/**` |
+| [同步服务与协议](../architecture/subsystems/sync-server.md) | 修改空间、票据、权限、同步信令或缓冲屏障前 | `server/**`<br>`protocol/**` |
+| [界面设计与交互](../architecture/subsystems/ui-design.md) | 调整首页、三模式播放浮层、邀请流程或跨端布局时 | `client/lib/features/**`<br>`docs/design/**` |
+| [测试规范](test-standards.md) | 新增或修改测试、验证插件或协议前 | `**/*_test.go`<br>`client/test/**/*_test.dart`<br>`plugins-repo/**/*.js`<br>`plugins-repo/index.json`<br>`protocol/**` |

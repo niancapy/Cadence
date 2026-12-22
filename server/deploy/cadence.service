@@ -1,13 +1,13 @@
 [Unit]
-Description=DuoSync Relay Server (Private Duo + Party Room)
+Description=Cadence Relay Server (Private Duo + Party Room)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 User=www-data
-WorkingDirectory=/opt/duosync
-ExecStart=/opt/duosync/duosync-server -addr 127.0.0.1:8080 -data /opt/duosync/data
+WorkingDirectory=/opt/cadence
+ExecStart=/opt/cadence/cadence-server -addr 127.0.0.1:8080 -data /opt/cadence/data
 Restart=always
 RestartSec=3
 MemoryMax=64M

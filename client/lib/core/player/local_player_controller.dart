@@ -20,7 +20,7 @@ class LocalPlayerController extends ChangeNotifier {
   final ResolveStreamCallback resolveStream;
 
   static const Duration _guardCooldown = Duration(milliseconds: 350);
-  static const String _localHistoryKey = 'duosync_solo_last_media';
+  static const String _localHistoryKey = 'cadence_solo_last_media';
 
   SharedMediaDescriptor? currentMedia;
   double baseSpeed = 1.0;

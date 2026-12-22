@@ -144,7 +144,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('DuoSync · 单人 / 私密双人 / 好友放映厅'),
+        title: const Text('Cadence · 单人 / 私密双人 / 好友放映厅'),
       ),
       body: ListView(
         padding: const EdgeInsets.all(20),

@@ -1,32 +1,38 @@
-# Cadence 协作入口
+# AGENTS.md
 
-Cadence 基于 DuoSync 演进，用 Flutter、QuickJS 和 Go 支持本地独看、私密双人、好友多人三种影音与阅读模式。
+> Cadence 用 Flutter（Dart ≥3.5、<4）、QuickJS 和 Go 1.23 构建支持本地独看、私密双人和好友多人的跨端播放器。
 
-## 改动前
+## 环境与验证（改动后必须实跑，红灯不得宣称完成）
+- 运行环境：Go 1.23、Flutter stable、Node.js（CI 用 24），验证用隔离数据，严禁连生产库。
+- 全量检查：在 `server/` 依次执行 `go mod verify`、`go vet ./...`、`go build ./...`、`go test ./...`，Linux CI 增跑 `go test -race ./...`。
+- 在 `client/` 执行 `flutter pub get`、`flutter analyze --no-pub --no-fatal-infos`，有测试目录时执行 `flutter test --no-pub`。
+- 根目录按 [README](README.md) 校验两份 JSON 和所有插件 JS。规则变更后依次执行 `node scripts/rule-index.mjs write`、`node scripts/rule-index.mjs check`。
+- 增量/定向：在 `server/` 执行 `go test ./internal/hub`，在根目录执行 `node --check plugins-repo/examples/mock_vod_demo.js`。
 
-1. 运行 `git status`，保护未提交改动。未经授权不推送、合并或发布。凭证、私钥和敏感数据禁止入库或写入日志。
-2. 先读[近期错题](LESSONS.md)与[六条架构红线](docs/architecture/invariants.md)。按路径查[规则索引](docs/rules/rule-index.md)，例如 `node scripts/rule-index.mjs for server/internal/hub/room.go`。
-3. 简单方案在对话中对齐。跨窗口交接按[计划模板](docs/plans/TEMPLATE.md)在计划目录用日期和主题命名，完成后归档或删除草稿。
+## 工程克制
+- **先质疑前提**：需求导致不成比例复杂度时，先给出更简方案与权衡。
+- **复用优于自造**：优先复用仓内已有机制与成熟库，不造平行轮子。
+- **化简优于叠补丁**：修边界 bug 需要再套防御层时，退一步简化底层规则。
+- **按风险匹配严谨度**：数据、鉴权、并发、外部协议从严；边缘工具从简。
 
-## 四轨分工
+## 硬红线与停下确认
+- 先看 `git status`，不覆盖未提交改动；未授权不 push / 合并 / 发布。
+- 凭证、token、私钥、敏感数据严禁入库或打进日志。
+- 禁止用 `skip`、弱化断言或特判制造通过；如实报告未验证项与既有失败。
+- 改动接口、模块边界、数据结构、状态机、兼容性或失败语义时，同提交更新对应文档。
+- **遇以下情况先停下问人再动手**：改公开 API/数据 Schema、新增外部依赖、需求存在高代价二义性、连续 2 轮修同一报错未定位根因。
 
-- Track A · [server/](server/) 负责 Go 空间存储、双人锁房与续播、多人票据与锁房、Timekeeper 选举和缓冲屏障。
-- Track B · [插件宿主](client/lib/core/plugin/)与[插件仓库](plugins-repo/)负责 QuickJS 沙箱、插件管理与缺失插件对齐，见 [SDK 规范](docs/04-PLUGIN_SDK_SPEC.md)。
-- Track C · [本地播放器](client/lib/core/player/)与[同步会话](client/lib/core/sync/)负责个人进度、热挂载和双人及多人同步状态机。
-- Track D · [功能页面](client/lib/features/)负责三模式首页、邀请升级与各模式 HUD，设计资料归该轨维护。
-- 跨轨变更查[子系统索引](docs/architecture/subsystems/README.md)、[同步协议](docs/03-SYNC_PROTOCOL_SPEC.md)与[消息结构](protocol/ws_messages.schema.json)。
+## 工作流
+1. 动手前扫 `LESSONS.md`；跨模块大改动先看 `docs/architecture/invariants.md`。
+2. 简单方案直接在对话对齐；需落盘或跨窗口交接的方案写到 `docs/plans/YYYY-MM-DD-<topic>.md`（模板见 `docs/plans/TEMPLATE.md`，完成后删除或归档，不误提交临时草稿）。
+3. 保持改动聚焦，实跑上方验证命令，交付时给出 Before/After 与实跑输出。
+4. 高风险或大改动提交前，另起干净上下文按 `REVIEW.md` 独立审阅；反复踩坑记入 `LESSONS.md`，满 3 次晋升为规范或自动门禁。
 
-## 环境与验证
-
-- Windows amd64 实测 Go 1.27.3、Node.js 26.13.1、Git 2.56.1.windows.2。[服务端](server/go.mod)声明 Go 1.23，[客户端](client/pubspec.yaml)要求 Flutter 和 Dart `>=3.5.0 <4.0.0`。本机 PATH 缺 Flutter、Dart，Python 仅有系统别名。
-- 在 `server/` 执行 `go mod verify`、`go vet ./...`、`go build ./...`、`go test ./...`。定向执行 `go test ./internal/hub`。当前两个包均无测试文件。
-- 根目录检查 JSON：`node -e "for (const f of process.argv.slice(1)) { JSON.parse(require('fs').readFileSync(f, 'utf8')); console.log(f, 'OK') }" protocol/ws_messages.schema.json plugins-repo/index.json`。
-- 根目录检查插件语法：`node --check plugins-repo/examples/mock_vod_demo.js` 和 `node --check plugins-repo/templates/maccms_v10_template.js`。
-- 更新规则后在根目录依次执行 `node scripts/rule-index.mjs write` 和 `node scripts/rule-index.mjs check`。
-
-## 工程与交付
-
-- 复杂度过高时先说明简化方案和取舍。复用仓内机制与成熟库，优先修正底层规则。严查数据、鉴权、并发和外部协议，验证只用隔离数据，禁止连接生产库。
-- 变更公开 API 或数据结构、新增外部依赖、需求有高代价歧义，或同一报错连续两轮未定位根因时先停下确认。
-- 接口、边界、状态机、兼容性和失败语义变化时，同提交更新文档。按[测试规范](docs/rules/test-standards.md)实跑相关检查，禁止跳过、弱化断言或特判。交付说明行为变化、结果与未验证项，失败不得报通过。
-- 大改动或高风险变更提交前，另起干净上下文按[审阅标准](REVIEW.md)独立检查。重复问题记入错题，累计三次后固化为规则或自动检查。
+## 按需查阅（命中再读，勿全量加载）
+- 路径路由：`node scripts/rule-index.mjs for <路径…>`，见 [规则索引](docs/rules/rule-index.md)
+- 子系统分工与契约：[设计索引](docs/architecture/subsystems/README.md)
+- 近期错题：`LESSONS.md`
+- 架构不变量：`docs/architecture/invariants.md`
+- 测试规范：`docs/rules/test-standards.md`
+- 方案/交接模板：`docs/plans/TEMPLATE.md`
+- 审阅口径：`REVIEW.md`

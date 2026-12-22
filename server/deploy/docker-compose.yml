@@ -1,9 +1,9 @@
 services:
-  duosync-relay:
+  cadence-relay:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    container_name: duosync-relay
+    container_name: cadence-relay
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"

@@ -27,7 +27,6 @@ jobs:
         if: hashFiles('server/go.mod') != ''
         working-directory: server
         run: |
-          # The starter ships go.mod alone. Populate checksums before vet.
           go mod download
           go vet ./...
           go build ./...

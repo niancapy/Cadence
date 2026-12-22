@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"duosync-server/internal/hub"
+	"cadence-server/internal/hub"
 
 	"github.com/coder/websocket"
 )
@@ -242,7 +242,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("DuoSync Relay Server (DuoPrivate + PartyRoom) listening on %s", *addr)
+		log.Printf("Cadence Relay Server (DuoPrivate + PartyRoom) listening on %s", *addr)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("listen error: %v", err)
 		}

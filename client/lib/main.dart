@@ -11,17 +11,17 @@ import 'features/home/home_hub_page.dart';
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
-  runApp(const ProviderScope(child: DuoSyncApp()));
+  runApp(const ProviderScope(child: CadenceApp()));
 }
 
-class DuoSyncApp extends StatefulWidget {
-  const DuoSyncApp({super.key});
+class CadenceApp extends StatefulWidget {
+  const CadenceApp({super.key});
 
   @override
-  State<DuoSyncApp> createState() => _DuoSyncAppState();
+  State<CadenceApp> createState() => _CadenceAppState();
 }
 
-class _DuoSyncAppState extends State<DuoSyncApp> {
+class _CadenceAppState extends State<CadenceApp> {
   late final String _deviceId;
   late final Player _player;
   late final LocalPlayerController _localPlayer;
@@ -41,7 +41,7 @@ class _DuoSyncAppState extends State<DuoSyncApp> {
         return const PlayStreamSource(
           url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
           format: 'hls',
-          headers: {'User-Agent': 'DuoSync/0.3'},
+          headers: {'User-Agent': 'Cadence/0.3'},
         );
       },
     );
@@ -61,7 +61,7 @@ class _DuoSyncAppState extends State<DuoSyncApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'DuoSync',
+      title: 'Cadence',
       debugShowCheckedModeBanner: false,
       theme: ThemeData.dark(useMaterial3: true),
       home: HomeHubPage(

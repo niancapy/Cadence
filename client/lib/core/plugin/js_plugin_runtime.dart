@@ -28,7 +28,7 @@ class JsPluginRuntime {
   }
 
   void _injectHostSdk() {
-    _js.onMessage('duosync_host', (dynamic rawArgs) async {
+    _js.onMessage('cadence_host', (dynamic rawArgs) async {
       final args = rawArgs is String
           ? jsonDecode(rawArgs) as Map<String, dynamic>
           : Map<String, dynamic>.from(rawArgs as Map);
@@ -66,7 +66,7 @@ class JsPluginRuntime {
 
     _js.evaluate('''
       globalThis.__callHost = async function(method, params) {
-        const res = await sendMessage("duosync_host", JSON.stringify({ method, params }));
+        const res = await sendMessage("cadence_host", JSON.stringify({ method, params }));
         return res;
       };
       globalThis.sdk = {

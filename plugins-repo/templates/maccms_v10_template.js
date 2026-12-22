@@ -7,7 +7,7 @@ globalThis.manifest = {
   name: "MacCMS V10 通用模板源",
   version: "1.0.0",
   type: "video",
-  author: "duosync"
+  author: "cadence"
 };
 
 globalThis.search = async function(keyword, page = 1) {
