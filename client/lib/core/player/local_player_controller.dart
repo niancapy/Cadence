@@ -37,6 +37,9 @@ class LocalPlayerController extends ChangeNotifier {
   void Function(double speed)? onUserSpeedChange;
 
   StreamSubscription? _playingSub;
+  StreamSubscription<PlayerLog>? _gpuErrors;
+  NativePlayer? _fallbackPlayer;
+  Duration? Function()? _outputSeek;
   Timer? _historySaveTimer;
 
   LocalPlayerController({
@@ -44,6 +47,21 @@ class LocalPlayerController extends ChangeNotifier {
     required this.resolveStream,
     this.historyStore = const LocalHistoryStore(),
   }) {
+    final native = player.platform;
+    if (!kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        native is NativePlayer) {
+      _gpuErrors = player.stream.log
+          .where((log) =>
+              log.prefix.startsWith('vo/gpu') &&
+              (log.text.contains('EGL_BAD_ATTRIBUTE') ||
+                  log.text.contains('Could not create EGL context') ||
+                  log.text.contains(
+                      'Failed initializing any suitable GPU context')))
+          .take(1)
+          .listen((_) => _useMediaCodec(native));
+    }
+
     _playingSub = player.stream.playing.listen((playing) {
       if (!inRemoteGuard) onUserPlayPause?.call(playing);
       _persistLocalProgress();
@@ -56,6 +74,40 @@ class LocalPlayerController extends ChangeNotifier {
     );
   }
 
+  Future<void> _useMediaCodec(NativePlayer native) async {
+    _fallbackPlayer = native;
+    final openId = _openId;
+    var resumeMs = currentMedia?.startPositionMs ?? 0;
+    // mpv reports the current vo first. media_kit_video restores gpu on Surface reattachment.
+    await native.observeProperty('vo', (output) async {
+      if (_disposed || output != 'gpu') return;
+      await native.setProperty('vo', 'mediacodec_embed');
+      if (_disposed) return;
+      await native.setProperty('hwdec', 'mediacodec');
+      if (_disposed) return;
+      // A failed GPU context leaves the video track disabled even after changing vo.
+      await native.setProperty('vid', '1');
+      if (_disposed || openId != _openId || resumeMs == 0) return;
+      // EGL failure resets a pending seek. Seeking before the new output is ready can skip to the next keyframe.
+      final position = currentPositionMs == 0
+          ? Duration(milliseconds: resumeMs)
+          : player.state.position;
+      resumeMs = 0;
+      _outputSeek = () => position;
+      await native.observeProperty('vo-configured', (configured) async {
+        if (_disposed || configured != 'yes') return;
+        final target = _outputSeek?.call();
+        _outputSeek = null;
+        if (openId == _openId && target != null) {
+          // The seek reply is delivered by the same mpv event loop.
+          unawaited(runRemoteAction(() => player.seek(target)));
+        }
+        await native.unobserveProperty('vo-configured',
+            waitForInitialization: false);
+      }, waitForInitialization: false);
+    }, waitForInitialization: false);
+  }
+
   bool get inRemoteGuard => _remoteActions > 0 || _cooldown != null;
 
   int get currentPositionMs => player.state.position.inMilliseconds;
@@ -63,6 +115,37 @@ class LocalPlayerController extends ChangeNotifier {
 
   /// Executes an operation driven by remote WebSocket signaling without firing local user callbacks.
   Future<void> runRemoteAction(Future<void> Function() action) async {
+    final previous = _outputSeek;
+    if (previous == null) return _runGuarded(action);
+
+    // NativePlayer.seek emits completed=false even when time-pos lags.
+    // A pause or rate change alone must retain the previous target.
+    var sought = false;
+    final subscription = player.stream.completed.listen((completed) {
+      if (!completed) sought = true;
+    });
+    final before = player.state.position;
+    Duration? target;
+    _outputSeek = () {
+      if (target != null) return target;
+      final current = player.state.position;
+      return _remoteActions > 0 || current == before ? null : current;
+    };
+    try {
+      await _runGuarded(action);
+      // Let the asynchronous completed stream deliver the seek notification.
+      await Future<void>.value();
+      if (player.state.position != before) {
+        target = player.state.position;
+      } else if (!sought) {
+        target = previous();
+      }
+    } finally {
+      await subscription.cancel();
+    }
+  }
+
+  Future<void> _runGuarded(Future<void> Function() action) async {
     _remoteActions++;
     try {
       await action();
@@ -160,7 +243,8 @@ class LocalPlayerController extends ChangeNotifier {
   }
 
   Future<void> seekByUser(Duration target) async {
-    await runRemoteAction(() => player.seek(target));
+    if (_outputSeek != null) _outputSeek = () => target;
+    await _runGuarded(() => player.seek(target));
     onUserSeek?.call(target.inMilliseconds);
     await _persistLocalProgress(positionMs: target.inMilliseconds);
   }
@@ -169,7 +253,7 @@ class LocalPlayerController extends ChangeNotifier {
     if (!speed.isFinite || speed <= 0) {
       throw ArgumentError.value(speed, 'speed');
     }
-    await runRemoteAction(() => player.setRate(speed));
+    await _runGuarded(() => player.setRate(speed));
     baseSpeed = speed;
     notifyListeners();
     onUserSpeedChange?.call(speed);
@@ -194,6 +278,13 @@ class LocalPlayerController extends ChangeNotifier {
     _cooldown?.cancel();
     _historySaveTimer?.cancel();
     _playingSub?.cancel();
+    _gpuErrors?.cancel();
+    if (_outputSeek != null) {
+      unawaited(_fallbackPlayer!
+          .unobserveProperty('vo-configured', waitForInitialization: false));
+    }
+    unawaited(
+        _fallbackPlayer?.unobserveProperty('vo', waitForInitialization: false));
     super.dispose();
   }
 }
