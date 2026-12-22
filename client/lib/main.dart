@@ -22,7 +22,12 @@ void main() {
 }
 
 class CadenceApp extends StatefulWidget {
-  const CadenceApp({super.key});
+  final CadenceThemeController? themeController;
+
+  const CadenceApp({
+    super.key,
+    this.themeController,
+  });
 
   @override
   State<CadenceApp> createState() => _CadenceAppState();
@@ -37,6 +42,8 @@ class _CadenceAppState extends State<CadenceApp> {
   late final LocalPlayerController _localPlayer;
   late final SpaceApiClient _spaceApi;
   late final SyncSessionController _syncSession;
+  CadenceThemeController? _ownedThemeController;
+  late final CadenceThemeController _themeController;
 
   @override
   void initState() {
@@ -47,6 +54,14 @@ class _CadenceAppState extends State<CadenceApp> {
     _pluginRepository = PluginRepositoryService();
     _pluginHub = PluginHubController(repositoryService: _pluginRepository);
     unawaited(_pluginHub.loadSavedRepositories());
+
+    if (widget.themeController != null) {
+      _themeController = widget.themeController!;
+    } else {
+      _ownedThemeController = CadenceThemeController();
+      _themeController = _ownedThemeController!;
+      unawaited(_themeController.load());
+    }
 
     // Base layer (Red Line 1): 100% Local-First offline foundation.
     // Routes built-in demo episodes and subscribed QuickJS repository plugins
@@ -69,6 +84,7 @@ class _CadenceAppState extends State<CadenceApp> {
 
   @override
   void dispose() {
+    _ownedThemeController?.dispose();
     _syncSession.dispose();
     _localPlayer.dispose();
     _pluginHub.dispose();
@@ -80,12 +96,14 @@ class _CadenceAppState extends State<CadenceApp> {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: _syncSession,
+      animation: Listenable.merge([_syncSession, _themeController]),
       builder: (context, child) {
         return MaterialApp(
           title: 'Cadence',
           debugShowCheckedModeBanner: false,
-          theme: buildCadenceTheme(_syncSession.mode),
+          theme: buildCadenceLightTheme(_syncSession.mode),
+          darkTheme: buildCadenceDarkTheme(_syncSession.mode),
+          themeMode: _themeController.themeMode,
           themeAnimationDuration: CadenceTokens.modeTransitionDuration,
           themeAnimationCurve: CadenceTokens.modeTransitionCurve,
           home: child,
@@ -98,6 +116,7 @@ class _CadenceAppState extends State<CadenceApp> {
         deviceId: _deviceId,
         historyStore: _historyStore,
         pluginHub: _pluginHub,
+        themeController: _themeController,
       ),
     );
   }

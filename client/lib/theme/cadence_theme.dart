@@ -1,53 +1,186 @@
 import 'dart:ui' show FontFeature, lerpDouble;
 
+import 'package:shared_preferences/shared_preferences.dart';
+
 import '../core/protocol/ws_models.dart';
 import 'material_compat.dart';
 
-/// Three-mode micro-accent palette defined by `docs/design/DESIGN.md`.
-///
-/// Solo uses Silver Mist (`#E6E4DF`) + tool sage (`#8FA89B`).
-/// Private Duo uses Warm Ember (`#E08A7B`) + soft apricot (`#F4B8A8`).
-/// Party Room uses Signal Jade (`#4CC9B0`) + cool mint (`#86DFCD`).
+/// Classic Flutter Material 3 seed color (restrained Indigo baseline).
+const Color kCadenceSeedColor = Colors.indigo;
+
+/// Persistent theme mode controller supporting Light / Dark / System switching.
+class CadenceThemeController extends ChangeNotifier {
+  static const String storageKey = 'cadence_theme_mode_v1';
+
+  final Future<SharedPreferences> Function() _prefsProvider;
+  ThemeMode _themeMode;
+  bool _loaded = false;
+
+  CadenceThemeController({
+    ThemeMode initialMode = ThemeMode.system,
+    Future<SharedPreferences> Function()? prefsProvider,
+  })  : _themeMode = initialMode,
+        _prefsProvider = prefsProvider ?? SharedPreferences.getInstance;
+
+  ThemeMode get themeMode => _themeMode;
+  bool get isLoaded => _loaded;
+
+  /// Loads the persisted `ThemeMode` from `SharedPreferences`.
+  Future<void> load() async {
+    try {
+      final prefs = await _prefsProvider();
+      final raw = prefs.getString(storageKey);
+      final parsed = _parseThemeMode(raw);
+      _loaded = true;
+      if (parsed != null && parsed != _themeMode) {
+        _themeMode = parsed;
+        notifyListeners();
+      }
+    } catch (_) {
+      _loaded = true;
+    }
+  }
+
+  /// Sets [mode] immediately and persists it asynchronously.
+  Future<void> setThemeMode(ThemeMode mode) async {
+    if (_themeMode != mode) {
+      _themeMode = mode;
+      notifyListeners();
+    }
+    try {
+      final prefs = await _prefsProvider();
+      await prefs.setString(storageKey, _encodeThemeMode(mode));
+    } catch (_) {
+      // Ignore persistence failure so UI remains responsive.
+    }
+  }
+
+  /// Cycles cleanly between System -> Dark -> Light -> System so a single click
+  /// from default Light/System immediately switches to Dark, then Light, then System.
+  Future<void> cycleThemeMode() {
+    final next = switch (_themeMode) {
+      ThemeMode.system => ThemeMode.dark,
+      ThemeMode.dark => ThemeMode.light,
+      ThemeMode.light => ThemeMode.system,
+    };
+    return setThemeMode(next);
+  }
+
+  IconData get icon => switch (_themeMode) {
+        ThemeMode.system => Icons.brightness_auto_outlined,
+        ThemeMode.light => Icons.light_mode_outlined,
+        ThemeMode.dark => Icons.dark_mode_outlined,
+      };
+
+  String get label => switch (_themeMode) {
+        ThemeMode.system => '跟随系统',
+        ThemeMode.light => '明亮模式',
+        ThemeMode.dark => '暗黑模式',
+      };
+
+  String get toggleTooltip => switch (_themeMode) {
+        ThemeMode.system => '主题：跟随系统（点击切换暗黑）',
+        ThemeMode.dark => '主题：暗黑模式（点击切换明亮）',
+        ThemeMode.light => '主题：明亮模式（点击跟随系统）',
+      };
+
+  static String _encodeThemeMode(ThemeMode mode) => switch (mode) {
+        ThemeMode.light => 'light',
+        ThemeMode.dark => 'dark',
+        ThemeMode.system => 'system',
+      };
+
+  static ThemeMode? _parseThemeMode(String? raw) => switch (raw) {
+        'light' => ThemeMode.light,
+        'dark' => ThemeMode.dark,
+        'system' => ThemeMode.system,
+        _ => null,
+      };
+}
+
+/// Restrained three-mode Material 3 tonal accent palette derived directly from
+/// the active `ColorScheme`.
 @immutable
 class CadenceModePalette {
   final Color accent;
+  final Color onAccent;
   final Color accentSoft;
   final Color accentSurface;
+  final Color onAccentSurface;
   final Color accentBorder;
 
   const CadenceModePalette({
     required this.accent,
+    required this.onAccent,
     required this.accentSoft,
     required this.accentSurface,
+    required this.onAccentSurface,
     required this.accentBorder,
   });
 
-  static const solo = CadenceModePalette(
-    accent: Color(0xFFE6E4DF),
-    accentSoft: Color(0xFF8FA89B),
-    accentSurface: Color(0x1AE6E4DF),
-    accentBorder: Color(0x2EE6E4DF),
+  factory CadenceModePalette.fromColorScheme(
+    ColorScheme scheme,
+    SessionMode mode,
+  ) {
+    return switch (mode) {
+      SessionMode.solo => CadenceModePalette(
+          accent: scheme.primary,
+          onAccent: scheme.onPrimary,
+          accentSoft: scheme.primary,
+          accentSurface: scheme.primaryContainer,
+          onAccentSurface: scheme.onPrimaryContainer,
+          accentBorder: scheme.outlineVariant,
+        ),
+      SessionMode.duoPrivate => CadenceModePalette(
+          accent: scheme.tertiary,
+          onAccent: scheme.onTertiary,
+          accentSoft: scheme.tertiary,
+          accentSurface: scheme.tertiaryContainer,
+          onAccentSurface: scheme.onTertiaryContainer,
+          accentBorder: scheme.tertiary.withValues(alpha: 0.35),
+        ),
+      SessionMode.partyRoom => CadenceModePalette(
+          accent: scheme.secondary,
+          onAccent: scheme.onSecondary,
+          accentSoft: scheme.secondary,
+          accentSurface: scheme.secondaryContainer,
+          onAccentSurface: scheme.onSecondaryContainer,
+          accentBorder: scheme.secondary.withValues(alpha: 0.35),
+        ),
+    };
+  }
+
+  /// Light-mode static defaults derived from the classic Material 3 seed.
+  static final ColorScheme _lightReferenceScheme = ColorScheme.fromSeed(
+    seedColor: kCadenceSeedColor,
+    brightness: Brightness.light,
   );
 
-  static const duoPrivate = CadenceModePalette(
-    accent: Color(0xFFE08A7B),
-    accentSoft: Color(0xFFF4B8A8),
-    accentSurface: Color(0x29E08A7B),
-    accentBorder: Color(0x5CE08A7B),
-  );
+  static CadenceModePalette get solo =>
+      CadenceModePalette.fromColorScheme(_lightReferenceScheme, SessionMode.solo);
 
-  static const partyRoom = CadenceModePalette(
-    accent: Color(0xFF4CC9B0),
-    accentSoft: Color(0xFF86DFCD),
-    accentSurface: Color(0x264CC9B0),
-    accentBorder: Color(0x574CC9B0),
-  );
+  static CadenceModePalette get duoPrivate => CadenceModePalette.fromColorScheme(
+        _lightReferenceScheme,
+        SessionMode.duoPrivate,
+      );
 
-  static CadenceModePalette forMode(SessionMode mode) => switch (mode) {
-        SessionMode.solo => solo,
-        SessionMode.duoPrivate => duoPrivate,
-        SessionMode.partyRoom => partyRoom,
-      };
+  static CadenceModePalette get partyRoom => CadenceModePalette.fromColorScheme(
+        _lightReferenceScheme,
+        SessionMode.partyRoom,
+      );
+
+  static CadenceModePalette forMode(
+    SessionMode mode, {
+    ColorScheme? colorScheme,
+    Brightness brightness = Brightness.light,
+  }) {
+    final scheme = colorScheme ??
+        ColorScheme.fromSeed(
+          seedColor: kCadenceSeedColor,
+          brightness: brightness,
+        );
+    return CadenceModePalette.fromColorScheme(scheme, mode);
+  }
 
   static CadenceModePalette lerp(
     CadenceModePalette a,
@@ -56,8 +189,10 @@ class CadenceModePalette {
   ) {
     return CadenceModePalette(
       accent: Color.lerp(a.accent, b.accent, t)!,
+      onAccent: Color.lerp(a.onAccent, b.onAccent, t)!,
       accentSoft: Color.lerp(a.accentSoft, b.accentSoft, t)!,
       accentSurface: Color.lerp(a.accentSurface, b.accentSurface, t)!,
+      onAccentSurface: Color.lerp(a.onAccentSurface, b.onAccentSurface, t)!,
       accentBorder: Color.lerp(a.accentBorder, b.accentBorder, t)!,
     );
   }
@@ -67,19 +202,33 @@ class CadenceModePalette {
     if (identical(this, other)) return true;
     return other is CadenceModePalette &&
         other.accent == accent &&
+        other.onAccent == onAccent &&
         other.accentSoft == accentSoft &&
         other.accentSurface == accentSurface &&
+        other.onAccentSurface == onAccentSurface &&
         other.accentBorder == accentBorder;
   }
 
   @override
-  int get hashCode =>
-      Object.hash(accent, accentSoft, accentSurface, accentBorder);
+  int get hashCode => Object.hash(
+        accent,
+        onAccent,
+        accentSoft,
+        accentSurface,
+        onAccentSurface,
+        accentBorder,
+      );
 }
 
-/// Cadence Dark-First Cinema design system tokens (`ThemeExtension`).
+/// Cadence Material 3 semantic design tokens (`ThemeExtension`).
+///
+/// All surface, border, and text roles derive directly from the active
+/// `ColorScheme` so Light and Dark modes stay native, crisp, and WCAG-readable.
+/// Video player HUD overlays over pure black video keep explicit light-on-dark
+/// scrim tokens (`videoHudSurface`, `videoHudForeground`).
 @immutable
 class CadenceTokens extends ThemeExtension<CadenceTokens> {
+  final Brightness brightness;
   final Color surfaceCinema;
   final Color surfaceCanvas;
   final Color surfacePanel;
@@ -88,6 +237,9 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
   final Color surfaceInput;
   final Color overlayHud;
   final Color overlayHudStrong;
+  final Color videoHudForeground;
+  final Color videoHudSecondary;
+  final Color videoHudBorder;
   final Color borderSubtle;
   final Color borderDefault;
   final Color borderFocus;
@@ -107,6 +259,7 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
   final double radiusPill;
 
   const CadenceTokens({
+    required this.brightness,
     required this.surfaceCinema,
     required this.surfaceCanvas,
     required this.surfacePanel,
@@ -115,6 +268,9 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
     required this.surfaceInput,
     required this.overlayHud,
     required this.overlayHudStrong,
+    required this.videoHudForeground,
+    required this.videoHudSecondary,
+    required this.videoHudBorder,
     required this.borderSubtle,
     required this.borderDefault,
     required this.borderFocus,
@@ -130,70 +286,101 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
     this.radiusSm = 8,
     this.radiusControl = 12,
     this.radiusCard = 16,
-    this.radiusSheet = 20,
+    this.radiusSheet = 24,
     this.radiusPill = 999,
   });
 
-  factory CadenceTokens.dark(SessionMode mode) => CadenceTokens(
-        surfaceCinema: const Color(0xFF000000),
-        surfaceCanvas: const Color(0xFF0B0C0F),
-        surfacePanel: const Color(0xFF121419),
-        surfaceCard: const Color(0xFF181B22),
-        surfaceElevated: const Color(0xFF20242E),
-        surfaceInput: const Color(0xFF14171D),
-        overlayHud: const Color(0xBD0B0C0F),
-        overlayHudStrong: const Color(0xE00B0C0F),
-        borderSubtle: const Color(0x12FFFFFF),
-        borderDefault: const Color(0x21FFFFFF),
-        borderFocus: const Color(0x57FFFFFF),
-        textPrimary: const Color(0xFFF2F1EE),
-        textSecondary: const Color(0xFFA4A8B3),
-        textMuted: const Color(0xFF747A88),
-        textOnAccent: const Color(0xFF0B0C0F),
-        semanticSuccess: const Color(0xFF52C997),
-        semanticWarning: const Color(0xFFF0B44C),
-        semanticDanger: const Color(0xFFE86B6B),
-        semanticInfo: const Color(0xFF6BA6E8),
-        modePalette: CadenceModePalette.forMode(mode),
+  factory CadenceTokens.fromColorScheme(
+    ColorScheme scheme,
+    SessionMode mode,
+  ) {
+    final isDark = scheme.brightness == Brightness.dark;
+    final palette = CadenceModePalette.fromColorScheme(scheme, mode);
+
+    return CadenceTokens(
+      brightness: scheme.brightness,
+      surfaceCinema: const Color(0xFF000000),
+      surfaceCanvas: scheme.surface,
+      surfacePanel: scheme.surfaceContainerLow,
+      surfaceCard: scheme.surfaceContainerLow,
+      surfaceElevated: scheme.surfaceContainerHigh,
+      surfaceInput: scheme.surfaceContainerHighest,
+      overlayHud: const Color(0xAD000000),
+      overlayHudStrong: const Color(0xD9121318),
+      videoHudForeground: const Color(0xFFFFFFFF),
+      videoHudSecondary: const Color(0xCCFFFFFF),
+      videoHudBorder: const Color(0x33FFFFFF),
+      borderSubtle: scheme.outlineVariant,
+      borderDefault: scheme.outline,
+      borderFocus: scheme.primary,
+      textPrimary: scheme.onSurface,
+      textSecondary: scheme.onSurfaceVariant,
+      textMuted: scheme.onSurfaceVariant.withValues(alpha: 0.76),
+      textOnAccent: palette.onAccent,
+      semanticSuccess:
+          isDark ? const Color(0xFF6DD58C) : const Color(0xFF1B7F4B),
+      semanticWarning:
+          isDark ? const Color(0xFFFFB74D) : const Color(0xFFB26A00),
+      semanticDanger: scheme.error,
+      semanticInfo: scheme.primary,
+      modePalette: palette,
+    );
+  }
+
+  factory CadenceTokens.light(SessionMode mode) => CadenceTokens.fromColorScheme(
+        ColorScheme.fromSeed(
+          seedColor: kCadenceSeedColor,
+          brightness: Brightness.light,
+        ),
+        mode,
       );
 
-  /// 320ms smooth theme transition curve for Solo <-> Duo <-> Party switching.
-  static const Duration modeTransitionDuration = Duration(milliseconds: 320);
-  static const Curve modeTransitionCurve = Curves.easeOutExpo;
+  factory CadenceTokens.dark(SessionMode mode) => CadenceTokens.fromColorScheme(
+        ColorScheme.fromSeed(
+          seedColor: kCadenceSeedColor,
+          brightness: Brightness.dark,
+        ),
+        mode,
+      );
+
+  /// Smooth theme transition timing for Solo <-> Duo <-> Party switching.
+  static const Duration modeTransitionDuration = Duration(milliseconds: 280);
+  static const Curve modeTransitionCurve = Curves.easeOutCubic;
 
   /// Enforced tabular figures for timestamps, room codes, barrier counts & rates.
   static const List<FontFeature> tabularFeatures = [
     FontFeature.tabularFigures(),
   ];
 
-  /// Curated 8-color mid-low saturation Party Room member palette.
+  /// Curated 8-color Party Room member identity palette.
   static const List<Color> partyMemberColors = [
-    Color(0xFF6CC4B2),
-    Color(0xFFE39C7E),
-    Color(0xFF7FAEE8),
-    Color(0xFFD8B86A),
-    Color(0xFFB89BE0),
-    Color(0xFF8CC98A),
-    Color(0xFFE38DA2),
-    Color(0xFF8EC5D6),
+    Color(0xFF26A69A),
+    Color(0xFFEF7E56),
+    Color(0xFF5C8CE6),
+    Color(0xFFD6A43A),
+    Color(0xFF9C7CE0),
+    Color(0xFF5FB86B),
+    Color(0xFFDC6B8A),
+    Color(0xFF4CA7C2),
   ];
 
-  /// Top protective scrim gradient for readability over bright frames.
+  /// Top protective scrim gradient for readability over bright video frames.
   static const LinearGradient scrimTop = LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
-    colors: [Color(0xB8000000), Color(0x00000000)],
+    colors: [Color(0xB3000000), Color(0x00000000)],
   );
 
-  /// Bottom protective scrim gradient for progress bar and inputs.
+  /// Bottom protective scrim gradient for playback controls over video frames.
   static const LinearGradient scrimBottom = LinearGradient(
     begin: Alignment.bottomCenter,
     end: Alignment.topCenter,
-    colors: [Color(0xD1000000), Color(0x00000000)],
+    colors: [Color(0xCC000000), Color(0x00000000)],
   );
 
   @override
   CadenceTokens copyWith({
+    Brightness? brightness,
     Color? surfaceCinema,
     Color? surfaceCanvas,
     Color? surfacePanel,
@@ -202,6 +389,9 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
     Color? surfaceInput,
     Color? overlayHud,
     Color? overlayHudStrong,
+    Color? videoHudForeground,
+    Color? videoHudSecondary,
+    Color? videoHudBorder,
     Color? borderSubtle,
     Color? borderDefault,
     Color? borderFocus,
@@ -221,6 +411,7 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
     double? radiusPill,
   }) {
     return CadenceTokens(
+      brightness: brightness ?? this.brightness,
       surfaceCinema: surfaceCinema ?? this.surfaceCinema,
       surfaceCanvas: surfaceCanvas ?? this.surfaceCanvas,
       surfacePanel: surfacePanel ?? this.surfacePanel,
@@ -229,6 +420,9 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
       surfaceInput: surfaceInput ?? this.surfaceInput,
       overlayHud: overlayHud ?? this.overlayHud,
       overlayHudStrong: overlayHudStrong ?? this.overlayHudStrong,
+      videoHudForeground: videoHudForeground ?? this.videoHudForeground,
+      videoHudSecondary: videoHudSecondary ?? this.videoHudSecondary,
+      videoHudBorder: videoHudBorder ?? this.videoHudBorder,
       borderSubtle: borderSubtle ?? this.borderSubtle,
       borderDefault: borderDefault ?? this.borderDefault,
       borderFocus: borderFocus ?? this.borderFocus,
@@ -253,6 +447,7 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
   CadenceTokens lerp(ThemeExtension<CadenceTokens>? other, double t) {
     if (other is! CadenceTokens) return this;
     return CadenceTokens(
+      brightness: t < 0.5 ? brightness : other.brightness,
       surfaceCinema: Color.lerp(surfaceCinema, other.surfaceCinema, t)!,
       surfaceCanvas: Color.lerp(surfaceCanvas, other.surfaceCanvas, t)!,
       surfacePanel: Color.lerp(surfacePanel, other.surfacePanel, t)!,
@@ -262,6 +457,11 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
       overlayHud: Color.lerp(overlayHud, other.overlayHud, t)!,
       overlayHudStrong:
           Color.lerp(overlayHudStrong, other.overlayHudStrong, t)!,
+      videoHudForeground:
+          Color.lerp(videoHudForeground, other.videoHudForeground, t)!,
+      videoHudSecondary:
+          Color.lerp(videoHudSecondary, other.videoHudSecondary, t)!,
+      videoHudBorder: Color.lerp(videoHudBorder, other.videoHudBorder, t)!,
       borderSubtle: Color.lerp(borderSubtle, other.borderSubtle, t)!,
       borderDefault: Color.lerp(borderDefault, other.borderDefault, t)!,
       borderFocus: Color.lerp(borderFocus, other.borderFocus, t)!,
@@ -286,6 +486,7 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
     return other is CadenceTokens &&
+        other.brightness == brightness &&
         other.surfaceCinema == surfaceCinema &&
         other.surfaceCanvas == surfaceCanvas &&
         other.surfacePanel == surfacePanel &&
@@ -294,6 +495,9 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
         other.surfaceInput == surfaceInput &&
         other.overlayHud == overlayHud &&
         other.overlayHudStrong == overlayHudStrong &&
+        other.videoHudForeground == videoHudForeground &&
+        other.videoHudSecondary == videoHudSecondary &&
+        other.videoHudBorder == videoHudBorder &&
         other.borderSubtle == borderSubtle &&
         other.borderDefault == borderDefault &&
         other.borderFocus == borderFocus &&
@@ -315,6 +519,7 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
 
   @override
   int get hashCode => Object.hashAll([
+        brightness,
         surfaceCinema,
         surfaceCanvas,
         surfacePanel,
@@ -323,6 +528,9 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
         surfaceInput,
         overlayHud,
         overlayHudStrong,
+        videoHudForeground,
+        videoHudSecondary,
+        videoHudBorder,
         borderSubtle,
         borderDefault,
         borderFocus,
@@ -343,41 +551,39 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
       ]);
 }
 
-/// Compact utility type scale & tabular-figure formatting helpers.
+/// Clean Material 3 typography & tabular-figure formatting helpers.
 abstract final class CadenceTypography {
   static const List<String> fontFallback = [
-    'SF Pro Text',
-    'PingFang SC',
     'Segoe UI Variable',
     'Segoe UI',
     'Microsoft YaHei UI',
+    'SF Pro Text',
+    'PingFang SC',
     'Roboto',
     'Noto Sans CJK SC',
   ];
 
   static TextStyle displayPage(CadenceTokens t) => TextStyle(
-        fontSize: 24,
+        fontSize: 22,
         fontWeight: FontWeight.w600,
-        height: 1.25,
-        letterSpacing: -0.48,
+        height: 1.28,
+        letterSpacing: -0.2,
         color: t.textPrimary,
         fontFamilyFallback: fontFallback,
       );
 
   static TextStyle titleCard(CadenceTokens t) => TextStyle(
-        fontSize: 17,
+        fontSize: 16,
         fontWeight: FontWeight.w600,
-        height: 1.32,
-        letterSpacing: -0.17,
+        height: 1.35,
         color: t.textPrimary,
         fontFamilyFallback: fontFallback,
       );
 
   static TextStyle titleSection(CadenceTokens t) => TextStyle(
-        fontSize: 14,
+        fontSize: 14.5,
         fontWeight: FontWeight.w600,
         height: 1.35,
-        letterSpacing: 0.14,
         color: t.textPrimary,
         fontFamilyFallback: fontFallback,
       );
@@ -391,7 +597,7 @@ abstract final class CadenceTypography {
       );
 
   static TextStyle bodyCompact(CadenceTokens t, {Color? color}) => TextStyle(
-        fontSize: 13,
+        fontSize: 13.5,
         fontWeight: FontWeight.w500,
         height: 1.40,
         color: color ?? t.textPrimary,
@@ -399,19 +605,17 @@ abstract final class CadenceTypography {
       );
 
   static TextStyle labelCaption(CadenceTokens t, {Color? color}) => TextStyle(
-        fontSize: 12,
+        fontSize: 12.5,
         fontWeight: FontWeight.w500,
         height: 1.35,
-        letterSpacing: 0.12,
         color: color ?? t.textSecondary,
         fontFamilyFallback: fontFallback,
       );
 
   static TextStyle labelMicro(CadenceTokens t, {Color? color}) => TextStyle(
-        fontSize: 11,
+        fontSize: 11.5,
         fontWeight: FontWeight.w500,
-        height: 1.25,
-        letterSpacing: 0.22,
+        height: 1.28,
         color: color ?? t.textMuted,
         fontFamilyFallback: fontFallback,
       );
@@ -420,7 +624,7 @@ abstract final class CadenceTypography {
         fontSize: 24,
         fontWeight: FontWeight.w600,
         height: 1.20,
-        letterSpacing: 4.0,
+        letterSpacing: 3.6,
         color: color ?? t.textPrimary,
         fontFeatures: CadenceTokens.tabularFeatures,
         fontFamilyFallback: fontFallback,
@@ -468,162 +672,59 @@ abstract final class CadenceTypography {
   }
 }
 
-/// Builds the complete Material 3 dark cinema `ThemeData` for [mode].
-ThemeData buildCadenceTheme(SessionMode mode) {
-  final tokens = CadenceTokens.dark(mode);
-  final accent = tokens.modePalette.accent;
-
-  final colorScheme = ColorScheme.dark(
-    brightness: Brightness.dark,
-    primary: accent,
-    onPrimary: tokens.textOnAccent,
-    secondary: tokens.modePalette.accentSoft,
-    onSecondary: tokens.textOnAccent,
-    surface: tokens.surfaceCard,
-    onSurface: tokens.textPrimary,
-    surfaceContainerLowest: tokens.surfaceCanvas,
-    surfaceContainerLow: tokens.surfacePanel,
-    surfaceContainer: tokens.surfaceCard,
-    surfaceContainerHigh: tokens.surfaceElevated,
-    outline: tokens.borderDefault,
-    outlineVariant: tokens.borderSubtle,
-    error: tokens.semanticDanger,
-    onError: tokens.textOnAccent,
+/// Builds a clean native Flutter Material 3 `ThemeData` from `ColorScheme.fromSeed`.
+ThemeData buildCadenceTheme(
+  SessionMode mode, {
+  Brightness brightness = Brightness.light,
+  Color seedColor = kCadenceSeedColor,
+}) {
+  final colorScheme = ColorScheme.fromSeed(
+    seedColor: seedColor,
+    brightness: brightness,
   );
+  final tokens = CadenceTokens.fromColorScheme(colorScheme, mode);
 
   return ThemeData(
     useMaterial3: true,
-    brightness: Brightness.dark,
+    brightness: brightness,
     colorScheme: colorScheme,
-    scaffoldBackgroundColor: tokens.surfaceCanvas,
-    canvasColor: tokens.surfaceCanvas,
-    dividerColor: tokens.borderSubtle,
     extensions: [tokens],
-    appBarTheme: AppBarTheme(
-      backgroundColor: tokens.surfaceCanvas,
-      foregroundColor: tokens.textPrimary,
-      elevation: 0,
-      scrolledUnderElevation: 0,
-      surfaceTintColor: Colors.transparent,
+    appBarTheme: const AppBarTheme(
+      centerTitle: false,
+      scrolledUnderElevation: 1,
     ),
-    cardTheme: CardThemeData(
-      color: tokens.surfaceCard,
-      elevation: 0,
+    cardTheme: const CardThemeData(
       margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.radiusCard),
-        side: BorderSide(color: tokens.borderSubtle),
-      ),
-    ),
-    dialogTheme: DialogThemeData(
-      backgroundColor: tokens.surfaceElevated,
-      surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.radiusCard),
-        side: BorderSide(color: tokens.borderDefault),
-      ),
-    ),
-    bottomSheetTheme: BottomSheetThemeData(
-      backgroundColor: tokens.surfaceElevated,
-      surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(tokens.radiusSheet),
-        ),
-        side: BorderSide(color: tokens.borderDefault),
-      ),
-    ),
-    snackBarTheme: SnackBarThemeData(
-      backgroundColor: tokens.surfaceElevated,
-      contentTextStyle: CadenceTypography.bodyCompact(tokens),
-      behavior: SnackBarBehavior.floating,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(tokens.radiusControl),
-        side: BorderSide(color: tokens.borderDefault),
-      ),
-    ),
-    tooltipTheme: TooltipThemeData(
-      decoration: BoxDecoration(
-        color: tokens.surfaceElevated,
-        borderRadius: BorderRadius.circular(tokens.radiusSm),
-        border: Border.all(color: tokens.borderDefault),
-      ),
-      textStyle: CadenceTypography.labelCaption(tokens, color: tokens.textPrimary),
-    ),
-    filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(
-        backgroundColor: accent,
-        foregroundColor: tokens.textOnAccent,
-        disabledBackgroundColor: tokens.surfaceElevated,
-        disabledForegroundColor: tokens.textMuted,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        textStyle: CadenceTypography.bodyCompact(tokens),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(tokens.radiusControl),
-        ),
-      ),
-    ),
-    outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(
-        foregroundColor: tokens.textPrimary,
-        side: BorderSide(color: tokens.borderDefault),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-        textStyle: CadenceTypography.bodyCompact(tokens),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(tokens.radiusControl),
-        ),
-      ),
-    ),
-    textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(
-        foregroundColor: tokens.textSecondary,
-        textStyle: CadenceTypography.bodyCompact(tokens),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(tokens.radiusSm),
-        ),
-      ),
+      clipBehavior: Clip.antiAlias,
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: tokens.surfaceInput,
-      hintStyle: TextStyle(color: tokens.textMuted, fontSize: 13.5),
-      labelStyle: TextStyle(color: tokens.textSecondary, fontSize: 13),
+      fillColor: colorScheme.surfaceContainerLowest,
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: BorderSide(color: tokens.borderSubtle),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: BorderSide(color: tokens.borderSubtle),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: BorderSide(color: accent, width: 1.4),
-      ),
-      errorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: BorderSide(color: tokens.semanticDanger, width: 1.2),
-      ),
-      focusedErrorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(10),
-        borderSide: BorderSide(color: tokens.semanticDanger, width: 1.4),
+        borderRadius: BorderRadius.circular(12),
       ),
     ),
-    sliderTheme: SliderThemeData(
-      trackHeight: 3,
-      activeTrackColor: accent,
-      inactiveTrackColor: const Color(0x33FFFFFF),
-      thumbColor: accent,
-      overlayColor: tokens.modePalette.accentSurface,
-      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-      overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+    snackBarTheme: const SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+    ),
+    bottomSheetTheme: const BottomSheetThemeData(
+      showDragHandle: true,
     ),
   );
 }
 
-/// Smoothly interpolates `CadenceTokens` over 320ms when switching session modes
-/// without recreating descendant subtrees (preserving video playback state).
+/// Builds the classic Material 3 Light theme for [mode].
+ThemeData buildCadenceLightTheme([SessionMode mode = SessionMode.solo]) =>
+    buildCadenceTheme(mode, brightness: Brightness.light);
+
+/// Builds the classic Material 3 Dark theme for [mode].
+ThemeData buildCadenceDarkTheme([SessionMode mode = SessionMode.solo]) =>
+    buildCadenceTheme(mode, brightness: Brightness.dark);
+
+/// Smoothly interpolates `CadenceTokens` when switching session modes while
+/// automatically respecting the active Light/Dark brightness and preserving
+/// descendant video playback subtrees.
 class CadenceModeTheme extends StatelessWidget {
   final SessionMode mode;
   final Widget child;
@@ -636,8 +737,9 @@ class CadenceModeTheme extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final brightness = Theme.of(context).brightness;
     return AnimatedTheme(
-      data: buildCadenceTheme(mode),
+      data: buildCadenceTheme(mode, brightness: brightness),
       duration: CadenceTokens.modeTransitionDuration,
       curve: CadenceTokens.modeTransitionCurve,
       child: child,
@@ -647,7 +749,12 @@ class CadenceModeTheme extends StatelessWidget {
 
 /// Shorthand accessor for `CadenceTokens` from `BuildContext`.
 extension CadenceThemeContext on BuildContext {
-  CadenceTokens get cadence =>
-      Theme.of(this).extension<CadenceTokens>() ??
-      CadenceTokens.dark(SessionMode.solo);
+  CadenceTokens get cadence {
+    final existing = Theme.of(this).extension<CadenceTokens>();
+    if (existing != null) return existing;
+    return CadenceTokens.fromColorScheme(
+      Theme.of(this).colorScheme,
+      SessionMode.solo,
+    );
+  }
 }

@@ -1271,7 +1271,7 @@ class _WatchPageState extends State<WatchPage>
                                               tokens.radiusPill,
                                             ),
                                             border: Border.all(
-                                              color: tokens.borderDefault,
+                                              color: tokens.videoHudBorder,
                                             ),
                                           ),
                                           child: Text(
@@ -1280,7 +1280,7 @@ class _WatchPageState extends State<WatchPage>
                                             style:
                                                 CadenceTypography.labelCaption(
                                               tokens,
-                                              color: tokens.textPrimary,
+                                              color: tokens.videoHudForeground,
                                             ),
                                           ),
                                         ),
@@ -1457,40 +1457,53 @@ class _WatchPageState extends State<WatchPage>
                                         ? null
                                         : (constraints.maxHeight * 0.62)
                                             .clamp(280.0, 460.0),
-                                    child: _activeDrawer ==
-                                            _ActiveDrawer.episodes
-                                        ? EpisodeSelectorPanel(
-                                            lines: _episodeLines,
-                                            currentMedia: activeMedia,
-                                            canControl: session.canControlRoom,
-                                            onClose: () => setState(() =>
-                                                _activeDrawer =
-                                                    _ActiveDrawer.none),
-                                            onSelectEpisode: _selectEpisode,
-                                            onSelectCatalogMedia:
-                                                _selectCatalogMedia,
-                                            onOpenPluginSearch:
-                                                widget.pluginHub != null
-                                                    ? _openPluginSearchSheet
-                                                    : null,
-                                          )
-                                        : HotPromotePanel(
-                                            initialServerUrl:
-                                                widget.serverBaseUrl,
-                                            initialNickname: widget.nickname,
-                                            currentPosition: _position,
-                                            mediaTitle:
-                                                lp.currentMedia?.title ??
-                                                    widget.pendingMedia
-                                                        ?.title ??
-                                                    '当前播放内容',
-                                            busy: _promoteBusy,
-                                            errorText: _promoteError,
-                                            onClose: () => setState(() =>
-                                                _activeDrawer =
-                                                    _ActiveDrawer.none),
-                                            onPromote: _handleHotPromote,
-                                          ),
+                                    child: Material(
+                                      elevation: 6,
+                                      color: Theme.of(themedContext)
+                                          .colorScheme
+                                          .surface,
+                                      clipBehavior: Clip.antiAlias,
+                                      borderRadius: isWideOverlay
+                                          ? BorderRadius.zero
+                                          : const BorderRadius.vertical(
+                                              top: Radius.circular(24),
+                                            ),
+                                      child: _activeDrawer ==
+                                              _ActiveDrawer.episodes
+                                          ? EpisodeSelectorPanel(
+                                              lines: _episodeLines,
+                                              currentMedia: activeMedia,
+                                              canControl:
+                                                  session.canControlRoom,
+                                              onClose: () => setState(() =>
+                                                  _activeDrawer =
+                                                      _ActiveDrawer.none),
+                                              onSelectEpisode: _selectEpisode,
+                                              onSelectCatalogMedia:
+                                                  _selectCatalogMedia,
+                                              onOpenPluginSearch:
+                                                  widget.pluginHub != null
+                                                      ? _openPluginSearchSheet
+                                                      : null,
+                                            )
+                                          : HotPromotePanel(
+                                              initialServerUrl:
+                                                  widget.serverBaseUrl,
+                                              initialNickname: widget.nickname,
+                                              currentPosition: _position,
+                                              mediaTitle:
+                                                  lp.currentMedia?.title ??
+                                                      widget.pendingMedia
+                                                          ?.title ??
+                                                      '当前播放内容',
+                                              busy: _promoteBusy,
+                                              errorText: _promoteError,
+                                              onClose: () => setState(() =>
+                                                  _activeDrawer =
+                                                      _ActiveDrawer.none),
+                                              onPromote: _handleHotPromote,
+                                            ),
+                                    ),
                                   ),
                               ],
                             );

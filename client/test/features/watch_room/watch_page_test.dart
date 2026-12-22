@@ -985,5 +985,89 @@ void main() {
       expect(find.byKey(const ValueKey('watch_empty_open_episodes_btn')),
           findsNothing);
     });
+
+    testWidgets(
+        'WatchPage adapts empty guide and drawers across Light & Dark themes while keeping pure-black video canvas and Red Line 1',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      int initCount = 0;
+      int disposeCount = 0;
+
+      final player = FakePlayer(playing: false, duration: Duration.zero);
+      final localPlayer = createTestLocalPlayer(
+        player: player,
+        initialMedia: null,
+      );
+      final session = TestSyncSessionController(localPlayer: localPlayer);
+      final themeController = CadenceThemeController(
+        initialMode: ThemeMode.light,
+      );
+      addTearDown(() async {
+        themeController.dispose();
+        session.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        AnimatedBuilder(
+          animation: themeController,
+          builder: (context, child) {
+            return MaterialApp(
+              theme: buildCadenceLightTheme(SessionMode.solo),
+              darkTheme: buildCadenceDarkTheme(SessionMode.solo),
+              themeMode: themeController.themeMode,
+              home: child,
+            );
+          },
+          child: WatchPage(
+            localPlayer: localPlayer,
+            syncSession: session,
+            deviceId: 'dev_theme_watch',
+            videoSurfaceBuilder: (_) => _LifecycleTrackingVideoSurface(
+              onInit: () => initCount++,
+              onDispose: () => disposeCount++,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Light mode: video Scaffold stays pure black, empty guide Card uses Light surface
+      final lightScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+      expect(lightScaffold.backgroundColor, const Color(0xFF000000));
+      final lightGuideCard = tester.widget<Card>(
+        find.descendant(
+          of: find.byKey(const ValueKey('watch_empty_media_guide')),
+          matching: find.byType(Card),
+        ),
+      );
+      expect(lightGuideCard.color!.computeLuminance(), greaterThan(0.75));
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      // Switch to Dark mode live -> video canvas remains mounted (Red Line 1), Card turns Dark
+      await themeController.setThemeMode(ThemeMode.dark);
+      await tester.pumpAndSettle();
+
+      final darkScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+      expect(darkScaffold.backgroundColor, const Color(0xFF000000));
+      final darkGuideCard = tester.widget<Card>(
+        find.descendant(
+          of: find.byKey(const ValueKey('watch_empty_media_guide')),
+          matching: find.byType(Card),
+        ),
+      );
+      expect(darkGuideCard.color!.computeLuminance(), lessThan(0.25));
+      expect(darkGuideCard.color, isNot(lightGuideCard.color));
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+    });
   });
 }

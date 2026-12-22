@@ -2,42 +2,52 @@ import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  group('CadenceTokens & CadenceModePalette', () {
-    test('provides exact Dark-First Cinema tokens and three-mode accents', () {
-      final solo = CadenceTokens.dark(SessionMode.solo);
-      final duo = CadenceTokens.dark(SessionMode.duoPrivate);
-      final party = CadenceTokens.dark(SessionMode.partyRoom);
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
 
-      // Shared cinema surface ladder
-      expect(solo.surfaceCinema, const Color(0xFF000000));
-      expect(solo.surfaceCanvas, const Color(0xFF0B0C0F));
-      expect(solo.surfacePanel, const Color(0xFF121419));
-      expect(solo.surfaceCard, const Color(0xFF181B22));
-      expect(solo.surfaceElevated, const Color(0xFF20242E));
-      expect(solo.textPrimary, const Color(0xFFF2F1EE));
-      expect(solo.semanticSuccess, const Color(0xFF52C997));
-      expect(solo.semanticWarning, const Color(0xFFF0B44C));
-      expect(solo.semanticDanger, const Color(0xFFE86B6B));
+  group('Classic Material 3 Theme & CadenceTokens', () {
+    test('derives Light and Dark tokens directly from Material 3 ColorScheme.fromSeed',
+        () {
+      final lightTheme = buildCadenceLightTheme(SessionMode.solo);
+      final darkTheme = buildCadenceDarkTheme(SessionMode.solo);
 
-      // Three distinct mode micro-accents
-      expect(solo.modePalette.accent, const Color(0xFFE6E4DF));
-      expect(solo.modePalette.accentSoft, const Color(0xFF8FA89B));
+      expect(lightTheme.useMaterial3, isTrue);
+      expect(darkTheme.useMaterial3, isTrue);
+      expect(lightTheme.brightness, Brightness.light);
+      expect(darkTheme.brightness, Brightness.dark);
 
-      expect(duo.modePalette.accent, const Color(0xFFE08A7B));
-      expect(duo.modePalette.accentSoft, const Color(0xFFF4B8A8));
+      final lightSolo = lightTheme.extension<CadenceTokens>()!;
+      final darkSolo = darkTheme.extension<CadenceTokens>()!;
+      final lightDuo = CadenceTokens.light(SessionMode.duoPrivate);
+      final lightParty = CadenceTokens.light(SessionMode.partyRoom);
 
-      expect(party.modePalette.accent, const Color(0xFF4CC9B0));
-      expect(party.modePalette.accentSoft, const Color(0xFF86DFCD));
+      // Video canvas is always pure black in both Light and Dark modes
+      expect(lightSolo.surfaceCinema, const Color(0xFF000000));
+      expect(darkSolo.surfaceCinema, const Color(0xFF000000));
 
-      // Curated 8-color member palette
+      // Surfaces derive directly from ColorScheme and separate Light vs Dark clearly
+      expect(lightSolo.surfaceCanvas, lightTheme.colorScheme.surface);
+      expect(darkSolo.surfaceCanvas, darkTheme.colorScheme.surface);
+      expect(lightSolo.surfaceCanvas.computeLuminance(), greaterThan(0.8));
+      expect(darkSolo.surfaceCanvas.computeLuminance(), lessThan(0.2));
+      expect(lightSolo.textPrimary, lightTheme.colorScheme.onSurface);
+      expect(darkSolo.textPrimary, darkTheme.colorScheme.onSurface);
+
+      // Three modes map cleanly to Material 3 primary / tertiary / secondary tonal roles
+      expect(lightSolo.modePalette.accent, lightTheme.colorScheme.primary);
+      expect(lightDuo.modePalette.accent, lightTheme.colorScheme.tertiary);
+      expect(lightParty.modePalette.accent, lightTheme.colorScheme.secondary);
+
+      // Curated 8-color Party Room member palette
       expect(CadenceTokens.partyMemberColors.length, 8);
-      expect(CadenceTokens.partyMemberColors.first, const Color(0xFF6CC4B2));
     });
 
     test('copyWith overrides targeted fields while preserving all others', () {
-      final base = CadenceTokens.dark(SessionMode.solo);
+      final base = CadenceTokens.light(SessionMode.solo);
       final updated = base.copyWith(
         modePalette: CadenceModePalette.duoPrivate,
         radiusCard: 20,
@@ -45,14 +55,14 @@ void main() {
 
       expect(updated.modePalette, CadenceModePalette.duoPrivate);
       expect(updated.radiusCard, 20);
-      expect(updated.surfaceCanvas, const Color(0xFF0B0C0F));
-      expect(updated.surfaceCard, const Color(0xFF181B22));
+      expect(updated.surfaceCanvas, base.surfaceCanvas);
+      expect(updated.surfaceCard, base.surfaceCard);
       expect(updated.radiusControl, 12);
     });
 
     test('lerp interpolates mode palettes and radii accurately across t', () {
-      final solo = CadenceTokens.dark(SessionMode.solo);
-      final duo = CadenceTokens.dark(SessionMode.duoPrivate).copyWith(
+      final solo = CadenceTokens.light(SessionMode.solo);
+      final duo = CadenceTokens.light(SessionMode.duoPrivate).copyWith(
         radiusCard: 24,
       );
 
@@ -60,32 +70,37 @@ void main() {
       final atMid = solo.lerp(duo, 0.5);
       final atEnd = solo.lerp(duo, 1.0);
 
-      expect(atStart.modePalette.accent, const Color(0xFFE6E4DF));
-      expect(atEnd.modePalette.accent, const Color(0xFFE08A7B));
+      expect(atStart.modePalette.accent, solo.modePalette.accent);
+      expect(atEnd.modePalette.accent, duo.modePalette.accent);
       expect(
         atMid.modePalette.accent,
-        Color.lerp(const Color(0xFFE6E4DF), const Color(0xFFE08A7B), 0.5),
+        Color.lerp(solo.modePalette.accent, duo.modePalette.accent, 0.5),
       );
       expect(atMid.radiusCard, 20.0);
       expect(solo.lerp(null, 0.5), solo);
     });
 
-    testWidgets('CadenceModeTheme smoothly interpolates theme over 320ms',
+    testWidgets(
+        'CadenceModeTheme interpolates mode accents while preserving Light/Dark brightness',
         (tester) async {
       SessionMode activeMode = SessionMode.solo;
+      ThemeMode activeThemeMode = ThemeMode.light;
       late StateSetter setHostState;
-      Color? observedAccent;
+      CadenceTokens? observedTokens;
 
       await tester.pumpWidget(
         StatefulBuilder(
           builder: (context, setState) {
             setHostState = setState;
             return MaterialApp(
+              theme: buildCadenceLightTheme(SessionMode.solo),
+              darkTheme: buildCadenceDarkTheme(SessionMode.solo),
+              themeMode: activeThemeMode,
               home: CadenceModeTheme(
                 mode: activeMode,
                 child: Builder(
                   builder: (ctx) {
-                    observedAccent = ctx.cadence.modePalette.accent;
+                    observedTokens = ctx.cadence;
                     return const SizedBox.shrink();
                   },
                 ),
@@ -95,25 +110,73 @@ void main() {
         ),
       );
 
-      expect(observedAccent, const Color(0xFFE6E4DF));
+      final expectedLightSolo = CadenceTokens.light(SessionMode.solo);
+      final expectedLightDuo = CadenceTokens.light(SessionMode.duoPrivate);
+      final expectedDarkParty = CadenceTokens.dark(SessionMode.partyRoom);
+
+      expect(observedTokens?.brightness, Brightness.light);
+      expect(observedTokens?.modePalette.accent, expectedLightSolo.modePalette.accent);
 
       setHostState(() => activeMode = SessionMode.duoPrivate);
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 160));
-      expect(observedAccent, isNot(const Color(0xFFE6E4DF)));
-      expect(observedAccent, isNot(const Color(0xFFE08A7B)));
+      await tester.pump(const Duration(milliseconds: 140));
+      expect(
+        observedTokens?.modePalette.accent,
+        isNot(expectedLightSolo.modePalette.accent),
+      );
+      expect(
+        observedTokens?.modePalette.accent,
+        isNot(expectedLightDuo.modePalette.accent),
+      );
 
       await tester.pumpAndSettle();
-      expect(observedAccent, const Color(0xFFE08A7B));
+      expect(observedTokens?.modePalette.accent, expectedLightDuo.modePalette.accent);
 
-      setHostState(() => activeMode = SessionMode.partyRoom);
+      // Switching app themeMode to Dark propagates Dark brightness into CadenceModeTheme
+      setHostState(() {
+        activeThemeMode = ThemeMode.dark;
+        activeMode = SessionMode.partyRoom;
+      });
       await tester.pumpAndSettle();
-      expect(observedAccent, const Color(0xFF4CC9B0));
+      expect(observedTokens?.brightness, Brightness.dark);
+      expect(
+        observedTokens?.modePalette.accent,
+        expectedDarkParty.modePalette.accent,
+      );
+    });
+
+    test('CadenceThemeController cycles, persists, and reloads ThemeMode',
+        () async {
+      final ctrl = CadenceThemeController();
+      expect(ctrl.themeMode, ThemeMode.system);
+
+      await ctrl.cycleThemeMode();
+      expect(ctrl.themeMode, ThemeMode.dark);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(CadenceThemeController.storageKey), 'dark');
+
+      await ctrl.cycleThemeMode();
+      expect(ctrl.themeMode, ThemeMode.light);
+      expect(prefs.getString(CadenceThemeController.storageKey), 'light');
+
+      await ctrl.cycleThemeMode();
+      expect(ctrl.themeMode, ThemeMode.system);
+      expect(prefs.getString(CadenceThemeController.storageKey), 'system');
+
+      await ctrl.setThemeMode(ThemeMode.dark);
+
+      final restored = CadenceThemeController();
+      await restored.load();
+      expect(restored.isLoaded, isTrue);
+      expect(restored.themeMode, ThemeMode.dark);
+
+      ctrl.dispose();
+      restored.dispose();
     });
 
     test('CadenceTypography enforces tabular figures and formats codes/times',
         () {
-      final tokens = CadenceTokens.dark(SessionMode.solo);
+      final tokens = CadenceTokens.light(SessionMode.solo);
       final tabular = CadenceTypography.tabular(
         CadenceTypography.bodyCompact(tokens),
       );

@@ -2,8 +2,9 @@ import '../../../core/protocol/ws_models.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
-/// Bottom cinema control bar with tabular progress scrubber, playback actions,
-/// speed selector, local mute toggle, and Duo/Party quick bubble input.
+/// Bottom video playback control bar layered over the pure-black video scrim.
+/// Uses standard Material icons, standard `Slider`, and crisp white foregrounds
+/// so controls stay cleanly legible in both Light and Dark app themes.
 class WatchBottomControls extends StatefulWidget {
   final SessionMode mode;
   final bool isPlaying;
@@ -58,11 +59,10 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
   @override
   Widget build(BuildContext context) {
     final tokens = context.cadence;
-    final accent = tokens.modePalette.accent;
     final totalMs = widget.duration.inMilliseconds;
     final maxMs = totalMs > 0 ? totalMs.toDouble() : 1000.0;
-    final currentMs =
-        (_draggingMs ?? widget.position.inMilliseconds.toDouble()).clamp(0.0, maxMs);
+    final currentMs = (_draggingMs ?? widget.position.inMilliseconds.toDouble())
+        .clamp(0.0, maxMs);
     final displayPos = Duration(milliseconds: currentMs.round());
 
     return LayoutBuilder(
@@ -71,7 +71,7 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
         return Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Sleek Cinema Progress Scrubber
+            // Standard Material 3 Slider over translucent scrim
             Row(
               children: [
                 Text(
@@ -79,18 +79,22 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
                   style: CadenceTypography.tabular(
                     CadenceTypography.labelCaption(
                       tokens,
-                      color: tokens.textPrimary,
+                      color: tokens.videoHudForeground,
                     ),
                   ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: SliderTheme(
-                    data: Theme.of(context).sliderTheme.copyWith(
-                          activeTrackColor: accent,
-                          thumbColor: accent,
-                          overlayColor: tokens.modePalette.accentSurface,
-                        ),
+                    data: SliderTheme.of(context).copyWith(
+                      trackHeight: 3.5,
+                      activeTrackColor: Colors.white,
+                      inactiveTrackColor: Colors.white30,
+                      thumbColor: Colors.white,
+                      overlayColor: Colors.white24,
+                      thumbShape:
+                          const RoundSliderThumbShape(enabledThumbRadius: 6.5),
+                    ),
                     child: Slider(
                       value: currentMs,
                       min: 0,
@@ -114,19 +118,20 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
                 Text(
                   CadenceTypography.formatDuration(widget.duration),
                   style: CadenceTypography.tabular(
-                    CadenceTypography.labelCaption(tokens),
+                    CadenceTypography.labelCaption(
+                      tokens,
+                      color: tokens.videoHudSecondary,
+                    ),
                   ),
                 ),
               ],
             ),
             const SizedBox(height: 6),
-
-            // Playback controls + mode-aware bubble bar
             if (isCompact)
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _buildControlStrip(tokens),
+                  _buildControlStrip(context, tokens),
                   if (widget.mode != SessionMode.solo) ...[
                     const SizedBox(height: 8),
                     _buildBubbleInputRow(tokens, compact: true),
@@ -136,7 +141,7 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
             else
               Row(
                 children: [
-                  _buildControlStrip(tokens),
+                  _buildControlStrip(context, tokens),
                   const SizedBox(width: 14),
                   if (widget.mode != SessionMode.solo)
                     Expanded(child: _buildBubbleInputRow(tokens, compact: false))
@@ -150,7 +155,8 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
     );
   }
 
-  Widget _buildControlStrip(CadenceTokens tokens) {
+  Widget _buildControlStrip(BuildContext context, CadenceTokens tokens) {
+    final colorScheme = Theme.of(context).colorScheme;
     return Wrap(
       spacing: 4,
       runSpacing: 4,
@@ -165,7 +171,7 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
           },
           icon: Icon(
             widget.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-            color: tokens.textPrimary,
+            color: tokens.videoHudForeground,
             size: 26,
           ),
         ),
@@ -178,7 +184,7 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
           },
           icon: Icon(
             Icons.replay_10_rounded,
-            color: tokens.textSecondary,
+            color: tokens.videoHudSecondary,
             size: 20,
           ),
         ),
@@ -190,7 +196,7 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
           },
           icon: Icon(
             Icons.forward_10_rounded,
-            color: tokens.textSecondary,
+            color: tokens.videoHudSecondary,
             size: 20,
           ),
         ),
@@ -201,16 +207,13 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
             widget.onToggleMute();
           },
           icon: Icon(
-            widget.isMuted
-                ? Icons.volume_off_rounded
-                : Icons.volume_up_rounded,
-            color: tokens.textSecondary,
+            widget.isMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+            color: tokens.videoHudSecondary,
             size: 20,
           ),
         ),
         PopupMenuButton<double>(
           tooltip: '倍速选择',
-          color: tokens.surfaceElevated,
           onSelected: (rate) {
             widget.onUserInteraction();
             widget.onSpeedSelected(rate);
@@ -222,29 +225,28 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
               child: Text(
                 '${s}x',
                 style: CadenceTypography.tabular(
-                  CadenceTypography.bodyCompact(
-                    tokens,
-                    color: selected
-                        ? tokens.modePalette.accent
-                        : tokens.textPrimary,
+                  TextStyle(
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                    color:
+                        selected ? colorScheme.primary : colorScheme.onSurface,
                   ),
                 ),
               ),
             );
           }).toList(),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             decoration: BoxDecoration(
               color: tokens.overlayHud,
               borderRadius: BorderRadius.circular(tokens.radiusSm),
-              border: Border.all(color: tokens.borderSubtle),
+              border: Border.all(color: tokens.videoHudBorder),
             ),
             child: Text(
               '${widget.playbackSpeed}x',
               style: CadenceTypography.tabular(
                 CadenceTypography.labelCaption(
                   tokens,
-                  color: tokens.textPrimary,
+                  color: tokens.videoHudForeground,
                 ),
               ),
             ),
@@ -256,16 +258,19 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
             widget.onUserInteraction();
             widget.onOpenEpisodes();
           },
+          style: TextButton.styleFrom(
+            foregroundColor: tokens.videoHudForeground,
+          ),
           icon: Icon(
             Icons.view_list_rounded,
             size: 16,
-            color: tokens.textSecondary,
+            color: tokens.videoHudSecondary,
           ),
           label: Text(
             '选集/线路',
             style: CadenceTypography.labelCaption(
               tokens,
-              color: tokens.textPrimary,
+              color: tokens.videoHudForeground,
             ),
           ),
         ),
@@ -286,12 +291,19 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
               controller: widget.bubbleController,
               focusNode: widget.bubbleFocusNode,
               maxLength: 48,
-              style: CadenceTypography.bodyCompact(tokens),
+              style: CadenceTypography.bodyCompact(
+                tokens,
+                color: tokens.videoHudForeground,
+              ),
+              cursorColor: Colors.white,
               decoration: InputDecoration(
                 counterText: '',
-                hintText: isDuo
-                    ? '给对方发句悄悄话（回车发送）...'
-                    : '发条右上角轻弹幕（回车发送）...',
+                hintText: isDuo ? '给对方发句悄悄话（回车发送）...' : '发条右上角轻弹幕（回车发送）...',
+                hintStyle: TextStyle(
+                  color: tokens.videoHudSecondary,
+                  fontSize: 13,
+                ),
+                filled: true,
                 fillColor: tokens.overlayHud,
                 contentPadding: const EdgeInsets.symmetric(
                   horizontal: 14,
@@ -299,18 +311,15 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
                 ),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(tokens.radiusPill),
-                  borderSide: BorderSide(color: tokens.borderSubtle),
+                  borderSide: BorderSide(color: tokens.videoHudBorder),
                 ),
                 enabledBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(tokens.radiusPill),
-                  borderSide: BorderSide(color: tokens.borderSubtle),
+                  borderSide: BorderSide(color: tokens.videoHudBorder),
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(tokens.radiusPill),
-                  borderSide: BorderSide(
-                    color: tokens.modePalette.accent,
-                    width: 1.3,
-                  ),
+                  borderSide: const BorderSide(color: Colors.white, width: 1.3),
                 ),
                 suffixIcon: IconButton(
                   tooltip: '发送',
@@ -319,7 +328,7 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
                   icon: Icon(
                     Icons.send_rounded,
                     size: 16,
-                    color: tokens.modePalette.accent,
+                    color: tokens.videoHudForeground,
                   ),
                 ),
               ),
@@ -338,7 +347,7 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
                 icon: Icon(
                   reaction.$1,
                   size: 17,
-                  color: CadenceModePalette.duoPrivate.accentSoft,
+                  color: const Color(0xFFF4B4C6),
                 ),
               ),
             ),

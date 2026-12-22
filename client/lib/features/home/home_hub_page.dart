@@ -34,6 +34,7 @@ class HomeHubPage extends StatefulWidget {
   final PluginRepositoryService? pluginRepositoryService;
   final String? initialServerUrl;
   final WidgetBuilder? videoSurfaceBuilder;
+  final CadenceThemeController? themeController;
 
   const HomeHubPage({
     super.key,
@@ -47,6 +48,7 @@ class HomeHubPage extends StatefulWidget {
     this.pluginRepositoryService,
     this.initialServerUrl,
     this.videoSurfaceBuilder,
+    this.themeController,
   });
 
   @override
@@ -97,13 +99,23 @@ class _HomeHubPageState extends State<HomeHubPage> {
       _pluginHub = _ownedPluginHub!;
       unawaited(_pluginHub.loadSavedRepositories());
     }
-    _pluginHub.addListener(_onPluginHubChanged);
+    _pluginHub.addListener(_onDependencyChanged);
+    widget.themeController?.addListener(_onDependencyChanged);
 
     unawaited(_loadPreferences());
     unawaited(_refreshSoloHistory());
   }
 
-  void _onPluginHubChanged() {
+  @override
+  void didUpdateWidget(covariant HomeHubPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.themeController != widget.themeController) {
+      oldWidget.themeController?.removeListener(_onDependencyChanged);
+      widget.themeController?.addListener(_onDependencyChanged);
+    }
+  }
+
+  void _onDependencyChanged() {
     if (mounted) setState(() {});
   }
 
@@ -208,7 +220,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
       final creds = session.activeCredentials!;
       setState(() {
         _lastDuoCreds = creds;
-        _boundDuo = DuoSpaceSummary(spaceId: creds.spaceId, spaceName: creds.spaceName);
+        _boundDuo =
+            DuoSpaceSummary(spaceId: creds.spaceId, spaceName: creds.spaceName);
         _duoError = '凭证保存失败，请在关闭应用前重新连接以重试保存';
       });
       return;
@@ -298,13 +311,15 @@ class _HomeHubPageState extends State<HomeHubPage> {
       _duoError = null;
     });
     try {
-      final creds = await _api.createSpace(
-        serverBaseUrl: _serverUrl.trim(),
-        mode: SessionMode.duoPrivate,
-        deviceId: widget.deviceId,
-        nickname: _nickname.isEmpty ? '我' : _nickname,
-        spaceName: '我们的二人影院',
-      ).onError<SpaceSaveException>((error, _) => error.credentials);
+      final creds = await _api
+          .createSpace(
+            serverBaseUrl: _serverUrl.trim(),
+            mode: SessionMode.duoPrivate,
+            deviceId: widget.deviceId,
+            nickname: _nickname.isEmpty ? '我' : _nickname,
+            spaceName: '我们的二人影院',
+          )
+          .onError<SpaceSaveException>((error, _) => error.credentials);
       if (!mounted) return;
       _lastDuoCreds = creds;
       _boundDuo = DuoSpaceSummary(
@@ -340,8 +355,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
     try {
       final session = widget.syncSession;
       final creds = _lastDuoCreds;
-      if (creds != null && (session.credentialsStore == null ||
-          (session.credentialsSaveError != null && session.activeCredentials == creds))) {
+      if (creds != null &&
+          (session.credentialsStore == null ||
+              (session.credentialsSaveError != null &&
+                  session.activeCredentials == creds))) {
         session.attachSpace(creds);
       } else if (!await session.reconnectLatestDuo(
         serverBaseUrl: creds?.serverBaseUrl ?? _serverUrl,
@@ -371,12 +388,14 @@ class _HomeHubPageState extends State<HomeHubPage> {
       }
     });
     try {
-      final creds = await _api.joinSpaceByCode(
-        serverBaseUrl: _serverUrl.trim(),
-        code: code,
-        deviceId: widget.deviceId,
-        nickname: _nickname.isEmpty ? '伙伴' : _nickname,
-      ).onError<SpaceSaveException>((error, _) => error.credentials);
+      final creds = await _api
+          .joinSpaceByCode(
+            serverBaseUrl: _serverUrl.trim(),
+            code: code,
+            deviceId: widget.deviceId,
+            nickname: _nickname.isEmpty ? '伙伴' : _nickname,
+          )
+          .onError<SpaceSaveException>((error, _) => error.credentials);
       if (!mounted) return;
       if (creds.mode == SessionMode.duoPrivate) {
         _lastDuoCreds = creds;
@@ -416,15 +435,17 @@ class _HomeHubPageState extends State<HomeHubPage> {
       _partyError = null;
     });
     try {
-      final creds = await _api.createSpace(
-        serverBaseUrl: _serverUrl.trim(),
-        mode: SessionMode.partyRoom,
-        deviceId: widget.deviceId,
-        nickname: _nickname.isEmpty ? '房主' : _nickname,
-        spaceName: config.spaceName,
-        maxMembers: config.maxMembers,
-        controlMode: config.initialControlMode,
-      ).onError<SpaceSaveException>((error, _) => error.credentials);
+      final creds = await _api
+          .createSpace(
+            serverBaseUrl: _serverUrl.trim(),
+            mode: SessionMode.partyRoom,
+            deviceId: widget.deviceId,
+            nickname: _nickname.isEmpty ? '房主' : _nickname,
+            spaceName: config.spaceName,
+            maxMembers: config.maxMembers,
+            controlMode: config.initialControlMode,
+          )
+          .onError<SpaceSaveException>((error, _) => error.credentials);
       if (!mounted) return;
       _lastPartyCreds = creds;
       widget.syncSession.attachSpace(creds);
@@ -494,7 +515,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   @override
   void dispose() {
-    _pluginHub.removeListener(_onPluginHubChanged);
+    widget.themeController?.removeListener(_onDependencyChanged);
+    _pluginHub.removeListener(_onDependencyChanged);
     _ownedPluginHub?.dispose();
     _searchCtrl.dispose();
     super.dispose();
@@ -502,371 +524,223 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = context.cadence;
     final hasServerUrl = _serverUrl.trim().isNotEmpty;
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final isCompact = width < 600;
-        final isMedium = width >= 600 && width < 840;
-        final isExpanded = width >= 840;
-        final isWideCinema = width >= 1200;
+        final isExpanded = width >= 880;
+        final isWide = width >= 1120;
 
         return Scaffold(
-          backgroundColor: tokens.surfaceCanvas,
-          bottomNavigationBar: isCompact ? _buildBottomNav(tokens) : null,
-          body: SafeArea(
-            child: Column(
-              children: [
-                _buildTopBar(
-                  tokens: tokens,
-                  isCompact: isCompact,
+          appBar: _buildAppBar(
+            context: context,
+            isCompact: isCompact,
+            hasServerUrl: hasServerUrl,
+          ),
+          bottomNavigationBar: isCompact ? _buildBottomNav() : null,
+          body: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (!isCompact) ...[
+                NavigationRail(
+                  extended: isWide,
+                  labelType: isWide
+                      ? NavigationRailLabelType.none
+                      : NavigationRailLabelType.all,
+                  selectedIndex: _activeTab.index,
+                  onDestinationSelected: (index) =>
+                      setState(() => _activeTab = _HomeTab.values[index]),
+                  destinations: [
+                    const NavigationRailDestination(
+                      icon: Icon(Icons.home_outlined),
+                      selectedIcon: Icon(Icons.home_rounded),
+                      label: Text('首页'),
+                    ),
+                    NavigationRailDestination(
+                      icon: const Icon(Icons.extension_outlined),
+                      selectedIcon: const Icon(Icons.extension_rounded),
+                      label: Text('插件源 (${_pluginHub.allPlugins.length})'),
+                    ),
+                    const NavigationRailDestination(
+                      icon: Icon(Icons.settings_outlined),
+                      selectedIcon: Icon(Icons.settings_rounded),
+                      label: Text('设置'),
+                    ),
+                  ],
+                ),
+                const VerticalDivider(width: 1, thickness: 1),
+              ],
+              Expanded(
+                child: _buildMainWorkspace(
+                  context: context,
+                  isExpanded: isExpanded,
+                  isWide: isWide,
                   hasServerUrl: hasServerUrl,
                 ),
-                if (isCompact)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                    child: _buildSearchField(tokens),
-                  ),
-                Divider(height: 1, color: tokens.borderSubtle),
-                Expanded(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (isMedium) _buildMediumRail(tokens),
-                      if (isExpanded)
-                        _buildDesktopSidebar(
-                          tokens: tokens,
-                          width: isWideCinema ? 236 : 220,
-                          hasServerUrl: hasServerUrl,
-                        ),
-                      if (!isCompact)
-                        VerticalDivider(width: 1, color: tokens.borderSubtle),
-                      Expanded(
-                        child: _buildMainWorkspace(
-                          tokens: tokens,
-                          isExpanded: isExpanded,
-                          isWideCinema: isWideCinema,
-                          hasServerUrl: hasServerUrl,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         );
       },
     );
   }
 
-  Widget _buildTopBar({
-    required CadenceTokens tokens,
+  PreferredSizeWidget _buildAppBar({
+    required BuildContext context,
     required bool isCompact,
     required bool hasServerUrl,
   }) {
-    return Container(
-      height: 58,
-      padding: EdgeInsets.symmetric(horizontal: isCompact ? 16 : 20),
-      color: tokens.surfaceCanvas,
-      child: Row(
-        children: [
-          Container(
-            width: 28,
-            height: 28,
-            decoration: BoxDecoration(
-              color: tokens.surfaceElevated,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: tokens.borderDefault),
-            ),
-            child: Icon(
-              Icons.graphic_eq_rounded,
-              size: 16,
-              color: tokens.modePalette.accent,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Text(
-            'Cadence',
-            style: CadenceTypography.titleCard(tokens),
-          ),
-          if (!isCompact) ...[
-            const SizedBox(width: 20),
-            Expanded(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 460),
-                child: _buildSearchField(tokens),
-              ),
-            ),
-            const SizedBox(width: 10),
-            OutlinedButton.icon(
-              key: const ValueKey('home_open_plugin_hub_btn'),
-              onPressed: _openPluginHubModal,
-              icon: Icon(
-                Icons.extension_rounded,
-                size: 16,
-                color: tokens.modePalette.accentSoft,
-              ),
-              label: Text('插件源 (${_pluginHub.allPlugins.length})'),
-            ),
-            const SizedBox(width: 12),
-          ] else
-            const Spacer(),
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final tokens = context.cadence;
+    final themeCtrl = widget.themeController;
 
-          // Sync server status capsule (keeps relay settings out of Solo path)
-          InkWell(
-            key: const ValueKey('home_sync_status_capsule'),
-            onTap: _openSyncSettings,
-            borderRadius: BorderRadius.circular(tokens.radiusPill),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: tokens.surfaceCard,
-                borderRadius: BorderRadius.circular(tokens.radiusPill),
-                border: Border.all(color: tokens.borderSubtle),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      color: hasServerUrl
-                          ? tokens.semanticSuccess
-                          : tokens.textMuted,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    isCompact
-                        ? (hasServerUrl ? '同步就绪' : '单机')
-                        : (hasServerUrl ? '同步中转就绪 · $_nickname' : '纯单机模式'),
-                    style: CadenceTypography.labelCaption(
-                      tokens,
-                      color: tokens.textPrimary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+    final themeIcon = themeCtrl?.icon ??
+        (theme.brightness == Brightness.dark
+            ? Icons.dark_mode_outlined
+            : Icons.light_mode_outlined);
+    final themeTooltip = themeCtrl?.toggleTooltip ?? '切换明亮 / 暗黑主题';
+
+    return AppBar(
+      titleSpacing: isCompact ? 12 : null,
+      title: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.play_circle_filled_rounded,
+            color: colorScheme.primary,
+            size: 24,
           ),
-          const SizedBox(width: 6),
-          IconButton(
-            tooltip: '同步中转服与昵称设置',
-            onPressed: _openSyncSettings,
-            icon: Icon(
-              Icons.tune_rounded,
-              size: 19,
-              color: tokens.textSecondary,
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              'Cadence',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ],
       ),
+      actions: [
+        if (!isCompact)
+          TextButton.icon(
+            key: const ValueKey('home_open_plugin_hub_btn'),
+            onPressed: _openPluginHubModal,
+            icon: const Icon(Icons.extension_outlined, size: 18),
+            label: Text('插件源 (${_pluginHub.allPlugins.length})'),
+          ),
+        if (!isCompact) const SizedBox(width: 4),
+        ActionChip(
+          key: const ValueKey('home_sync_status_capsule'),
+          onPressed: _openSyncSettings,
+          visualDensity: VisualDensity.compact,
+          padding: isCompact
+              ? const EdgeInsets.symmetric(horizontal: 4)
+              : null,
+          avatar: Icon(
+            Icons.circle,
+            size: 9,
+            color: hasServerUrl ? tokens.semanticSuccess : colorScheme.outline,
+          ),
+          label: Text(
+            isCompact
+                ? (hasServerUrl ? '同步' : '单机')
+                : (hasServerUrl ? '同步就绪 · $_nickname' : '纯单机模式'),
+          ),
+        ),
+        IconButton(
+          key: const ValueKey('home_theme_toggle_btn'),
+          tooltip: themeTooltip,
+          onPressed: themeCtrl == null
+              ? null
+              : () => unawaited(themeCtrl.cycleThemeMode()),
+          icon: Icon(themeIcon),
+        ),
+        const SizedBox(width: 4),
+      ],
     );
   }
 
-  Widget _buildSearchField(CadenceTokens tokens) {
-    return SizedBox(
-      height: 38,
-      child: TextField(
-        key: const ValueKey('home_search_input'),
-        controller: _searchCtrl,
-        onChanged: (_) => setState(() {}),
-        onSubmitted: (_) => _openPluginHubModal(),
-        style: CadenceTypography.bodyCompact(tokens),
-        decoration: InputDecoration(
-          hintText: '搜索本地插件片源（离线纯本地可用）...',
-          prefixIcon: Icon(
-            Icons.search_rounded,
-            size: 18,
-            color: tokens.textMuted,
-          ),
-          suffixIcon: _searchCtrl.text.isNotEmpty
-              ? IconButton(
-                  icon: Icon(Icons.close_rounded, size: 16, color: tokens.textMuted),
-                  onPressed: () {
-                    _searchCtrl.clear();
-                    setState(() {});
-                  },
-                )
-              : null,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+  Widget _buildBottomNav() {
+    return NavigationBar(
+      selectedIndex: _activeTab.index,
+      onDestinationSelected: (i) =>
+          setState(() => _activeTab = _HomeTab.values[i]),
+      destinations: const [
+        NavigationDestination(
+          icon: Icon(Icons.home_outlined),
+          selectedIcon: Icon(Icons.home_rounded),
+          label: '首页',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.extension_outlined),
+          selectedIcon: Icon(Icons.extension_rounded),
+          label: '插件源',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.settings_outlined),
+          selectedIcon: Icon(Icons.settings_rounded),
+          label: '设置',
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSearchBar(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return TextField(
+      key: const ValueKey('home_search_input'),
+      controller: _searchCtrl,
+      onChanged: (_) => setState(() {}),
+      onSubmitted: (_) => _openPluginHubModal(),
+      decoration: InputDecoration(
+        hintText: '搜索本地片库或插件片源（离线纯本地可用）...',
+        filled: true,
+        fillColor: colorScheme.surfaceContainerHigh,
+        prefixIcon: const Icon(Icons.search_rounded),
+        suffixIcon: _searchCtrl.text.isNotEmpty
+            ? IconButton(
+                tooltip: '清除搜索',
+                icon: const Icon(Icons.close_rounded),
+                onPressed: () {
+                  _searchCtrl.clear();
+                  setState(() {});
+                },
+              )
+            : IconButton(
+                tooltip: '在插件中心搜索',
+                icon: const Icon(Icons.manage_search_rounded),
+                onPressed: _openPluginHubModal,
+              ),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(28),
+          borderSide: BorderSide.none,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(28),
+          borderSide: BorderSide.none,
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(28),
+          borderSide: BorderSide(color: colorScheme.primary, width: 1.5),
+        ),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 12,
         ),
       ),
     );
   }
 
-  Widget _buildDesktopSidebar({
-    required CadenceTokens tokens,
-    required double width,
-    required bool hasServerUrl,
-  }) {
-    return Container(
-      width: width,
-      color: tokens.surfacePanel,
-      padding: const EdgeInsets.fromLTRB(12, 16, 12, 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _SidebarItem(
-            icon: Icons.home_rounded,
-            label: '首页 HomeHub',
-            selected: _activeTab == _HomeTab.home,
-            onTap: () => setState(() => _activeTab = _HomeTab.home),
-          ),
-          const SizedBox(height: 4),
-          _SidebarItem(
-            icon: Icons.extension_rounded,
-            label: '本地插件源 (${_pluginHub.allPlugins.length})',
-            selected: _activeTab == _HomeTab.plugins,
-            onTap: () => setState(() => _activeTab = _HomeTab.plugins),
-          ),
-          const SizedBox(height: 4),
-          _SidebarItem(
-            icon: Icons.settings_rounded,
-            label: '同步与偏好',
-            selected: _activeTab == _HomeTab.settings,
-            onTap: () => setState(() => _activeTab = _HomeTab.settings),
-          ),
-          const SizedBox(height: 20),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Text(
-              '同看空间',
-              style: CadenceTypography.labelMicro(tokens),
-            ),
-          ),
-          const SizedBox(height: 8),
-          _SidebarItem(
-            icon: Icons.favorite_rounded,
-            iconColor: CadenceModePalette.duoPrivate.accent,
-            label: _boundDuo?.spaceName ?? '私密双人空间',
-            selected: false,
-            onTap: () {
-              setState(() => _activeTab = _HomeTab.home);
-              if (_boundDuo != null) {
-                _resumeBoundDuo();
-              } else {
-                _createDuoSpace();
-              }
-            },
-          ),
-          const SizedBox(height: 4),
-          _SidebarItem(
-            icon: Icons.groups_rounded,
-            iconColor: CadenceModePalette.partyRoom.accent,
-            label: '好友多人放映厅',
-            selected: false,
-            onTap: () => setState(() => _activeTab = _HomeTab.home),
-          ),
-          const Spacer(),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: tokens.surfaceCard,
-              borderRadius: BorderRadius.circular(tokens.radiusControl),
-              border: Border.all(color: tokens.borderSubtle),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  hasServerUrl ? '中转服已配置' : '纯单机运行中',
-                  style: CadenceTypography.labelCaption(
-                    tokens,
-                    color: tokens.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  hasServerUrl ? _serverUrl : '无需服务器即可本地观影',
-                  style: CadenceTypography.labelMicro(tokens),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMediumRail(CadenceTokens tokens) {
-    return Container(
-      width: 68,
-      color: tokens.surfacePanel,
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Column(
-        children: [
-          _RailIconButton(
-            icon: Icons.home_rounded,
-            tooltip: '首页',
-            selected: _activeTab == _HomeTab.home,
-            onTap: () => setState(() => _activeTab = _HomeTab.home),
-          ),
-          const SizedBox(height: 8),
-          _RailIconButton(
-            icon: Icons.extension_rounded,
-            tooltip: '本地插件源',
-            selected: _activeTab == _HomeTab.plugins,
-            onTap: () => setState(() => _activeTab = _HomeTab.plugins),
-          ),
-          const SizedBox(height: 8),
-          _RailIconButton(
-            icon: Icons.settings_rounded,
-            tooltip: '同步设置',
-            selected: _activeTab == _HomeTab.settings,
-            onTap: () => setState(() => _activeTab = _HomeTab.settings),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildBottomNav(CadenceTokens tokens) {
-    return Container(
-      decoration: BoxDecoration(
-        color: tokens.surfacePanel,
-        border: Border(top: BorderSide(color: tokens.borderSubtle)),
-      ),
-      child: NavigationBar(
-        height: 62,
-        backgroundColor: Colors.transparent,
-        indicatorColor: tokens.modePalette.accentSurface,
-        selectedIndex: _activeTab.index,
-        onDestinationSelected: (i) =>
-            setState(() => _activeTab = _HomeTab.values[i]),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.home_outlined),
-            selectedIcon: Icon(Icons.home_rounded),
-            label: '首页',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.extension_outlined),
-            selectedIcon: Icon(Icons.extension_rounded),
-            label: '插件源',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.tune_outlined),
-            selectedIcon: Icon(Icons.tune_rounded),
-            label: '设置',
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildMainWorkspace({
-    required CadenceTokens tokens,
+    required BuildContext context,
     required bool isExpanded,
-    required bool isWideCinema,
+    required bool isWide,
     required bool hasServerUrl,
   }) {
     if (_activeTab == _HomeTab.plugins) {
@@ -879,7 +753,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
       );
     }
     if (_activeTab == _HomeTab.settings) {
-      return _buildSettingsView(tokens);
+      return _buildSettingsView(context);
     }
 
     final soloColumn = SoloHeroSection(
@@ -934,15 +808,20 @@ class _HomeHubPageState extends State<HomeHubPage> {
       ],
     );
 
-    final horizontalPad = isWideCinema ? 28.0 : 18.0;
+    final horizontalPad = isWide ? 28.0 : 16.0;
 
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(horizontalPad, 20, horizontalPad, 28),
+      padding: EdgeInsets.fromLTRB(horizontalPad, 16, horizontalPad, 28),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1160),
-          child: isExpanded
-              ? Row(
+          constraints: const BoxConstraints(maxWidth: 1120),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildSearchBar(context),
+              const SizedBox(height: 20),
+              if (isExpanded)
+                Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(flex: 62, child: soloColumn),
@@ -950,7 +829,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
                     Expanded(flex: 38, child: spacesColumn),
                   ],
                 )
-              : Column(
+              else
+                Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     soloColumn,
@@ -958,12 +838,22 @@ class _HomeHubPageState extends State<HomeHubPage> {
                     spacesColumn,
                   ],
                 ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildSettingsView(CadenceTokens tokens) {
+  Widget _buildSettingsView(BuildContext context) {
+    final theme = Theme.of(context);
+    final tokens = context.cadence;
+    final themeCtrl = widget.themeController;
+    final selectedMode = themeCtrl?.themeMode ??
+        (theme.brightness == Brightness.dark
+            ? ThemeMode.dark
+            : ThemeMode.light);
+
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
       child: Center(
@@ -972,45 +862,103 @@ class _HomeHubPageState extends State<HomeHubPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('同步与偏好设置', style: CadenceTypography.displayPage(tokens)),
-              const SizedBox(height: 8),
+              Text('外观与同步设置', style: theme.textTheme.headlineSmall),
+              const SizedBox(height: 6),
               Text(
-                '中转服仅用于私密双人与好友多人房间信令同步；不配置也不影响单人本地观影。',
-                style: CadenceTypography.labelCaption(tokens),
+                '支持明亮 / 暗黑 / 跟随系统主题一键切换；同步中转服仅用于双人及多人房间，不影响单人本地观影。',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
               ),
               const SizedBox(height: 20),
-              Container(
-                padding: const EdgeInsets.all(18),
-                decoration: BoxDecoration(
-                  color: tokens.surfaceCard,
-                  borderRadius: BorderRadius.circular(tokens.radiusCard),
-                  border: Border.all(color: tokens.borderSubtle),
+              Card.outlined(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('外观主题', style: theme.textTheme.titleMedium),
+                      const SizedBox(height: 4),
+                      Text(
+                        '当前模式：${themeCtrl?.label ?? (theme.brightness == Brightness.dark ? '暗黑模式' : '明亮模式')}',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      SegmentedButton<ThemeMode>(
+                        key: const ValueKey('settings_theme_mode_segmented'),
+                        segments: const [
+                          ButtonSegment<ThemeMode>(
+                            value: ThemeMode.system,
+                            icon: Icon(Icons.brightness_auto_outlined),
+                            label: Text('跟随系统'),
+                          ),
+                          ButtonSegment<ThemeMode>(
+                            value: ThemeMode.light,
+                            icon: Icon(Icons.light_mode_outlined),
+                            label: Text('明亮'),
+                          ),
+                          ButtonSegment<ThemeMode>(
+                            value: ThemeMode.dark,
+                            icon: Icon(Icons.dark_mode_outlined),
+                            label: Text('暗黑'),
+                          ),
+                        ],
+                        selected: {selectedMode},
+                        onSelectionChanged: themeCtrl == null
+                            ? null
+                            : (selection) {
+                                unawaited(
+                                  themeCtrl.setThemeMode(selection.first),
+                                );
+                              },
+                      ),
+                    ],
+                  ),
                 ),
+              ),
+              const SizedBox(height: 16),
+              Card.outlined(
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _SettingRow(
-                      label: '同步中转服地址',
-                      value: _serverUrl.trim().isEmpty
-                          ? '未配置（纯单机模式）'
-                          : _serverUrl,
+                    ListTile(
+                      leading: const Icon(Icons.dns_outlined),
+                      title: const Text('同步中转服地址'),
+                      subtitle: Text(
+                        _serverUrl.trim().isEmpty
+                            ? '未配置（纯单机模式）'
+                            : _serverUrl,
+                      ),
                     ),
-                    Divider(height: 24, color: tokens.borderSubtle),
-                    _SettingRow(
-                      label: '当前同看昵称',
-                      value: _nickname,
+                    const Divider(height: 1),
+                    ListTile(
+                      leading: const Icon(Icons.person_outline_rounded),
+                      title: const Text('当前同看昵称'),
+                      subtitle: Text(_nickname),
                     ),
-                    Divider(height: 24, color: tokens.borderSubtle),
-                    _SettingRow(
-                      label: '本机设备标识',
-                      value: widget.deviceId,
-                      tabular: true,
+                    const Divider(height: 1),
+                    ListTile(
+                      leading: const Icon(Icons.devices_outlined),
+                      title: const Text('本机设备标识'),
+                      subtitle: Text(
+                        widget.deviceId,
+                        style: CadenceTypography.tabular(
+                          theme.textTheme.bodyMedium ??
+                              CadenceTypography.bodyPrimary(tokens),
+                        ),
+                      ),
                     ),
-                    const SizedBox(height: 16),
-                    FilledButton.icon(
-                      onPressed: _openSyncSettings,
-                      icon: const Icon(Icons.edit_rounded, size: 16),
-                      label: const Text('修改同步服务器与昵称'),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: FilledButton.tonalIcon(
+                          onPressed: _openSyncSettings,
+                          icon: const Icon(Icons.edit_outlined, size: 18),
+                          label: const Text('修改同步服务器与昵称'),
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -1019,133 +967,6 @@ class _HomeHubPageState extends State<HomeHubPage> {
           ),
         ),
       ),
-    );
-  }
-}
-
-class _SidebarItem extends StatelessWidget {
-  final IconData icon;
-  final Color? iconColor;
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const _SidebarItem({
-    required this.icon,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-    this.iconColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = context.cadence;
-    return Material(
-      color: selected ? tokens.surfaceElevated : Colors.transparent,
-      borderRadius: BorderRadius.circular(tokens.radiusSm),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(tokens.radiusSm),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-          child: Row(
-            children: [
-              Icon(
-                icon,
-                size: 18,
-                color: iconColor ??
-                    (selected ? tokens.textPrimary : tokens.textSecondary),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  label,
-                  style: CadenceTypography.bodyCompact(
-                    tokens,
-                    color: selected ? tokens.textPrimary : tokens.textSecondary,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _RailIconButton extends StatelessWidget {
-  final IconData icon;
-  final String tooltip;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const _RailIconButton({
-    required this.icon,
-    required this.tooltip,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = context.cadence;
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(tokens.radiusControl),
-        child: Container(
-          width: 44,
-          height: 44,
-          decoration: BoxDecoration(
-            color: selected ? tokens.surfaceElevated : Colors.transparent,
-            borderRadius: BorderRadius.circular(tokens.radiusControl),
-          ),
-          child: Icon(
-            icon,
-            size: 20,
-            color: selected ? tokens.textPrimary : tokens.textSecondary,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SettingRow extends StatelessWidget {
-  final String label;
-  final String value;
-  final bool tabular;
-
-  const _SettingRow({
-    required this.label,
-    required this.value,
-    this.tabular = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = context.cadence;
-    final valueStyle = CadenceTypography.bodyCompact(tokens);
-    return Row(
-      children: [
-        Expanded(
-          child: Text(label, style: CadenceTypography.labelCaption(tokens)),
-        ),
-        const SizedBox(width: 12),
-        Flexible(
-          child: Text(
-            value,
-            style: tabular ? CadenceTypography.tabular(valueStyle) : valueStyle,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.end,
-          ),
-        ),
-      ],
     );
   }
 }

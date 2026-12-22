@@ -4,11 +4,11 @@ import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../plugins/plugin_hub_controller.dart';
 
-/// Z3 + Z4 synchronization overlays for `WatchPage`:
-/// - `PartyBarrierHud`: Smart buffering barrier roll-call (`等待就绪 (x/y)`) + Force Start
-/// - `DetachedCatchUpPill`: Amber catch-up pill in `HOST_ONLY` detached state
-/// - `FloatingBubbleOverlay`: Top-right light danmaku / Duo whispers above subtitle safe zone
-/// - `DuoPokeRippleOverlay`: Non-modal 750ms Warm Ember concentric ripple + toast
+/// Z3 + Z4 synchronization overlays for `WatchPage`.
+/// Translucent video pills stay white-on-dark for legibility over video frames;
+/// Cards & Dialogs (`WatchEmptyMediaGuide`, `PartyMembersDialog`,
+/// `PluginAlignLoadingOverlay`, `MediaResolveErrorOverlay`) use native Material 3
+/// surfaces that adapt seamlessly to Light and Dark themes.
 class PartyBarrierHud extends StatelessWidget {
   final BarrierProgress? progress;
   final List<RoomMemberPresence> members;
@@ -25,10 +25,11 @@ class PartyBarrierHud extends StatelessWidget {
     required this.onForceStart,
   });
 
+  static const Color _hudPartyAccent = Color(0xFF90CAF9);
+
   @override
   Widget build(BuildContext context) {
     final tokens = context.cadence;
-    final party = CadenceModePalette.partyRoom;
     final ready = progress?.readyCount ?? 0;
     final target = progress?.targetCount ?? 0;
     final waiting = progress?.waitingNicknames ?? const <String>[];
@@ -36,8 +37,7 @@ class PartyBarrierHud extends StatelessWidget {
     final exempted = members
         .where(
           (m) =>
-              m.isOnline &&
-              (m.state == 'BACKGROUND' || m.state == 'DETACHED'),
+              m.isOnline && (m.state == 'BACKGROUND' || m.state == 'DETACHED'),
         )
         .map((m) => m.nickname)
         .toList();
@@ -57,7 +57,7 @@ class PartyBarrierHud extends StatelessWidget {
       decoration: BoxDecoration(
         color: tokens.overlayHudStrong,
         borderRadius: BorderRadius.circular(tokens.radiusControl),
-        border: Border.all(color: party.accentBorder),
+        border: Border.all(color: _hudPartyAccent.withValues(alpha: 0.45)),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -73,12 +73,13 @@ class PartyBarrierHud extends StatelessWidget {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    SizedBox(
+                    const SizedBox(
                       width: 14,
                       height: 14,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        valueColor: AlwaysStoppedAnimation<Color>(party.accent),
+                        valueColor:
+                            AlwaysStoppedAnimation<Color>(_hudPartyAccent),
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -87,7 +88,7 @@ class PartyBarrierHud extends StatelessWidget {
                       style: CadenceTypography.tabular(
                         CadenceTypography.bodyCompact(
                           tokens,
-                          color: party.accentSoft,
+                          color: _hudPartyAccent,
                         ),
                       ),
                     ),
@@ -97,13 +98,16 @@ class PartyBarrierHud extends StatelessWidget {
                   waitingSummary,
                   style: CadenceTypography.labelCaption(
                     tokens,
-                    color: tokens.textPrimary,
+                    color: tokens.videoHudForeground,
                   ),
                 ),
                 if (exempted.isNotEmpty)
                   Text(
                     '（${exempted.take(2).join('、')}切后台/暂离免等）',
-                    style: CadenceTypography.labelMicro(tokens),
+                    style: CadenceTypography.labelMicro(
+                      tokens,
+                      color: tokens.videoHudSecondary,
+                    ),
                   ),
                 Container(
                   padding: const EdgeInsets.symmetric(
@@ -111,16 +115,15 @@ class PartyBarrierHud extends StatelessWidget {
                     vertical: 2,
                   ),
                   decoration: BoxDecoration(
-                    color: tokens.surfaceInput,
+                    color: Colors.white12,
                     borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: tokens.borderSubtle),
                   ),
                   child: Text(
                     '${safeCountdown.toString().padLeft(2, '0')}s',
                     style: CadenceTypography.tabular(
                       CadenceTypography.labelMicro(
                         tokens,
-                        color: tokens.textSecondary,
+                        color: tokens.videoHudForeground,
                       ),
                     ),
                   ),
@@ -129,8 +132,6 @@ class PartyBarrierHud extends StatelessWidget {
                   FilledButton(
                     key: const ValueKey('watch_barrier_force_start_btn'),
                     style: FilledButton.styleFrom(
-                      backgroundColor: party.accent,
-                      foregroundColor: tokens.textOnAccent,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
                         vertical: 6,
@@ -147,8 +148,8 @@ class PartyBarrierHud extends StatelessWidget {
           LinearProgressIndicator(
             value: ratio,
             minHeight: 2,
-            backgroundColor: tokens.borderSubtle,
-            valueColor: AlwaysStoppedAnimation<Color>(party.accentSoft),
+            backgroundColor: Colors.white12,
+            valueColor: const AlwaysStoppedAnimation<Color>(_hudPartyAccent),
           ),
         ],
       ),
@@ -172,10 +173,12 @@ class DetachedCatchUpPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = context.cadence;
     final lagStr = CadenceTypography.formatDuration(detachedDuration);
+    const pillBg = Color(0xFFFFB74D);
+    const pillFg = Color(0xFF1A1200);
 
     return Material(
       key: const ValueKey('watch_detached_catchup_pill'),
-      color: tokens.semanticWarning,
+      color: pillBg,
       borderRadius: BorderRadius.circular(tokens.radiusPill),
       child: InkWell(
         onTap: onResync,
@@ -185,11 +188,7 @@ class DetachedCatchUpPill extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
-                Icons.bolt_rounded,
-                size: 17,
-                color: tokens.textOnAccent,
-              ),
+              const Icon(Icons.bolt_rounded, size: 17, color: pillFg),
               const SizedBox(width: 6),
               Flexible(
                 child: Text(
@@ -197,7 +196,7 @@ class DetachedCatchUpPill extends StatelessWidget {
                   style: CadenceTypography.tabular(
                     CadenceTypography.bodyCompact(
                       tokens,
-                      color: tokens.textOnAccent,
+                      color: pillFg,
                     ).copyWith(fontWeight: FontWeight.w600),
                   ),
                   maxLines: 1,
@@ -213,8 +212,7 @@ class DetachedCatchUpPill extends StatelessWidget {
 }
 
 /// Top-right safe-zone floating bubbles (Z3).
-/// Strictly capped to max 3 (Duo) or 4 (Party) items and constrained above
-/// the bottom 22% subtitle safe band.
+/// Strictly capped to max 3 (Duo) or 4 (Party) items above the bottom 22% band.
 class FloatingBubbleOverlay extends StatelessWidget {
   final List<FloatingBubbleItem> bubbles;
   final SessionMode mode;
@@ -244,7 +242,7 @@ class FloatingBubbleOverlay extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: visible.map((item) {
             final color = mode == SessionMode.duoPrivate
-                ? CadenceModePalette.duoPrivate.accent
+                ? const Color(0xFFF4B4C6)
                 : CadenceTypography.memberColorFor(item.colorHex);
             return Container(
               margin: const EdgeInsets.only(bottom: 8),
@@ -252,11 +250,7 @@ class FloatingBubbleOverlay extends StatelessWidget {
               decoration: BoxDecoration(
                 color: tokens.overlayHud,
                 borderRadius: BorderRadius.circular(tokens.radiusControl),
-                border: Border.all(
-                  color: mode == SessionMode.duoPrivate
-                      ? CadenceModePalette.duoPrivate.accentBorder
-                      : color.withValues(alpha: 0.45),
-                ),
+                border: Border.all(color: color.withValues(alpha: 0.45)),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -285,7 +279,7 @@ class FloatingBubbleOverlay extends StatelessWidget {
                             text: item.content,
                             style: CadenceTypography.bodyCompact(
                               tokens,
-                              color: tokens.textPrimary,
+                              color: tokens.videoHudForeground,
                             ),
                           ),
                         ],
@@ -304,7 +298,7 @@ class FloatingBubbleOverlay extends StatelessWidget {
   }
 }
 
-/// Non-modal Warm Ember concentric ripple & edge glow for Private Duo `POKE`.
+/// Non-modal gentle concentric ripple & toast for Private Duo `POKE`.
 class DuoPokeRippleOverlay extends StatelessWidget {
   final Animation<double> progress;
   final String? toastText;
@@ -315,10 +309,12 @@ class DuoPokeRippleOverlay extends StatelessWidget {
     required this.toastText,
   });
 
+  static const Color _pokePrimary = Color(0xFFF4B4C6);
+  static const Color _pokeOuter = Color(0xFFFFD8E4);
+
   @override
   Widget build(BuildContext context) {
     final tokens = context.cadence;
-    final duo = CadenceModePalette.duoPrivate;
 
     return IgnorePointer(
       child: AnimatedBuilder(
@@ -326,34 +322,9 @@ class DuoPokeRippleOverlay extends StatelessWidget {
         builder: (context, _) {
           final v = progress.value;
           final showRipple = v > 0.0 && v < 1.0;
-          final edgeAlpha = showRipple
-              ? (0.12 * (1.0 - Curves.easeOut.transform(v))).clamp(0.0, 0.12)
-              : 0.0;
 
           return Stack(
             children: [
-              // Subtle Warm Ember screen-edge glow (max 12% opacity)
-              if (edgeAlpha > 0.001)
-                Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      border: Border.all(
-                        color: duo.accent.withValues(alpha: edgeAlpha * 2.2),
-                        width: 3,
-                      ),
-                      gradient: RadialGradient(
-                        radius: 1.15,
-                        colors: [
-                          Colors.transparent,
-                          duo.accent.withValues(alpha: edgeAlpha),
-                        ],
-                        stops: const [0.76, 1.0],
-                      ),
-                    ),
-                  ),
-                ),
-
-              // Two concentric ripples anchored near the top partner capsule
               if (showRipple)
                 Positioned(
                   top: 26,
@@ -365,14 +336,12 @@ class DuoPokeRippleOverlay extends StatelessWidget {
                       key: const ValueKey('watch_duo_poke_ripple'),
                       painter: _PokeRipplePainter(
                         progress: Curves.easeOutQuart.transform(v),
-                        primaryColor: duo.accent,
-                        outerColor: duo.accentSoft,
+                        primaryColor: _pokePrimary,
+                        outerColor: _pokeOuter,
                       ),
                     ),
                   ),
                 ),
-
-              // Single-line non-modal toast below top capsule
               if (toastText != null)
                 Positioned(
                   top: 66,
@@ -386,22 +355,24 @@ class DuoPokeRippleOverlay extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: tokens.overlayHudStrong,
                       borderRadius: BorderRadius.circular(tokens.radiusPill),
-                      border: Border.all(color: duo.accentBorder),
+                      border: Border.all(
+                        color: _pokePrimary.withValues(alpha: 0.55),
+                      ),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
+                        const Icon(
                           Icons.touch_app_rounded,
                           size: 14,
-                          color: duo.accentSoft,
+                          color: _pokePrimary,
                         ),
                         const SizedBox(width: 6),
                         Text(
                           toastText!,
                           style: CadenceTypography.labelCaption(
                             tokens,
-                            color: tokens.textPrimary,
+                            color: tokens.videoHudForeground,
                           ),
                         ),
                       ],
@@ -456,7 +427,7 @@ class _PokeRipplePainter extends CustomPainter {
       oldDelegate.progress != progress;
 }
 
-/// Non-blocking Party Room member roster popover showing Host & Timekeeper roles.
+/// Native Material 3 Party Room member roster dialog adapting to Light & Dark.
 class PartyMembersDialog extends StatelessWidget {
   final SyncSessionController session;
 
@@ -467,101 +438,77 @@ class PartyMembersDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = context.cadence;
-    final party = CadenceModePalette.partyRoom;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     final members = session.members;
 
     return AlertDialog(
-      title: Row(
-        children: [
-          Icon(Icons.groups_rounded, size: 19, color: party.accent),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              '房间成员 (${members.where((m) => m.isOnline).length}/${members.length})',
-              style: CadenceTypography.tabular(
-                CadenceTypography.titleCard(tokens),
-              ),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
+      icon: const Icon(Icons.groups_outlined),
+      title: Text(
+        '房间成员 (${members.where((m) => m.isOnline).length}/${members.length})',
+        style: CadenceTypography.tabular(
+          theme.textTheme.titleLarge ?? const TextStyle(),
+        ),
       ),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 360, maxHeight: 340),
         child: members.isEmpty
             ? Text(
                 '暂无在线成员列表，等待同步快照...',
-                style: CadenceTypography.labelCaption(tokens),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
               )
             : ListView.separated(
                 shrinkWrap: true,
                 itemCount: members.length,
-                separatorBuilder: (_, __) => Divider(
-                  height: 12,
-                  color: tokens.borderSubtle,
-                ),
+                separatorBuilder: (_, __) => const Divider(height: 1),
                 itemBuilder: (context, index) {
                   final m = members[index];
                   final color = CadenceTypography.memberColorFor(m.colorHex);
-                  final isHost = m.deviceId == session.hostDeviceId ||
-                      m.role == 'HOST';
+                  final fg = color.computeLuminance() > 0.45
+                      ? Colors.black87
+                      : Colors.white;
+                  final isHost =
+                      m.deviceId == session.hostDeviceId || m.role == 'HOST';
                   final isTimekeeper = m.deviceId == session.timekeeperId;
-                  return Row(
-                    children: [
-                      Container(
-                        width: 28,
-                        height: 28,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: color,
-                          shape: BoxShape.circle,
+                  return ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: CircleAvatar(
+                      radius: 16,
+                      backgroundColor: color,
+                      foregroundColor: fg,
+                      child: Text(
+                        m.nickname.isNotEmpty
+                            ? m.nickname.characters.first
+                            : '友',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
                         ),
-                        child: Text(
-                          m.nickname.isNotEmpty
-                              ? m.nickname.characters.first
-                              : '友',
-                          style: TextStyle(
-                            color: tokens.textOnAccent,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    title: Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(m.nickname),
+                        if (isHost)
+                          _RoleTag(
+                            label: '房主',
+                            background: colorScheme.primaryContainer,
+                            foreground: colorScheme.onPrimaryContainer,
                           ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Text(
-                                  m.nickname,
-                                  style: CadenceTypography.bodyCompact(tokens),
-                                ),
-                                if (isHost)
-                                  _RoleTag(
-                                    label: '房主',
-                                    color: party.accent,
-                                  ),
-                                if (isTimekeeper)
-                                  _RoleTag(
-                                    label: 'Timekeeper',
-                                    color: tokens.semanticInfo,
-                                  ),
-                              ],
-                            ),
-                            Text(
-                              _memberStateText(m),
-                              style: CadenceTypography.labelMicro(tokens),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                        if (isTimekeeper)
+                          _RoleTag(
+                            label: 'Timekeeper',
+                            background: colorScheme.secondaryContainer,
+                            foreground: colorScheme.onSecondaryContainer,
+                          ),
+                      ],
+                    ),
+                    subtitle: Text(_memberStateText(m)),
                   );
                 },
               ),
@@ -588,29 +535,35 @@ class PartyMembersDialog extends StatelessWidget {
 
 class _RoleTag extends StatelessWidget {
   final String label;
-  final Color color;
+  final Color background;
+  final Color foreground;
 
-  const _RoleTag({required this.label, required this.color});
+  const _RoleTag({
+    required this.label,
+    required this.background,
+    required this.foreground,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final tokens = context.cadence;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(tokens.radiusPill),
-        border: Border.all(color: color.withValues(alpha: 0.4)),
+        color: background,
+        borderRadius: BorderRadius.circular(999),
       ),
       child: Text(
         label,
-        style: CadenceTypography.labelMicro(tokens, color: color),
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: foreground,
+              fontWeight: FontWeight.w600,
+            ),
       ),
     );
   }
 }
 
-/// Restrained cinema indicator for double-tap seek, volume, and speed adjustments.
+/// Restrained video overlay indicator for double-tap seek, volume, and speed.
 class CinemaGestureIndicator extends StatelessWidget {
   final IconData icon;
   final String label;
@@ -631,19 +584,19 @@ class CinemaGestureIndicator extends StatelessWidget {
         decoration: BoxDecoration(
           color: tokens.overlayHudStrong,
           borderRadius: BorderRadius.circular(tokens.radiusPill),
-          border: Border.all(color: tokens.borderDefault),
+          border: Border.all(color: tokens.videoHudBorder),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 20, color: tokens.modePalette.accent),
+            Icon(icon, size: 20, color: tokens.videoHudForeground),
             const SizedBox(width: 8),
             Text(
               label,
               style: CadenceTypography.tabular(
                 CadenceTypography.bodyCompact(
                   tokens,
-                  color: tokens.textPrimary,
+                  color: tokens.videoHudForeground,
                 ).copyWith(fontWeight: FontWeight.w600),
               ),
             ),
@@ -654,8 +607,7 @@ class CinemaGestureIndicator extends StatelessWidget {
   }
 }
 
-/// Mobile horizontal drag seek preview bar showing target timestamp, signed
-/// offset delta, and a 3px progress track in the active mode accent.
+/// Mobile horizontal drag seek preview bar over video frames.
 class HorizontalDragSeekPreview extends StatelessWidget {
   final Duration targetPosition;
   final Duration totalDuration;
@@ -671,7 +623,6 @@ class HorizontalDragSeekPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.cadence;
-    final accent = tokens.modePalette.accent;
     final sign = deltaSeconds >= 0 ? '+' : '-';
     final absDelta = Duration(seconds: deltaSeconds.abs());
     final ratio = totalDuration.inMilliseconds > 0
@@ -687,7 +638,7 @@ class HorizontalDragSeekPreview extends StatelessWidget {
         decoration: BoxDecoration(
           color: tokens.overlayHudStrong,
           borderRadius: BorderRadius.circular(tokens.radiusControl),
-          border: Border.all(color: tokens.borderDefault),
+          border: Border.all(color: tokens.videoHudBorder),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -700,13 +651,16 @@ class HorizontalDragSeekPreview extends StatelessWidget {
                       ? Icons.fast_forward_rounded
                       : Icons.fast_rewind_rounded,
                   size: 18,
-                  color: accent,
+                  color: tokens.videoHudForeground,
                 ),
                 const SizedBox(width: 6),
                 Text(
                   '$sign${CadenceTypography.formatDuration(absDelta)}',
                   style: CadenceTypography.tabular(
-                    CadenceTypography.bodyCompact(tokens, color: accent),
+                    CadenceTypography.bodyCompact(
+                      tokens,
+                      color: tokens.videoHudForeground,
+                    ),
                   ),
                 ),
               ],
@@ -717,7 +671,7 @@ class HorizontalDragSeekPreview extends StatelessWidget {
               style: CadenceTypography.tabular(
                 CadenceTypography.labelCaption(
                   tokens,
-                  color: tokens.textPrimary,
+                  color: tokens.videoHudSecondary,
                 ),
               ),
             ),
@@ -727,8 +681,8 @@ class HorizontalDragSeekPreview extends StatelessWidget {
               child: LinearProgressIndicator(
                 value: ratio,
                 minHeight: 3,
-                backgroundColor: tokens.borderDefault,
-                valueColor: AlwaysStoppedAnimation<Color>(accent),
+                backgroundColor: Colors.white24,
+                valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
               ),
             ),
           ],
@@ -738,7 +692,7 @@ class HorizontalDragSeekPreview extends StatelessWidget {
   }
 }
 
-/// Z4 non-blocking weak-network reconnect micro-pill (video stays uninterrupted).
+/// Z4 non-blocking weak-network reconnect micro-pill over video.
 class ReconnectStatusPill extends StatelessWidget {
   final String message;
 
@@ -746,6 +700,8 @@ class ReconnectStatusPill extends StatelessWidget {
     super.key,
     required this.message,
   });
+
+  static const Color _hudWarning = Color(0xFFFFC145);
 
   @override
   Widget build(BuildContext context) {
@@ -757,19 +713,17 @@ class ReconnectStatusPill extends StatelessWidget {
         decoration: BoxDecoration(
           color: tokens.overlayHudStrong,
           borderRadius: BorderRadius.circular(tokens.radiusPill),
-          border: Border.all(
-            color: tokens.semanticWarning.withValues(alpha: 0.65),
-          ),
+          border: Border.all(color: _hudWarning.withValues(alpha: 0.6)),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            SizedBox(
+            const SizedBox(
               width: 12,
               height: 12,
               child: CircularProgressIndicator(
                 strokeWidth: 1.8,
-                color: tokens.semanticWarning,
+                color: _hudWarning,
               ),
             ),
             const SizedBox(width: 7),
@@ -777,7 +731,7 @@ class ReconnectStatusPill extends StatelessWidget {
               message,
               style: CadenceTypography.labelCaption(
                 tokens,
-                color: tokens.semanticWarning,
+                color: _hudWarning,
               ),
             ),
           ],
@@ -787,7 +741,8 @@ class ReconnectStatusPill extends StatelessWidget {
   }
 }
 
-/// Z6 3-step loading overlay for missing plugin auto-alignment & stream resolve.
+/// Z6 3-step loading card for missing plugin auto-alignment & stream resolve.
+/// Uses native Material 3 Card adapting automatically to Light & Dark themes.
 class PluginAlignLoadingOverlay extends StatelessWidget {
   final MediaResolveState state;
   final bool isSolo;
@@ -808,109 +763,112 @@ class PluginAlignLoadingOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     final tokens = context.cadence;
     final activeStep = state.stepIndex;
     final pluginId = state.descriptor?.pluginId ?? '';
 
     return Center(
-      child: Container(
-        key: const ValueKey('watch_plugin_align_overlay'),
+      child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
-        margin: const EdgeInsets.symmetric(horizontal: 20),
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: tokens.overlayHudStrong,
-          borderRadius: BorderRadius.circular(tokens.radiusCard),
-          border: Border.all(color: tokens.borderDefault),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: tokens.semanticInfo,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Card(
+            key: const ValueKey('watch_plugin_align_overlay'),
+            elevation: 6,
+            color: colorScheme.surfaceContainerHigh,
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: colorScheme.primary,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          state.isMissingPluginAlignment
+                              ? '缺失插件自动对齐中'
+                              : '正在本地解析片源',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    state.isMissingPluginAlignment
-                        ? '缺失插件自动对齐中'
-                        : '正在本地解析片源',
-                    style: CadenceTypography.titleCard(tokens),
-                  ),
-                ),
-              ],
-            ),
-            if (pluginId.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Text(
-                '插件：$pluginId',
-                style: CadenceTypography.labelMicro(tokens),
-              ),
-            ],
-            const SizedBox(height: 12),
-            Text(
-              state.message ?? '正在准备播放流…',
-              style: CadenceTypography.labelCaption(
-                tokens,
-                color: tokens.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 14),
-            for (int i = 0; i < _steps.length; i++)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 7),
-                child: Row(
-                  children: [
-                    Icon(
-                      i < activeStep
-                          ? Icons.check_circle_rounded
-                          : i == activeStep
-                              ? Icons.radio_button_checked_rounded
-                              : Icons.radio_button_unchecked_rounded,
-                      size: 15,
-                      color: i < activeStep
-                          ? tokens.semanticSuccess
-                          : i == activeStep
-                              ? tokens.semanticInfo
-                              : tokens.textMuted,
-                    ),
-                    const SizedBox(width: 8),
+                  if (pluginId.isNotEmpty) ...[
+                    const SizedBox(height: 6),
                     Text(
-                      _steps[i],
-                      style: CadenceTypography.labelCaption(
-                        tokens,
-                        color: i <= activeStep
-                            ? tokens.textPrimary
-                            : tokens.textMuted,
+                      '插件：$pluginId',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
                       ),
                     ),
                   ],
-                ),
-              ),
-            const SizedBox(height: 10),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                onPressed: onCancel,
-                child: Text(isSolo ? '取消返回' : '退回独看'),
+                  const SizedBox(height: 10),
+                  Text(
+                    state.message ?? '正在准备播放流…',
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: 14),
+                  for (int i = 0; i < _steps.length; i++)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 7),
+                      child: Row(
+                        children: [
+                          Icon(
+                            i < activeStep
+                                ? Icons.check_circle_rounded
+                                : i == activeStep
+                                    ? Icons.radio_button_checked_rounded
+                                    : Icons.radio_button_unchecked_rounded,
+                            size: 16,
+                            color: i < activeStep
+                                ? tokens.semanticSuccess
+                                : i == activeStep
+                                    ? colorScheme.primary
+                                    : colorScheme.outline,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            _steps[i],
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: i <= activeStep
+                                  ? colorScheme.onSurface
+                                  : colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: onCancel,
+                      child: Text(isSolo ? '取消返回' : '退回独看'),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// Z6 parse/install failure overlay with direct Retry & Fallback controls.
+/// Z6 parse/install failure card with native Material 3 styling for Light & Dark.
 class MediaResolveErrorOverlay extends StatelessWidget {
   final String message;
   final bool isSolo;
@@ -927,74 +885,70 @@ class MediaResolveErrorOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = context.cadence;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     return Center(
-      child: Container(
-        key: const ValueKey('watch_media_error_overlay'),
+      child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
-        margin: const EdgeInsets.symmetric(horizontal: 20),
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(
-          color: tokens.overlayHudStrong,
-          borderRadius: BorderRadius.circular(tokens.radiusCard),
-          border: Border.all(
-            color: tokens.semanticDanger.withValues(alpha: 0.55),
-          ),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.error_outline_rounded,
-                  size: 20,
-                  color: tokens.semanticDanger,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '片源解析失败',
-                    style: CadenceTypography.titleCard(tokens),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Card(
+            key: const ValueKey('watch_media_error_overlay'),
+            elevation: 6,
+            color: colorScheme.surfaceContainerHigh,
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.error_outline_rounded,
+                        size: 22,
+                        color: colorScheme.error,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '片源解析失败',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Text(
-              message,
-              style: CadenceTypography.labelCaption(
-                tokens,
-                color: tokens.textPrimary,
+                  const SizedBox(height: 10),
+                  Text(message, style: theme.textTheme.bodyMedium),
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      OutlinedButton(
+                        onPressed: onFallback,
+                        child: Text(isSolo ? '返回片库' : '退回独看'),
+                      ),
+                      const SizedBox(width: 10),
+                      FilledButton.icon(
+                        key: const ValueKey('watch_media_retry_btn'),
+                        onPressed: onRetry,
+                        icon: const Icon(Icons.refresh_rounded, size: 17),
+                        label: const Text('重试解析'),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
-            const SizedBox(height: 16),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                OutlinedButton(
-                  onPressed: onFallback,
-                  child: Text(isSolo ? '返回片库' : '退回独看'),
-                ),
-                const SizedBox(width: 10),
-                FilledButton.icon(
-                  key: const ValueKey('watch_media_retry_btn'),
-                  onPressed: onRetry,
-                  icon: const Icon(Icons.refresh_rounded, size: 16),
-                  label: const Text('重试解析'),
-                ),
-              ],
-            ),
-          ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// Non-destructive center guidance shown when entering an empty WatchPage
-/// (before any episode is loaded), layered above Z0 persistent Video surface.
+/// Non-destructive center guidance card shown when entering an empty WatchPage.
+/// Uses native Material 3 Card that adapts cleanly to Light and Dark themes.
 class WatchEmptyMediaGuide extends StatelessWidget {
   final SessionMode mode;
   final bool canControl;
@@ -1011,8 +965,9 @@ class WatchEmptyMediaGuide extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = context.cadence;
-    final palette = tokens.modePalette;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final palette = context.cadence.modePalette;
     final isSolo = mode == SessionMode.solo;
     final headline = canControl
         ? (isSolo ? '尚未选片 · 点击选择剧集/搜索片源开始播放' : '尚未选片 · 点击选择剧集/搜索片源开始同看')
@@ -1026,71 +981,63 @@ class WatchEmptyMediaGuide extends StatelessWidget {
     return ConstrainedBox(
       key: const ValueKey('watch_empty_media_guide'),
       constraints: const BoxConstraints(maxWidth: 440),
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 20),
-        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 20),
-        decoration: BoxDecoration(
-          color: tokens.overlayHudStrong,
-          borderRadius: BorderRadius.circular(tokens.radiusCard),
-          border: Border.all(color: palette.accentBorder),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: palette.accentSurface,
-                borderRadius: BorderRadius.circular(tokens.radiusControl),
-                border: Border.all(color: palette.accentBorder),
-              ),
-              child: Icon(
-                Icons.movie_filter_rounded,
-                size: 22,
-                color: palette.accent,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              headline,
-              textAlign: TextAlign.center,
-              style: CadenceTypography.titleSection(tokens),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              subtitle,
-              textAlign: TextAlign.center,
-              style: CadenceTypography.labelCaption(tokens),
-            ),
-            if (canControl) ...[
-              const SizedBox(height: 16),
-              Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                alignment: WrapAlignment.center,
-                children: [
-                  FilledButton.icon(
-                    key: const ValueKey('watch_empty_open_episodes_btn'),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: palette.accent,
-                      foregroundColor: tokens.textOnAccent,
-                    ),
-                    onPressed: onOpenEpisodes,
-                    icon: const Icon(Icons.playlist_play_rounded, size: 18),
-                    label: const Text('选择剧集 / 演示片库'),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Card(
+          elevation: 6,
+          color: colorScheme.surfaceContainerHigh,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 22),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                CircleAvatar(
+                  radius: 24,
+                  backgroundColor: palette.accentSurface,
+                  foregroundColor: palette.onAccentSurface,
+                  child: const Icon(Icons.movie_filter_outlined, size: 24),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  headline,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  subtitle,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
                   ),
-                  if (onOpenPluginSearch != null)
-                    OutlinedButton.icon(
-                      key: const ValueKey('watch_empty_open_plugin_search_btn'),
-                      onPressed: onOpenPluginSearch,
-                      icon: const Icon(Icons.search_rounded, size: 16),
-                      label: const Text('搜索插件片源'),
-                    ),
+                ),
+                if (canControl) ...[
+                  const SizedBox(height: 18),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      FilledButton.icon(
+                        key: const ValueKey('watch_empty_open_episodes_btn'),
+                        onPressed: onOpenEpisodes,
+                        icon: const Icon(Icons.playlist_play_rounded, size: 18),
+                        label: const Text('选择剧集 / 演示片库'),
+                      ),
+                      if (onOpenPluginSearch != null)
+                        OutlinedButton.icon(
+                          key: const ValueKey(
+                              'watch_empty_open_plugin_search_btn'),
+                          onPressed: onOpenPluginSearch,
+                          icon: const Icon(Icons.search_rounded, size: 17),
+                          label: const Text('搜索插件片源'),
+                        ),
+                    ],
+                  ),
                 ],
-              ),
-            ],
-          ],
+              ],
+            ),
+          ),
         ),
       ),
     );

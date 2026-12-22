@@ -527,5 +527,152 @@ void main() {
       syncSession.detachToSoloMode();
       await tester.pump(const Duration(seconds: 4));
     });
+
+    testWidgets(
+        'renders distinct Light and Dark Material 3 surfaces and live-toggles theme via AppBar button with persistence',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final player = FakePlayer();
+      final localPlayer = createTestLocalPlayer(player: player);
+      final syncSession = TestSyncSessionController(localPlayer: localPlayer);
+      final themeController = CadenceThemeController(
+        initialMode: ThemeMode.light,
+      );
+      addTearDown(() async {
+        themeController.dispose();
+        syncSession.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        AnimatedBuilder(
+          animation: themeController,
+          builder: (context, child) {
+            return MaterialApp(
+              theme: buildCadenceLightTheme(SessionMode.solo),
+              darkTheme: buildCadenceDarkTheme(SessionMode.solo),
+              themeMode: themeController.themeMode,
+              home: child,
+            );
+          },
+          child: HomeHubPage(
+            localPlayer: localPlayer,
+            syncSession: syncSession,
+            deviceId: 'dev_theme_test',
+            themeController: themeController,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Starts in Light mode with bright Material 3 surface
+      final lightContext = tester.element(find.byType(HomeHubPage));
+      final lightSurface = Theme.of(lightContext).colorScheme.surface;
+      expect(Theme.of(lightContext).brightness, Brightness.light);
+      expect(lightSurface.computeLuminance(), greaterThan(0.8));
+
+      // Tap AppBar toggle: light -> system -> dark
+      await tester.tap(find.byKey(const ValueKey('home_theme_toggle_btn')));
+      await tester.pumpAndSettle();
+      expect(themeController.themeMode, ThemeMode.system);
+
+      await tester.tap(find.byKey(const ValueKey('home_theme_toggle_btn')));
+      await tester.pumpAndSettle();
+      expect(themeController.themeMode, ThemeMode.dark);
+
+      final darkContext = tester.element(find.byType(HomeHubPage));
+      final darkSurface = Theme.of(darkContext).colorScheme.surface;
+      expect(Theme.of(darkContext).brightness, Brightness.dark);
+      expect(darkSurface.computeLuminance(), lessThan(0.2));
+      expect(darkSurface, isNot(lightSurface));
+      expect(tester.takeException(), isNull);
+
+      // Verify persistence in SharedPreferences
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(CadenceThemeController.storageKey), 'dark');
+
+      // Tap once more: dark -> light
+      await tester.tap(find.byKey(const ValueKey('home_theme_toggle_btn')));
+      await tester.pumpAndSettle();
+      expect(themeController.themeMode, ThemeMode.light);
+      expect(prefs.getString(CadenceThemeController.storageKey), 'light');
+    });
+
+    testWidgets(
+        'switches theme mode directly from Settings SegmentedButton without overflow',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final player = FakePlayer();
+      final localPlayer = createTestLocalPlayer(player: player);
+      final syncSession = TestSyncSessionController(localPlayer: localPlayer);
+      final themeController = CadenceThemeController(
+        initialMode: ThemeMode.system,
+      );
+      addTearDown(() async {
+        themeController.dispose();
+        syncSession.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        AnimatedBuilder(
+          animation: themeController,
+          builder: (context, child) {
+            return MaterialApp(
+              theme: buildCadenceLightTheme(SessionMode.solo),
+              darkTheme: buildCadenceDarkTheme(SessionMode.solo),
+              themeMode: themeController.themeMode,
+              home: child,
+            );
+          },
+          child: HomeHubPage(
+            localPlayer: localPlayer,
+            syncSession: syncSession,
+            deviceId: 'dev_settings_theme',
+            themeController: themeController,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Navigate to Settings via NavigationRail
+      await tester.tap(find.text('设置'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('settings_theme_mode_segmented')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('暗黑'));
+      await tester.pumpAndSettle();
+      expect(themeController.themeMode, ThemeMode.dark);
+      expect(
+        Theme.of(tester.element(find.byType(HomeHubPage))).brightness,
+        Brightness.dark,
+      );
+
+      await tester.tap(find.text('明亮'));
+      await tester.pumpAndSettle();
+      expect(themeController.themeMode, ThemeMode.light);
+      expect(
+        Theme.of(tester.element(find.byType(HomeHubPage))).brightness,
+        Brightness.light,
+      );
+      expect(tester.takeException(), isNull);
+    });
   });
 }

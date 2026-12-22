@@ -2,8 +2,9 @@ import '../../../core/protocol/ws_models.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
-/// Non-destructive Hot-Promote overlay panel for upgrading Solo playback
-/// mid-episode into Private Duo or Party Room without restarting the stream.
+/// Non-destructive Hot-Promote panel for upgrading Solo playback mid-episode
+/// into Private Duo or Party Room without restarting the stream.
+/// Styled with native Material 3 cards adapting to Light & Dark themes.
 class HotPromotePanel extends StatefulWidget {
   final String initialServerUrl;
   final String initialNickname;
@@ -58,16 +59,16 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     final tokens = context.cadence;
-    final duo = CadenceModePalette.duoPrivate;
-    final party = CadenceModePalette.partyRoom;
     final posStr = CadenceTypography.formatDuration(widget.currentPosition);
 
     return Container(
       key: const ValueKey('watch_hot_promote_panel'),
       decoration: BoxDecoration(
-        color: tokens.overlayHudStrong,
-        border: Border(left: BorderSide(color: tokens.borderDefault)),
+        color: colorScheme.surface,
+        border: Border(left: BorderSide(color: colorScheme.outlineVariant)),
       ),
       child: SafeArea(
         child: SingleChildScrollView(
@@ -78,83 +79,70 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
               Row(
                 children: [
                   Icon(
-                    Icons.group_add_rounded,
-                    size: 20,
-                    color: CadenceModePalette.solo.accentSoft,
+                    Icons.group_add_outlined,
+                    size: 21,
+                    color: colorScheme.primary,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       '拉人同看 · 不断流热升级',
-                      style: CadenceTypography.titleCard(tokens),
+                      style: theme.textTheme.titleMedium,
                     ),
                   ),
                   IconButton(
                     tooltip: '关闭',
                     onPressed: widget.onClose,
-                    icon: Icon(
-                      Icons.close_rounded,
-                      size: 19,
-                      color: tokens.textSecondary,
-                    ),
+                    icon: const Icon(Icons.close_rounded, size: 20),
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(11),
-                decoration: BoxDecoration(
-                  color: tokens.surfaceCard,
-                  borderRadius: BorderRadius.circular(tokens.radiusControl),
-                  border: Border.all(color: tokens.borderSubtle),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.play_circle_outline_rounded,
-                      size: 17,
-                      color: tokens.semanticSuccess,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '当前播放：${widget.mediaTitle}',
-                        style: CadenceTypography.labelCaption(
-                          tokens,
-                          color: tokens.textPrimary,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+              const SizedBox(height: 8),
+              Card.filled(
+                color: colorScheme.surfaceContainerLow,
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.play_circle_outline_rounded,
+                        size: 18,
+                        color: tokens.semanticSuccess,
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      posStr,
-                      style: CadenceTypography.tabular(
-                        CadenceTypography.labelCaption(
-                          tokens,
-                          color: CadenceModePalette.solo.accent,
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '当前播放：${widget.mediaTitle}',
+                          style: theme.textTheme.bodySmall,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 8),
+                      Text(
+                        posStr,
+                        style: CadenceTypography.tabular(
+                          (theme.textTheme.labelMedium ?? const TextStyle())
+                              .copyWith(color: colorScheme.primary),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(height: 8),
               Text(
                 '底层视频流保持播放不断流，对方入房就绪后自动对齐至当前画面秒数。',
-                style: CadenceTypography.labelMicro(tokens),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
               ),
               const SizedBox(height: 16),
-
-              // Option A: Private Duo
               _PromoteOptionCard(
                 key: const ValueKey('hot_promote_duo_option'),
-                icon: Icons.favorite_rounded,
-                accent: duo.accent,
-                accentSurface: duo.accentSurface,
-                accentBorder: duo.accentBorder,
+                icon: Icons.favorite_outline_rounded,
+                badgeBackground: colorScheme.tertiaryContainer,
+                badgeForeground: colorScheme.onTertiaryContainer,
                 title: '升级为「私密双人空间」',
                 subtitle: '生成一次性 6 位配对码，伴侣绑定后立即永久锁房（2/2）并共享续播进度。',
                 actionLabel: '创建私密双人并同步',
@@ -168,16 +156,12 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                   maxMembers: 2,
                 ),
               ),
-
               const SizedBox(height: 12),
-
-              // Option B: Party Room
               _PromoteOptionCard(
                 key: const ValueKey('hot_promote_party_option'),
-                icon: Icons.groups_rounded,
-                accent: party.accent,
-                accentSurface: party.accentSurface,
-                accentBorder: party.accentBorder,
+                icon: Icons.groups_outlined,
+                badgeBackground: colorScheme.secondaryContainer,
+                badgeForeground: colorScheme.onSecondaryContainer,
                 title: '升级为「好友多人放映厅」',
                 subtitle: '生成可复用 6 位房间码，支持多位好友空降追平、智能缓冲点名与房主控场。',
                 actionLabel: '创建 $_partyMaxMembers 人放映厅',
@@ -186,26 +170,10 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                   spacing: 6,
                   runSpacing: 6,
                   children: [4, 8, 12, 16].map((n) {
-                    final selected = _partyMaxMembers == n;
                     return ChoiceChip(
-                      selected: selected,
+                      selected: _partyMaxMembers == n,
                       visualDensity: VisualDensity.compact,
-                      label: Text(
-                        '$n 人',
-                        style: CadenceTypography.tabular(
-                          CadenceTypography.labelMicro(
-                            tokens,
-                            color: selected
-                                ? tokens.textOnAccent
-                                : tokens.textPrimary,
-                          ),
-                        ),
-                      ),
-                      selectedColor: party.accent,
-                      backgroundColor: tokens.surfaceInput,
-                      side: BorderSide(
-                        color: selected ? party.accent : tokens.borderSubtle,
-                      ),
+                      label: Text('$n 人'),
                       onSelected: (_) => setState(() => _partyMaxMembers = n),
                     );
                   }).toList(),
@@ -219,53 +187,34 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                   maxMembers: _partyMaxMembers,
                 ),
               ),
-
               if (widget.errorText != null) ...[
                 const SizedBox(height: 12),
                 Container(
                   width: double.infinity,
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: tokens.semanticDanger.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(tokens.radiusSm),
-                    border: Border.all(
-                      color: tokens.semanticDanger.withValues(alpha: 0.45),
-                    ),
+                    color: colorScheme.errorContainer,
+                    borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
                     widget.errorText!,
-                    style: CadenceTypography.labelCaption(
-                      tokens,
-                      color: tokens.semanticDanger,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onErrorContainer,
                     ),
                   ),
                 ),
               ],
-
-              const SizedBox(height: 14),
-              InkWell(
-                onTap: () =>
+              const SizedBox(height: 12),
+              TextButton.icon(
+                onPressed: () =>
                     setState(() => _showServerFields = !_showServerFields),
-                borderRadius: BorderRadius.circular(tokens.radiusSm),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Row(
-                    children: [
-                      Icon(
-                        _showServerFields
-                            ? Icons.expand_less_rounded
-                            : Icons.tune_rounded,
-                        size: 16,
-                        color: tokens.textSecondary,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        _showServerFields ? '收起同步中转服配置' : '修改同步中转服或昵称',
-                        style: CadenceTypography.labelCaption(tokens),
-                      ),
-                    ],
-                  ),
+                icon: Icon(
+                  _showServerFields
+                      ? Icons.expand_less_rounded
+                      : Icons.tune_rounded,
+                  size: 17,
                 ),
+                label: Text(_showServerFields ? '收起同步中转服配置' : '修改同步中转服或昵称'),
               ),
               if (_showServerFields) ...[
                 const SizedBox(height: 8),
@@ -295,9 +244,8 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
 
 class _PromoteOptionCard extends StatelessWidget {
   final IconData icon;
-  final Color accent;
-  final Color accentSurface;
-  final Color accentBorder;
+  final Color badgeBackground;
+  final Color badgeForeground;
   final String title;
   final String subtitle;
   final String actionLabel;
@@ -308,9 +256,8 @@ class _PromoteOptionCard extends StatelessWidget {
   const _PromoteOptionCard({
     super.key,
     required this.icon,
-    required this.accent,
-    required this.accentSurface,
-    required this.accentBorder,
+    required this.badgeBackground,
+    required this.badgeForeground,
     required this.title,
     required this.subtitle,
     required this.actionLabel,
@@ -321,56 +268,49 @@ class _PromoteOptionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tokens = context.cadence;
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: tokens.surfaceCard,
-        borderRadius: BorderRadius.circular(tokens.radiusControl),
-        border: Border.all(color: accentBorder.withValues(alpha: 0.7)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 30,
-                height: 30,
-                decoration: BoxDecoration(
-                  color: accentSurface,
-                  borderRadius: BorderRadius.circular(tokens.radiusSm),
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return Card.outlined(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 16,
+                  backgroundColor: badgeBackground,
+                  foregroundColor: badgeForeground,
+                  child: Icon(icon, size: 17),
                 ),
-                child: Icon(icon, size: 16, color: accent),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  title,
-                  style: CadenceTypography.titleSection(tokens),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(title, style: theme.textTheme.titleSmall),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(subtitle, style: CadenceTypography.labelCaption(tokens)),
-          if (extraContent != null) ...[
-            const SizedBox(height: 10),
-            extraContent!,
-          ],
-          const SizedBox(height: 12),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: accent,
-                foregroundColor: tokens.textOnAccent,
-              ),
-              onPressed: busy ? null : onTap,
-              child: Text(actionLabel),
+              ],
             ),
-          ),
-        ],
+            const SizedBox(height: 8),
+            Text(
+              subtitle,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+            if (extraContent != null) ...[
+              const SizedBox(height: 10),
+              extraContent!,
+            ],
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: busy ? null : onTap,
+                child: Text(actionLabel),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
