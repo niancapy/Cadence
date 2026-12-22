@@ -1,0 +1,331 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:cadence_client/core/plugin/js_plugin_runtime.dart';
+import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
+import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:quickjs_engine/quickjs_engine.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class MemoryStorage extends Fake implements SharedPreferencesAsync {
+  final values = <String, String>{};
+
+  @override
+  Future<String?> getString(String key) async => values[key];
+
+  @override
+  Future<void> setString(String key, String value) async {
+    values[key] = value;
+  }
+}
+
+// flutter test doesn't build Flutter desktop plugins. Use the package's own CMake target.
+Future<void> buildQuickJs() async {
+  if (Platform.environment.containsKey('LIBQUICKJSC_TEST_PATH')) return;
+  final config = File('.dart_tool/package_config.json').absolute;
+  final packages = jsonDecode(config.readAsStringSync())['packages'] as List;
+  final engine = packages.singleWhere((p) => p['name'] == 'quickjs_engine');
+  final native = config.uri.resolve("${engine['rootUri']}/native").toFilePath();
+  final root = Directory('.dart_tool/quickjs_test').absolute;
+  final build = '${root.path}/native/build';
+  for (final args in [
+    [
+      '-S',
+      native,
+      '-B',
+      build,
+      if (Platform.isWindows) ...['-G', 'Ninja']
+    ],
+    ['--build', build],
+  ]) {
+    final result = await Process.run('cmake', args);
+    if (result.exitCode != 0) fail('${result.stdout}\n${result.stderr}');
+  }
+  if (Platform.isWindows) {
+    final dll = File('$build/libquickjs_c_bridge_plugin.dll');
+    if (dll.existsSync()) dll.copySync('$build/quickjs_c_bridge_plugin.dll');
+  }
+  final original = Directory.current;
+  try {
+    Directory.current = root;
+    QuickJsRuntime2().dispose();
+  } finally {
+    Directory.current = original;
+  }
+}
+
+const fixture = '''
+  globalThis.manifest = {id: 'a', name: 'Test', version: '1.0.0', type: 'video'};
+  globalThis.search = async (key) => {
+    const prior = await sdk.storage.get(key);
+    await sdk.storage.set(key, 'saved');
+    return [{mediaId: '42', title: prior}];
+  };
+  globalThis.getDetail = async () => ({lines: [{episodes: [{epId: 'https://x.test/a.m3u8'}]}]});
+  globalThis.getPlayUrl = async (id) => ({url: 'https://cdn.test/a.mp4', format: 'mp4'});
+''';
+
+void main() {
+  setUpAll(buildQuickJs);
+
+  late MemoryStorage storage;
+  late JsPluginRuntime runtime;
+  late Dio dio;
+  setUp(() {
+    storage = MemoryStorage();
+    dio = Dio();
+    runtime = JsPluginRuntime(dio: dio, storage: storage);
+  });
+  tearDown(() {
+    runtime.dispose();
+    dio.close(force: true);
+  });
+
+  test(
+      'script and storage are isolated across plugin switches and repositories',
+      () async {
+    await runtime.loadPluginScript(fixture, repoUrl: 'https://one.test');
+    expect((await runtime.search('b_key')).single.title, '');
+    expect((await runtime.search('b_key')).single.title, 'saved');
+    await runtime.loadPluginScript(fixture.replaceFirst("id: 'a'", "id: 'a_b'"),
+        repoUrl: 'https://one.test');
+    expect((await runtime.search('key')).single.title, '');
+    await runtime.loadPluginScript(fixture, repoUrl: 'https://two.test');
+    expect((await runtime.search('b_key')).single.title, '');
+    await runtime.loadPluginScript(fixture, repoUrl: 'https://one.test');
+    expect((await runtime.search('b_key')).single.title, 'saved');
+  });
+
+  test('QuickJS SDK resolves HTTP, XPath and UTF-8 crypto promises', () async {
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      handler.resolve(Response<String>(
+        requestOptions: options,
+        statusCode: 206,
+        headers: Headers.fromMap({
+          'x-test': ['one', 'two']
+        }),
+        data: jsonEncode([
+          options.method,
+          options.uri.toString(),
+          options.headers['Referer'],
+          options.data
+        ]),
+      ));
+    }));
+    await runtime.loadPluginScript('''
+      $fixture
+      globalThis.search = async (keyword, page) => {
+        const resp = await sdk.http.request({url:'https://api.test/v', query: {page},
+          headers: {Referer:'https://ref.test/'}});
+        const post = await sdk.http.post('https://api.test/v', keyword);
+        const get = await sdk.http.get('https://api.test/g');
+        const attrs = await sdk.html.xpath('<a href="link">text</a>', '//a/@href');
+        const data = await sdk.crypto.base64Encode('中文');
+        return [{mediaId:'7', title:JSON.stringify([resp.status, JSON.parse(resp.body),
+          resp.headers['x-test'], JSON.parse(post.body), JSON.parse(get.body), attrs,
+          await sdk.crypto.md5('abc'), data, await sdk.crypto.base64Decode(data),
+          typeof sendMessage, typeof XMLHttpRequest])}];
+      };
+    ''');
+    final item = (await runtime.search("a'b", page: 3)).single;
+    expect(jsonDecode(item.title), [
+      206,
+      ['GET', 'https://api.test/v?page=3', 'https://ref.test/', null],
+      'one,two',
+      ['POST', 'https://api.test/v', null, "a'b"],
+      ['GET', 'https://api.test/g', null, null],
+      ['link'],
+      '900150983cd24fb0d6963f7d28e17f72',
+      '5Lit5paH',
+      '中文',
+      'undefined',
+      'undefined',
+    ]);
+  });
+
+  test('standalone scripts cannot claim another repository storage scope',
+      () async {
+    await runtime.loadPluginScript(fixture, repoUrl: 'https://one.test');
+    await runtime.search('key');
+    await runtime
+        .loadPluginScript("$fixture\nmanifest.repo_url = 'https://one.test';");
+    expect((await runtime.search('key')).single.title, '');
+    expect(runtime.manifest!.repoUrl, '');
+  });
+
+  test('bad exports, rejected promises and playback links fail at the boundary',
+      () async {
+    await runtime.loadPluginScript(fixture);
+    await expectLater(runtime.getDetail('42'), throwsFormatException);
+    await expectLater(
+        runtime.getPlayUrl('HTTP://x.test/direct'), throwsFormatException);
+    await runtime.loadPluginScript('''
+      $fixture
+      globalThis.search = async () => sdk.http.get('file:///private');
+    ''');
+    await expectLater(
+        runtime.search('x'),
+        throwsA(isA<StateError>()
+            .having((e) => e.message, 'method', contains('http.request'))));
+    await expectLater(runtime.loadPluginScript('globalThis.manifest = {};'),
+        throwsFormatException);
+    expect(runtime.manifest, isNull);
+    await expectLater(runtime.search('x'), throwsStateError);
+  });
+
+  test('invalid plugin data and SDK arguments are reported to the caller',
+      () async {
+    await runtime.loadPluginScript('''
+      $fixture
+      globalThis.search = async () => [{title: 'no id'}];
+      globalThis.getDetail = async () => ({lines: 'bad'});
+      globalThis.getPlayUrl = async () => sdk.crypto.base64Decode('%%%');
+    ''');
+    await expectLater(runtime.search('x'), throwsFormatException);
+    await expectLater(runtime.getDetail('42'), throwsFormatException);
+    await expectLater(
+        runtime.getPlayUrl('42:0:0'),
+        throwsA(isA<StateError>().having(
+            (e) => e.message, 'method', contains('crypto.base64Decode'))));
+    await expectLater(
+        runtime.loadPluginScript(
+            fixture.replaceFirst("type: 'video'", "type: 'audio'")),
+        throwsFormatException);
+    expect(runtime.manifest, isNull);
+  });
+
+  group('subscribed repositories', () {
+    const repo = 'https://repo.test/plugins/index.json';
+    const demo = 'https://repo.test/plugins/examples/mock_vod_demo.js';
+    const template =
+        'https://repo.test/plugins/templates/maccms_v10_template.js';
+    final media = SharedMediaDescriptor.fromJson({
+      'plugin_id': 'mock_vod_demo',
+      'repo_url': repo,
+      'ep_id': 'bbb_demo_ep1',
+      'media_id': 'bbb_demo',
+      'line_index': 0,
+      'title': 'Big Buck Bunny',
+    });
+    late PluginRepositoryService service;
+    late Map<String, String> files;
+    late List<String> requests;
+
+    setUp(() {
+      service = PluginRepositoryService(dio: dio, storage: storage);
+      requests = [];
+      files = {
+        repo: File('../plugins-repo/index.json').readAsStringSync(),
+        demo: File('../plugins-repo/examples/mock_vod_demo.js')
+            .readAsStringSync(),
+        template: File('../plugins-repo/templates/maccms_v10_template.js')
+            .readAsStringSync(),
+      };
+      dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+        final key = options.uri.toString();
+        requests.add(key);
+        handler.resolve(Response<String>(
+          requestOptions: options,
+          statusCode: files.containsKey(key) ? 200 : 404,
+          data: files[key],
+        ));
+      }));
+    });
+
+    test(
+        'LOAD_MEDIA installs a missing demo and reopens the validated version offline',
+        () async {
+      final available = await service.subscribe(repo);
+      expect(available.map((m) => m.version), ['1.1.0', '2.0.0']);
+      expect(available.first.repoUrl, repo);
+      final stream = await service.resolve(media);
+      expect(stream.toJson(), {
+        'url': 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+        'format': 'hls',
+        'headers': {'User-Agent': 'Mozilla/5.0 (Cadence Client)'},
+      });
+      files.clear();
+      final reopened = PluginRepositoryService(dio: dio, storage: storage);
+      final cached = await reopened.resolve(media);
+      expect(cached.url, 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8');
+      expect(requests, [repo, demo]);
+    });
+
+    test(
+        'failed installs never replace the cache and a refreshed version is revalidated',
+        () async {
+      final original = files[demo]!;
+      await service.subscribe(repo);
+      files.remove(demo);
+      await expectLater(service.resolve(media), throwsStateError);
+      files[demo] = original.replaceFirst('mock_vod_demo', 'other');
+      await expectLater(service.resolve(media), throwsFormatException);
+      files[demo] = original;
+      await service.resolve(media);
+      files[repo] = files[repo]!.replaceFirst('1.1.0', '1.2.0');
+      await service.subscribe(repo);
+      await expectLater(service.resolve(media), throwsFormatException);
+      files[demo] = original
+          .replaceFirst('1.1.0', '1.2.0')
+          .replaceFirst('Cadence Client', 'New Client');
+      expect((await service.resolve(media)).headers['User-Agent'],
+          'Mozilla/5.0 (New Client)');
+      expect(requests, [repo, demo, demo, demo, repo, demo, demo]);
+    });
+
+    test('only explicit subscriptions and same-origin scripts can install',
+        () async {
+      await expectLater(service.resolve(media), throwsStateError);
+      await expectLater(service.subscribe('http://repo.test/index.json'),
+          throwsFormatException);
+      expect(requests, isEmpty);
+      final valid = files[repo]!;
+      await service.subscribe(repo);
+      final direct = SharedMediaDescriptor.fromJson({
+        ...media.toJson(),
+        'ep_id': 'HTTPS://cdn.test/url',
+      });
+      await expectLater(service.resolve(direct), throwsFormatException);
+      await expectLater(
+          service.ensureInstalled(repoUrl: repo, pluginId: 'unknown'),
+          throwsStateError);
+      for (final invalid in [
+        '{"plugins":{}}',
+        valid.replaceFirst('1.1.0', ''),
+        valid.replaceFirst('maccms_v10_template', 'mock_vod_demo'),
+        valid.replaceFirst('./examples/', 'https://other.test/'),
+        valid.replaceFirst('./examples/', 'file:///'),
+      ]) {
+        files[repo] = invalid;
+        await expectLater(service.subscribe(repo), throwsFormatException);
+      }
+      expect((await service.resolve(media)).format, 'hls');
+      expect(requests, [repo, repo, repo, repo, repo, repo, demo]);
+    });
+
+    test(
+        'MacCMS executes search, details and fresh local resolution in QuickJS',
+        () async {
+      files['https://example-vod-site.com/api.php/provide/vod/?ac=detail&wd=test&pg=1'] =
+          '{"list":[{"vod_id":42,"vod_name":"test"}]}';
+      const api =
+          'https://example-vod-site.com/api.php/provide/vod/?ac=detail&ids=42';
+      files[api] =
+          '{"list":[{"vod_id":42,"vod_play_url":"https://cdn.test/first.m3u8"}]}';
+      await service.subscribe(repo);
+      final plugin = await service.ensureInstalled(
+          repoUrl: repo, pluginId: 'maccms_v10_template');
+      addTearDown(plugin.dispose);
+      expect((await plugin.search('test')).single.mediaId, '42');
+      expect((await plugin.getDetail('42')).lines.single.episodes.single.epId,
+          '42:0:0');
+      files[api] =
+          '{"list":[{"vod_id":42,"vod_play_url":"https://cdn.test/new.m3u8"}]}';
+      final stream = await plugin.getPlayUrl('42:0:0');
+      expect(stream.url, 'https://cdn.test/new.m3u8');
+      expect(stream.headers['Referer'], 'https://example-vod-site.com/');
+    });
+  });
+}
