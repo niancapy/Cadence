@@ -3,57 +3,13 @@ import 'dart:async';
 import 'package:cadence_client/core/player/local_player_controller.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
-import 'package:cadence_client/core/sync/clock_sync.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
-import 'package:cadence_client/core/sync/ws_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../player/test_player.dart';
-
-class TestSocket extends WsClient {
-  TestSocket()
-      : super(
-          wsUrl: 'ws://localhost',
-          spaceId: 'room',
-          deviceId: 'me',
-          clockSync:
-              ClockSync(now: () => DateTime.fromMillisecondsSinceEpoch(10000)),
-        );
-
-  final incoming = StreamController<WsEnvelope>();
-  final sent = <(String, Map<String, dynamic>)>[];
-  bool connected = false;
-
-  @override
-  Stream<WsEnvelope> get messages => incoming.stream;
-
-  @override
-  void connect() => connected = true;
-
-  @override
-  void send(String type, Map<String, dynamic> payload, {int seq = 0}) {
-    sent.add((type, payload));
-  }
-
-  void receive(String type, Map<String, dynamic> payload) {
-    incoming.add(WsEnvelope(
-        type: type,
-        spaceId: 'room',
-        senderId: 'other',
-        seq: 1,
-        serverTs: 10000,
-        payload: payload));
-  }
-
-  @override
-  void dispose() {
-    connected = false;
-    incoming.close();
-    super.dispose();
-  }
-}
+import 'test_socket.dart';
 
 SpaceCredentials credentials(SessionMode mode) => SpaceCredentials(
       serverBaseUrl: 'http://localhost',

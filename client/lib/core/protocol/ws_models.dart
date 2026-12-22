@@ -113,6 +113,11 @@ class SharedMediaDescriptor {
     );
   }
 
+  bool get hasLogicalIds => [pluginId, mediaId, epId].every((value) {
+        final id = value.trim();
+        return id.isNotEmpty && !id.contains('://') && !id.startsWith('//');
+      });
+
   bool sameEpisode(SharedMediaDescriptor other) =>
       pluginId == other.pluginId &&
       repoUrl == other.repoUrl &&

@@ -25,10 +25,10 @@ SDK 调用失败会拒绝 Promise。加载失败清空当前清单。宿主校�
 | `getPlayUrl(epId)` | `url`、`format`、`headers`。只交给本机播放器，原样传递 `Referer`、`User-Agent` 等请求头。 |
 
 ## 逻辑坐标与缺源对齐
-- 独看按搜索、详情、选集、解析顺序执行。共看时 `LOAD_MEDIA` 只传 `plugin_id`、`repo_url`、`media_id`、`line_index`、`ep_id`、`title`、`start_position_ms`。两端模型另有展示字段 `episode_title`，是否纳入正式契约待确认。
+- 独看按搜索、详情、选集、解析顺序执行。共看时 `LOAD_MEDIA` 只传 `plugin_id`、`repo_url`、`media_id`、`line_index`、`ep_id`、`title`、`start_position_ms` 和可选展示字段 `episode_title`。解析和热升级发送前均按[服务端规则](sync-server.md)检查三个逻辑标识，拦截空值和直链。
 - [仓库服务](../../../client/lib/core/plugin/plugin_repository_service.dart)的 `subscribe(repoUrl)` 由本机显式订阅或刷新 HTTPS 索引。脚本须同源，下载禁用重定向。索引包含重复 ID、缺失字段或无效地址时保留上次有效订阅。
 - `ensureInstalled(repoUrl: ..., pluginId: ...)` 按订阅快照、插件 ID、版本与脚本地址复用本机缓存，缺失时下载。每次加载均核对 ID、名称、版本与视频类型，核对通过才缓存。调用方负责对返回的运行时执行 `dispose()`。
-- 共看解析入口为 `PluginRepositoryService.resolve(SharedMediaDescriptor)`，可供播放器的解析回调使用。它拒绝未订阅仓库和直链集号，自动安装缺源、调用 `getPlayUrl` 并释放上下文。安装或解析失败时调用方不得发送 `CLIENT_READY`。[应用入口](../../../client/lib/main.dart)的回调接线由播放与同步模块负责。
+- [播放与同步](player-sync-client.md)通过 `PluginRepositoryService.resolve(SharedMediaDescriptor)` 自动安装已订阅的缺失插件、调用 `getPlayUrl` 并释放上下文。未订阅时抛出 `RepositoryNotSubscribedError`（兼容 `StateError`），订阅须由本机明确发起。安装或解析失败时会话上报暂离，只有成功定位和暂停后才可发送 `CLIENT_READY`。注入方负责释放仓库服务。
 - [演示源](../../../plugins-repo/examples/mock_vod_demo.js) 1.1.0 使用 `bbb_demo_ep1`、`sintel_demo_ep1`，拒绝未知影片与集号。实际播放依赖公网。
 - [MacCMS 模板](../../../plugins-repo/templates/maccms_v10_template.js) 2.0.0 需配置站点与 Referer。集号格式为 `vod_id:原始线路下标:原始集下标`，下标从 0 起，在过滤无效条目前确定。界面的 `line_index` 可能与原始下标不同。每端取流时重新请求详情并查找该集，旧直链集号须重新选集。
 

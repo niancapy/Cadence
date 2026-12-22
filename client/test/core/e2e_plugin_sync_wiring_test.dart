@@ -1,0 +1,338 @@
+import 'package:cadence_client/core/player/local_player_controller.dart';
+import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
+import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/core/sync/space_api_client.dart';
+import 'package:cadence_client/core/sync/space_credentials_store.dart';
+import 'package:cadence_client/core/sync/sync_session_controller.dart';
+import 'package:cadence_client/core/sync/ws_client.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'player/test_player.dart';
+import 'plugin/test_runtime.dart';
+import 'sync/test_socket.dart';
+
+const repo = 'https://example.org/index.json';
+const script = 'https://example.org/video.js';
+const relay = 'https://relay.test';
+const coordinates = {
+  'plugin_id': 'demo',
+  'repo_url': repo,
+  'media_id': 'series',
+  'line_index': 1,
+  'ep_id': 'ep1',
+  'title': '示例',
+  'episode_title': '第一集',
+  'start_position_ms': 0,
+};
+const headers = {'Referer': 'https://ref.test/', 'User-Agent': 'Player 1.0'};
+const room = SpaceCredentials(
+  serverBaseUrl: relay,
+  spaceId: 'room',
+  spaceName: '影院',
+  mode: SessionMode.duoPrivate,
+  deviceId: 'me',
+  nickname: '甲',
+  token: 'fixture',
+);
+
+class _GuardedPlayer extends TestPlayer {
+  late LocalPlayerController controller;
+  final guarded = <String>[];
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) {
+    if (controller.inRemoteGuard) guarded.add('open');
+    return super.open(playable, play: play);
+  }
+
+  @override
+  Future<void> seek(Duration duration) {
+    if (controller.inRemoteGuard) guarded.add('seek');
+    return super.seek(duration);
+  }
+}
+
+class _FullPreferences extends Fake implements SharedPreferences {
+  @override
+  String? getString(String key) => null;
+
+  @override
+  Future<bool> setString(String key, String value) async => false;
+}
+
+void main() {
+  setUpAll(() => buildQuickJs(directory: 'quickjs_wiring_test'));
+
+  late Dio dio;
+  late PluginRepositoryService repository;
+  late List<String> requests;
+  late _GuardedPlayer platform;
+  late TestSocket socket;
+  late LocalPlayerController local;
+  late SyncSessionController session;
+  const store = SpaceCredentialsStore();
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    requests = [];
+    dio = Dio();
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      final url = options.uri.toString();
+      requests.add(url);
+      final data = switch (url) {
+        repo =>
+          '''{"plugins":[{"id":"demo","name":"Demo","version":"1","type":"video","script_url":"video.js"}]}''',
+        script => '''
+          globalThis.manifest = {id:"demo",name:"Demo",version:"1",type:"video"};
+          globalThis.search = async () => [];
+          globalThis.getDetail = async () => ({});
+          globalThis.getPlayUrl = async id => {
+            if (id !== "ep1") throw Error("private plugin detail");
+            return {url:"https://cdn.test/movie.m3u8",format:"hls",
+              headers:{"Referer":"https://ref.test/","User-Agent":"Player 1.0"}};
+          };
+        ''',
+        '$relay/api/v1/space/create' => <String, dynamic>{
+            'space_id': 'party',
+            'kind': 'PARTY_ROOM',
+            'token': 'host-fixture',
+            'code': '111111',
+          },
+        '$relay/api/v1/space/join' => <String, dynamic>{
+            'space_id': 'room',
+            'kind': 'DUO_PRIVATE',
+            'token': 'member-fixture',
+            'last_media': coordinates,
+            'last_pos_ms': 2500,
+          },
+        _ => fail('Unexpected network request'),
+      };
+      handler.resolve(
+          Response(requestOptions: options, statusCode: 200, data: data));
+    }));
+    repository = PluginRepositoryService(dio: dio, storage: MemoryStorage());
+    platform = _GuardedPlayer();
+    socket = TestSocket();
+  });
+
+  void start(
+      {bool useRepository = true,
+      SpaceCredentialsStore credentialsStore = store}) {
+    local = LocalPlayerController(
+      player: Player(platformPlayer: platform),
+      resolveStream: (_) async =>
+          useRepository ? fail('Unexpected legacy resolver') : source,
+    );
+    platform.controller = local;
+    session = SyncSessionController(
+      localPlayer: local,
+      createClient: (_) => socket,
+      pluginRepository: useRepository ? repository : null,
+      credentialsStore: credentialsStore,
+    );
+  }
+
+  Future<void> finish() async {
+    session.dispose();
+    local.dispose();
+    await local.player.dispose();
+  }
+
+  tearDown(() {
+    repository.dispose();
+    dio.close(force: true);
+  });
+
+  test(
+      'Solo resolves, saves at zero and promotes only logical coordinates on the same player',
+      () async {
+    start();
+    await repository.subscribe(repo);
+    final player = local.player;
+    await session.loadMedia(episode);
+    expect(platform.opened.single.uri, 'https://cdn.test/movie.m3u8');
+    expect(platform.opened.single.httpHeaders, headers);
+    expect(local.isPlaying, isTrue);
+    expect((await local.loadSavedSoloProgress())?.toJson(), coordinates);
+    await local.seekByUser(const Duration(milliseconds: 4321));
+    session.attachSpace(room, promoteCurrentPlayback: true);
+    await socket.exchange('ROOM_SNAPSHOT', {'space_kind': 'DUO_PRIVATE'});
+    expect(socket.sent.single.$1, 'LOAD_MEDIA');
+    expect(socket.sent.single.$2, {...coordinates, 'start_position_ms': 4321});
+    await socket.exchange('LOAD_MEDIA', socket.sent.single.$2);
+    expect(local.player, same(player));
+    expect(platform.opened, hasLength(1));
+    expect(local.currentPositionMs, 4321);
+    expect(socket.sent.last.$1, 'CLIENT_READY');
+    expect(requests, [repo, script]);
+    await finish();
+  });
+
+  test(
+      'remote LOAD_MEDIA installs a missing plugin and prepares inside the guard',
+      () async {
+    start();
+    await repository.subscribe(repo);
+    session.attachSpace(room);
+    await socket
+        .exchange('LOAD_MEDIA', {...coordinates, 'start_position_ms': 6510});
+    expect(requests, [repo, script]);
+    expect(platform.opened.single.uri, 'https://cdn.test/movie.m3u8');
+    expect(platform.opened.single.httpHeaders, headers);
+    expect(local.currentMedia?.episodeTitle, '第一集');
+    expect(local.currentPositionMs, 6510);
+    expect(platform.guarded, ['open', 'seek']);
+    expect(local.isPlaying, isFalse);
+    expect(socket.sent.single.$1, 'CLIENT_READY');
+    expect(socket.sent.single.$2, {'ep_id': 'ep1', 'position_ms': 6510});
+    expect((await store.loadLatestDuo())?.lastMedia?.startPositionMs, 6510);
+    await finish();
+  });
+
+  testWidgets('remote preparation suppresses playback events through 350 ms',
+      (tester) async {
+    start(useRepository: false);
+    session.attachSpace(room);
+    socket.receive('LOAD_MEDIA', {...coordinates, 'start_position_ms': 6510});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 349));
+    expect(local.inRemoteGuard, isTrue);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(local.inRemoteGuard, isFalse);
+    expect(socket.sent.map((m) => m.$1), ['CLIENT_READY']);
+    socket.receive('PLAY_AT', {'target_server_ts': 10000, 'position_ms': 6800});
+    await tester.pump(Duration.zero);
+    await local.seekByUser(const Duration(milliseconds: 8100));
+    await tester.pump();
+    expect(socket.sent.last.$1, 'PLAY_STATE');
+    expect(socket.sent.last.$2['position_ms'], 8100);
+    expect((await store.loadLatestDuo())?.lastMedia?.startPositionMs, 8100);
+    socket.receive('PLAY_STATE',
+        {'action': 'PAUSE', 'position_ms': 9200, 'is_playing': false},
+        seq: 3);
+    await tester.pump();
+    expect((await store.loadLatestDuo())?.lastMedia?.startPositionMs, 9200);
+    await finish();
+  });
+
+  testWidgets('promotion rejects a legacy direct URL in a logical identifier',
+      (tester) async {
+    start(useRepository: false);
+    await local.openAndPlaySolo(SharedMediaDescriptor.fromJson({
+      ...coordinates,
+      'ep_id': 'https://cdn.test/old.m3u8',
+    }));
+    session.attachSpace(room, promoteCurrentPlayback: true);
+    socket.receive('ROOM_SNAPSHOT', {'space_kind': 'DUO_PRIVATE'});
+    await tester.pump();
+    expect(socket.sent, isEmpty);
+    expect(session.latestNotice, contains('重新选集'));
+    await finish();
+  });
+
+  test(
+      'failed storage keeps the granted membership available without another join',
+      () async {
+    final failing = SpaceCredentialsStore(preferences: _FullPreferences());
+    final api = SpaceApiClient(dio: dio, credentialsStore: failing);
+    await expectLater(
+        api.joinSpaceByCode(
+            serverBaseUrl: relay,
+            code: '012345',
+            deviceId: 'me',
+            nickname: '甲'),
+        throwsA(isA<SpaceSaveException>()
+            .having((e) => e.credentials.token, 'recoverable token',
+                'member-fixture')
+            .having((e) => e.cause, 'write error', isA<StateError>())));
+    expect(requests, ['$relay/api/v1/space/join']);
+  });
+
+  testWidgets('attach reports a storage failure without disconnecting',
+      (tester) async {
+    start(
+        credentialsStore:
+            SpaceCredentialsStore(preferences: _FullPreferences()));
+    session.attachSpace(room);
+    await tester.pump();
+    expect(session.credentialsSaveError, StateError);
+    expect(session.latestNotice, contains('凭证保存失败'));
+    expect(socket.connected, isTrue);
+    await finish();
+  });
+
+  test(
+      'unsubscribed source and rejected plugin promise detach with distinct safe errors',
+      () async {
+    start();
+    session.attachSpace(room);
+    await socket.exchange('LOAD_MEDIA', coordinates);
+    expect(session.mediaError?.code, MediaFailure.repositoryNotSubscribed);
+    expect(session.mediaError?.media.repoUrl, repo);
+    expect(session.isDetached, isTrue);
+    expect(requests, isEmpty);
+    await repository.subscribe(repo);
+    await socket.exchange('LOAD_MEDIA', {...coordinates, 'ep_id': 'bad'});
+    expect(session.mediaError?.code, MediaFailure.resolutionFailed);
+    expect(session.latestNotice, isNot(contains('private plugin detail')));
+    expect(session.isWaitingRoomReady, isFalse);
+    expect(platform.opened, isEmpty);
+    expect(socket.sent.map((m) => m.$1), ['PEER_STATUS', 'PEER_STATUS']);
+    expect(socket.sent.last.$2, {'state': 'DETACHED'});
+    await socket.exchange('LOAD_MEDIA', coordinates);
+    expect(session.mediaError, isNull);
+    expect(session.latestNotice, isNull);
+    expect(session.isDetached, isFalse);
+    expect(socket.sent.last.$1, 'CLIENT_READY');
+    await finish();
+  });
+
+  test(
+      'create and join persist before attach, Duo resumes by its original WS identity',
+      () async {
+    final api = SpaceApiClient(dio: dio, credentialsStore: store);
+    await api.createSpace(
+        serverBaseUrl: relay,
+        mode: SessionMode.partyRoom,
+        deviceId: 'host',
+        nickname: '乙');
+    final party = await store.load(serverBaseUrl: relay, spaceId: 'party');
+    expect(party?.credentials.inviteCode, '111111');
+    expect(party?.credentials.token, 'host-fixture');
+    await api.joinSpaceByCode(
+        serverBaseUrl: relay, code: ' 012345 ', deviceId: 'me', nickname: '甲');
+    final saved = await store.loadLatestDuo();
+    expect(saved?.credentials.inviteCode, '012345');
+    expect(saved?.lastMedia?.startPositionMs, 2500);
+    start();
+    expect(await session.reconnectLatestDuo(serverBaseUrl: relay), isTrue);
+    expect(socket.connected, isTrue);
+    expect(session.isDuoPrivate, isTrue);
+    final ws = WsClient.forSpace(session.activeCredentials!);
+    expect(Uri.parse(ws.wsUrl).queryParameters, {
+      'space_id': 'room',
+      'device_id': 'me',
+      'token': 'member-fixture',
+    });
+    ws.dispose();
+    await repository.subscribe(repo);
+    await socket.exchange('ROOM_SNAPSHOT', {
+      'space_kind': 'DUO_PRIVATE',
+      'media': coordinates,
+      'position_ms': 9012,
+      'is_playing': true,
+    });
+    expect(local.currentPositionMs, 9012);
+    expect((await store.loadLatestDuo())?.lastMedia?.startPositionMs, 9012);
+    expect(requests, [
+      '$relay/api/v1/space/create',
+      '$relay/api/v1/space/join',
+      repo,
+      script
+    ]);
+    await finish();
+  });
+}

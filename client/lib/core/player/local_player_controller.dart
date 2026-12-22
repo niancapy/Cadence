@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 
 import '../plugin/plugin_models.dart';
+import '../plugin/plugin_repository_service.dart';
 import '../protocol/ws_models.dart';
 import 'local_history_store.dart';
 
@@ -77,6 +78,11 @@ class LocalPlayerController extends ChangeNotifier {
   Future<void> openAndPlaySolo(SharedMediaDescriptor descriptor) =>
       _open(descriptor, solo: true);
 
+  Future<void> playResolvedMedia(SharedMediaDescriptor descriptor,
+          {required PluginRepositoryService repository,
+          bool forSync = false}) =>
+      _open(descriptor, solo: !forSync, repository: repository);
+
   Future<void> prepareForSyncBarrier(SharedMediaDescriptor descriptor) =>
       _open(descriptor, solo: false);
 
@@ -87,7 +93,7 @@ class LocalPlayerController extends ChangeNotifier {
   }
 
   Future<void> _open(SharedMediaDescriptor descriptor,
-      {required bool solo}) async {
+      {required bool solo, PluginRepositoryService? repository}) async {
     cancelPendingOpen();
     final id = _openId;
     await _persistLocalProgress();
@@ -100,7 +106,8 @@ class LocalPlayerController extends ChangeNotifier {
     }
     if (id != _openId) return;
     final reuse = !solo && currentMedia?.sameEpisode(descriptor) == true;
-    final source = reuse ? null : await resolveStream(descriptor);
+    final resolve = repository?.resolve ?? resolveStream;
+    final source = reuse ? null : await resolve(descriptor);
     if (id != _openId) return;
     await runRemoteAction(() async {
       if (source != null) {
@@ -130,7 +137,10 @@ class LocalPlayerController extends ChangeNotifier {
       currentMedia = descriptor;
       notifyListeners();
     });
-    if (solo && id == _openId) await _persistLocalProgress();
+    if (solo && id == _openId) {
+      await _persistLocalProgress(
+          positionMs: repository == null ? null : descriptor.startPositionMs);
+    }
   }
 
   Future<void> _waitForDuration() async {

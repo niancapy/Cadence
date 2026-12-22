@@ -9,6 +9,10 @@ import 'plugin_models.dart';
 
 typedef _Entry = ({PluginManifest manifest, Uri script});
 
+class RepositoryNotSubscribedError extends StateError {
+  RepositoryNotSubscribedError() : super('Repository not subscribed');
+}
+
 class PluginRepositoryService {
   final Dio _dio;
   final SharedPreferencesAsync _storage;
@@ -81,7 +85,7 @@ class PluginRepositoryService {
       {required String repoUrl, required String pluginId}) async {
     final repo = pluginHttpUri(repoUrl);
     final index = await _storage.getString('plugin.index:$repo');
-    if (index == null) throw StateError('Repository not subscribed');
+    if (index == null) throw RepositoryNotSubscribedError();
     final entry = _parse(repo, index)[pluginId];
     if (entry == null) throw StateError('Plugin not in subscribed index');
     final expected = entry.manifest;
@@ -113,6 +117,9 @@ class PluginRepositoryService {
   }
 
   Future<PlayStreamSource> resolve(SharedMediaDescriptor media) async {
+    if (!media.hasLogicalIds) {
+      throw const FormatException('Expected logical media identifiers');
+    }
     logicalEpisodeId(media.epId);
     final runtime =
         await ensureInstalled(repoUrl: media.repoUrl, pluginId: media.pluginId);

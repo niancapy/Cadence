@@ -3,8 +3,12 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../player/local_player_controller.dart';
+import '../plugin/plugin_repository_service.dart';
 import '../protocol/ws_models.dart';
+import 'space_credentials_store.dart';
 import 'ws_client.dart';
+
+enum MediaFailure { repositoryNotSubscribed, resolutionFailed, timeout }
 
 /// Pluggable Synchronization Overlay Controller.
 /// - In `SessionMode.solo`: completely dormant (no WebSocket, pure local playback).
@@ -12,6 +16,11 @@ import 'ws_client.dart';
 ///   (even mid-episode!) and hot-detach back to `SessionMode.solo` without stopping the video.
 class SyncSessionController extends ChangeNotifier {
   final LocalPlayerController localPlayer;
+  final PluginRepositoryService? pluginRepository;
+  final SpaceCredentialsStore? credentialsStore;
+
+  ({MediaFailure code, SharedMediaDescriptor media, Type cause})? mediaError;
+  Type? credentialsSaveError;
 
   static const int _deadzoneMs = 300;
   static const int _hardSeekThresholdMs = 2000;
@@ -37,6 +46,7 @@ class SyncSessionController extends ChangeNotifier {
   final WsClient Function(SpaceCredentials) createClient;
   int _generation = 0;
   bool _preparing = false;
+  SharedMediaDescriptor? _roomMedia;
   WsClient? _wsClient;
   StreamSubscription? _wsSub;
   Timer? _tickTimer;
@@ -66,6 +76,8 @@ class SyncSessionController extends ChangeNotifier {
   SyncSessionController({
     required this.localPlayer,
     this.createClient = WsClient.forSpace,
+    this.pluginRepository,
+    this.credentialsStore,
   }) {
     _wireLocalPlayerHooks();
   }
@@ -115,6 +127,7 @@ class SyncSessionController extends ChangeNotifier {
     activeCredentials = creds;
     mode = creds.mode;
     spaceName = creds.spaceName;
+    unawaited(_saveSpace());
     _promoteLocalMediaOnSnapshot =
         promoteCurrentPlayback && localPlayer.currentMedia != null;
 
@@ -130,6 +143,42 @@ class SyncSessionController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<bool> reconnectLatestDuo({String? serverBaseUrl}) async {
+    final generation = _generation;
+    final saved =
+        await credentialsStore?.loadLatestDuo(serverBaseUrl: serverBaseUrl);
+    if (saved == null || generation != _generation) return false;
+    attachSpace(saved.credentials);
+    return true;
+  }
+
+  Future<void> _saveSpace(
+      {SharedMediaDescriptor? media, bool clearLastMedia = false}) async {
+    final store = credentialsStore;
+    if (store == null) return;
+    final credentials = activeCredentials!;
+    try {
+      await store.save(credentials,
+          lastMedia: media, clearLastMedia: clearLastMedia);
+      if (_wsClient != null &&
+          activeCredentials == credentials &&
+          credentialsSaveError != null) {
+        credentialsSaveError = null;
+        notifyListeners();
+      }
+    } on Exception catch (error) {
+      _reportSaveFailure(credentials, error);
+    } on StateError catch (error) {
+      _reportSaveFailure(credentials, error);
+    }
+  }
+
+  void _reportSaveFailure(SpaceCredentials credentials, Object error) {
+    if (_wsClient == null || activeCredentials != credentials) return;
+    credentialsSaveError = error.runtimeType;
+    _setNotice('空间凭证保存失败，请在退出前重试保存');
+  }
+
   /// Gracefully leaves the room and falls back to Solo Mode WITHOUT interrupting local video playback!
   void detachToSoloMode() {
     if (isSolo) return;
@@ -142,11 +191,20 @@ class SyncSessionController extends ChangeNotifier {
   /// Unified entry to load an episode in whichever mode is active (Solo, Duo, or Party).
   Future<void> loadMedia(SharedMediaDescriptor descriptor) async {
     if (isSolo) {
-      await localPlayer.openAndPlaySolo(descriptor);
+      final repository = pluginRepository;
+      if (repository == null) {
+        await localPlayer.openAndPlaySolo(descriptor);
+      } else {
+        await localPlayer.playResolvedMedia(descriptor, repository: repository);
+      }
       return;
     }
     if (!canControlRoom) {
       _setNotice('当前为房主控场模式，仅房主可换片切集');
+      return;
+    }
+    if (!descriptor.hasLogicalIds) {
+      _setNotice('媒体标识无效，请重新选集后分享');
       return;
     }
     isDetached = false;
@@ -200,16 +258,25 @@ class SyncSessionController extends ChangeNotifier {
 
   void _broadcastPlayState(String action,
       {int? positionMs, required bool isPlaying}) {
+    final position = positionMs ?? localPlayer.currentPositionMs;
+    _saveRoomPosition(position);
     _wsClient?.send(
       'PLAY_STATE',
       {
         'action': action,
-        'position_ms': positionMs ?? localPlayer.currentPositionMs,
+        'position_ms': position,
         'is_playing': isPlaying,
         'speed': localPlayer.baseSpeed,
       },
       seq: ++_latestSeq,
     );
+  }
+
+  void _saveRoomPosition(int positionMs) {
+    final media = _roomMedia;
+    if (media != null && !isDetached) {
+      unawaited(_saveSpace(media: media.copyWith(startPositionMs: positionMs)));
+    }
   }
 
   void _sendProgressTick() {
@@ -348,6 +415,8 @@ class SyncSessionController extends ChangeNotifier {
         desc.copyWith(startPositionMs: posMs),
         barrier: barrier,
       );
+    } else {
+      unawaited(_saveSpace(clearLastMedia: true));
     }
   }
 
@@ -359,18 +428,28 @@ class SyncSessionController extends ChangeNotifier {
     _preparing = true;
     isWaitingRoomReady = true;
     barrierProgress = null;
+    if (mediaError != null) {
+      _noticeClearTimer?.cancel();
+      latestNotice = null;
+      mediaError = null;
+    }
+    _roomMedia = desc;
+    _saveRoomPosition(desc.startPositionMs);
     notifyListeners();
 
     try {
-      await localPlayer.prepareForSyncBarrier(desc);
+      final repository = pluginRepository;
+      if (repository == null) {
+        await localPlayer.prepareForSyncBarrier(desc);
+      } else {
+        await localPlayer.playResolvedMedia(desc,
+            repository: repository, forSync: true);
+      }
     } on Exception catch (error) {
-      if (generation != _generation) return;
-      isWaitingRoomReady = false;
-      isDetached = true;
-      _wsClient?.send('PEER_STATUS', {'state': 'DETACHED'});
-      _setNotice(error is TimeoutException
-          ? '媒体准备超时，请重试'
-          : '媒体准备失败（${error.runtimeType}），请重试');
+      if (generation == _generation) _reportMediaFailure(desc, error);
+      return;
+    } on StateError catch (error) {
+      if (generation == _generation) _reportMediaFailure(desc, error);
       return;
     } finally {
       if (generation == _generation) _preparing = false;
@@ -393,11 +472,29 @@ class SyncSessionController extends ChangeNotifier {
     });
   }
 
+  void _reportMediaFailure(SharedMediaDescriptor media, Object error) {
+    final code = switch (error) {
+      RepositoryNotSubscribedError() => MediaFailure.repositoryNotSubscribed,
+      TimeoutException() => MediaFailure.timeout,
+      _ => MediaFailure.resolutionFailed,
+    };
+    mediaError = (code: code, media: media, cause: error.runtimeType);
+    isWaitingRoomReady = false;
+    isDetached = true;
+    _wsClient?.send('PEER_STATUS', {'state': 'DETACHED'});
+    _setNotice(switch (code) {
+      MediaFailure.repositoryNotSubscribed => '尚未订阅此插件仓库，请确认来源并订阅后重试',
+      MediaFailure.timeout => '媒体准备超时，请重试',
+      MediaFailure.resolutionFailed => '媒体解析或加载失败（${error.runtimeType}），请重试',
+    });
+  }
+
   void _handlePlayAt(Map<String, dynamic> payload) {
     final clock = _wsClient?.clockSync;
     if (clock == null) return;
     final targetServerTs = (payload['target_server_ts'] as num).toInt();
     final posMs = (payload['position_ms'] as num).toInt();
+    _saveRoomPosition(posMs);
     localPlayer.baseSpeed = (payload['speed'] as num?)?.toDouble() ?? 1.0;
 
     final generation = _generation;
@@ -426,6 +523,7 @@ class SyncSessionController extends ChangeNotifier {
     final actor = payload['actor_nickname'] as String? ?? '';
     final posMs = (payload['position_ms'] as num).toInt();
     final isPlaying = payload['is_playing'] as bool;
+    _saveRoomPosition(posMs);
     final speed =
         (payload['speed'] as num?)?.toDouble() ?? localPlayer.baseSpeed;
     localPlayer.baseSpeed = speed;
@@ -511,6 +609,8 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void _resetPlaybackSync() {
+    _roomMedia = null;
+    mediaError = null;
     _scheduledPlayTimer?.cancel();
     if (_preparing) localPlayer.cancelPendingOpen();
     _generation++;
@@ -533,6 +633,7 @@ class SyncSessionController extends ChangeNotifier {
     _latestSeq = 0;
     _noticeClearTimer?.cancel();
     latestNotice = null;
+    credentialsSaveError = null;
     spaceName = '';
     hostDeviceId = timekeeperId = '';
     members = const [];
