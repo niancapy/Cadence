@@ -2701,20 +2701,34 @@
     clearPendingLocalGesture();
   }
 
-  function beginRemoteViewportApply() {
-    clearPendingLocalGesture();
+  let remoteApplyNeedsCooldown = true;
+
+  function clearLocalScrollGestureFlag() {
     hasActiveUserScrollGesture = false;
     if (userScrollGestureExpireTimer !== null) {
       cancelTimer(userScrollGestureExpireTimer);
       userScrollGestureExpireTimer = null;
     }
+  }
+
+  function beginProgrammaticViewportApply(opts = {}) {
+    // Unconditionally clear stale 600ms local gesture flag and pending settle/commit timers
+    // on EVERY programmatic scroll/positioning (remote sync, partner pill return, chapter switch, etc.)
+    clearPendingLocalGesture();
+    clearLocalScrollGestureFlag();
+    const withCooldown = opts.withCooldown !== false;
+    remoteApplyNeedsCooldown = withCooldown;
     const opId = ++remoteApplyingOpId;
     remoteApplyingActive = true;
-    remoteActionCooldownUntil = clockNow() + REMOTE_COOLDOWN_MS;
+    remoteActionCooldownUntil = withCooldown ? (clockNow() + REMOTE_COOLDOWN_MS) : 0;
     if (remoteApplyEndTimer !== null) cancelTimer(remoteApplyEndTimer);
-    // Complete apply phase once programmatic scroll/layout settles, then enforce full 350ms cooldown
+    // Complete apply phase once programmatic scroll/layout settles, then enforce full 350ms cooldown if required
     remoteApplyEndTimer = scheduleTimer(() => onViewportApplied(opId), 120);
     return opId;
+  }
+
+  function beginRemoteViewportApply() {
+    return beginProgrammaticViewportApply({ withCooldown: true });
   }
 
   function onViewportApplied(opId) {
@@ -2724,7 +2738,7 @@
       remoteApplyEndTimer = null;
     }
     remoteApplyingActive = false;
-    remoteActionCooldownUntil = clockNow() + REMOTE_COOLDOWN_MS;
+    remoteActionCooldownUntil = remoteApplyNeedsCooldown ? (clockNow() + REMOTE_COOLDOWN_MS) : 0;
     const vpEl = $('readerViewport');
     if (vpEl) lastProgrammaticScrollTop = vpEl.scrollTop;
 
@@ -3619,7 +3633,7 @@
   function goToPage(idx, scrollIntoView = true, opts = {}) {
     const clamped = Math.max(0, Math.min(MANGA_PAGES.length - 1, idx));
     const userInitiated = opts.userInitiated !== false;
-    const fromRemote = Boolean(opts.fromRemote);
+    const skipRemoteCooldown = Boolean(opts.skipRemoteCooldown);
     state.currentPage = clamped;
 
     // Reaching last page of a chapter marks it read in LocalComicHistoryStore.read_chapter_ids
@@ -3628,24 +3642,25 @@
     }
 
     if (userInitiated) {
+      // Clear stale wheel/touch gesture flag before any click/slider programmatic scrollIntoView
+      clearLocalScrollGestureFlag();
       if (state.mode === 'duo') {
         recordLocalDuoGesture('flip', clamped);
       }
       if (state.mode === 'party' && state.partySync === 'lead' && clamped !== getPartyLeader().page) {
         state.partyDetached = true;
       }
+    } else {
+      // All non-user programmatic positioning (remote sync, partner pill return, chapter switch,
+      // floating return pill, resume snapshot, mode sync) unconditionally clears local gesture flags,
+      // cancels stale takeover timers, and applies anti-loop scroll isolation.
+      beginProgrammaticViewportApply({ withCooldown: !skipRemoteCooldown });
     }
 
     const effLayout = (state.layout === 'double' && state.viewport === 'mobile') ? 'single' : state.layout;
     if (effLayout !== 'webtoon') {
-      if (fromRemote) {
-        beginRemoteViewportApply();
-      }
       renderPages();
     } else if (scrollIntoView) {
-      if (fromRemote) {
-        beginRemoteViewportApply();
-      }
       const targetEl = persistentPageNodes.get(state.currentPage);
       if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
@@ -3765,7 +3780,7 @@
     state.composer = null;
     state.openRailFriendId = null;
     syncAll();
-    goToPage(startPage, true, { userInitiated: false });
+    goToPage(startPage, true, { userInitiated: false, skipRemoteCooldown: true });
   };
 
   function triggerPoke() {
@@ -3783,7 +3798,7 @@
       `小葵 戳了你一下（她在第 ${state.duoPartnerPage + 1} 页）`,
       'duo',
       state.currentPage !== state.duoPartnerPage ? `去第 ${state.duoPartnerPage + 1} 页` : null,
-      () => goToPage(state.duoPartnerPage, true),
+      () => goToPage(state.duoPartnerPage, true, { userInitiated: false }),
       3200
     );
   }
@@ -4428,6 +4443,75 @@
         const samePageExactAt300 = (state.duoLeaderId === 'me' && state.duoSnapshot.pageIdx === 2);
 
         results.item11Exact180msScrollAndSamePageReset = singleWheelNotAt179 && singleWheelExactAt180 && samePageNotAt180 && samePageNotAt299 && samePageExactAt300;
+
+        // (12) Regression: within 100ms of real local scroll to page 2, click partner pill to jump to partner's last page (page 4)
+        // in tall viewport (1100px) -> stale 600ms gesture flag MUST be cleared so programmatic scroll never falsely takes over or reverts shared page 4 -> 3
+        state.layout = 'webtoon';
+        state.mode = 'duo';
+        state.duoSync = 'follow';
+        state.duoLeaderId = 'partner';
+        state.duoDetached = false;
+        state.currentChapterId = 12;
+        state.duoPartnerPage = 3; // partner at last page (page 4)
+        persistDuoSnapshot(12, 3);
+        goToPage(0, false, { userInitiated: false, skipRemoteCooldown: true });
+        renderPages();
+        clearRemoteAntiLoopState();
+
+        // User scrolls locally to page 2 (sets 600ms gesture flag + starts 180ms takeover timer)
+        vpEl.dispatchEvent(new Event('wheel'));
+        vpEl.scrollTo({ top: Math.max(0, persistentPageNodes.get(1).offsetTop - topHudH + 4), behavior: 'instant' });
+        vpEl.dispatchEvent(new Event('scroll'));
+        advanceClock(100); // still well inside 600ms gesture window & before 180ms takeover!
+        // Click partner pill to return to partner's page 4
+        $('duoStatusPill').click();
+        // Simulate browser programmatic scroll landing at max scrollTop (where top edge falls on page 3, idx 2)
+        const maxScrollTop = Math.max(0, vpEl.scrollHeight - vpEl.clientHeight);
+        vpEl.scrollTo({ top: maxScrollTop, behavior: 'instant' });
+        vpEl.dispatchEvent(new Event('scroll'));
+        advanceClock(180); // old bug falsely took over and reverted shared page 4 -> 3 here
+        const pillNoTakeoverAt180 = (state.duoLeaderId === 'partner' && state.currentPage === 3 && state.duoSnapshot.pageIdx === 3);
+        advanceClock(320); // t=500ms after pill click (past full 350ms cooldown); dispatch another residual scroll
+        vpEl.dispatchEvent(new Event('scroll'));
+        advanceClock(220);
+        const pillNoTakeoverAt500 = (state.duoLeaderId === 'partner' && state.currentPage === 3 && state.duoSnapshot.pageIdx === 3);
+        // Detach to solo and resume Duo snapshot -> must still restore page 4 (idx 3)!
+        $('btnDetachSolo').click();
+        switchChapter(12, 0, { openReader: true, silent: true });
+        resumeDuoSnapshot();
+        const pillResumeStillPage4 = (state.currentChapterId === 12 && state.currentPage === 3 && state.duoSnapshot.pageIdx === 3);
+        results.item12PartnerPillReturnNoFalseTakeover = pillNoTakeoverAt180 && pillNoTakeoverAt500 && pillResumeStillPage4;
+
+        // (13) Regression: within 100ms of real local scroll to page 2, click Next Chapter (ch 13 page 1)
+        // -> stale 600ms gesture flag MUST be cleared so programmatic scroll to ch 13 page 1 never double-commits or steals leader_id
+        state.layout = 'webtoon';
+        state.mode = 'duo';
+        state.duoSync = 'follow';
+        state.duoLeaderId = 'partner';
+        state.duoDetached = false;
+        state.currentChapterId = 12;
+        state.duoPartnerPage = 0;
+        goToPage(0, false, { userInitiated: false, skipRemoteCooldown: true });
+        renderPages();
+        clearRemoteAntiLoopState();
+
+        // User scrolls locally to page 2 (sets 600ms gesture flag + starts 180ms takeover timer)
+        vpEl.dispatchEvent(new Event('wheel'));
+        vpEl.scrollTo({ top: Math.max(0, persistentPageNodes.get(1).offsetTop - topHudH + 4), behavior: 'instant' });
+        vpEl.dispatchEvent(new Event('scroll'));
+        advanceClock(100); // still inside 600ms gesture flag window
+        // Click Next Chapter -> switches to ch 13 page 1 (idx 0)
+        $('btnNextChapter').click();
+        // Simulate browser programmatic scroll to top of ch 13 page 1
+        vpEl.scrollTo({ top: 0, behavior: 'instant' });
+        vpEl.dispatchEvent(new Event('scroll'));
+        advanceClock(180);
+        const chSwitchNoTakeoverAt180 = (state.currentChapterId === 13 && state.currentPage === 0 && state.duoLeaderId === 'partner' && !state.duoGesturePending);
+        advanceClock(400);
+        vpEl.dispatchEvent(new Event('scroll'));
+        advanceClock(220);
+        const chSwitchNoTakeoverAt500 = (state.currentChapterId === 13 && state.currentPage === 0 && state.duoLeaderId === 'partner' && !state.duoGesturePending && state.duoSnapshot.chapterId === 13 && state.duoSnapshot.pageIdx === 0);
+        results.item13ChapterSwitchAfterScrollNoFalseTakeover = chSwitchNoTakeoverAt180 && chSwitchNoTakeoverAt500;
       } finally {
         clockNow = origNow;
         scheduleTimer = origSchedule;
