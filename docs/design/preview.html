@@ -1,0 +1,3646 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cadence — 跨端暗黑影院设计系统与三模式交互原型</title>
+<style>
+  /* =========================================================================
+     Cadence Design Tokens (Dark-First Cinema · Warm Obsidian Palette)
+     ========================================================================= */
+  :root {
+    --surface-cinema: #000000;
+    --surface-canvas: #0B0C0F;
+    --surface-panel: #121419;
+    --surface-card: #181B22;
+    --surface-elevated: #20242E;
+    --surface-input: #14171D;
+    --overlay-hud: rgba(11, 12, 15, 0.76);
+    --overlay-hud-strong: rgba(11, 12, 15, 0.90);
+
+    --border-subtle: rgba(255, 255, 255, 0.075);
+    --border-default: rgba(255, 255, 255, 0.14);
+    --border-focus: rgba(255, 255, 255, 0.34);
+
+    --text-primary: #F2F1EE;
+    --text-secondary: #A4A8B3;
+    --text-muted: #747A88;
+    --text-on-accent: #0B0C0F;
+
+    --sem-success: #52C997;
+    --sem-warning: #F0B44C;
+    --sem-danger: #E86B6B;
+    --sem-info: #6BA6E8;
+
+    /* Three-Mode Micro-Accent Tokens */
+    --solo-accent: #E6E4DF;
+    --solo-soft: #8FA89B;
+    --solo-surface: rgba(230, 228, 223, 0.10);
+    --solo-border: rgba(230, 228, 223, 0.18);
+
+    --duo-accent: #E08A7B;
+    --duo-soft: #F4B8A8;
+    --duo-surface: rgba(224, 138, 123, 0.15);
+    --duo-border: rgba(224, 138, 123, 0.36);
+
+    --party-accent: #4CC9B0;
+    --party-soft: #86DFCD;
+    --party-surface: rgba(76, 201, 176, 0.14);
+    --party-border: rgba(76, 201, 176, 0.34);
+
+    /* Active Mode Variables (interpolated via CSS transitions) */
+    --mode-accent: var(--solo-accent);
+    --mode-soft: var(--solo-soft);
+    --mode-surface: var(--solo-surface);
+    --mode-border: var(--solo-border);
+
+    /* Party 8-Color Curated Member Palette */
+    --m-1: #6CC4B2;
+    --m-2: #E39C7E;
+    --m-3: #7FAEE8;
+    --m-4: #D8B86A;
+    --m-5: #B89BE0;
+    --m-6: #8CC98A;
+    --m-7: #E38DA2;
+    --m-8: #8EC5D6;
+
+    --radius-sm: 8px;
+    --radius-md: 12px;
+    --radius-lg: 16px;
+    --radius-pill: 999px;
+
+    --ease-out-cubic: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+
+    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Noto Sans SC", sans-serif;
+  }
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  ::selection {
+    background: rgba(230, 228, 223, 0.22);
+    color: var(--text-primary);
+  }
+
+  html, body {
+    height: 100%;
+    background: #07080A;
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  .tabular {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+  }
+
+  button, input, select {
+    font-family: inherit;
+    color: inherit;
+  }
+
+  button {
+    cursor: pointer;
+    background: none;
+    border: none;
+  }
+
+  button:focus-visible, input:focus-visible, select:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
+  svg {
+    display: block;
+    flex-shrink: 0;
+  }
+
+  /* Custom subtle scrollbars */
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 99px; }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.22); }
+
+  /* =========================================================================
+     Prototype Stage Top Control Bar
+     ========================================================================= */
+  .proto-shell {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    width: 100vw;
+  }
+
+  .stage-bar {
+    height: 48px;
+    background: #0D0E12;
+    border-bottom: 1px solid var(--border-subtle);
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+    z-index: 100;
+  }
+
+  .stage-brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    white-space: nowrap;
+  }
+
+  .brand-mark {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: var(--surface-elevated);
+    border: 1px solid var(--border-default);
+    display: grid;
+    place-items: center;
+  }
+
+  .stage-brand-title {
+    font-weight: 600;
+    font-size: 13.5px;
+    letter-spacing: -0.01em;
+  }
+
+  .stage-tag {
+    font-size: 11px;
+    color: var(--text-muted);
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    padding: 1px 7px;
+    border-radius: var(--radius-pill);
+  }
+
+  .stage-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .stage-controls::-webkit-scrollbar { display: none; }
+
+  .seg-group {
+    display: inline-flex;
+    align-items: center;
+    background: var(--surface-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: 9px;
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .seg-btn {
+    padding: 5px 10px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: background 140ms var(--ease-out-cubic), color 140ms var(--ease-out-cubic);
+  }
+
+  .seg-btn:hover { color: var(--text-primary); }
+
+  .seg-btn.active {
+    background: var(--surface-elevated);
+    color: var(--text-primary);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.35);
+  }
+
+  .seg-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+  }
+
+  .stage-select {
+    background: var(--surface-input);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    border-radius: 8px;
+    padding: 5px 8px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .stage-select:hover { border-color: var(--border-default); color: var(--text-primary); }
+
+  .stage-action-btn {
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-card);
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: all 140ms var(--ease-out-cubic);
+  }
+  .stage-action-btn:hover {
+    border-color: var(--border-default);
+    color: var(--text-primary);
+    background: var(--surface-elevated);
+  }
+
+  /* =========================================================================
+     Viewport Container (Desktop vs Mobile Device Frame)
+     ========================================================================= */
+  .stage-canvas {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 14px;
+    background: radial-gradient(circle at 50% 0%, #12151C 0%, #07080A 68%);
+    overflow: hidden;
+    position: relative;
+  }
+
+  .app-viewport {
+    width: 100%;
+    max-width: 1320px;
+    height: 100%;
+    max-height: 820px;
+    background: var(--surface-canvas);
+    border: 1px solid var(--border-default);
+    border-radius: 16px;
+    overflow: hidden;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
+    transition: width 320ms var(--ease-out-expo), max-width 320ms var(--ease-out-expo),
+                height 320ms var(--ease-out-expo), border-radius 320ms var(--ease-out-expo);
+  }
+
+  /* Mode theme mapping on viewport */
+  .app-viewport[data-mode="solo"] {
+    --mode-accent: var(--solo-accent);
+    --mode-soft: var(--solo-soft);
+    --mode-surface: var(--solo-surface);
+    --mode-border: var(--solo-border);
+  }
+  .app-viewport[data-mode="duo"] {
+    --mode-accent: var(--duo-accent);
+    --mode-soft: var(--duo-soft);
+    --mode-surface: var(--duo-surface);
+    --mode-border: var(--duo-border);
+  }
+  .app-viewport[data-mode="party"] {
+    --mode-accent: var(--party-accent);
+    --mode-soft: var(--party-soft);
+    --mode-surface: var(--party-surface);
+    --mode-border: var(--party-border);
+  }
+
+  .app-viewport.mobile-frame {
+    width: 390px;
+    max-width: 390px;
+    height: min(812px, calc(100vh - 76px));
+    border-radius: 36px;
+    border: 2px solid rgba(255, 255, 255, 0.16);
+    box-shadow: 0 32px 90px rgba(0, 0, 0, 0.8), 0 0 0 6px #111318;
+  }
+
+  /* Mobile status bar (only in mobile frame) */
+  .mobile-status-bar {
+    display: none;
+    height: 36px;
+    padding: 0 22px;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+    background: var(--surface-canvas);
+    flex-shrink: 0;
+    z-index: 40;
+  }
+  .app-viewport.mobile-frame .mobile-status-bar { display: flex; }
+  .app-viewport.mobile-frame[data-screen="watch"] .mobile-status-bar {
+    background: #000000;
+  }
+
+  .mobile-notch {
+    width: 96px;
+    height: 22px;
+    border-radius: 99px;
+    background: #000;
+    border: 1px solid rgba(255,255,255,0.06);
+  }
+
+  /* =========================================================================
+     HOMEHUB SCREEN
+     ========================================================================= */
+  .screen {
+    flex: 1;
+    min-height: 0;
+    display: none;
+    position: relative;
+  }
+  .screen.active { display: flex; flex-direction: column; }
+
+  .home-topbar {
+    height: 58px;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--surface-panel);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-shrink: 0;
+  }
+
+  .home-logo {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-weight: 600;
+    font-size: 15px;
+    letter-spacing: -0.02em;
+    min-width: 170px;
+  }
+
+  .search-wrap {
+    flex: 1;
+    max-width: 480px;
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .search-icon {
+    position: absolute;
+    left: 12px;
+    color: var(--text-muted);
+    pointer-events: none;
+  }
+
+  .search-input {
+    width: 100%;
+    height: 36px;
+    background: var(--surface-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: 10px;
+    padding: 0 46px 0 36px;
+    font-size: 13px;
+    color: var(--text-primary);
+    transition: border-color 140ms var(--ease-out-cubic);
+  }
+  .search-input::placeholder { color: var(--text-muted); }
+  .search-input:focus { border-color: var(--border-focus); outline: none; }
+
+  .kbd-hint {
+    position: absolute;
+    right: 10px;
+    font-size: 11px;
+    color: var(--text-muted);
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    padding: 1px 6px;
+    border-radius: 5px;
+  }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .relay-pill {
+    height: 32px;
+    padding: 0 11px;
+    border-radius: var(--radius-pill);
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    font-size: 12px;
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    transition: all 140ms var(--ease-out-cubic);
+    white-space: nowrap;
+  }
+  .relay-pill:hover {
+    border-color: var(--border-default);
+    color: var(--text-primary);
+  }
+
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--sem-success);
+    flex-shrink: 0;
+  }
+  .status-dot.offline { background: var(--text-muted); }
+  .status-dot.warn { background: var(--sem-warning); }
+  .status-dot.duo { background: var(--duo-accent); }
+
+  .icon-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    display: grid;
+    place-items: center;
+    transition: all 140ms var(--ease-out-cubic);
+  }
+  .icon-btn:hover {
+    background: var(--surface-elevated);
+    border-color: var(--border-default);
+    color: var(--text-primary);
+  }
+
+  /* Home Body Grid */
+  .home-body {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 212px 1fr;
+    overflow: hidden;
+  }
+
+  .home-sidebar {
+    background: var(--surface-panel);
+    border-right: 1px solid var(--border-subtle);
+    padding: 16px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    overflow-y: auto;
+  }
+
+  .nav-group-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    padding: 0 10px 6px;
+    letter-spacing: 0.03em;
+  }
+
+  .nav-list {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .nav-item {
+    height: 36px;
+    padding: 0 10px;
+    border-radius: 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 9px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    transition: all 140ms var(--ease-out-cubic);
+    text-align: left;
+  }
+  .nav-item:hover {
+    background: rgba(255,255,255,0.04);
+    color: var(--text-primary);
+  }
+  .nav-item.active {
+    background: var(--surface-elevated);
+    color: var(--text-primary);
+  }
+
+  .nav-item-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+
+  .nav-item-left span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .nav-badge {
+    font-size: 11px;
+    color: var(--text-muted);
+    background: var(--surface-input);
+    padding: 1px 6px;
+    border-radius: 6px;
+  }
+
+  .sidebar-footer {
+    margin-top: auto;
+    padding: 12px;
+    border-radius: 12px;
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+  .sidebar-footer strong {
+    display: block;
+    color: var(--text-primary);
+    font-size: 12.5px;
+    margin-bottom: 3px;
+  }
+
+  /* Main Home Scroll Area */
+  .home-content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 22px 24px 28px;
+  }
+
+  .home-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+
+  .offline-banner {
+    display: none;
+    margin-bottom: 16px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: rgba(240, 180, 76, 0.10);
+    border: 1px solid rgba(240, 180, 76, 0.28);
+    color: var(--text-primary);
+    font-size: 12.5px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .offline-banner.visible { display: flex; }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+
+  .section-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .section-meta {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  /* Card Base */
+  .card {
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-lg);
+    padding: 18px;
+    transition: border-color 180ms var(--ease-out-cubic), background 180ms var(--ease-out-cubic);
+  }
+
+  /* Solo Hero Resume Card */
+  .solo-hero-card {
+    display: grid;
+    grid-template-columns: 184px 1fr;
+    gap: 18px;
+    padding: 16px;
+    margin-bottom: 22px;
+    cursor: pointer;
+    position: relative;
+    overflow: hidden;
+    align-items: stretch;
+  }
+  .solo-hero-card:hover {
+    border-color: var(--border-default);
+    background: #1B1F27;
+  }
+
+  .poster-thumb {
+    width: 100%;
+    min-height: 132px;
+    height: 100%;
+    border-radius: 11px;
+    overflow: hidden;
+    position: relative;
+    background: #10131A;
+    border: 1px solid var(--border-subtle);
+  }
+
+  .poster-play-badge {
+    position: absolute;
+    bottom: 8px;
+    right: 8px;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: rgba(11,12,15,0.82);
+    border: 1px solid rgba(255,255,255,0.2);
+    display: grid;
+    place-items: center;
+    color: var(--text-primary);
+  }
+
+  .solo-hero-info {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-width: 0;
+  }
+
+  .pill-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: var(--radius-pill);
+    font-size: 11.5px;
+    font-weight: 500;
+    background: var(--solo-surface);
+    color: var(--solo-accent);
+    border: 1px solid var(--solo-border);
+    width: fit-content;
+  }
+
+  .hero-title {
+    font-size: 18px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    margin-top: 8px;
+    color: var(--text-primary);
+  }
+
+  .hero-sub {
+    font-size: 13px;
+    color: var(--text-secondary);
+    margin-top: 3px;
+  }
+
+  .progress-row {
+    margin-top: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .progress-track {
+    height: 4px;
+    width: 100%;
+    background: rgba(255,255,255,0.09);
+    border-radius: 99px;
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    border-radius: 99px;
+    background: var(--solo-accent);
+  }
+  .progress-fill.duo { background: var(--duo-accent); }
+
+  .progress-meta {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  .card-actions {
+    margin-top: 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* Buttons */
+  .btn {
+    height: 36px;
+    padding: 0 14px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    transition: all 140ms var(--ease-out-cubic);
+    white-space: nowrap;
+  }
+  .btn:active { transform: scale(0.975); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+
+  .btn-primary {
+    background: var(--solo-accent);
+    color: var(--text-on-accent);
+    font-weight: 600;
+  }
+  .btn-primary:hover:not(:disabled) { background: #FFFFFF; }
+
+  .btn-duo {
+    background: var(--duo-accent);
+    color: var(--text-on-accent);
+    font-weight: 600;
+  }
+  .btn-duo:hover:not(:disabled) { background: var(--duo-soft); }
+
+  .btn-party {
+    background: var(--party-accent);
+    color: var(--text-on-accent);
+    font-weight: 600;
+  }
+  .btn-party:hover:not(:disabled) { background: var(--party-soft); }
+
+  .btn-secondary {
+    background: var(--surface-elevated);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    border-color: var(--border-default);
+    background: #272C38;
+  }
+
+  .btn-ghost {
+    color: var(--text-secondary);
+    padding: 0 10px;
+  }
+  .btn-ghost:hover:not(:disabled) {
+    color: var(--text-primary);
+    background: rgba(255,255,255,0.06);
+  }
+
+  /* History Strip */
+  .history-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .media-item {
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    border-radius: 13px;
+    overflow: hidden;
+    cursor: pointer;
+    transition: all 160ms var(--ease-out-cubic);
+    text-align: left;
+  }
+  .media-item:hover {
+    border-color: var(--border-default);
+    transform: translateY(-1px);
+  }
+
+  .media-cover {
+    aspect-ratio: 16 / 9;
+    position: relative;
+    overflow: hidden;
+    background: #10131A;
+  }
+
+  .media-source-tag {
+    position: absolute;
+    top: 7px;
+    left: 7px;
+    font-size: 10.5px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(11,12,15,0.78);
+    color: var(--text-secondary);
+    border: 1px solid rgba(255,255,255,0.1);
+  }
+
+  .media-body {
+    padding: 10px 11px 11px;
+  }
+
+  .media-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .media-meta {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-top: 2px;
+    display: flex;
+    justify-content: space-between;
+  }
+
+  /* Empty Onboarding State */
+  .empty-state-card {
+    display: none;
+    padding: 26px 22px;
+    margin-bottom: 20px;
+    background: var(--surface-card);
+    border: 1px dashed var(--border-default);
+    border-radius: var(--radius-lg);
+  }
+  .empty-state-card.visible { display: block; }
+
+  /* Right Column: Private Duo & Party Cards */
+  .sync-column {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .duo-card {
+    background: linear-gradient(180deg, rgba(224, 138, 123, 0.08) 0%, var(--surface-card) 58%);
+    border-color: var(--duo-border);
+  }
+
+  .duo-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .duo-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .duo-avatar-pair {
+    display: flex;
+    align-items: center;
+  }
+
+  .mini-avatar {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    font-size: 12px;
+    font-weight: 600;
+    color: #0B0C0F;
+    border: 2px solid var(--surface-card);
+  }
+  .mini-avatar + .mini-avatar { margin-left: -8px; }
+
+  .lock-seal {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: var(--radius-pill);
+    background: rgba(224, 138, 123, 0.14);
+    border: 1px solid rgba(224, 138, 123, 0.34);
+    color: var(--duo-soft);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .duo-resume-box {
+    margin-top: 14px;
+    padding: 12px;
+    border-radius: 12px;
+    background: rgba(11, 12, 15, 0.45);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .duo-resume-label {
+    font-size: 11.5px;
+    color: var(--duo-soft);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 5px;
+  }
+
+  .duo-resume-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  /* Party Card */
+  .party-card {
+    background: linear-gradient(180deg, rgba(76, 201, 176, 0.06) 0%, var(--surface-card) 52%);
+    border-color: rgba(76, 201, 176, 0.22);
+  }
+
+  .code-join-row {
+    margin-top: 12px;
+    display: flex;
+    gap: 8px;
+  }
+
+  .code-input {
+    flex: 1;
+    height: 38px;
+    background: var(--surface-input);
+    border: 1px solid var(--border-default);
+    border-radius: 10px;
+    padding: 0 12px;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.18em;
+    color: var(--text-primary);
+    text-align: center;
+  }
+  .code-input::placeholder {
+    letter-spacing: normal;
+    font-size: 12.5px;
+    font-weight: 400;
+    color: var(--text-muted);
+  }
+  .code-input.error {
+    border-color: var(--sem-danger);
+    background: rgba(232, 107, 107, 0.07);
+  }
+
+  .inline-error {
+    display: none;
+    margin-top: 7px;
+    font-size: 12px;
+    color: var(--sem-danger);
+    line-height: 1.4;
+  }
+  .inline-error.visible { display: block; }
+
+  .party-active-room {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  /* Mobile Bottom Nav (only in mobile frame on HomeHub) */
+  .mobile-bottom-nav {
+    display: none;
+    height: 58px;
+    padding: 0 12px 6px;
+    background: var(--surface-panel);
+    border-top: 1px solid var(--border-subtle);
+    align-items: center;
+    justify-content: space-around;
+    flex-shrink: 0;
+  }
+  .mobile-nav-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    font-size: 10.5px;
+    color: var(--text-muted);
+    padding: 4px 12px;
+  }
+  .mobile-nav-btn.active { color: var(--text-primary); }
+
+  /* Mobile overrides for HomeHub */
+  .app-viewport.mobile-frame .home-topbar {
+    height: auto;
+    padding: 8px 14px 10px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .app-viewport.mobile-frame .home-logo { min-width: 0; font-size: 15px; }
+  .app-viewport.mobile-frame .search-wrap { order: 3; max-width: 100%; width: 100%; flex-basis: 100%; }
+  .app-viewport.mobile-frame .kbd-hint { display: none; }
+  .app-viewport.mobile-frame .home-body { grid-template-columns: 1fr; }
+  .app-viewport.mobile-frame .home-sidebar { display: none; }
+  .app-viewport.mobile-frame .home-content { padding: 14px; }
+  .app-viewport.mobile-frame .home-grid { grid-template-columns: 1fr; gap: 14px; }
+  .app-viewport.mobile-frame .solo-hero-card { grid-template-columns: 1fr; gap: 12px; padding: 14px; }
+  .app-viewport.mobile-frame .history-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .app-viewport.mobile-frame .mobile-bottom-nav { display: flex; }
+
+  /* =========================================================================
+     WATCHPAGE SCREEN (Cinema Surface + Adaptive 3-Mode HUD)
+     ========================================================================= */
+  .watch-stage {
+    flex: 1;
+    position: relative;
+    background: var(--surface-cinema);
+    overflow: hidden;
+    user-select: none;
+  }
+
+  #cinemaCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* Scrims (Z1) */
+  .scrim-top, .scrim-bottom {
+    position: absolute;
+    left: 0;
+    right: 0;
+    pointer-events: none;
+    transition: opacity 240ms var(--ease-out-cubic);
+    z-index: 10;
+  }
+  .scrim-top {
+    top: 0;
+    height: 130px;
+    background: linear-gradient(180deg, rgba(0,0,0,0.78) 0%, rgba(0,0,0,0) 100%);
+  }
+  .scrim-bottom {
+    bottom: 0;
+    height: 170px;
+    background: linear-gradient(0deg, rgba(0,0,0,0.86) 0%, rgba(0,0,0,0) 100%);
+  }
+
+  .watch-stage.hud-hidden .scrim-top,
+  .watch-stage.hud-hidden .scrim-bottom,
+  .watch-stage.hud-hidden .hud-top,
+  .watch-stage.hud-hidden .hud-bottom {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .watch-stage.hud-hidden .hud-top { transform: translateY(-6px); }
+  .watch-stage.hud-hidden .hud-bottom { transform: translateY(6px); }
+
+  /* Subtle subtitle safe-zone cue (Z2) */
+  .subtitle-line {
+    position: absolute;
+    left: 50%;
+    bottom: 19%;
+    transform: translateX(-50%);
+    z-index: 15;
+    max-width: 78%;
+    text-align: center;
+    font-size: 16px;
+    font-weight: 500;
+    color: rgba(248, 247, 244, 0.94);
+    text-shadow: 0 2px 10px rgba(0,0,0,0.92), 0 0 2px rgba(0,0,0,0.9);
+    pointer-events: none;
+    transition: bottom 220ms var(--ease-out-cubic);
+  }
+  .watch-stage.has-detached .subtitle-line { bottom: 26%; }
+  .watch-stage.hud-hidden .subtitle-line { bottom: 9%; }
+
+  /* Duo POKE edge ambient glow */
+  .poke-edge-glow {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 18;
+    opacity: 0;
+    box-shadow: inset 0 0 90px rgba(224, 138, 123, 0.38);
+  }
+  .poke-edge-glow.firing {
+    animation: pokeEdgeAnim 760ms var(--ease-out-expo) forwards;
+  }
+  @keyframes pokeEdgeAnim {
+    0% { opacity: 0; }
+    24% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+
+  /* Floating Bubbles / Light Danmaku Safe Zone (Z3 - Top Right) */
+  .bubbles-zone {
+    position: absolute;
+    top: 66px;
+    right: 16px;
+    width: 300px;
+    max-width: calc(100% - 32px);
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 8px;
+    pointer-events: none;
+    z-index: 25;
+  }
+
+  .bubble-pill {
+    background: var(--overlay-hud);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--mode-border);
+    border-radius: 14px;
+    padding: 7px 12px;
+    font-size: 13px;
+    color: var(--text-primary);
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: 100%;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.38);
+    animation: bubbleIn 240ms var(--ease-out-cubic);
+  }
+  .bubble-pill.fade-out {
+    opacity: 0;
+    transform: translateY(-6px);
+    transition: all 300ms var(--ease-out-cubic);
+  }
+  @keyframes bubbleIn {
+    from { opacity: 0; transform: translateX(12px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+
+  .bubble-author-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .bubble-author {
+    font-weight: 600;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .bubble-text {
+    color: var(--text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Z4 Persistent Sync Indicators (Barrier, Detached Catch-up, Toast Notice) */
+  .barrier-strip {
+    position: absolute;
+    top: 66px;
+    left: 18px;
+    z-index: 32;
+    max-width: min(560px, calc(100% - 36px));
+    background: var(--overlay-hud-strong);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--party-border);
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.52);
+    display: none;
+    animation: slideDownFade 240ms var(--ease-out-expo);
+  }
+  .barrier-strip.visible { display: block; }
+
+  @keyframes slideDownFade {
+    from { opacity: 0; transform: translateY(-8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .barrier-content {
+    padding: 10px 12px 10px 14px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .barrier-spinner {
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+    border: 2px solid rgba(76, 201, 176, 0.25);
+    border-top-color: var(--party-accent);
+    animation: spin 900ms linear infinite;
+    flex-shrink: 0;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .barrier-info {
+    flex: 1;
+    min-width: 180px;
+  }
+  .barrier-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .barrier-sub {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    margin-top: 2px;
+  }
+
+  .barrier-countdown-track {
+    height: 2px;
+    width: 100%;
+    background: rgba(255,255,255,0.08);
+  }
+  .barrier-countdown-bar {
+    height: 100%;
+    background: var(--party-accent);
+    width: 100%;
+    transition: width 250ms linear;
+  }
+
+  /* Detached Catch-Up Floating Pill */
+  .detached-pill {
+    position: absolute;
+    left: 50%;
+    bottom: 138px;
+    transform: translateX(-50%);
+    z-index: 33;
+    display: none;
+    align-items: center;
+    gap: 9px;
+    padding: 9px 16px;
+    border-radius: var(--radius-pill);
+    background: var(--sem-warning);
+    color: #0B0C0F;
+    font-size: 13px;
+    font-weight: 600;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+    transition: bottom 220ms var(--ease-out-cubic), transform 140ms var(--ease-out-cubic), background 140ms var(--ease-out-cubic);
+    white-space: nowrap;
+  }
+  .watch-stage.hud-hidden .detached-pill { bottom: 24px; }
+  .detached-pill.visible { display: inline-flex; animation: popUp 220ms var(--ease-out-expo); }
+  .detached-pill:hover { background: #F5C36A; }
+  .detached-pill:active { transform: translateX(-50%) scale(0.97); }
+  @keyframes popUp {
+    from { opacity: 0; transform: translate(-50%, 10px); }
+    to { opacity: 1; transform: translate(-50%, 0); }
+  }
+
+  /* Live Notice Toast (Top Center) */
+  .watch-notice {
+    position: absolute;
+    top: 66px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 34;
+    padding: 7px 14px;
+    border-radius: var(--radius-pill);
+    background: var(--overlay-hud-strong);
+    border: 1px solid var(--border-default);
+    color: var(--text-primary);
+    font-size: 12.5px;
+    font-weight: 500;
+    display: none;
+    align-items: center;
+    gap: 7px;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.48);
+    white-space: nowrap;
+    max-width: calc(100% - 32px);
+  }
+  .watch-notice.visible { display: inline-flex; animation: slideDownFade 200ms var(--ease-out-cubic); }
+
+  /* Z5 Top HUD Bar */
+  .hud-top {
+    position: absolute;
+    top: 14px;
+    left: 16px;
+    right: 16px;
+    z-index: 35;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    transition: opacity 220ms var(--ease-out-cubic), transform 220ms var(--ease-out-cubic);
+  }
+
+  .hud-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .hud-pill {
+    height: 34px;
+    padding: 0 12px;
+    border-radius: var(--radius-pill);
+    background: var(--overlay-hud);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    font-size: 12.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    transition: border-color 260ms var(--ease-out-expo), background 260ms var(--ease-out-expo), color 160ms;
+    white-space: nowrap;
+  }
+  button.hud-pill:hover {
+    border-color: var(--border-default);
+    background: rgba(24, 27, 34, 0.88);
+  }
+
+  .hud-pill.mode-accented {
+    border-color: var(--mode-border);
+    background: linear-gradient(180deg, var(--mode-surface), var(--overlay-hud));
+  }
+
+  .hud-pill.warn-pill {
+    border-color: rgba(240, 180, 76, 0.45);
+    color: var(--sem-warning);
+  }
+
+  .hud-pill.info-pill {
+    border-color: rgba(107, 166, 232, 0.45);
+    color: var(--sem-info);
+  }
+
+  .hud-icon-pill {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .media-title-chip {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    text-shadow: 0 1px 6px rgba(0,0,0,0.7);
+    padding: 0 4px;
+  }
+  .media-ep-sub {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--text-secondary);
+  }
+
+  /* Duo Partner Capsule + POKE Ripple Host */
+  .partner-capsule {
+    position: relative;
+    overflow: visible;
+  }
+  .poke-ring {
+    position: absolute;
+    inset: -3px;
+    border-radius: var(--radius-pill);
+    border: 1.5px solid var(--duo-accent);
+    pointer-events: none;
+    opacity: 0;
+  }
+  .partner-capsule.poking .poke-ring.r1 {
+    animation: pokeRipple 760ms var(--ease-out-expo) forwards;
+  }
+  .partner-capsule.poking .poke-ring.r2 {
+    animation: pokeRipple 760ms 140ms var(--ease-out-expo) forwards;
+  }
+  @keyframes pokeRipple {
+    0% { opacity: 0.72; transform: scale(1); }
+    100% { opacity: 0; transform: scale(1.32, 1.85); }
+  }
+
+  /* Party Avatar Cluster */
+  .avatar-cluster {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 2px;
+  }
+  .cluster-av {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #0B0C0F;
+    display: grid;
+    place-items: center;
+    border: 1.5px solid #0B0C0F;
+    position: relative;
+  }
+  .cluster-av + .cluster-av { margin-left: -4px; }
+  .cluster-dot {
+    position: absolute;
+    bottom: -1px;
+    right: -1px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    border: 1px solid #0B0C0F;
+  }
+
+  /* Z5 Bottom HUD Bar */
+  .hud-bottom {
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    bottom: 14px;
+    z-index: 35;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: opacity 220ms var(--ease-out-cubic), transform 220ms var(--ease-out-cubic);
+  }
+
+  /* Scrub Bar */
+  .scrub-wrap {
+    position: relative;
+    height: 20px;
+    display: flex;
+    align-items: center;
+    cursor: pointer;
+  }
+  .scrub-track {
+    width: 100%;
+    height: 4px;
+    border-radius: 99px;
+    background: rgba(255,255,255,0.20);
+    position: relative;
+    overflow: hidden;
+    transition: height 140ms var(--ease-out-cubic);
+  }
+  .scrub-wrap:hover .scrub-track { height: 6px; }
+  .scrub-buffered {
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 100%;
+    background: rgba(255,255,255,0.22);
+    width: 68%;
+  }
+  .scrub-played {
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 100%;
+    background: var(--mode-accent);
+    transition: background 320ms var(--ease-out-expo);
+  }
+  .scrub-thumb {
+    position: absolute;
+    top: 50%;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--mode-accent);
+    transform: translate(-50%, -50%);
+    box-shadow: 0 2px 8px rgba(0,0,0,0.6);
+    pointer-events: none;
+    transition: background 320ms var(--ease-out-expo);
+  }
+
+  .controls-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .controls-left, .controls-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .time-readout {
+    font-size: 12.5px;
+    color: var(--text-primary);
+    margin-left: 4px;
+    white-space: nowrap;
+  }
+  .time-readout span { color: var(--text-secondary); }
+
+  /* Bottom Chat / Whisper Bar (only visible in Duo & Party) */
+  .chat-bar {
+    flex: 1;
+    max-width: 420px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--overlay-hud);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-pill);
+    padding: 3px 5px 3px 14px;
+    transition: border-color 160ms var(--ease-out-cubic);
+  }
+  .chat-bar:focus-within { border-color: var(--mode-border); }
+
+  .chat-input {
+    flex: 1;
+    min-width: 80px;
+    height: 28px;
+    background: transparent;
+    border: none;
+    font-size: 12.5px;
+    color: var(--text-primary);
+  }
+  .chat-input:focus { outline: none; }
+  .chat-input::placeholder { color: var(--text-muted); }
+
+  .quick-react-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: var(--text-secondary);
+    transition: all 130ms;
+  }
+  .quick-react-btn:hover {
+    background: rgba(255,255,255,0.09);
+    color: var(--mode-soft);
+  }
+
+  /* Party Interactive Scenario Mini-Bar (Subtle bottom-left helper strip on Party Watch) */
+  .party-sim-strip {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding-top: 2px;
+  }
+  .party-sim-strip.visible { display: flex; }
+
+  .sim-chip {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: var(--radius-pill);
+    background: rgba(20, 23, 29, 0.82);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: all 140ms;
+  }
+  .sim-chip:hover {
+    border-color: var(--party-border);
+    color: var(--text-primary);
+  }
+  .sim-chip.active {
+    background: var(--party-surface);
+    border-color: var(--party-border);
+    color: var(--party-soft);
+  }
+
+  /* =========================================================================
+     OVERLAYS: Hot-Promote Drawer, Members Popover, Missing Plugin Modal,
+     Relay Server Sheet, Token Inspector
+     ========================================================================= */
+  .drawer-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.44);
+    z-index: 50;
+    display: none;
+    justify-content: flex-end;
+    align-items: stretch;
+  }
+  .drawer-backdrop.open { display: flex; }
+
+  .side-drawer {
+    width: 360px;
+    max-width: 92%;
+    background: rgba(18, 20, 25, 0.96);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-left: 1px solid var(--border-default);
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    overflow-y: auto;
+    animation: drawerInRight 260ms var(--ease-out-expo);
+  }
+  @keyframes drawerInRight {
+    from { opacity: 0; transform: translateX(28px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+
+  /* Mobile turns right drawer into bottom sheet */
+  .app-viewport.mobile-frame .drawer-backdrop {
+    justify-content: center;
+    align-items: flex-end;
+  }
+  .app-viewport.mobile-frame .side-drawer {
+    width: 100%;
+    max-width: 100%;
+    max-height: 78%;
+    border-left: none;
+    border-top: 1px solid var(--border-default);
+    border-radius: 20px 20px 0 0;
+    animation: sheetInUp 260ms var(--ease-out-expo);
+  }
+  @keyframes sheetInUp {
+    from { opacity: 0; transform: translateY(32px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .drawer-title {
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .promote-option {
+    padding: 14px;
+    border-radius: 14px;
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    transition: all 160ms var(--ease-out-cubic);
+  }
+  .promote-option:hover {
+    background: var(--surface-elevated);
+    border-color: var(--border-default);
+  }
+  .promote-option.duo-opt:hover { border-color: var(--duo-border); }
+  .promote-option.party-opt:hover { border-color: var(--party-border); }
+
+  .promote-opt-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .promote-opt-desc {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+    line-height: 1.45;
+  }
+
+  .code-showcase {
+    padding: 14px;
+    border-radius: 12px;
+    background: var(--surface-input);
+    border: 1px solid var(--border-default);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .code-big {
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: 0.16em;
+    color: var(--text-primary);
+  }
+
+  /* Members Popover */
+  .members-popover {
+    position: absolute;
+    top: 56px;
+    left: 56px;
+    width: 280px;
+    background: rgba(20, 23, 29, 0.96);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid var(--border-default);
+    border-radius: 14px;
+    padding: 12px;
+    z-index: 45;
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    box-shadow: 0 18px 44px rgba(0,0,0,0.62);
+  }
+  .members-popover.open { display: flex; animation: slideDownFade 180ms var(--ease-out-cubic); }
+
+  .member-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 8px;
+    border-radius: 9px;
+    background: rgba(255,255,255,0.03);
+    font-size: 12.5px;
+  }
+  .member-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .tk-badge {
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--party-surface);
+    color: var(--party-soft);
+    border: 1px solid var(--party-border);
+  }
+
+  /* Missing Plugin Auto-Align Overlay (Z6) */
+  .plugin-align-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 48;
+    background: rgba(7, 8, 10, 0.78);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  .plugin-align-overlay.visible { display: flex; }
+
+  .plugin-align-card {
+    width: 390px;
+    max-width: 100%;
+    background: var(--surface-card);
+    border: 1px solid var(--border-default);
+    border-radius: 16px;
+    padding: 20px;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.7);
+  }
+
+  .step-list {
+    margin: 14px 0 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .step-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+  .step-row.done { color: var(--sem-success); }
+  .step-row.active { color: var(--text-primary); font-weight: 500; }
+
+  /* Mobile WatchPage Adjustments */
+  .app-viewport.mobile-frame .hud-top {
+    top: 10px;
+    left: 12px;
+    right: 12px;
+  }
+  .app-viewport.mobile-frame .hud-pill {
+    height: 30px;
+    padding: 0 9px;
+    font-size: 11.5px;
+    gap: 5px;
+  }
+  .app-viewport.mobile-frame .hud-icon-pill { width: 30px; height: 30px; padding: 0; }
+  .app-viewport.mobile-frame .media-title-chip { display: none; }
+  .app-viewport.mobile-frame .hud-bottom { left: 12px; right: 12px; bottom: 16px; }
+  .app-viewport.mobile-frame .controls-row { flex-wrap: wrap; gap: 8px; }
+  .app-viewport.mobile-frame .chat-bar { order: 3; max-width: 100%; flex-basis: 100%; }
+  .app-viewport.mobile-frame .bubbles-zone { top: 96px; right: 12px; width: 230px; }
+  .app-viewport.mobile-frame .barrier-strip { top: 96px; left: 12px; right: 12px; max-width: none; }
+  .app-viewport.mobile-frame .detached-pill { bottom: 184px; font-size: 12px; padding: 8px 13px; }
+  .app-viewport.mobile-frame .members-popover { left: 12px; right: 12px; width: auto; top: 88px; }
+
+  /* Token Inspector Modal */
+  .token-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+  }
+  .swatch-item {
+    padding: 8px;
+    border-radius: 10px;
+    background: var(--surface-card);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .swatch-color {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    border: 1px solid rgba(255,255,255,0.16);
+    flex-shrink: 0;
+  }
+  .swatch-meta {
+    min-width: 0;
+    font-size: 11.5px;
+  }
+  .swatch-meta strong {
+    display: block;
+    color: var(--text-primary);
+    font-weight: 500;
+  }
+  .swatch-meta span {
+    color: var(--text-muted);
+    font-size: 11px;
+  }
+
+  .form-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .form-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+  .form-input {
+    height: 36px;
+    background: var(--surface-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: 9px;
+    padding: 0 12px;
+    font-size: 13px;
+    color: var(--text-primary);
+  }
+  .form-input:focus { border-color: var(--border-focus); outline: none; }
+</style>
+</head>
+<body>
+<div class="proto-shell">
+
+  <!-- ==================== PROTOTYPE STAGE CONTROL BAR ==================== -->
+  <header class="stage-bar">
+    <div class="stage-brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+          <circle cx="8" cy="8" r="5.5" stroke="#E6E4DF" stroke-width="1.5"/>
+          <path d="M6.8 5.8L10.6 8L6.8 10.2V5.8Z" fill="#E6E4DF"/>
+        </svg>
+      </div>
+      <span class="stage-brand-title">Cadence</span>
+      <span class="stage-tag">Wave 1 交互原型</span>
+    </div>
+
+    <div class="stage-controls">
+      <!-- Screen & Mode Switcher -->
+      <div class="seg-group" role="tablist" aria-label="页面与模式切换">
+        <button class="seg-btn active" data-goto="home" id="navHome">HomeHub 首页</button>
+        <button class="seg-btn" data-goto="solo" id="navSolo">
+          <span class="seg-dot" style="background:var(--solo-accent)"></span>Watch · Solo
+        </button>
+        <button class="seg-btn" data-goto="duo" id="navDuo">
+          <span class="seg-dot" style="background:var(--duo-accent)"></span>Watch · Duo
+        </button>
+        <button class="seg-btn" data-goto="party" id="navParty">
+          <span class="seg-dot" style="background:var(--party-accent)"></span>Watch · Party
+        </button>
+      </div>
+
+      <!-- Viewport Switcher -->
+      <div class="seg-group" role="group" aria-label="视口切换">
+        <button class="seg-btn active" id="vpDesktop">Desktop</button>
+        <button class="seg-btn" id="vpMobile">Mobile 390</button>
+      </div>
+
+      <!-- Edge-Case Simulator -->
+      <select class="stage-select" id="edgeStateSelect" aria-label="异常与边界态模拟">
+        <option value="normal">状态：正常在线</option>
+        <option value="offline">边界：离线单机态</option>
+        <option value="empty">边界：首次启动空历史</option>
+        <option value="missing_plugin">边界：缺失插件自动拉取</option>
+        <option value="soft_catchup">边界：弱网软追帧 (1.05x)</option>
+        <option value="reconnecting">边界：WS 断线重连中</option>
+      </select>
+
+      <button class="stage-action-btn" id="openTokensBtn">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="2" y="2" width="5" height="5" rx="1.5" stroke="currentColor" stroke-width="1.4"/><rect x="9" y="2" width="5" height="5" rx="1.5" stroke="currentColor" stroke-width="1.4"/><rect x="2" y="9" width="5" height="5" rx="1.5" stroke="currentColor" stroke-width="1.4"/><circle cx="11.5" cy="11.5" r="2.5" stroke="currentColor" stroke-width="1.4"/></svg>
+        Tokens
+      </button>
+    </div>
+  </header>
+
+  <!-- ==================== APP VIEWPORT STAGE ==================== -->
+  <main class="stage-canvas">
+    <div class="app-viewport" id="appViewport" data-mode="solo" data-screen="home">
+
+      <!-- Mobile Status Bar -->
+      <div class="mobile-status-bar">
+        <span class="tabular">21:42</span>
+        <div class="mobile-notch"></div>
+        <span class="tabular" style="font-size:11px;color:var(--text-secondary)">5G · 88%</span>
+      </div>
+
+      <!-- ===================================================================
+           SCREEN 1: HOMEHUB (Local-First Solo + Duo + Party)
+           =================================================================== -->
+      <section class="screen active" id="homeScreen" aria-label="HomeHub 首页">
+        <div class="home-topbar">
+          <div class="home-logo">
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none">
+              <rect x="1.5" y="1.5" width="15" height="15" rx="4.5" stroke="#E6E4DF" stroke-width="1.5"/>
+              <path d="M7.5 6.2L12.2 9L7.5 11.8V6.2Z" fill="#E6E4DF"/>
+            </svg>
+            <span>Cadence</span>
+          </div>
+
+          <div class="search-wrap">
+            <svg class="search-icon" width="15" height="15" viewBox="0 0 16 16" fill="none">
+              <circle cx="7.2" cy="7.2" r="4.8" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M11 11L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+            <input class="search-input" id="homeSearchInput" type="text" placeholder="搜索本地 QuickJS 插件片源，或直达剧集...">
+            <span class="kbd-hint">Ctrl K</span>
+          </div>
+
+          <div class="topbar-right">
+            <button class="relay-pill" id="relayStatusBtn" title="点击配置同步中转服">
+              <span class="status-dot" id="relayDot"></span>
+              <span id="relayLabel">同步服已就绪</span>
+            </button>
+            <button class="icon-btn" id="homeSettingsBtn" title="连接与昵称设置" aria-label="连接与昵称设置">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+                <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.4"/>
+                <path d="M8 2V3.6M8 12.4V14M2 8H3.6M12.4 8H14M3.8 3.8L4.9 4.9M11.1 11.1L12.2 12.2M12.2 3.8L11.1 4.9M4.9 11.1L3.8 12.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="home-body">
+          <!-- Desktop Left Sidebar -->
+          <aside class="home-sidebar">
+            <div>
+              <div class="nav-group-label">本地优先 · SOLO</div>
+              <div class="nav-list">
+                <button class="nav-item active">
+                  <span class="nav-item-left">
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M2.5 7.2L8 2.8L13.5 7.2V13.2C13.5 13.5 13.2 13.8 12.9 13.8H3.1C2.8 13.8 2.5 13.5 2.5 13.2V7.2Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+                    <span>首页 HomeHub</span>
+                  </span>
+                </button>
+                <button class="nav-item" id="sidePlayDemoBtn">
+                  <span class="nav-item-left">
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.8" stroke="currentColor" stroke-width="1.4"/><path d="M6.8 5.6L10.8 8L6.8 10.4V5.6Z" fill="currentColor"/></svg>
+                    <span>最近单人观看</span>
+                  </span>
+                  <span class="nav-badge tabular" id="historyCountBadge">4</span>
+                </button>
+                <button class="nav-item" id="sidePluginsBtn">
+                  <span class="nav-item-left">
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M6 2.5H10V5.2H12.8V9.2H10V13.5H6V9.2H3.2V5.2H6V2.5Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/></svg>
+                    <span>QuickJS 插件源</span>
+                  </span>
+                  <span class="nav-badge tabular">3</span>
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div class="nav-group-label">同步空间 · SYNC</div>
+              <div class="nav-list">
+                <button class="nav-item" id="sideDuoBtn">
+                  <span class="nav-item-left">
+                    <span class="status-dot duo"></span>
+                    <span>我们的二人影院</span>
+                  </span>
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" style="color:var(--duo-soft)"><rect x="3.5" y="7" width="9" height="6.5" rx="1.8" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 7V5.2C5.5 3.8 6.6 2.8 8 2.8C9.4 2.8 10.5 3.8 10.5 5.2V7" stroke="currentColor" stroke-width="1.4"/></svg>
+                </button>
+                <button class="nav-item" id="sidePartyBtn">
+                  <span class="nav-item-left">
+                    <span class="status-dot" style="background:var(--party-accent)"></span>
+                    <span>周末开黑看番房</span>
+                  </span>
+                  <span class="nav-badge tabular">4人</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="sidebar-footer">
+              <strong>零服务器依赖底座</strong>
+              单人模式完全离线本地解析与记忆进度；播放中途可随时热升级拉人同看。
+            </div>
+          </aside>
+
+          <!-- Main Content -->
+          <div class="home-content">
+            <!-- Offline Notice Banner -->
+            <div class="offline-banner" id="offlineBanner">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" style="color:var(--sem-warning)"><path d="M8 2.5L14 13H2L8 2.5Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8 6.3V9.3M8 11.2V11.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <span>未连接同步中转服（当前纯单机模式），<strong>Solo 本地播放与历史进度不受任何影响</strong>。</span>
+              </div>
+              <button class="btn btn-secondary" style="height:28px;font-size:12px;" id="retryRelayBtn">重新连接</button>
+            </div>
+
+            <div class="home-grid">
+              <!-- LEFT: SOLO LOCAL-FIRST COLUMN -->
+              <div>
+                <div class="section-head">
+                  <h2 class="section-title">
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" style="color:var(--solo-soft)"><circle cx="8" cy="5.5" r="2.7" stroke="currentColor" stroke-width="1.4"/><path d="M3.2 13.2C3.8 10.9 5.6 9.8 8 9.8C10.4 9.8 12.2 10.9 12.8 13.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                    单人本地播放 · Solo
+                  </h2>
+                  <span class="section-meta">零服务器依赖 · 自动落盘</span>
+                </div>
+
+                <!-- Empty First-Run Onboarding Card (shown in 'empty' edge state) -->
+                <div class="empty-state-card" id="emptyHistoryCard">
+                  <div class="pill-tag">开箱即用 · Local-First</div>
+                  <div class="hero-title" style="margin-top:10px;">还没有本地观影记录</div>
+                  <p class="hero-sub" style="margin-top:6px;max-width:46ch;">
+                    无需配置同步服务器，直接点下方内置开源测试片体验影院级单人播放，或导入你的 QuickJS 插件仓库（<code style="color:var(--text-primary)">index.json</code>）。播放中途随时可一键拉人同看。
+                  </p>
+                  <div class="card-actions">
+                    <button class="btn btn-primary" id="emptyPlayDemoBtn">
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M5 3.5L12.5 8L5 12.5V3.5Z" fill="currentColor"/></svg>
+                      立即体验开源测试片
+                    </button>
+                    <button class="btn btn-secondary" id="emptyImportPluginBtn">导入插件仓库 index.json</button>
+                  </div>
+                </div>
+
+                <!-- Active Solo Resume Hero Card -->
+                <div class="card solo-hero-card" id="soloHeroCard" role="button" tabindex="0">
+                  <div class="poster-thumb">
+                    <svg viewBox="0 0 320 200" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                      <defs>
+                        <linearGradient id="sky1" x1="0" y1="0" x2="1" y2="1">
+                          <stop offset="0%" stop-color="#141923"/>
+                          <stop offset="55%" stop-color="#1F2933"/>
+                          <stop offset="100%" stop-color="#0D1016"/>
+                        </linearGradient>
+                        <radialGradient id="beam1" cx="72%" cy="32%" r="58%">
+                          <stop offset="0%" stop-color="#E6E4DF" stop-opacity="0.28"/>
+                          <stop offset="100%" stop-color="#E6E4DF" stop-opacity="0"/>
+                        </radialGradient>
+                      </defs>
+                      <rect width="320" height="200" fill="url(#sky1)"/>
+                      <rect width="320" height="200" fill="url(#beam1)"/>
+                      <circle cx="228" cy="64" r="30" fill="none" stroke="#E6E4DF" stroke-opacity="0.22" stroke-width="1.2"/>
+                      <circle cx="228" cy="64" r="14" fill="#E6E4DF" fill-opacity="0.16"/>
+                      <path d="M0 156 Q80 128 165 148 T320 132 L320 200 L0 200 Z" fill="#0A0C10"/>
+                      <path d="M0 174 Q110 154 210 168 T320 154 L320 200 L0 200 Z" fill="#12161E"/>
+                    </svg>
+                    <div class="poster-play-badge">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M5.5 3.8L12.2 8L5.5 12.2V3.8Z" fill="currentColor"/></svg>
+                    </div>
+                  </div>
+                  <div class="solo-hero-info">
+                    <div>
+                      <span class="pill-tag">继续单人观看 · 本地进度</span>
+                      <div class="hero-title" id="soloHeroTitle">星穹列车：静谧航道</div>
+                      <div class="hero-sub">第 05 集 · 暗室微光 · 来源：MockVOD HLS 1080p</div>
+                    </div>
+                    <div class="progress-row">
+                      <div class="progress-track"><div class="progress-fill" style="width: 34%;"></div></div>
+                      <div class="progress-meta tabular">
+                        <span>上次看到 15:24</span>
+                        <span>剩余 29:54</span>
+                      </div>
+                    </div>
+                    <div class="card-actions">
+                      <button class="btn btn-primary" id="soloResumeBtn">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M5 3.5L12.5 8L5 12.5V3.5Z" fill="currentColor"/></svg>
+                        继续播放
+                      </button>
+                      <button class="btn btn-secondary" id="soloQuickPromoteBtn">播放并拉人同看</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Local History Grid -->
+                <div id="historySection">
+                  <div class="section-head">
+                    <h3 class="section-title">本地片库与最近观看</h3>
+                    <span class="section-meta" id="searchFilterMeta">共 3 部可离线/直连</span>
+                  </div>
+                  <div class="history-grid" id="historyGrid">
+                    <button class="media-item" data-title="Big Buck Bunny 开源测试片" data-ep="第 01 集 · 1080p HLS" data-pos="128">
+                      <div class="media-cover">
+                        <svg viewBox="0 0 240 135" width="100%" height="100%">
+                          <rect width="240" height="135" fill="#17201E"/>
+                          <circle cx="170" cy="45" r="38" fill="#8FA89B" fill-opacity="0.20"/>
+                          <path d="M0 98 Q65 78 130 92 T240 84 L240 135 L0 135 Z" fill="#0E1312"/>
+                        </svg>
+                        <span class="media-source-tag">mock_vod_demo</span>
+                      </div>
+                      <div class="media-body">
+                        <div class="media-title">Big Buck Bunny 开源测试片</div>
+                        <div class="media-meta tabular"><span>第 01 集</span><span>02:08</span></div>
+                      </div>
+                    </button>
+
+                    <button class="media-item" data-title="午夜放映室：银幕回声" data-ep="第 03 集 · 蓝光直连" data-pos="742">
+                      <div class="media-cover">
+                        <svg viewBox="0 0 240 135" width="100%" height="100%">
+                          <rect width="240" height="135" fill="#1D191B"/>
+                          <circle cx="72" cy="48" r="34" fill="#E08A7B" fill-opacity="0.18"/>
+                          <path d="M0 102 Q90 86 170 98 T240 88 L240 135 L0 135 Z" fill="#110E10"/>
+                        </svg>
+                        <span class="media-source-tag">maccms_v10</span>
+                      </div>
+                      <div class="media-body">
+                        <div class="media-title">午夜放映室：银幕回声</div>
+                        <div class="media-meta tabular"><span>第 03 集</span><span>12:22</span></div>
+                      </div>
+                    </button>
+
+                    <button class="media-item" data-title="海风与夏日的末班车" data-ep="剧场版 · 完整源" data-pos="2140">
+                      <div class="media-cover">
+                        <svg viewBox="0 0 240 135" width="100%" height="100%">
+                          <rect width="240" height="135" fill="#141C24"/>
+                          <circle cx="122" cy="54" r="36" fill="#7FAEE8" fill-opacity="0.18"/>
+                          <path d="M0 96 Q80 82 155 94 T240 82 L240 135 L0 135 Z" fill="#0B1016"/>
+                        </svg>
+                        <span class="media-source-tag">anime_rss</span>
+                      </div>
+                      <div class="media-body">
+                        <div class="media-title">海风与夏日的末班车</div>
+                        <div class="media-meta tabular"><span>剧场版</span><span>35:40</span></div>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- RIGHT: SYNC SPACES COLUMN (Private Duo + Party Room) -->
+              <div class="sync-column">
+                <!-- PRIVATE DUO SPACE CARD -->
+                <div class="card duo-card" id="duoHomeCard">
+                  <div class="duo-header">
+                    <div class="duo-title-wrap">
+                      <div class="duo-avatar-pair">
+                        <span class="mini-avatar" style="background:var(--m-2)">念</span>
+                        <span class="mini-avatar" style="background:var(--duo-soft)">葵</span>
+                      </div>
+                      <div>
+                        <div style="font-size:15px;font-weight:600;color:var(--text-primary);">我们的二人影院</div>
+                        <div style="font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:6px;margin-top:2px;">
+                          <span class="status-dot" id="homePartnerDot"></span>
+                          <span id="homePartnerStatus">小葵在线 · 等待续播</span>
+                        </div>
+                      </div>
+                    </div>
+                    <span class="lock-seal" title="第2人绑定后邀请码已永久销毁，仅限当前2台设备">
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none"><rect x="3.5" y="7" width="9" height="6.5" rx="1.8" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 7V5.2C5.5 3.8 6.6 2.8 8 2.8C9.4 2.8 10.5 3.8 10.5 5.2V7" stroke="currentColor" stroke-width="1.5"/></svg>
+                      2/2 永久锁房
+                    </span>
+                  </div>
+
+                  <div class="duo-resume-box">
+                    <div class="duo-resume-label">
+                      <span>上次看到这里 · 双人共享进度</span>
+                      <span class="tabular">18:42 / 45:10</span>
+                    </div>
+                    <div class="duo-resume-title">星穹列车：静谧航道 · 第 08 集</div>
+                    <div class="progress-track" style="margin-top:8px;">
+                      <div class="progress-fill duo" style="width: 41%;"></div>
+                    </div>
+                  </div>
+
+                  <div class="card-actions" style="justify-content:space-between;">
+                    <button class="btn btn-duo" id="duoResumeBtn" style="flex:1;">
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M5 3.5L12.5 8L5 12.5V3.5Z" fill="currentColor"/></svg>
+                      一键续播（私密双人）
+                    </button>
+                  </div>
+                </div>
+
+                <!-- PARTY ROOM CARD -->
+                <div class="card party-card" id="partyHomeCard">
+                  <div style="display:flex;align-items:center;justify-content:space-between;">
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" style="color:var(--party-accent)"><circle cx="5.5" cy="5.5" r="2.2" stroke="currentColor" stroke-width="1.4"/><circle cx="11" cy="6.2" r="1.8" stroke="currentColor" stroke-width="1.4"/><path d="M1.8 13C2.3 10.9 3.7 9.8 5.5 9.8C7.3 9.8 8.7 10.9 9.2 13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M9.6 10.2C10.9 10.2 12.4 10.9 13.2 12.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                      <span style="font-size:15px;font-weight:600;">好友多人放映厅</span>
+                    </div>
+                    <span class="section-meta">3~16 人 · 控场/锁房</span>
+                  </div>
+
+                  <p style="font-size:12.5px;color:var(--text-secondary);margin-top:6px;">
+                    输入 6 位房间码空降加入（输入 <code class="tabular" style="color:var(--text-primary)">000000</code> 可预览锁房拦截）。
+                  </p>
+
+                  <div class="code-join-row">
+                    <input class="code-input tabular" id="partyCodeInput" type="text" maxlength="7" placeholder="输入 6 位房间码" aria-label="6位房间邀请码">
+                    <button class="btn btn-party" id="partyJoinBtn">加入</button>
+                  </div>
+                  <div class="inline-error" id="partyCodeError">该放映厅已由房主锁定，暂不允许新成员加入。</div>
+
+                  <div class="party-active-room">
+                    <div style="min-width:0;">
+                      <div style="font-size:13px;font-weight:500;color:var(--text-primary);">周末开黑看番房 · 4人在线</div>
+                      <div style="font-size:11.5px;color:var(--text-muted);" class="tabular">房间码 482 910 · 房主控场</div>
+                    </div>
+                    <button class="btn btn-secondary" id="partyQuickEnterBtn" style="height:32px;font-size:12px;">进入</button>
+                  </div>
+
+                  <div style="margin-top:12px;">
+                    <button class="btn btn-secondary" id="openCreatePartyBtn" style="width:100%;">
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                      创建新的多人放映厅
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mobile Bottom Nav -->
+        <nav class="mobile-bottom-nav" aria-label="移动端底部导航">
+          <button class="mobile-nav-btn active">
+            <svg width="18" height="18" viewBox="0 0 16 16" fill="none"><path d="M2.5 7.2L8 2.8L13.5 7.2V13.2H2.5V7.2Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+            <span>首页</span>
+          </button>
+          <button class="mobile-nav-btn" id="mobPlayBtn">
+            <svg width="18" height="18" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.6" stroke="currentColor" stroke-width="1.4"/><path d="M6.8 5.7L10.6 8L6.8 10.3V5.7Z" fill="currentColor"/></svg>
+            <span>播放器</span>
+          </button>
+          <button class="mobile-nav-btn" id="mobRelayBtn">
+            <svg width="18" height="18" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.4"/><path d="M8 2.2V3.6M8 12.4V13.8M2.2 8H3.6M12.4 8H13.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+            <span>连接设置</span>
+          </button>
+        </nav>
+      </section>
+
+      <!-- ===================================================================
+           SCREEN 2: WATCHPAGE (Unified Persistent Video Canvas + 3-Mode HUD)
+           =================================================================== -->
+      <section class="screen" id="watchScreen" aria-label="WatchPage 播放器">
+        <div class="watch-stage" id="watchStage">
+          <!-- Z0: Persistent Cinema Video Surface (NEVER recreated on mode switch) -->
+          <canvas id="cinemaCanvas"></canvas>
+
+          <!-- Z1: Top & Bottom Readability Scrims -->
+          <div class="scrim-top"></div>
+          <div class="scrim-bottom"></div>
+
+          <!-- Z2: Subtitle Safe Zone Preview -->
+          <div class="subtitle-line" id="subtitleLine">「无论相隔多远，这一帧的光影我们同时看见。」</div>
+
+          <!-- Duo POKE Edge Glow -->
+          <div class="poke-edge-glow" id="pokeEdgeGlow"></div>
+
+          <!-- Z3: Top-Right Floating Bubbles / Light Danmaku -->
+          <div class="bubbles-zone" id="bubblesZone"></div>
+
+          <!-- Z4: Smart Buffer Barrier HUD Strip (Party Room) -->
+          <div class="barrier-strip" id="barrierStrip">
+            <div class="barrier-content">
+              <div class="barrier-spinner"></div>
+              <div class="barrier-info">
+                <div class="barrier-title">
+                  <span class="tabular" id="barrierCountText">等待就绪 (2/4)</span>
+                  <span class="tabular" style="font-size:11.5px;color:var(--party-soft);font-weight:500;" id="barrierTimerText">08s</span>
+                </div>
+                <div class="barrier-sub" id="barrierNamesText">正在缓冲：阿强、小林（小美切后台免等）</div>
+              </div>
+              <button class="btn btn-party" id="forceStartBtn" style="height:30px;padding:0 12px;font-size:12px;">先开播</button>
+            </div>
+            <div class="barrier-countdown-track">
+              <div class="barrier-countdown-bar" id="barrierCountdownBar"></div>
+            </div>
+          </div>
+
+          <!-- Z4: Live Toast Notice -->
+          <div class="watch-notice" id="watchNotice"></div>
+
+          <!-- Z4: Detached Catch-Up Pill (Party HOST_ONLY Member Detached) -->
+          <button class="detached-pill" id="detachedPill">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M9 1.8L3.5 9H8L7 14.2L12.5 7H8L9 1.8Z" fill="currentColor"/></svg>
+            <span class="tabular" id="detachedLabel">已暂离房间进度 · 落后 00:00 · 点击一键追上大部队</span>
+          </button>
+
+          <!-- Z5: Adaptive Top HUD -->
+          <div class="hud-top">
+            <div class="hud-group" id="hudTopLeft">
+              <button class="hud-pill hud-icon-pill" id="watchBackBtn" title="返回 HomeHub" aria-label="返回首页">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M10 3.5L5.5 8L10 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+
+              <!-- SOLO Top Cluster -->
+              <div class="hud-group" id="soloTopCluster">
+                <div class="media-title-chip">
+                  <span id="watchTitleSolo">星穹列车：静谧航道</span>
+                  <span class="media-ep-sub" id="watchEpSolo">第 05 集</span>
+                </div>
+                <span class="hud-pill" style="color:var(--text-secondary);">单人本地播放</span>
+              </div>
+
+              <!-- DUO Top Cluster -->
+              <div class="hud-group" id="duoTopCluster" style="display:none;">
+                <span class="hud-pill mode-accented">
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" style="color:var(--duo-accent)"><path d="M8 13.4C8 13.4 2.5 9.8 2.5 5.9C2.5 4.1 3.9 2.8 5.6 2.8C6.7 2.8 7.5 3.4 8 4.2C8.5 3.4 9.3 2.8 10.4 2.8C12.1 2.8 13.5 4.1 13.5 5.9C13.5 9.8 8 13.4 8 13.4Z" fill="currentColor"/></svg>
+                  <span>我们的二人影院</span>
+                  <span style="color:var(--duo-soft);font-size:11px;display:inline-flex;align-items:center;gap:3px;">
+                    <svg width="10" height="10" viewBox="0 0 16 16" fill="none"><rect x="3.5" y="7" width="9" height="6.5" rx="1.8" stroke="currentColor" stroke-width="1.6"/><path d="M5.5 7V5.2C5.5 3.8 6.6 2.8 8 2.8C9.4 2.8 10.5 3.8 10.5 5.2V7" stroke="currentColor" stroke-width="1.6"/></svg>
+                    2/2
+                  </span>
+                </span>
+                <button class="hud-pill partner-capsule" id="partnerStatusPill" title="点击切换伴侣状态预览">
+                  <span class="poke-ring r1"></span>
+                  <span class="poke-ring r2"></span>
+                  <span class="status-dot" id="duoPartnerDot"></span>
+                  <span id="duoPartnerText">小葵 · 同步中</span>
+                </button>
+                <button class="hud-pill" id="duoPokeBtn">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" style="color:var(--duo-soft)"><circle cx="8" cy="8" r="2.2" fill="currentColor"/><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2.5 2.5"/></svg>
+                  <span id="duoPokeLabel">戳一戳</span>
+                </button>
+              </div>
+
+              <!-- PARTY Top Cluster -->
+              <div class="hud-group" id="partyTopCluster" style="display:none;">
+                <button class="hud-pill mode-accented" id="membersToggleBtn" title="点击查看成员同步状态与 Timekeeper">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" id="partyLockIcon" style="color:var(--party-accent)"><circle cx="5.5" cy="5.5" r="2" stroke="currentColor" stroke-width="1.4"/><circle cx="11" cy="6.2" r="1.7" stroke="currentColor" stroke-width="1.4"/><path d="M2 12.8C2.5 10.8 3.8 9.8 5.5 9.8C7.2 9.8 8.5 10.8 9 12.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                  <span id="partyNameLabel">周末开黑看番房</span>
+                  <span class="tabular" style="color:var(--text-secondary);">(4)</span>
+                  <span class="avatar-cluster">
+                    <span class="cluster-av" style="background:var(--m-1)">念<span class="cluster-dot" style="background:var(--sem-success)"></span></span>
+                    <span class="cluster-av" style="background:var(--m-2)">葵<span class="cluster-dot" style="background:var(--sem-success)"></span></span>
+                    <span class="cluster-av" style="background:var(--m-3)">强<span class="cluster-dot" id="qiangDot" style="background:var(--sem-success)"></span></span>
+                    <span class="cluster-av" style="background:var(--m-4)">林<span class="cluster-dot" id="linDot" style="background:var(--sem-success)"></span></span>
+                  </span>
+                </button>
+                <button class="hud-pill tabular" id="partyCodeCopyPill" title="点击复制 6 位房间码">
+                  <span>码 482 910</span>
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" style="color:var(--text-secondary)"><rect x="5.2" y="5.2" width="8" height="8" rx="1.6" stroke="currentColor" stroke-width="1.4"/><path d="M10.8 5.2V3.8C10.8 3 10.1 2.4 9.3 2.4H3.8C3 2.4 2.4 3 2.4 3.8V9.3C2.4 10.1 3 10.8 3.8 10.8H5.2" stroke="currentColor" stroke-width="1.4"/></svg>
+                </button>
+                <button class="hud-pill" id="controlModeBtn" title="房主切换控场权限">
+                  <span id="controlModeText">房主控场</span>
+                </button>
+                <button class="hud-pill" id="roomLockBtn" title="房主一键锁房/解锁">
+                  <span id="roomLockText">锁房</span>
+                </button>
+              </div>
+
+              <!-- Dynamic Edge Status Micro-Pill (Soft Catch-up / Reconnecting) -->
+              <span class="hud-pill info-pill tabular" id="syncHealthPill" style="display:none;"></span>
+            </div>
+
+            <div class="hud-group">
+              <!-- Solo Hot-Promote CTA -->
+              <button class="hud-pill" id="hotPromoteBtn" style="border-color:rgba(143,168,155,0.42);">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" style="color:var(--solo-soft)"><circle cx="6.2" cy="5.5" r="2.3" stroke="currentColor" stroke-width="1.4"/><path d="M2.2 13C2.8 10.8 4.3 9.8 6.2 9.8C8.1 9.8 9.6 10.8 10.2 13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M12.2 5.2V9.6M10 7.4H14.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                <span>拉人同看</span>
+              </button>
+
+              <!-- Duo/Party Hot-Detach CTA -->
+              <button class="hud-pill" id="detachSoloBtn" style="display:none;color:var(--text-secondary);">
+                <span>退回独看</span>
+              </button>
+
+              <!-- Toggle Pure Cinema HUD Hide Demo -->
+              <button class="hud-pill hud-icon-pill" id="toggleHudBtn" title="沉浸隐去/唤出控制栏">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M2 8C3.5 5 5.6 3.8 8 3.8C10.4 3.8 12.5 5 14 8C12.5 11 10.4 12.2 8 12.2C5.6 12.2 3.5 11 2 8Z" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="1.8" stroke="currentColor" stroke-width="1.4"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Party Members Popover -->
+          <div class="members-popover" id="membersPopover">
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:0 4px 4px;">
+              <span style="font-size:12.5px;font-weight:600;">放映厅成员 (5人 · 1人切后台)</span>
+              <span style="font-size:11px;color:var(--text-muted);" id="popoverControlBadge">HOST_ONLY</span>
+            </div>
+            <div class="member-row">
+              <div class="member-left">
+                <span class="cluster-av" style="background:var(--m-1)">念</span>
+                <span>念念（房主）</span>
+                <span class="tk-badge">Timekeeper</span>
+              </div>
+              <span style="color:var(--sem-success);font-size:11.5px;">同步中</span>
+            </div>
+            <div class="member-row">
+              <div class="member-left">
+                <span class="cluster-av" style="background:var(--m-2)">葵</span>
+                <span>小葵</span>
+              </div>
+              <span style="color:var(--sem-success);font-size:11.5px;">同步中</span>
+            </div>
+            <div class="member-row">
+              <div class="member-left">
+                <span class="cluster-av" style="background:var(--m-3)">强</span>
+                <span>阿强</span>
+              </div>
+              <span id="popQiangState" style="color:var(--sem-success);font-size:11.5px;">同步中</span>
+            </div>
+            <div class="member-row">
+              <div class="member-left">
+                <span class="cluster-av" style="background:var(--m-4)">林</span>
+                <span>小林</span>
+              </div>
+              <span id="popLinState" style="color:var(--sem-success);font-size:11.5px;">同步中</span>
+            </div>
+            <div class="member-row" style="opacity:0.65;">
+              <div class="member-left">
+                <span class="cluster-av" style="background:var(--m-5)">美</span>
+                <span>小美</span>
+              </div>
+              <span style="color:var(--text-muted);font-size:11.5px;">切后台 · 免等</span>
+            </div>
+          </div>
+
+          <!-- Z5: Adaptive Bottom HUD -->
+          <div class="hud-bottom">
+            <!-- Party Interactive Demo Helper Strip -->
+            <div class="party-sim-strip" id="partySimStrip">
+              <button class="sim-chip" id="triggerBarrierBtn">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.4"/><path d="M8 4.8V8L10.4 9.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                演示：同步切集缓冲点名
+              </button>
+              <button class="sim-chip" id="toggleRoleBtn">
+                当前视角：<strong id="roleViewLabel" style="color:var(--text-primary);font-weight:600;">房主</strong><span id="roleSwitchHint">（点此切普通成员）</span>
+              </button>
+              <button class="sim-chip" id="triggerDetachBtn">演示：普通成员本地暂离</button>
+              <button class="sim-chip" id="sendDemoDanmakuBtn">模拟好友发轻弹幕</button>
+            </div>
+
+            <!-- Scrub Progress Bar -->
+            <div class="scrub-wrap" id="scrubWrap" role="slider" aria-label="播放进度条" aria-valuemin="0" aria-valuemax="2718" aria-valuenow="924">
+              <div class="scrub-track">
+                <div class="scrub-buffered" id="scrubBuffered"></div>
+                <div class="scrub-played" id="scrubPlayed" style="width:34%;"></div>
+              </div>
+              <div class="scrub-thumb" id="scrubThumb" style="left:34%;"></div>
+            </div>
+
+            <!-- Playback Controls + Mode-Adaptive Input -->
+            <div class="controls-row">
+              <div class="controls-left">
+                <button class="hud-pill hud-icon-pill" id="playPauseBtn" title="播放 / 暂停 (Space)" aria-label="播放或暂停">
+                  <svg id="playIcon" width="15" height="15" viewBox="0 0 16 16" fill="none" style="display:none;"><path d="M5 3.4L12.6 8L5 12.6V3.4Z" fill="currentColor"/></svg>
+                  <svg id="pauseIcon" width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="4.2" y="3.5" width="2.6" height="9" rx="0.8" fill="currentColor"/><rect x="9.2" y="3.5" width="2.6" height="9" rx="0.8" fill="currentColor"/></svg>
+                </button>
+                <button class="hud-pill hud-icon-pill" id="seekBackBtn" title="后退 10 秒 (←)">
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M6.5 4.2L3 7.2L6.5 10.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.4 7.2H9.2C11.4 7.2 13 8.8 13 10.9C13 12 12.4 12.8 11.4 13.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                </button>
+                <button class="hud-pill hud-icon-pill" id="seekFwdBtn" title="快进 10 秒 (→)">
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M9.5 4.2L13 7.2L9.5 10.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M12.6 7.2H6.8C4.6 7.2 3 8.8 3 10.9C3 12 3.6 12.8 4.6 13.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                </button>
+                <div class="time-readout tabular">
+                  <strong id="curTimeText">15:24</strong> <span>/ 45:18</span>
+                </div>
+              </div>
+
+              <!-- Adaptive Bubble / Light Danmaku Input (Hidden in Solo!) -->
+              <div class="chat-bar" id="watchChatBar" style="display:none;">
+                <input class="chat-input" id="watchChatInput" type="text" maxlength="48" placeholder="给对方发句悄悄话（回车发送）...">
+                <button class="quick-react-btn" data-react="这一帧太美了" title="快捷回应：太美了">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 2.5L9.4 6.2L13.2 7.5L9.4 8.8L8 12.5L6.6 8.8L2.8 7.5L6.6 6.2L8 2.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+                </button>
+                <button class="quick-react-btn" data-react="等等我笑死" title="快捷回应：笑死">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.3"/><path d="M5.6 9.3C6.2 10.4 7 10.9 8 10.9C9 10.9 9.8 10.4 10.4 9.3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+                </button>
+                <button class="quick-react-btn" id="sendChatBtn" title="发送">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 8L13.5 3L10.6 13.5L7.6 9.2L2.5 8Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+
+              <div class="controls-right">
+                <button class="hud-pill tabular" id="speedBtn" title="切换播放倍速">1.0x</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Z6: Missing Plugin Auto-Fetch Alignment Overlay -->
+          <div class="plugin-align-overlay" id="pluginAlignOverlay">
+            <div class="plugin-align-card">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <div class="barrier-spinner" style="border-top-color:var(--sem-info);border-color:rgba(107,166,232,0.22);border-top-color:var(--sem-info);"></div>
+                <div>
+                  <div style="font-size:15px;font-weight:600;">正在对齐同步片源插件</div>
+                  <div style="font-size:12px;color:var(--text-secondary);">检测到房间使用 <code style="color:var(--text-primary)">maccms_v10_cinema.js</code></div>
+                </div>
+              </div>
+              <div class="step-list">
+                <div class="step-row done">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M3.5 8.2L6.6 11.2L12.6 4.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span>1. 校验插件仓库签名与安全沙箱</span>
+                </div>
+                <div class="step-row active">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.4" stroke-dasharray="3 3"/></svg>
+                  <span>2. 拉取插件脚本并装载 QuickJS-NG 运行时…</span>
+                </div>
+                <div class="step-row">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.3" opacity="0.45"/></svg>
+                  <span>3. 解析播放地址并进入房间缓冲屏障</span>
+                </div>
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:8px;">
+                <button class="btn btn-secondary" id="pluginCancelToSoloBtn" style="height:32px;font-size:12.5px;">取消并退回独看</button>
+                <button class="btn btn-primary" id="pluginFinishSimBtn" style="height:32px;font-size:12.5px;">模拟对齐完成</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Z6: Hot-Promote Drawer (Right Drawer on Desktop / Bottom Sheet on Mobile) -->
+          <div class="drawer-backdrop" id="promoteBackdrop">
+            <div class="side-drawer" role="dialog" aria-label="拉人同看热升级">
+              <div class="drawer-head">
+                <div>
+                  <div class="drawer-title">拉人一起看 · 无缝热升级</div>
+                  <div style="font-size:12px;color:var(--text-secondary);margin-top:2px;">底层播放器不断流，自动对齐至当前 <span class="tabular" id="promotePosPreview">15:24</span></div>
+                </div>
+                <button class="icon-btn" id="closePromoteBtn" aria-label="关闭">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                </button>
+              </div>
+
+              <button class="promote-option duo-opt" id="promoteToDuoBtn">
+                <div class="promote-opt-top">
+                  <span style="display:flex;align-items:center;gap:7px;color:var(--duo-soft);">
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M8 13.4C8 13.4 2.5 9.8 2.5 5.9C2.5 4.1 3.9 2.8 5.6 2.8C6.7 2.8 7.5 3.4 8 4.2C8.5 3.4 9.3 2.8 10.4 2.8C12.1 2.8 13.5 4.1 13.5 5.9C13.5 9.8 8 13.4 8 13.4Z" fill="currentColor"/></svg>
+                    升级为「私密双人空间」
+                  </span>
+                  <span class="lock-seal">2/2 永久锁房</span>
+                </div>
+                <div class="promote-opt-desc">直接推送到已绑定的《我们的二人影院》，通知小葵进入即可从当前秒数并肩同步续看。</div>
+              </button>
+
+              <button class="promote-option party-opt" id="promoteToPartyBtn">
+                <div class="promote-opt-top">
+                  <span style="display:flex;align-items:center;gap:7px;color:var(--party-soft);">
+                    <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><circle cx="5.5" cy="5.5" r="2" stroke="currentColor" stroke-width="1.4"/><circle cx="11" cy="6.2" r="1.7" stroke="currentColor" stroke-width="1.4"/><path d="M2 12.8C2.5 10.8 3.8 9.8 5.5 9.8C7.2 9.8 8.5 10.8 9 12.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                    升级为「好友多人放映厅」
+                  </span>
+                  <span style="font-size:11px;color:var(--text-muted);">最多 8 人</span>
+                </div>
+                <div class="promote-opt-desc">即时生成可复用 6 位房间邀请码，支持好友空降追帧、智能缓冲点名与房主控场锁房。</div>
+              </button>
+
+              <div class="code-showcase">
+                <div>
+                  <div style="font-size:11.5px;color:var(--text-muted);">升级后自动生成的邀请码预览</div>
+                  <div class="code-big tabular">482 910</div>
+                </div>
+                <button class="btn btn-secondary" id="copyPreviewCodeBtn" style="height:32px;font-size:12px;">复制</button>
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           SHARED DRAWERS: Relay Settings / Create Party / Token Inspector
+           =================================================================== -->
+      <div class="drawer-backdrop" id="settingsBackdrop">
+        <div class="side-drawer" role="dialog" aria-label="同步服务器与昵称设置">
+          <div class="drawer-head">
+            <div class="drawer-title">同步空间连接设置</div>
+            <button class="icon-btn" id="closeSettingsBtn" aria-label="关闭">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+          <p style="font-size:12.5px;color:var(--text-secondary);">仅在私密双人或好友多人同步时需要 Go 状态中转服；留空即可纯单机使用。</p>
+          <div class="form-field">
+            <label class="form-label" for="relayUrlInput">自建 Go 中转服地址</label>
+            <input class="form-input" id="relayUrlInput" type="text" value="wss://sync.cadence.local:8080">
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="nicknameInput">我的昵称</label>
+            <input class="form-input" id="nicknameInput" type="text" value="念念">
+          </div>
+          <div style="display:flex;gap:8px;margin-top:4px;">
+            <button class="btn btn-primary" id="saveSettingsBtn" style="flex:1;">保存配置</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="drawer-backdrop" id="createPartyBackdrop">
+        <div class="side-drawer" role="dialog" aria-label="创建好友多人放映厅">
+          <div class="drawer-head">
+            <div class="drawer-title">创建好友多人放映厅</div>
+            <button class="icon-btn" id="closeCreatePartyBtn" aria-label="关闭">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+          <div class="form-field">
+            <label class="form-label" for="newPartyNameInput">放映厅名称</label>
+            <input class="form-input" id="newPartyNameInput" type="text" value="周五深夜补番厅">
+          </div>
+          <div class="form-field">
+            <label class="form-label">人数上限</label>
+            <div class="seg-group" id="maxMembersSeg" style="width:100%;">
+              <button class="seg-btn" style="flex:1;justify-content:center;" data-cap="4">4 人</button>
+              <button class="seg-btn active" style="flex:1;justify-content:center;" data-cap="8">8 人</button>
+              <button class="seg-btn" style="flex:1;justify-content:center;" data-cap="12">12 人</button>
+              <button class="seg-btn" style="flex:1;justify-content:center;" data-cap="16">16 人</button>
+            </div>
+          </div>
+          <div class="form-field">
+            <label class="form-label">默认控场权限</label>
+            <div class="seg-group" id="initControlSeg" style="width:100%;">
+              <button class="seg-btn active" style="flex:1;justify-content:center;" data-ctrl="HOST_ONLY">房主控场</button>
+              <button class="seg-btn" style="flex:1;justify-content:center;" data-ctrl="CO_CONTROL">自由协同</button>
+            </div>
+          </div>
+          <button class="btn btn-party" id="confirmCreatePartyBtn" style="margin-top:6px;">立即创建并进入放映厅</button>
+        </div>
+      </div>
+
+      <div class="drawer-backdrop" id="tokensBackdrop">
+        <div class="side-drawer" role="dialog" aria-label="Cadence Design Tokens 速览">
+          <div class="drawer-head">
+            <div class="drawer-title">Cadence Design Tokens</div>
+            <button class="icon-btn" id="closeTokensBtn" aria-label="关闭">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+          <div style="font-size:12px;color:var(--text-secondary);">暗黑影院优先基底（Warm Obsidian）与三模式微强调色体系：</div>
+          <div class="token-grid">
+            <div class="swatch-item"><span class="swatch-color" style="background:#000000"></span><div class="swatch-meta"><strong>surfaceCinema</strong><span>#000000</span></div></div>
+            <div class="swatch-item"><span class="swatch-color" style="background:#0B0C0F"></span><div class="swatch-meta"><strong>surfaceCanvas</strong><span>#0B0C0F</span></div></div>
+            <div class="swatch-item"><span class="swatch-color" style="background:#181B22"></span><div class="swatch-meta"><strong>surfaceCard</strong><span>#181B22</span></div></div>
+            <div class="swatch-item"><span class="swatch-color" style="background:#F2F1EE"></span><div class="swatch-meta"><strong>textPrimary</strong><span>#F2F1EE</span></div></div>
+            <div class="swatch-item"><span class="swatch-color" style="background:#E6E4DF"></span><div class="swatch-meta"><strong>Solo Accent</strong><span>#E6E4DF</span></div></div>
+            <div class="swatch-item"><span class="swatch-color" style="background:#E08A7B"></span><div class="swatch-meta"><strong>Duo Accent</strong><span>#E08A7B</span></div></div>
+            <div class="swatch-item"><span class="swatch-color" style="background:#4CC9B0"></span><div class="swatch-meta"><strong>Party Accent</strong><span>#4CC9B0</span></div></div>
+            <div class="swatch-item"><span class="swatch-color" style="background:#F0B44C"></span><div class="swatch-meta"><strong>Warning/Detach</strong><span>#F0B44C</span></div></div>
+          </div>
+          <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;">多人房 8 色成员身份色板（WCAG 对比度校准）：</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="cluster-av" style="width:28px;height:28px;background:#6CC4B2;border:none;">青</span>
+            <span class="cluster-av" style="width:28px;height:28px;background:#E39C7E;border:none;">杏</span>
+            <span class="cluster-av" style="width:28px;height:28px;background:#7FAEE8;border:none;">蓝</span>
+            <span class="cluster-av" style="width:28px;height:28px;background:#D8B86A;border:none;">砂</span>
+            <span class="cluster-av" style="width:28px;height:28px;background:#B89BE0;border:none;">紫</span>
+            <span class="cluster-av" style="width:28px;height:28px;background:#8CC98A;border:none;">苔</span>
+            <span class="cluster-av" style="width:28px;height:28px;background:#E38DA2;border:none;">绯</span>
+            <span class="cluster-av" style="width:28px;height:28px;background:#8EC5D6;border:none;">雾</span>
+          </div>
+          <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;">等宽数字（<code style="color:var(--text-primary)">tabular-nums</code>）校验：</div>
+          <div class="card tabular" style="padding:10px 12px;font-size:13px;display:flex;justify-content:space-between;">
+            <span>01:12:34 / 01:45:00</span>
+            <span style="color:var(--party-soft);">482 910</span>
+            <span style="color:var(--sem-warning);">+00:42</span>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* =========================================================================
+     Unified Application State (Persistent Playback Across Mode Hot-Switches)
+     ========================================================================= */
+  const state = {
+    screen: 'home',         // 'home' | 'watch'
+    mode: 'solo',           // 'solo' | 'duo' | 'party'
+    viewport: 'desktop',    // 'desktop' | 'mobile'
+    edgeState: 'normal',    // 'normal' | 'offline' | 'empty' | 'missing_plugin' | 'soft_catchup' | 'reconnecting'
+
+    // Persistent playback clock (never resets on Solo <-> Duo <-> Party hot switch!)
+    title: '星穹列车：静谧航道',
+    episode: '第 05 集',
+    durationSec: 2718,      // 45:18
+    positionSec: 924,       // 15:24
+    roomPositionSec: 924,   // Authoritative Party room clock
+    isPlaying: true,
+    speed: 1.0,
+    hudHidden: false,
+
+    // Duo state
+    partnerStatusIdx: 0,
+    pokeCooldown: false,
+
+    // Party state
+    partyName: '周末开黑看番房',
+    controlMode: 'HOST_ONLY', // 'HOST_ONLY' | 'CO_CONTROL'
+    isRoomLocked: false,
+    isHostView: true,
+    isDetached: false,
+    barrierActive: false,
+    barrierReady: 2,
+    barrierTarget: 4,
+    barrierSecLeft: 10,
+    barrierTimerId: null,
+    noticeTimerId: null,
+    nickname: '念念'
+  };
+
+  const SPEEDS = [0.75, 1.0, 1.25, 1.5, 2.0];
+  const PARTNER_STATES = [
+    { label: '小葵 · 同步中', dot: 'var(--sem-success)' },
+    { label: '小葵 · 缓冲中…', dot: 'var(--sem-warning)' },
+    { label: '小葵 · 已切后台', dot: 'var(--text-muted)' },
+    { label: '小葵 · 离线（进度已存）', dot: 'var(--text-muted)' }
+  ];
+  const DEMO_DANMAKU = [
+    { author: '小葵', color: '#E39C7E', text: '这段配乐响起来起鸡皮疙瘩了' },
+    { author: '阿强', color: '#7FAEE8', text: '前方高能预警！！' },
+    { author: '小林', color: '#D8B86A', text: '刚才网络卡了一下自动追帧超丝滑' },
+    { author: '小葵', color: '#E39C7E', text: '构图好克制，像在电影院里一样' }
+  ];
+  let demoDanmakuIdx = 0;
+
+  /* =========================================================================
+     DOM References
+     ========================================================================= */
+  const $ = (id) => document.getElementById(id);
+  const viewportEl = $('appViewport');
+  const homeScreen = $('homeScreen');
+  const watchScreen = $('watchScreen');
+  const watchStage = $('watchStage');
+  const canvas = $('cinemaCanvas');
+  const ctx = canvas.getContext('2d');
+
+  /* =========================================================================
+     Formatting Helpers
+     ========================================================================= */
+  function formatTime(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+  }
+
+  function showNotice(text, durationMs) {
+    const el = $('watchNotice');
+    el.textContent = text;
+    el.classList.add('visible');
+    if (state.noticeTimerId) clearTimeout(state.noticeTimerId);
+    state.noticeTimerId = setTimeout(() => {
+      el.classList.remove('visible');
+    }, durationMs || 2600);
+  }
+
+  function pushBubble(author, color, text) {
+    const zone = $('bubblesZone');
+    const maxItems = state.mode === 'duo' ? 3 : 4;
+    while (zone.children.length >= maxItems) {
+      zone.removeChild(zone.firstElementChild);
+    }
+    const pill = document.createElement('div');
+    pill.className = 'bubble-pill';
+    pill.innerHTML =
+      '<span class="bubble-author-dot" style="background:' + color + '"></span>' +
+      '<span class="bubble-author" style="color:' + color + '">' + escapeHtml(author) + '</span>' +
+      '<span class="bubble-text">' + escapeHtml(text) + '</span>';
+    zone.appendChild(pill);
+    setTimeout(() => {
+      pill.classList.add('fade-out');
+      setTimeout(() => pill.remove(), 320);
+    }, 3800);
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[ch]);
+  }
+
+  /* =========================================================================
+     Navigation & Mode Rendering
+     ========================================================================= */
+  function updateUI() {
+    viewportEl.dataset.screen = state.screen;
+    viewportEl.dataset.mode = state.mode;
+    viewportEl.classList.toggle('mobile-frame', state.viewport === 'mobile');
+
+    homeScreen.classList.toggle('active', state.screen === 'home');
+    watchScreen.classList.toggle('active', state.screen === 'watch');
+
+    // Stage bar active states
+    document.querySelectorAll('[data-goto]').forEach((btn) => {
+      const target = btn.dataset.goto;
+      const isAct = (target === 'home' && state.screen === 'home') ||
+                    (state.screen === 'watch' && target === state.mode);
+      btn.classList.toggle('active', isAct);
+    });
+    $('vpDesktop').classList.toggle('active', state.viewport === 'desktop');
+    $('vpMobile').classList.toggle('active', state.viewport === 'mobile');
+
+    // Watch HUD clusters per mode
+    $('soloTopCluster').style.display = state.mode === 'solo' ? 'flex' : 'none';
+    $('duoTopCluster').style.display = state.mode === 'duo' ? 'flex' : 'none';
+    $('partyTopCluster').style.display = state.mode === 'party' ? 'flex' : 'none';
+
+    $('hotPromoteBtn').style.display = state.mode === 'solo' ? 'inline-flex' : 'none';
+    $('detachSoloBtn').style.display = state.mode === 'solo' ? 'none' : 'inline-flex';
+    $('watchChatBar').style.display = state.mode === 'solo' ? 'none' : 'flex';
+    $('partySimStrip').classList.toggle('visible', state.mode === 'party');
+
+    if (state.mode !== 'party') {
+      $('membersPopover').classList.remove('open');
+      stopBarrier(true);
+      state.isDetached = false;
+    }
+    if (state.mode === 'solo') {
+      $('bubblesZone').innerHTML = '';
+    }
+
+    // Chat placeholder adapts to Duo vs Party
+    $('watchChatInput').placeholder = state.mode === 'duo'
+      ? '给对方发句悄悄话（回车发送）...'
+      : '发一条房间轻弹幕（全房可见，回车发送）...';
+
+    // Titles
+    $('watchTitleSolo').textContent = state.title;
+    $('watchEpSolo').textContent = state.episode;
+    $('partyNameLabel').textContent = state.partyName;
+
+    // Party controls
+    $('controlModeText').textContent = state.controlMode === 'HOST_ONLY' ? '房主控场' : '自由协同';
+    $('popoverControlBadge').textContent = state.controlMode;
+    $('controlModeBtn').style.opacity = state.isHostView ? '1' : '0.68';
+    $('roomLockBtn').style.display = state.isHostView ? 'inline-flex' : 'none';
+    $('roomLockBtn').classList.toggle('warn-pill', state.isRoomLocked);
+    $('roomLockText').textContent = state.isRoomLocked ? '已锁房' : '锁房';
+    $('partyCodeCopyPill').style.display = state.isRoomLocked ? 'none' : 'inline-flex';
+    $('roleViewLabel').textContent = state.isHostView ? '房主' : '普通成员';
+    $('roleSwitchHint').textContent = state.isHostView ? '（点此切普通成员）' : '（点此切房主）';
+    $('forceStartBtn').style.display = (state.isHostView || state.controlMode === 'CO_CONTROL') ? 'inline-flex' : 'none';
+
+    // Detached Pill
+    const showDetached = state.mode === 'party' && state.isDetached;
+    $('detachedPill').classList.toggle('visible', showDetached);
+    watchStage.classList.toggle('has-detached', showDetached);
+    if (state.isDetached) {
+      const lag = Math.max(1, Math.round(state.roomPositionSec - state.positionSec));
+      $('detachedLabel').textContent = '已暂离房间进度 · 落后 ' + formatTime(lag) + ' · 点击一键追上大部队';
+    }
+
+    // Play/Pause icon
+    $('playIcon').style.display = state.isPlaying ? 'none' : 'block';
+    $('pauseIcon').style.display = state.isPlaying ? 'block' : 'none';
+    $('speedBtn').textContent = state.speed.toFixed(state.speed % 1 === 0 ? 1 : 2) + 'x';
+
+    // Progress bar & time
+    const pct = Math.min(100, Math.max(0, (state.positionSec / state.durationSec) * 100));
+    $('scrubPlayed').style.width = pct.toFixed(2) + '%';
+    $('scrubThumb').style.left = pct.toFixed(2) + '%';
+    $('scrubBuffered').style.width = Math.min(100, pct + 18).toFixed(2) + '%';
+    $('curTimeText').textContent = formatTime(state.positionSec);
+    $('promotePosPreview').textContent = formatTime(state.positionSec);
+
+    // HUD hidden state
+    watchStage.classList.toggle('hud-hidden', state.hudHidden);
+
+    // Apply Edge States
+    applyEdgeStateUI();
+  }
+
+  function applyEdgeStateUI() {
+    const isOffline = state.edgeState === 'offline';
+    const isEmpty = state.edgeState === 'empty';
+
+    // HomeHub offline & empty
+    $('offlineBanner').classList.toggle('visible', isOffline);
+    $('relayDot').classList.toggle('offline', isOffline);
+    $('relayLabel').textContent = isOffline ? '纯单机模式' : '同步服已就绪';
+    $('duoResumeBtn').disabled = isOffline;
+    $('partyJoinBtn').disabled = isOffline;
+    $('openCreatePartyBtn').disabled = isOffline;
+    $('homePartnerDot').classList.toggle('offline', isOffline);
+    $('homePartnerStatus').textContent = isOffline ? '未连接同步服（本地 Solo 不受影响）' : '小葵在线 · 等待续播';
+
+    $('emptyHistoryCard').classList.toggle('visible', isEmpty);
+    $('soloHeroCard').style.display = isEmpty ? 'none' : 'grid';
+    $('historySection').style.display = isEmpty ? 'none' : 'block';
+    $('historyCountBadge').textContent = isEmpty ? '0' : '4';
+
+    // WatchPage edge states
+    $('pluginAlignOverlay').classList.toggle(
+      'visible',
+      state.screen === 'watch' && state.edgeState === 'missing_plugin'
+    );
+
+    const healthPill = $('syncHealthPill');
+    if (state.screen === 'watch' && state.mode !== 'solo' && state.edgeState === 'soft_catchup') {
+      healthPill.style.display = 'inline-flex';
+      healthPill.className = 'hud-pill info-pill tabular';
+      healthPill.textContent = '1.05x 平滑追帧 (+640ms)';
+    } else if (state.screen === 'watch' && state.mode !== 'solo' && state.edgeState === 'reconnecting') {
+      healthPill.style.display = 'inline-flex';
+      healthPill.className = 'hud-pill warn-pill tabular';
+      healthPill.textContent = '同步重连中 (第 2 次)… 画面继续播放';
+    } else {
+      healthPill.style.display = 'none';
+    }
+  }
+
+  function enterWatch(mode, opts) {
+    state.screen = 'watch';
+    state.mode = mode;
+    state.hudHidden = false;
+    if (opts && opts.title) state.title = opts.title;
+    if (opts && opts.ep) state.episode = opts.ep;
+    if (opts && typeof opts.pos === 'number') {
+      state.positionSec = opts.pos;
+      state.roomPositionSec = opts.pos;
+    }
+    updateUI();
+    resizeCanvas();
+  }
+
+  /* =========================================================================
+     Party Smart Buffer Barrier Simulation
+     ========================================================================= */
+  function startBarrier() {
+    if (state.mode !== 'party') return;
+    stopBarrier(true);
+    state.barrierActive = true;
+    state.isPlaying = false;
+    state.barrierReady = 2;
+    state.barrierTarget = 4;
+    state.barrierSecLeft = 10;
+
+    $('barrierStrip').classList.add('visible');
+    $('qiangDot').style.background = 'var(--sem-warning)';
+    $('linDot').style.background = 'var(--sem-warning)';
+    $('popQiangState').textContent = '缓冲中…';
+    $('popQiangState').style.color = 'var(--sem-warning)';
+    $('popLinState').textContent = '缓冲中…';
+    $('popLinState').style.color = 'var(--sem-warning)';
+    renderBarrierProgress();
+    updateUI();
+
+    state.barrierTimerId = setInterval(() => {
+      state.barrierSecLeft -= 1;
+      if (state.barrierSecLeft === 7) {
+        state.barrierReady = 3;
+        $('qiangDot').style.background = 'var(--sem-success)';
+        $('popQiangState').textContent = '已就绪';
+        $('popQiangState').style.color = 'var(--sem-success)';
+      }
+      if (state.barrierSecLeft <= 0) {
+        finishBarrier('10 秒缓冲超时自动起播 · 小林就绪后将空降追帧');
+        return;
+      }
+      renderBarrierProgress();
+    }, 1000);
+  }
+
+  function renderBarrierProgress() {
+    $('barrierCountText').textContent = '等待就绪 (' + state.barrierReady + '/' + state.barrierTarget + ')';
+    $('barrierTimerText').textContent = String(state.barrierSecLeft).padStart(2, '0') + 's';
+    $('barrierNamesText').textContent = state.barrierReady === 2
+      ? '正在缓冲：阿强、小林（小美切后台免等）'
+      : '正在缓冲：小林（阿强已就绪 · 小美切后台免等）';
+    $('barrierCountdownBar').style.width = (state.barrierSecLeft * 10) + '%';
+  }
+
+  function stopBarrier(silent) {
+    if (state.barrierTimerId) {
+      clearInterval(state.barrierTimerId);
+      state.barrierTimerId = null;
+    }
+    state.barrierActive = false;
+    $('barrierStrip').classList.remove('visible');
+    $('qiangDot').style.background = 'var(--sem-success)';
+    $('linDot').style.background = 'var(--sem-success)';
+    $('popQiangState').textContent = '同步中';
+    $('popQiangState').style.color = 'var(--sem-success)';
+    $('popLinState').textContent = '同步中';
+    $('popLinState').style.color = 'var(--sem-success)';
+    if (!silent) updateUI();
+  }
+
+  function finishBarrier(msg) {
+    stopBarrier(true);
+    state.isPlaying = true;
+    updateUI();
+    showNotice(msg, 3200);
+  }
+
+  /* =========================================================================
+     Duo POKE Ripple Interaction
+     ========================================================================= */
+  function triggerDuoPoke() {
+    if (state.pokeCooldown || state.mode !== 'duo') return;
+    state.pokeCooldown = true;
+    const cap = $('partnerStatusPill');
+    const edge = $('pokeEdgeGlow');
+    cap.classList.remove('poking');
+    edge.classList.remove('firing');
+    void cap.offsetWidth;
+    cap.classList.add('poking');
+    edge.classList.add('firing');
+    showNotice('你轻戳了小葵一下 · 对方已收到涟漪提醒', 2200);
+
+    let cd = 3;
+    $('duoPokeLabel').textContent = '戳一戳 (' + cd + 's)';
+    const iv = setInterval(() => {
+      cd -= 1;
+      if (cd <= 0) {
+        clearInterval(iv);
+        state.pokeCooldown = false;
+        $('duoPokeLabel').textContent = '戳一戳';
+      } else {
+        $('duoPokeLabel').textContent = '戳一戳 (' + cd + 's)';
+      }
+    }, 1000);
+
+    // Friendly partner reply bubble 1.4s later
+    setTimeout(() => {
+      if (state.screen === 'watch' && state.mode === 'duo') {
+        pushBubble('小葵', '#E08A7B', '收到啦，正在认真看呢');
+      }
+    }, 1400);
+  }
+
+  /* =========================================================================
+     Procedural Cinema Canvas (Smooth Continuous Frame Across Mode Switches)
+     ========================================================================= */
+  const stars = Array.from({ length: 64 }, (_, i) => ({
+    x: ((i * 97) % 1000) / 1000,
+    y: ((i * 53) % 620) / 1000,
+    r: 0.6 + (i % 3) * 0.55,
+    phase: i * 0.7
+  }));
+
+  function resizeCanvas() {
+    const rect = watchStage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(rect.width * dpr);
+    canvas.height = Math.round(rect.height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  let lastFrameTs = performance.now();
+  function renderCinema(now) {
+    const dt = Math.min(0.1, (now - lastFrameTs) / 1000);
+    lastFrameTs = now;
+
+    if (state.screen === 'watch') {
+      const effectiveSpeed = (state.edgeState === 'soft_catchup' && state.mode !== 'solo')
+        ? state.speed * 1.05
+        : state.speed;
+
+      if (state.isPlaying) {
+        state.positionSec = (state.positionSec + dt * effectiveSpeed) % state.durationSec;
+      }
+      if (state.mode === 'party' && !state.barrierActive) {
+        state.roomPositionSec = (state.roomPositionSec + dt * state.speed) % state.durationSec;
+      }
+
+      // Lightweight periodic DOM clock update
+      if (Math.floor(now / 250) !== Math.floor((now - dt * 1000) / 250)) {
+        const pct = (state.positionSec / state.durationSec) * 100;
+        $('scrubPlayed').style.width = pct.toFixed(2) + '%';
+        $('scrubThumb').style.left = pct.toFixed(2) + '%';
+        $('curTimeText').textContent = formatTime(state.positionSec);
+        if (state.isDetached) {
+          const lag = Math.max(1, Math.round(state.roomPositionSec - state.positionSec));
+          $('detachedLabel').textContent = '已暂离房间进度 · 落后 ' + formatTime(lag) + ' · 点击一键追上大部队';
+        }
+      }
+
+      drawCinemaFrame(state.positionSec);
+    }
+    requestAnimationFrame(renderCinema);
+  }
+
+  function drawCinemaFrame(t) {
+    const w = watchStage.clientWidth;
+    const h = watchStage.clientHeight;
+    if (!w || !h) return;
+
+    // Letterbox cinema black
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, w, h);
+
+    // 2.35:1 anamorphic cinema frame inside viewport (or full height on mobile)
+    const frameH = state.viewport === 'mobile' ? h * 0.56 : Math.min(h, w / 2.05);
+    const frameY = (h - frameH) / 2;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, frameY, w, frameH);
+    ctx.clip();
+
+    // Subtle atmospheric night-sky gradient (tinted ever so faintly by scene mood, never loud)
+    const sky = ctx.createLinearGradient(0, frameY, 0, frameY + frameH);
+    sky.addColorStop(0, '#0D1119');
+    sky.addColorStop(0.58, '#171E29');
+    sky.addColorStop(1, '#0B0D12');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, frameY, w, frameH);
+
+    // Slow drifting moon / projector light halo
+    const drift = (t * 8) % (w + 200);
+    const sunX = w * 0.68 - Math.sin(t * 0.08) * 36;
+    const sunY = frameY + frameH * 0.34;
+    const halo = ctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, frameH * 0.52);
+    halo.addColorStop(0, 'rgba(235, 224, 210, 0.24)');
+    halo.addColorStop(0.45, 'rgba(154, 178, 198, 0.09)');
+    halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, frameY, w, frameH);
+
+    // Moon disc
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, Math.max(16, frameH * 0.075), 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(244, 238, 228, 0.85)';
+    ctx.fill();
+
+    // Twinkling stars
+    for (const s of stars) {
+      const alpha = 0.22 + 0.38 * Math.abs(Math.sin(t * 0.9 + s.phase));
+      ctx.fillStyle = 'rgba(236, 240, 248, ' + alpha.toFixed(2) + ')';
+      ctx.beginPath();
+      ctx.arc((s.x * w + drift * 0.08) % w, frameY + s.y * frameH, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Distant ridge silhouette
+    ctx.fillStyle = '#0F131B';
+    ctx.beginPath();
+    ctx.moveTo(0, frameY + frameH);
+    for (let x = 0; x <= w; x += 28) {
+      const y = frameY + frameH * 0.68 + Math.sin(x * 0.008 + t * 0.14) * 16 + Math.cos(x * 0.02) * 7;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(w, frameY + frameH);
+    ctx.closePath();
+    ctx.fill();
+
+    // Foreground train / bridge silhouette with warm passing cabin windows
+    const railY = frameY + frameH * 0.78;
+    ctx.fillStyle = '#07090D';
+    ctx.fillRect(0, railY, w, frameH * 0.24);
+
+    // Passing train windows (gives crystal-clear visual proof that stream never pauses on mode hot-switch!)
+    const trainOffset = (t * 68) % (w + 380) - 320;
+    ctx.fillStyle = '#11141B';
+    ctx.fillRect(trainOffset, railY - 22, 310, 22);
+    ctx.fillStyle = 'rgba(240, 198, 146, 0.78)';
+    for (let i = 0; i < 11; i++) {
+      ctx.fillRect(trainOffset + 12 + i * 26, railY - 15, 16, 7);
+    }
+
+    ctx.restore();
+  }
+
+  /* =========================================================================
+     Event Bindings
+     ========================================================================= */
+  // Top stage navigation
+  document.querySelectorAll('[data-goto]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.goto;
+      if (target === 'home') {
+        state.screen = 'home';
+        updateUI();
+      } else {
+        enterWatch(target);
+      }
+    });
+  });
+
+  $('vpDesktop').addEventListener('click', () => {
+    state.viewport = 'desktop';
+    updateUI();
+    setTimeout(resizeCanvas, 340);
+  });
+  $('vpMobile').addEventListener('click', () => {
+    state.viewport = 'mobile';
+    updateUI();
+    setTimeout(resizeCanvas, 340);
+  });
+
+  $('edgeStateSelect').addEventListener('change', (e) => {
+    state.edgeState = e.target.value;
+    if (state.edgeState === 'missing_plugin' || state.edgeState === 'soft_catchup' || state.edgeState === 'reconnecting') {
+      if (state.screen === 'home') {
+        enterWatch(state.edgeState === 'missing_plugin' ? 'party' : 'duo');
+      } else if (state.mode === 'solo' && state.edgeState !== 'missing_plugin') {
+        state.mode = 'duo';
+      }
+    }
+    if (state.edgeState === 'empty' || state.edgeState === 'offline') {
+      state.screen = 'home';
+    }
+    updateUI();
+  });
+
+  // HomeHub actions
+  $('homeSearchInput').addEventListener('input', (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    let count = 0;
+    document.querySelectorAll('.media-item').forEach((card) => {
+      const title = (card.dataset.title || '').toLowerCase();
+      const match = !q || title.includes(q);
+      card.style.display = match ? 'block' : 'none';
+      if (match) count += 1;
+    });
+    $('searchFilterMeta').textContent = q ? '匹配 ' + count + ' 条本地插件结果' : '共 3 部可离线/直连';
+  });
+
+  $('soloResumeBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    enterWatch('solo');
+  });
+  $('soloHeroCard').addEventListener('click', () => enterWatch('solo'));
+  $('soloQuickPromoteBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    enterWatch('solo');
+    $('promoteBackdrop').classList.add('open');
+  });
+  $('emptyPlayDemoBtn').addEventListener('click', () => {
+    state.edgeState = 'normal';
+    $('edgeStateSelect').value = 'normal';
+    enterWatch('solo', { title: 'Big Buck Bunny 开源测试片', ep: '第 01 集 · 1080p HLS', pos: 12 });
+  });
+  $('emptyImportPluginBtn').addEventListener('click', () => {
+    state.edgeState = 'normal';
+    $('edgeStateSelect').value = 'normal';
+    updateUI();
+  });
+
+  document.querySelectorAll('.media-item').forEach((item) => {
+    item.addEventListener('click', () => {
+      enterWatch('solo', {
+        title: item.dataset.title,
+        ep: item.dataset.ep,
+        pos: Number(item.dataset.pos || 0)
+      });
+    });
+  });
+
+  $('sidePlayDemoBtn').addEventListener('click', () => enterWatch('solo'));
+  $('mobPlayBtn').addEventListener('click', () => enterWatch(state.mode));
+  $('sideDuoBtn').addEventListener('click', () => enterWatch('duo', { title: '星穹列车：静谧航道', ep: '第 08 集', pos: 1122 }));
+  $('duoResumeBtn').addEventListener('click', () => enterWatch('duo', { title: '星穹列车：静谧航道', ep: '第 08 集', pos: 1122 }));
+  $('sidePartyBtn').addEventListener('click', () => enterWatch('party'));
+  $('partyQuickEnterBtn').addEventListener('click', () => enterWatch('party'));
+
+  // 6-digit Party Code Formatting & Validation
+  $('partyCodeInput').addEventListener('input', (e) => {
+    const raw = e.target.value.replace(/[^0-9a-zA-Z]/g, '').toUpperCase().slice(0, 6);
+    e.target.value = raw.length > 3 ? raw.slice(0, 3) + ' ' + raw.slice(3) : raw;
+    $('partyCodeInput').classList.remove('error');
+    $('partyCodeError').classList.remove('visible');
+  });
+
+  function handleJoinPartyByCode() {
+    const raw = $('partyCodeInput').value.replace(/\s+/g, '');
+    if (raw === '000000') {
+      $('partyCodeInput').classList.add('error');
+      $('partyCodeError').textContent = '该放映厅已由房主锁定，暂不允许新成员加入。';
+      $('partyCodeError').classList.add('visible');
+      return;
+    }
+    if (raw.length < 6) {
+      $('partyCodeInput').classList.add('error');
+      $('partyCodeError').textContent = '请输入完整的 6 位房间邀请码（如 482 910）。';
+      $('partyCodeError').classList.add('visible');
+      return;
+    }
+    enterWatch('party');
+    showNotice('已加入放映厅 · 正在对齐当前进度', 2400);
+  }
+  $('partyJoinBtn').addEventListener('click', handleJoinPartyByCode);
+  $('partyCodeInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') handleJoinPartyByCode();
+  });
+
+  // Relay Server Retry & Settings Drawer
+  $('retryRelayBtn').addEventListener('click', () => {
+    state.edgeState = 'normal';
+    $('edgeStateSelect').value = 'normal';
+    updateUI();
+  });
+  const openSettings = () => $('settingsBackdrop').classList.add('open');
+  $('relayStatusBtn').addEventListener('click', openSettings);
+  $('homeSettingsBtn').addEventListener('click', openSettings);
+  $('mobRelayBtn').addEventListener('click', openSettings);
+  $('closeSettingsBtn').addEventListener('click', () => $('settingsBackdrop').classList.remove('open'));
+  $('saveSettingsBtn').addEventListener('click', () => {
+    const nick = $('nicknameInput').value.trim();
+    if (nick) state.nickname = nick;
+    if (!$('relayUrlInput').value.trim()) {
+      state.edgeState = 'offline';
+      $('edgeStateSelect').value = 'offline';
+    } else if (state.edgeState === 'offline') {
+      state.edgeState = 'normal';
+      $('edgeStateSelect').value = 'normal';
+    }
+    $('settingsBackdrop').classList.remove('open');
+    updateUI();
+  });
+
+  // Create Party Drawer
+  $('openCreatePartyBtn').addEventListener('click', () => $('createPartyBackdrop').classList.add('open'));
+  $('closeCreatePartyBtn').addEventListener('click', () => $('createPartyBackdrop').classList.remove('open'));
+  $('maxMembersSeg').addEventListener('click', (e) => {
+    const btn = e.target.closest('.seg-btn');
+    if (!btn) return;
+    $('maxMembersSeg').querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+  });
+  $('initControlSeg').addEventListener('click', (e) => {
+    const btn = e.target.closest('.seg-btn');
+    if (!btn) return;
+    $('initControlSeg').querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.controlMode = btn.dataset.ctrl;
+  });
+  $('confirmCreatePartyBtn').addEventListener('click', () => {
+    const name = $('newPartyNameInput').value.trim();
+    if (name) state.partyName = name;
+    state.isHostView = true;
+    state.isRoomLocked = false;
+    $('createPartyBackdrop').classList.remove('open');
+    enterWatch('party');
+    showNotice('放映厅已创建 · 6 位邀请码 482 910 已生成', 2800);
+  });
+
+  // Token Inspector Drawer
+  $('openTokensBtn').addEventListener('click', () => $('tokensBackdrop').classList.add('open'));
+  $('closeTokensBtn').addEventListener('click', () => $('tokensBackdrop').classList.remove('open'));
+
+  // Close drawers when clicking backdrop
+  ['promoteBackdrop', 'settingsBackdrop', 'createPartyBackdrop', 'tokensBackdrop'].forEach((id) => {
+    $(id).addEventListener('click', (e) => {
+      if (e.target === $(id)) $(id).classList.remove('open');
+    });
+  });
+
+  // WatchPage Actions
+  $('watchBackBtn').addEventListener('click', () => {
+    state.screen = 'home';
+    updateUI();
+  });
+
+  $('toggleHudBtn').addEventListener('click', () => {
+    state.hudHidden = !state.hudHidden;
+    updateUI();
+  });
+
+  // Click cinema canvas to wake hidden HUD or toggle HUD
+  canvas.addEventListener('click', () => {
+    if ($('membersPopover').classList.contains('open')) {
+      $('membersPopover').classList.remove('open');
+      return;
+    }
+    state.hudHidden = !state.hudHidden;
+    updateUI();
+  });
+
+  // Hot-Promote (Solo -> Duo or Party without stopping video!)
+  $('hotPromoteBtn').addEventListener('click', () => $('promoteBackdrop').classList.add('open'));
+  $('closePromoteBtn').addEventListener('click', () => $('promoteBackdrop').classList.remove('open'));
+  $('copyPreviewCodeBtn').addEventListener('click', () => {
+    $('copyPreviewCodeBtn').textContent = '已复制';
+    setTimeout(() => { $('copyPreviewCodeBtn').textContent = '复制'; }, 1400);
+  });
+
+  $('promoteToDuoBtn').addEventListener('click', () => {
+    $('promoteBackdrop').classList.remove('open');
+    state.mode = 'duo';
+    updateUI();
+    showNotice('已不断流升级为「私密双人空间」· 进度 ' + formatTime(state.positionSec) + ' 已同步', 3000);
+  });
+
+  $('promoteToPartyBtn').addEventListener('click', () => {
+    $('promoteBackdrop').classList.remove('open');
+    state.mode = 'party';
+    state.roomPositionSec = state.positionSec;
+    updateUI();
+    showNotice('已不断流升级为「好友多人放映厅」· 房间码 482 910', 3000);
+  });
+
+  // Hot-Detach (Duo/Party -> Solo without stopping video!)
+  $('detachSoloBtn').addEventListener('click', () => {
+    state.mode = 'solo';
+    state.isDetached = false;
+    stopBarrier(true);
+    updateUI();
+    showNotice('已切回单人本地播放 · 当前进度已保留', 2600);
+  });
+
+  // Duo Interactions
+  $('partnerStatusPill').addEventListener('click', () => {
+    state.partnerStatusIdx = (state.partnerStatusIdx + 1) % PARTNER_STATES.length;
+    const item = PARTNER_STATES[state.partnerStatusIdx];
+    $('duoPartnerText').textContent = item.label;
+    $('duoPartnerDot').style.background = item.dot;
+  });
+  $('duoPokeBtn').addEventListener('click', triggerDuoPoke);
+
+  // Party Interactions
+  $('membersToggleBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    $('membersPopover').classList.toggle('open');
+  });
+
+  $('partyCodeCopyPill').addEventListener('click', () => {
+    showNotice('已复制 6 位房间邀请码：482 910', 2000);
+  });
+
+  $('controlModeBtn').addEventListener('click', () => {
+    if (!state.isHostView) {
+      showNotice('当前为房主控场模式，仅房主可切换控场权限', 2200);
+      return;
+    }
+    state.controlMode = state.controlMode === 'HOST_ONLY' ? 'CO_CONTROL' : 'HOST_ONLY';
+    updateUI();
+    showNotice(state.controlMode === 'HOST_ONLY' ? '已切换为「房主控场」模式' : '已切换为「自由协同」模式', 2200);
+  });
+
+  $('roomLockBtn').addEventListener('click', () => {
+    state.isRoomLocked = !state.isRoomLocked;
+    updateUI();
+    showNotice(state.isRoomLocked ? '已锁房 · 新成员将无法通过房间码进入' : '已解锁房间 · 房间码 482 910 已恢复显示', 2400);
+  });
+
+  $('triggerBarrierBtn').addEventListener('click', startBarrier);
+  $('forceStartBtn').addEventListener('click', () => {
+    finishBarrier('房主触发「先开播」· 全房立即同步起播，晚到成员自动追帧');
+  });
+
+  $('toggleRoleBtn').addEventListener('click', () => {
+    state.isHostView = !state.isHostView;
+    updateUI();
+    showNotice(state.isHostView ? '已切换至房主视角' : '已切换至普通成员视角（按暂停可体验本地暂离）', 2400);
+  });
+
+  function enterDetachedLocalState() {
+    if (state.mode !== 'party') return;
+    state.controlMode = 'HOST_ONLY';
+    state.isHostView = false;
+    state.isDetached = true;
+    state.isPlaying = false;
+    state.roomPositionSec = Math.max(state.roomPositionSec, state.positionSec + 14);
+    updateUI();
+    showNotice('已转为本地暂离，不影响房间内其他人继续观看', 2600);
+  }
+
+  $('triggerDetachBtn').addEventListener('click', enterDetachedLocalState);
+
+  $('detachedPill').addEventListener('click', () => {
+    state.isDetached = false;
+    state.positionSec = state.roomPositionSec;
+    state.isPlaying = true;
+    updateUI();
+    showNotice('已发送 RESYNC_ME · 成功追上大部队进度 ' + formatTime(state.positionSec), 2600);
+  });
+
+  $('sendDemoDanmakuBtn').addEventListener('click', () => {
+    const d = DEMO_DANMAKU[demoDanmakuIdx % DEMO_DANMAKU.length];
+    demoDanmakuIdx += 1;
+    pushBubble(d.author, d.color, d.text);
+  });
+
+  // Playback Controls (with Party HOST_ONLY Member Auto-Detach!)
+  function togglePlayPause() {
+    if (state.barrierActive) {
+      finishBarrier('已提前结束缓冲屏障并起播');
+      return;
+    }
+    if (state.mode === 'party' && state.controlMode === 'HOST_ONLY' && !state.isHostView && state.isPlaying) {
+      enterDetachedLocalState();
+      return;
+    }
+    state.isPlaying = !state.isPlaying;
+    updateUI();
+  }
+
+  $('playPauseBtn').addEventListener('click', togglePlayPause);
+
+  $('seekBackBtn').addEventListener('click', () => {
+    state.positionSec = Math.max(0, state.positionSec - 10);
+    if (state.mode === 'party' && state.controlMode === 'HOST_ONLY' && !state.isHostView) {
+      state.isDetached = true;
+    } else {
+      state.roomPositionSec = state.positionSec;
+    }
+    updateUI();
+  });
+
+  $('seekFwdBtn').addEventListener('click', () => {
+    state.positionSec = Math.min(state.durationSec, state.positionSec + 10);
+    if (state.mode === 'party' && state.controlMode === 'HOST_ONLY' && !state.isHostView) {
+      state.isDetached = true;
+    } else {
+      state.roomPositionSec = state.positionSec;
+    }
+    updateUI();
+  });
+
+  $('scrubWrap').addEventListener('click', (e) => {
+    const rect = $('scrubWrap').getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    state.positionSec = ratio * state.durationSec;
+    if (state.mode === 'party' && state.controlMode === 'HOST_ONLY' && !state.isHostView) {
+      state.isDetached = true;
+    } else {
+      state.roomPositionSec = state.positionSec;
+    }
+    updateUI();
+  });
+
+  $('speedBtn').addEventListener('click', () => {
+    const idx = SPEEDS.indexOf(state.speed);
+    state.speed = SPEEDS[(idx + 1) % SPEEDS.length];
+    updateUI();
+    if (state.mode !== 'solo') {
+      showNotice(state.nickname + ' 切换同步倍速至 ' + state.speed + 'x', 2000);
+    }
+  });
+
+  // Watch Chat / Whisper Sending
+  function submitChat() {
+    const val = $('watchChatInput').value.trim();
+    if (!val) return;
+    const color = state.mode === 'duo' ? '#E08A7B' : '#6CC4B2';
+    pushBubble(state.nickname, color, val);
+    $('watchChatInput').value = '';
+  }
+  $('sendChatBtn').addEventListener('click', submitChat);
+  $('watchChatInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submitChat();
+  });
+  document.querySelectorAll('[data-react]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const color = state.mode === 'duo' ? '#E08A7B' : '#6CC4B2';
+      pushBubble(state.nickname, color, btn.dataset.react);
+    });
+  });
+
+  // Missing Plugin Overlay Buttons
+  $('pluginCancelToSoloBtn').addEventListener('click', () => {
+    state.edgeState = 'normal';
+    $('edgeStateSelect').value = 'normal';
+    state.mode = 'solo';
+    updateUI();
+    showNotice('已取消拉取插件并退回单人本地播放', 2400);
+  });
+  $('pluginFinishSimBtn').addEventListener('click', () => {
+    state.edgeState = 'normal';
+    $('edgeStateSelect').value = 'normal';
+    updateUI();
+    showNotice('插件 maccms_v10_cinema.js 已装载对齐并同步就绪', 2600);
+  });
+
+  // Desktop Keyboard Shortcuts
+  document.addEventListener('keydown', (e) => {
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') {
+      if (e.key === 'Escape') e.target.blur();
+      return;
+    }
+    if (state.screen !== 'watch') return;
+    if (e.code === 'Space') { e.preventDefault(); togglePlayPause(); }
+    else if (e.key === 'ArrowRight') { $('seekFwdBtn').click(); }
+    else if (e.key === 'ArrowLeft') { $('seekBackBtn').click(); }
+    else if (e.key.toLowerCase() === 'p' && state.mode === 'duo') { triggerDuoPoke(); }
+    else if (e.key.toLowerCase() === 'r' && state.isDetached) { $('detachedPill').click(); }
+    else if (e.key.toLowerCase() === 'u' && state.mode === 'solo') { $('hotPromoteBtn').click(); }
+    else if (e.key === 'Escape') {
+      ['promoteBackdrop', 'settingsBackdrop', 'createPartyBackdrop', 'tokensBackdrop'].forEach((id) => {
+        $(id).classList.remove('open');
+      });
+      $('membersPopover').classList.remove('open');
+    }
+  });
+
+  window.addEventListener('resize', resizeCanvas);
+
+  // Boot (supports optional hash deep-links: #solo, #duo, #party, #party-demo, #mobile)
+  const hash = (window.location.hash || '').replace('#', '');
+  if (hash.includes('mobile')) state.viewport = 'mobile';
+  if (hash.startsWith('solo')) {
+    enterWatch('solo');
+  } else if (hash.startsWith('duo')) {
+    enterWatch('duo', { title: '星穹列车：静谧航道', ep: '第 08 集', pos: 1122 });
+    pushBubble('小葵', '#E08A7B', '这一帧的月光氛围好安静');
+  } else if (hash.startsWith('party')) {
+    enterWatch('party');
+    if (hash.includes('demo')) {
+      startBarrier();
+      enterDetachedLocalState();
+      pushBubble('阿强', '#7FAEE8', '前方高能预警！！');
+      pushBubble('小葵', '#E39C7E', '配乐响起来起鸡皮疙瘩了');
+    }
+  } else {
+    updateUI();
+  }
+  requestAnimationFrame(renderCinema);
+})();
+</script>
+</body>
+</html>
