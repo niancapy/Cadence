@@ -250,7 +250,10 @@ async function comicDuo() {
   const confirmed = { ...pin, sender_id: "partner", sender_name: "partner" };
   for (const peer of [guest, host]) assert.deepEqual(await peer.expect("COMIC_PIN_BUBBLE"), confirmed);
   guest.send("RESYNC_ME");
-  assert.deepEqual((await guest.expect("ROOM_SNAPSHOT")).comic_state.pins, [confirmed]);
+  const pins = (await guest.expect("ROOM_SNAPSHOT")).comic_state.pins;
+  const remaining = pins[0].remaining_ms;
+  assert.ok(Number.isInteger(remaining) && remaining > 0 && remaining <= 10000);
+  assert.deepEqual(pins, [{ ...confirmed, remaining_ms: remaining }]);
   return [owner, partner];
 }
 

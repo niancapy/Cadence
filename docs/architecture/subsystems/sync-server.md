@@ -20,7 +20,7 @@
 - `spaces.json` 缺失时初始化空存储，读取或解析失败时终止启动。锁房、控场、切集、暂停或跳转写盘失败时，服务端向操作者返回 `ERROR`，保留上次成功的状态。末人离开时写盘失败会记录服务端错误，重启后恢复上次成功保存的位置。
 
 ## WebSocket 信令
-`/ws` 校验 `space_id`、`device_id`、`token`。[消息结构](../../../protocol/ws_messages.schema.json)规定 `type`、`space_id`、`sender_id`、`seq`、`server_ts` 和 `payload`。消息的 `space_id` 和 `sender_id` 必须匹配连接认证的空间和设备，否则返回 `ERROR`。同一设备重连会替换旧连接并清除旧就绪状态，旧连接的后续消息失效。字段对照 [Go 类型](../../../server/internal/hub/types.go) 与 [Dart 模型](../../../client/lib/core/protocol/ws_models.dart)。
+`/ws` 校验 `space_id`、`device_id`、`token`。[消息结构](../../../shared/protocol/protocol.v1.json)规定 `type`、`space_id`、`sender_id`、`seq`、`server_ts` 和 `payload`。消息的 `space_id` 和 `sender_id` 必须匹配连接认证的空间和设备，否则返回 `ERROR`。漫画入房与重连都要求 `comic=1`，拒绝时机和快照字段见[漫画阅读与同步](comic-reader-sync.md)。通过校验后同一设备重连会替换旧连接并清除旧就绪状态，旧连接的后续消息失效。字段对照 [Go 类型](../../../server/internal/hub/types.go) 与 [Dart 模型](../../../client/lib/core/protocol/ws_models.dart)。
 
 - `ROOM_SNAPSHOT` 首包包含 `space_kind`、`is_locked`、`control_mode`、成员、时间基准、媒体与位置。`PEER_STATUS` 上报设备状态，`ROSTER_UPDATE` 更新成员表。
 - 仅房主用 `ROOM_LOCK` 切换多人房锁态、用 `ROOM_MODE` 切换控场，越权返回 `ERROR`。`CO_CONTROL` 允许共同操作，`HOST_ONLY` 下普通成员暂停进入本地 `DETACHED`，不改变全房 `PLAY_STATE`。

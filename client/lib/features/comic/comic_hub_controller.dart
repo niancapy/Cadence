@@ -62,6 +62,15 @@ class ComicHubController extends ChangeNotifier {
 
   bool get isSearching => _searching;
   String? get searchError => _searchError;
+  String? libraryError;
+
+  void reportError(String message) {
+    libraryError = message;
+    notifyListeners();
+  }
+
+  ComicShelfEntry? findBook(ComicShelfEntry book) =>
+      _comics.where((c) => c.bookKey == book.bookKey).firstOrNull;
 
   ComicShelfEntry? findByMediaId(String mediaId) {
     for (final comic in _comics) {
@@ -73,6 +82,7 @@ class ComicHubController extends ChangeNotifier {
   /// Replaces the full comic list (e.g., when Track C's `LocalComicHistoryStore`
   /// emits a fresh bookshelf snapshot).
   void replaceComics(List<ComicShelfEntry> comics) {
+    libraryError = null;
     _comics = List<ComicShelfEntry>.unmodifiable(comics);
     notifyListeners();
   }
@@ -139,7 +149,7 @@ class ComicHubController extends ChangeNotifier {
 
   Future<ComicShelfEntry> loadDetail(ComicShelfEntry comic) async {
     if (onLoadComicDetail == null) {
-      return findByMediaId(comic.mediaId) ?? comic;
+      return findBook(comic) ?? comic;
     }
     final detailed = await onLoadComicDetail!(comic);
     _upsertComic(detailed);
@@ -155,6 +165,7 @@ class ComicHubController extends ChangeNotifier {
         await onToggleFavorite!(updated, nextFav);
       } catch (_) {
         _upsertComic(comic);
+        rethrow;
       }
     }
   }
@@ -167,7 +178,7 @@ class ComicHubController extends ChangeNotifier {
     double viewportRatio = 0.0,
     bool markChapterRead = false,
   }) {
-    final current = findByMediaId(comic.mediaId) ?? comic;
+    final current = findBook(comic) ?? comic;
     final nextReadIds = Set<String>.from(current.readChapterIds);
     if (markChapterRead) {
       nextReadIds.add(chapterId);

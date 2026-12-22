@@ -14,6 +14,7 @@ class DuoSpaceSummary {
   final bool isLocked;
   final String lastMediaTitle;
   final String lastEpisodeTitle;
+  final bool isComic;
   final int lastPosMs;
   final int totalDurationMs;
   final String? inviteCode;
@@ -27,6 +28,7 @@ class DuoSpaceSummary {
     this.isLocked = true,
     this.lastMediaTitle = '',
     this.lastEpisodeTitle = '',
+    this.isComic = false,
     this.lastPosMs = 0,
     this.totalDurationMs = 0,
     this.inviteCode,
@@ -235,9 +237,7 @@ class PrivateDuoCard extends StatelessWidget {
           ),
           const SizedBox(height: 20),
           Text(
-            bound?.spaceName.isNotEmpty == true
-                ? bound!.spaceName
-                : '私密双人空间',
+            bound?.spaceName.isNotEmpty == true ? bound!.spaceName : '私密双人空间',
             style: theme.textTheme.titleLarge,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -270,7 +270,7 @@ class PrivateDuoCard extends StatelessWidget {
                   child: FilledButton(
                     key: const ValueKey('home_duo_resume_cta'),
                     onPressed: busy ? null : onResumeBoundDuo,
-                    child: const Text('继续上次观看'),
+                    child: Text(bound.isComic ? '继续上次阅读' : '继续上次观看'),
                   ),
                 ),
                 if (onResetBoundDuo != null) ...[
@@ -375,7 +375,7 @@ class _DuoResumeStrip extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    if (bound.hasResumeMedia)
+                    if (bound.hasResumeMedia && !bound.isComic)
                       Text(
                         CadenceTypography.formatDuration(
                           Duration(milliseconds: bound.lastPosMs),
@@ -404,15 +404,17 @@ class _DuoResumeStrip extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ],
-                  const SizedBox(height: 10),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(999),
-                    child: LinearProgressIndicator(
-                      value: progress,
-                      minHeight: 3,
-                      color: colorScheme.tertiary,
+                  if (!bound.isComic) ...[
+                    const SizedBox(height: 10),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: LinearProgressIndicator(
+                        value: progress,
+                        minHeight: 3,
+                        color: colorScheme.tertiary,
+                      ),
                     ),
-                  ),
+                  ],
                 ],
               ],
             ),

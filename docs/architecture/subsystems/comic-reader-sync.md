@@ -1,9 +1,9 @@
 # 漫画阅读与同步
 
 > **读取时机**：修改漫画插件、书架、阅读定位、共读信令或双人续读前
-> **适用路径**：`client/lib/core/comic/**, client/lib/features/comic/**, client/lib/core/plugin/**, client/lib/core/sync/**, client/lib/core/protocol/**, client/lib/features/home/**, client/test/core/comic/**, client/test/features/comic/**, plugins-repo/**, protocol/**, server/internal/hub/**, server/cmd/cadence-server/**`
+> **适用路径**：`client/lib/core/comic/**, client/lib/features/comic/**, client/lib/core/plugin/**, client/lib/core/sync/**, client/lib/core/protocol/**, client/lib/features/home/**, client/test/core/comic/**, client/test/features/comic/**, plugins-repo/**, plugins/**, protocol/**, shared/protocol/**, client/lib/main.dart, client/test/e2e_comic_sync_wiring_test.dart, server/internal/hub/**, server/cmd/cadence-server/**`
 
-Wave 5–6 拟议契约，实施顺序见[施工计划](../../plans/2026-12-22-cadence-comic-sync-plan.md)。现行行为见[架构不变量](../invariants.md)、[同步服务](sync-server.md)、[插件 SDK](plugin-sdk.md)和[客户端播放与同步](player-sync-client.md)。下文的字段和模块均待实现，界面稿见同批交付的 `docs/design/comic-ux.md`。
+Wave 5 的协议、插件、阅读内核和页面已完成接线，后续真机验收见[施工计划](../../plans/2026-12-22-cadence-comic-sync-plan.md)。
 
 ## 六条红线在阅读链路中的落点
 
@@ -16,7 +16,7 @@ Wave 5–6 拟议契约，实施顺序见[施工计划](../../plans/2026-12-22-c
 
 ## 漫画插件与本地图片
 
-[PluginManifest](../../../client/lib/core/plugin/plugin_models.dart) 的类型注释已包含漫画，但仓库索引解析、本地导入和 [QuickJS](../../../client/lib/core/plugin/js_plugin_runtime.dart) 导出检查目前固定为视频。按登记的 `manifest.type` 分派，脚本与清单的 `id/name/version/type` 必须一致。显式 `"comic"` 开启下表，`"video"` 延续原 `getDetail` 和 `getPlayUrl`。旧本地导入默认视频。未知类型、类型偷换或缺导出在替换缓存前失败。
+[PluginManifest](../../../client/lib/core/plugin/plugin_models.dart) 、仓库索引解析、本地导入和 [QuickJS](../../../client/lib/core/plugin/js_plugin_runtime.dart) 导出检查按登记的 `manifest.type` 分派，脚本与清单的 `id/name/version/type` 必须一致。显式 `"comic"` 开启下表，`"video"` 延续原 `getDetail` 和 `getPlayUrl`。旧本地导入默认视频。未知类型、类型偷换或缺导出在替换缓存前失败。
 
 | globalThis 异步导出 | 返回值和校验 |
 | --- | --- |
@@ -25,29 +25,29 @@ Wave 5–6 拟议契约，实施顺序见[施工计划](../../plans/2026-12-22-c
 | `getChapterPages(chapterId)` | `{ pages: [{ index, url, headers, width?, height? }] }`。非空，按 0 起连续整数排序，一项对应一张原图。可选宽高为正整数，缺失时以解码尺寸布局。未知话、缺页、重复序号或非法数据显式失败。 |
 
 - B 在 [PluginRepositoryService](../../../client/lib/core/plugin/plugin_repository_service.dart) 按类型过滤搜索与解析。保留视频方法签名，新增漫画详情和取页入口，使用 `ensureInstalled`、运行时类型核对及 `finally` 释放。订阅、升级、撤权与本地导入沿用同源 HTTPS、按仓库和 ID 隔离存储、按 ID 启停规则。收到 `repo_url` 仅查本机授权，缺订阅提示显式订阅，`local://custom` 缺脚本提示本机导入。禁用、撤订或移除后禁止命中旧缓存绕过授权。
-- 新宿主可读混合索引。旧宿主逐条调用 `PluginManifest.video`，混入一项漫画会导致整份订阅刷新失败。保留现有 [V1 索引](../../../plugins-repo/index.json) 供旧端使用，漫画演示源单列 `plugins-repo/comic-index.json`，新端显式订阅或本地导入。视频选片与启动目录恢复均只向视频入口提供视频项。
+- 新宿主可读混合索引。旧宿主逐条调用 `PluginManifest.video`，混入一项漫画会导致整份订阅刷新失败。保留现有 [V1 索引](../../../plugins-repo/index.json) 供旧端使用，漫画演示源单列 `plugins/repo/comic-index.json`，新端首次启动仅在本地缺失且允许启用时导入内置样例，记录初始化状态，之后尊重停用和移除。片源中心管理两种类型，视频搜索只访问视频源。
 - 常规图址经 `pluginHttpUri` 校验，头部经 `pluginHeaders` 检查名称、字符串值和换行。禁止向跨源重定向转发私有头。缓存按授权来源、版本、话、页及请求身份隔离，相同 URL 配不同头不得串图。页表、图址和头只驻本机内存。过期时重取本话页表，仍失败显示该页重试，保留已读位置。
-- 离线源 `plugins-repo/examples/mock_comic_demo.js` 使用自有 PNG 小图，书 `river` 包含 `river:1`（2 页）和 `river:2`（4 页）。演示脚本内嵌图片，演示页的 `url` 仅允许有限长的 `data:image/png;base64,` 和空头，在本机校验字节上限及解码尺寸后走内存图。此分支限漫画演示源，禁止任意文件路径。另用回环 HTTP 图夹具要求逐页不同的请求头，验证预取与展示实际读到正确图。
+- 离线源 `plugins/repo/examples/mock_comic_demo.js` 使用自有 PNG 小图，书 `river` 包含 `river:1`（2 页）和 `river:2`（4 页）。演示脚本内嵌图片，演示页的 `url` 仅允许有限长的 `data:image/png;base64,` 和空头，在本机校验字节上限及解码尺寸后走内存图。此分支限漫画演示源，禁止任意文件路径。另用回环 HTTP 图夹具要求逐页不同的请求头，验证预取与展示实际读到正确图。
 - Node 用真实脚本对照固定的清单、分页结果、话 ID、页序、PNG 尺寸及非法话错误。Flutter 用真实 QuickJS 校验错误类型、越权、撤订竞态、坏页和头，并断言实际解码与缓存命中。保留原视频样例及其完整清单断言。
 
 ## V1 协议兼容边界
 
-[Schema](../../../protocol/ws_messages.schema.json) 当前对 `LOAD_MEDIA` 要求 `ep_id` 且关闭额外字段。[Go](../../../server/internal/hub/types.go) 的 `hasLogicalIDs`、[Dart](../../../client/lib/core/protocol/ws_models.dart) 的 `SharedMediaDescriptor.fromJson`、REST 加入、凭证预览和首包均按视频解码。先在每个入口分派类型，再进原视频解析器。保留现有封套 `type, space_id, sender_id, seq, server_ts, payload` 和消息名。
+[Schema](../../../shared/protocol/protocol.v1.json) 是唯一消息定义，旧入口通过相对引用指向它。REST 加入、凭证预览、WS 首包和换片按媒体类型分派。视频要求 `ep_id`，漫画要求 `chapter_id`。
 
 ### 能力与降级
 
 | 场景 | 约定 |
 | --- | --- |
 | 新端连接 | 加入请求和 WS 握手各带可选查询参数 `comic=1`。新服务端仅对声明者在 `ROOM_SNAPSHOT` 回显 `comic: true`。每次重连重新确认。旧服务端忽略查询参数，缺回显时禁发漫画信令，热升级失败保留本地阅读，视频照常工作。 |
-| 旧端加入正在读漫画的空间 | REST 在加入写锁内、占席销票前检查能力，缺失返回 HTTP 400 并提示升级。已绑定旧端用原凭证重连时，发送省略 `media`、位置 0、暂停且无缓冲的 V1 快照和 `ERROR` 提示。该连接只收基础房间消息，屏蔽漫画信令，禁止干预共读，切回视频后恢复视频流程。 |
-| 旧端在线的视频房发起漫画 | 在 [Room](../../../server/internal/hub/room.go) 锁内检查当前连接能力，有旧端则拒绝换入漫画，单播 `ERROR`，保留视频及屏障。握手与换片竞争按同一把锁串行。漫画房后到的旧端按上行隔离。 |
+| 旧端加入正在读漫画的空间 | REST 在写锁内占席和销票前返回 HTTP 400 及 `COMIC_CAPABILITY_REQUIRED`。原凭证重连同样在 WS 升级前拒绝。若升级期间切入漫画，`Room.AddPeer` 在房间锁内复查，替换原连接前以 1008 关闭新连接。 |
+| 旧端在线的视频房发起漫画 | 在 [Room](../../../server/internal/hub/room.go) 锁内检查当前连接能力，有旧端则拒绝换入漫画，单播 `ERROR`，保留视频及屏障。握手与换片竞争按同一把锁串行。漫画房后到的旧端在替换连接前被拒绝。 |
 | 旧端接收视频 | 省略 `media_type` 和所有漫画字段，保持原 REST、快照、广播、落盘和插件格式。新端发视频也优先省略类型，兼容旧 Schema。显式 `"video"` 在新服接收后按 V1 输出。 |
 
 新客户端读写 [SavedSpace](../../../client/lib/core/sync/space_credentials_store.dart) 时保留旧 `lastMedia` 的视频形状，漫画预览另用可选 `lastComic`，二者互斥，切换时清理旧预览。空房清除两者。远端 `last_media` 仅供预览，真正定位以首包为准。REST、WS、凭证共用 `AppConfig.normalizeServerBaseUrl`，保留反代前缀并合并查询参数，禁止记录完整握手地址。
 
 ### LOAD_MEDIA 与增量消息
 
-用互斥的两个封闭分支描述 `LOAD_MEDIA.payload`。缺 `media_type` 默认为 `"video"`，沿用全部 V1 字段与校验。`"comic"` 要求 `plugin_id, repo_url, media_id, chapter_id`，可选 `page_index` 和 `viewport_ratio` 各默认 0，`title, chapter_title` 仅展示。拒绝未知类型、显式 null、混搭视频字段及额外属性。漫画分支在 Go 按分支编码，避免把零值 `ep_id, line_index, start_position_ms` 串入漫画。示例为完整漫画载荷。
+用互斥的两个封闭分支描述 `LOAD_MEDIA.payload`。缺 `media_type` 默认为 `"video"`，沿用全部 V1 字段与校验。`"comic"` 要求 `plugin_id, repo_url, media_id, chapter_id`，兼容 `comic_id` 替代 `media_id`，两者互斥并保留来包键名。可选 `page_index` 和 `viewport_ratio` 各默认 0，`title, chapter_title` 仅展示。拒绝未知类型、显式 null、混搭视频字段及额外属性。漫画分支在 Go 按分支编码，避免把零值 `ep_id, line_index, start_position_ms` 串入漫画。示例为完整漫画载荷。
 
 ```json
 {
@@ -64,8 +64,8 @@ Wave 5–6 拟议契约，实施顺序见[施工计划](../../plans/2026-12-22-c
 | 消息与方向 | payload 除 media_seq 外的字段 | 处理与接收者 |
 | --- | --- | --- |
 | `COMIC_PROGRESS` 端 → 房 | 平铺 `position` 三字段 | 活跃成员上报本人的同话位置。每连接按 150 ms 最小间隔限频，合并保留尾值。共享锚点由唯一领读者更新，双人平等跟随允许停稳时原子接管。 |
-| `COMIC_SYNC_STATE` 房 → 端 | `{ mode, leader_id, anchor: position, members: [{ device_id, ...position }] }` | 进度变更时向所有漫画端广播变更成员和当前锚点，含发送端确认。按成员 ID 更新头像轨，成员离开按 roster 移除。首包 `ROOM_SNAPSHOT.comic_state` 带同形完整集合。 |
-| `COMIC_FOLLOW_MODE` 双向 | `{ mode, leader_id }` | 模式限 `VIEWPORT_FOLLOW` 或 `FREE_READ`。服务端校验操作者与目标，向全体漫画端确认，再发含新锚点的状态。切换及换领读者均以确认生效。 |
+| `COMIC_SYNC_STATE` 房 → 端 | `{ mode, leader_id, anchor: position, members: [{ device_id, mode, ...position }] }` | 进度变更时向所有漫画端广播变更成员和当前锚点，含发送端确认。按成员 ID 更新头像轨，成员离开按 roster 移除。首包 `ROOM_SNAPSHOT.comic_state` 带同形完整集合，另含可选 `pins` 数组。每项是带发送者的下行气泡与剩余寿命 `remaining_ms`（1～10000），只补发原始 10 秒内的气泡。旧快照缺该字段时沿用本机 10 秒计时。 |
+| `COMIC_FOLLOW_MODE` 双向 | `{ mode, leader_id }` | 个人状态为 `FOLLOWING`、`DETACHED` 或空领读者的 `FREE_READ`。个人自由阅读确认保留空领读者。房间模式为 `VIEWPORT_FOLLOW` 或带在线领读者的 `FREE_READ`。服务端确认后广播完整成员状态。 |
 | `COMIC_PIN_BUBBLE` 双向 | 上行 `{ chapter_id, page_index, norm_x, norm_y, text }`，下行追加 `sender_id, sender_name` | 限本话。两轴为 [0, 1] 有限数，去首尾空白后 1～120 个 Unicode 码点，每连接每秒最多 3 条。身份与昵称由认证连接填充，拒收伪造。广播给含发送者的漫画端，仅按确认显示一次，离页隐藏、换话清除，不入盘。 |
 
 - 服务端先校验现存连接、封套空间与身份、能力、当前媒体、`media_seq` 和活跃状态。客户端不能发送 `COMIC_SYNC_STATE`。拒绝非法请求时只向操作者发 `ERROR`，不推进共享状态。沿用房间锁内提交与非阻塞发送，漫画事件每次广播递增房间 `seq`。客户端在新快照重置序号，只对漫画增量去重，保留可同序的 roster 和完整追平响应。
@@ -88,12 +88,12 @@ Wave 5–6 拟议契约，实施顺序见[施工计划](../../plans/2026-12-22-c
 
 ## 客户端真源与 UI 回调
 
-[应用装配](../../../client/lib/main.dart) 复用同一组仓库、空间 API、凭证存储和 [SyncSessionController](../../../client/lib/core/sync/sync_session_controller.dart)。新增下列文件位于 `client/lib/core/comic/`。依赖方向为页面调用核心、核心调用插件与存储，单人控制器独立于 WS。
+[应用装配](../../../client/lib/main.dart) 复用同一组仓库、空间 API、凭证存储和 [SyncSessionController](../../../client/lib/core/sync/sync_session_controller.dart)。[书架接线](../../../client/lib/features/comic/comic_library.dart)负责仓库授权与按页保留请求头，[阅读器接线](../../../client/lib/features/comic/connected_comic_reader.dart)将内核解码的图片交给画布，首帧布局后按代次确认定位。切入漫画前暂停视频。依赖方向为页面调用核心、核心调用插件与存储，单人控制器独立于 WS。
 
 | 文件 | 唯一职责与接口 |
 | --- | --- |
-| `comic_models.dart` | 定义不可变的书键、阅读坐标与视图快照。书键为 `(repo_url, plugin_id, media_id)`，话键再加 `chapter_id`。插件 DTO 归 B，线协议 DTO 归 C 的 `core/protocol/`。 |
-| `local_comic_history_store.dart` | `LocalComicHistoryStore` 用独立的 SharedPreferences 键保存书架、条漫或翻页偏好、每书最后坐标、展示标题和 `read_chapter_ids: Set<String>`。集合按字符串数组持久化，旧记录缺字段时读为空集。滚动停止、翻页、换话前、后台和退出时串行提交完整快照，写入成功再标记已保存。失败提示重试并保留上次成功值，损坏记录保留原文待显式重置。 |
+| `comic_models.dart` | 定义不可变的书键、阅读坐标与视图快照。书键为 `(repo_url, plugin_id, media_id)`，话键再加 `chapter_id`。插件 DTO 归 B，漫画线协议 DTO 位于 `core/sync/comic_protocol.dart`。 |
+| `core/storage/local_comic_store.dart` | `LocalComicStore` 用独立的 SharedPreferences 键保存书架、条漫或翻页偏好、每书最后坐标、展示标题和 `read_chapter_ids: Set<String>`。集合按字符串数组持久化，旧记录缺字段时读为空集。滚动停止、翻页、换话前、后台和退出时串行提交完整快照，写入成功再标记已保存。失败提示重试并保留上次成功值，损坏记录保留原文待显式重置。 |
 | `local_comic_controller.dart` | 唯一持有当前书、话、已解析页、实际可见位置、阅读布局和错误。提供只读快照与变更通知，接受 `openChapter`、`onUserViewport`、`retryPage`。异步结果按话键和请求代次提交，失败保留原可读页。 |
 | `comic_image_preloader.dart` | 复用本机图片缓存与同页在途请求，优先可见页，再预取前后各一页。离窗释放预取引用，换话废弃过期结果。按实际解码尺寸限制内存，模式切换不清缓存。 |
 | `comic_sync_controller.dart` | 由会话持有，维护漫画房间锚点、领读者、跟随模式、成员轨与短暂气泡。接受 `requestFollowMode`、`jumpToMember`、`sendPin` 意图，消费确认包并向本地控制器下发带代次的定位请求。 |
@@ -103,8 +103,8 @@ Wave 5–6 拟议契约，实施顺序见[施工计划](../../plans/2026-12-22-c
 
 ### 热升级、退房和恢复
 
-1. **阅读器「邀请一起看」**。独读打开书时查个人历史并复核插件授权。显式邀请时，新房走创建，已绑定双人房直接用原设备凭证连接。会话只为本次挂载记录一次邀请意图。首个 `ROOM_SNAPSHOT` 确认漫画能力和控场权限后，先读取此刻本机可见的书、话、页和视口比例，消费意图并发送一次 `LOAD_MEDIA`，跳过快照中旧位置的定位。失败时清除意图，保留原阅读页并提示。
-2. **「同看」页一键续读**。通过 `loadLatestDuo` 和 `reconnectLatestDuo` 用原身份重连，按 `ROOM_SNAPSHOT` 恢复服务端 `LastMedia` 的话、页与比例。普通加入、断线重连和追平均走快照恢复，禁止重放邀请或用本机历史发 `LOAD_MEDIA` 覆盖共享进度。
+1. **阅读器「邀请一起看」**。独读打开书时查个人历史并复核插件授权。显式邀请时，新房走创建，已绑定双人房直接用原设备凭证连接。会话只为本次挂载记录一次邀请意图。首个 `ROOM_SNAPSHOT` 确认漫画能力和控场权限后，先读取此刻本机可见的书、话、页和视口比例，复查漫画源授权，消费意图并发送一次 `LOAD_MEDIA`，跳过快照中旧位置的定位。失败时清除意图，保留原阅读页并提示。
+2. **「同看」页一键续读**。通过 `loadLatestDuo` 和 `reconnectLatestDuo` 用原身份重连，多人房从 `loadLatestParty` 恢复原凭证，按 `ROOM_SNAPSHOT` 恢复服务端 `LastMedia` 的话、页与比例。普通加入、断线重连和追平均走快照恢复，禁止重放邀请或用本机历史发 `LOAD_MEDIA` 覆盖共享进度。
 3. 同书同话且授权有效时直接复用页表、可见图和阅读页。换话先解析再定位，失败发 `PEER_STATUS: DETACHED`，提示订阅、导入或重试。重试请求最新快照。新快照、换话及退房使旧的解析、布局回调与节流尾包失效。
 4. 退出通过 `detachToSoloMode` 解除订阅、计时器、跟随和连接，个人历史取实际可见位置。继续复用原阅读子树和内存缓存，只有真正关闭阅读器才释放阅读资源。UI 将工具条、通知和头像轨叠在稳定阅读子树上，模式、主题与方向变化均不更换其 key。
 

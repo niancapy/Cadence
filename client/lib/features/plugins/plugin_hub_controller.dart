@@ -388,7 +388,7 @@ class PluginHubController extends ChangeNotifier {
 
   String? get reposStorageError => _reposStorageError;
 
-  /// All available video plugins: built-in demo, locally imported, then repos.
+  /// All available plugins: built-in demo, locally imported, then repos.
   List<PluginManifest> get allPlugins => [
         builtInDemoManifest,
         for (final local in _localPlugins) local.manifest,
@@ -396,6 +396,9 @@ class PluginHubController extends ChangeNotifier {
       ];
 
   /// Only plugins currently enabled via the Material 3 Switch toggle.
+  List<PluginManifest> get enabledVideoPlugins =>
+      enabledPlugins.where((plugin) => plugin.type == 'video').toList();
+
   List<PluginManifest> get enabledPlugins =>
       allPlugins.where(isPluginEnabled).toList();
 
@@ -718,9 +721,9 @@ class PluginHubController extends ChangeNotifier {
     if (!_hasBalancedBrackets(trimmedCode)) {
       return LocalPluginDraftValidation.invalid('脚本语法校验未通过：括号未正确闭合');
     }
-    if (!_hasRequiredVideoExports(trimmedCode)) {
+    if (!_hasRequiredExports(trimmedCode)) {
       return LocalPluginDraftValidation.invalid(
-        '脚本缺少必需的检索或解析函数（search / getDetail / getPlayUrl）',
+        declaresComic(trimmedCode) ? '漫画脚本须提供 search / getDetail / getChapterPages' : '脚本缺少必需的检索或解析函数（search / getDetail / getPlayUrl）',
       );
     }
 
@@ -1077,7 +1080,7 @@ class PluginHubController extends ChangeNotifier {
       if (item is! Map<String, dynamic> || item['script_url'] is! String) {
         throw const FormatException('Invalid plugin entry');
       }
-      final manifest = PluginManifest.video(item, repoUrl: repo.toString());
+      final manifest = PluginManifest.validated(item, repoUrl: repo.toString());
       final path = item['script_url'] as String;
       final script = repo.resolve(path);
       if (path.trim().isEmpty ||
@@ -1162,9 +1165,9 @@ class PluginHubController extends ChangeNotifier {
     final trimmed = keyword.trim();
     final List<PluginManifest> targets;
     if (onlyPlugin != null) {
-      targets = isPluginEnabled(onlyPlugin) ? [onlyPlugin] : const [];
+      targets = onlyPlugin.type == 'video' && isPluginEnabled(onlyPlugin) ? [onlyPlugin] : const [];
     } else {
-      targets = enabledPlugins;
+      targets = enabledVideoPlugins;
     }
 
     if (targets.isEmpty) {
@@ -1672,7 +1675,9 @@ class PluginHubController extends ChangeNotifier {
     return quote == null && !inBlockComment && stack.isEmpty;
   }
 
-  static bool _hasRequiredVideoExports(String code) {
+  static bool declaresComic(String code) => _manifestString(code, 'type') == 'comic';
+
+  static bool _hasRequiredExports(String code) {
     bool declares(String fn) {
       return RegExp(
         '(?:function\\s+$fn\\b|(?:globalThis\\.|var\\s+|let\\s+|const\\s+)?$fn\\s*=)',
@@ -1681,7 +1686,7 @@ class PluginHubController extends ChangeNotifier {
 
     return declares('search') &&
         declares('getDetail') &&
-        declares('getPlayUrl');
+        declares(declaresComic(code) ? 'getChapterPages' : 'getPlayUrl');
   }
 
   static String formatPluginError(Object error) {

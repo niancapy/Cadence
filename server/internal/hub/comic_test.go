@@ -373,6 +373,9 @@ func TestComicVideoIsolationAndPeerReplacement(t *testing.T) {
 func TestComicPersonalModesAndLeaderFailover(t *testing.T) {
 	r, host, a := comicDuo(t)
 	send(r, a, MsgComicFollowMode, `{"media_seq":1,"mode":"FREE_READ"}`)
+	if mode := receive[comicMode](t, host, MsgComicFollowMode); mode.Mode != "FREE_READ" || mode.LeaderID != "" {
+		t.Fatalf("personal free read changed room mode: %+v", mode)
+	}
 	progress(r, a, 4, progressJSON)
 	messages(t, host, MsgComicSyncState)
 	send(r, host, MsgResyncMe, `{}`)

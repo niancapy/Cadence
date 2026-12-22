@@ -1,4 +1,9 @@
+import 'package:cadence_client/core/comic/comic_models.dart';
+import 'package:cadence_client/core/comic/local_comic_controller.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/core/storage/local_comic_store.dart';
+import 'package:cadence_client/core/sync/space_credentials_store.dart';
+import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:cadence_client/features/comic/comic_detail_page.dart';
 import 'package:cadence_client/features/comic/comic_hub_controller.dart';
 import 'package:cadence_client/features/comic/comic_reader_adapter.dart';
@@ -6,12 +11,14 @@ import 'package:cadence_client/features/comic/comic_reader_page.dart';
 import 'package:cadence_client/features/comic/comic_ui_models.dart';
 import 'package:cadence_client/features/comic/widgets/comic_pin_bubble_layer.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
+import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/sync/test_socket.dart';
 import '../test_helpers.dart';
 
 class _LifecycleTrackingComicCanvas extends StatefulWidget {
@@ -58,7 +65,120 @@ void main() {
 
   ComicShelfEntry buildSampleComic() => ComicHubController.builtInDemoComics[0];
 
-  group('Wave 5 Track D: Discovery Comic Shelf, Detail Page & Three-Mode Reader', () {
+  for (final mode in [SessionMode.duoPrivate, SessionMode.partyRoom]) {
+    testWidgets(
+        '$mode opens the reader from a room snapshot and applies the viewport without feedback',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final player = FakePlayer();
+      final video = createTestLocalPlayer(player: player);
+      final socket = TestSocket();
+      final image =
+          await tester.runAsync(() => createTestImage(width: 200, height: 400));
+      addTearDown(image!.dispose);
+      final reader = LocalComicController(
+          store: LocalComicStore(),
+          loadPages: (_) async => [
+                for (var i = 0; i < 3; i++)
+                  ComicPageSource(
+                      index: i,
+                      url: 'https://example.test/page',
+                      width: 200,
+                      height: 400),
+              ],
+          loadImage: (_) async => image.clone());
+      const store = SpaceCredentialsStore();
+      final session = SyncSessionController(
+          localPlayer: video,
+          localComic: reader,
+          credentialsStore: store,
+          createClient: (_) => socket);
+      addTearDown(() async {
+        session.dispose();
+        reader.dispose();
+        video.dispose();
+        await player.dispose();
+      });
+      const base = 'https://relay.test';
+      final credentials = SpaceCredentials(
+          serverBaseUrl: base,
+          spaceId: 'room',
+          spaceName: '共读',
+          mode: mode,
+          deviceId: 'me',
+          nickname: '我',
+          token: 'fixture',
+          inviteCode: '123456');
+      final media = ComicMedia(
+          book: (pluginId: 'demo', repoUrl: 'local://custom', mediaId: 'river'),
+          position: ComicPosition('river:1', 0),
+          title: '沿河');
+      await store.save(credentials, lastComic: media);
+      await tester.pumpWidget(MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: HomeHubPage(
+              localPlayer: video,
+              syncSession: session,
+              deviceId: 'me',
+              initialServerUrl: base,
+              videoSurfaceBuilder: (_) => const SizedBox.expand())));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('同看'));
+      await tester.pumpAndSettle();
+      if (mode == SessionMode.duoPrivate) {
+        await tester.tap(find.text('继续上次阅读'));
+      } else {
+        await tester.tap(find.text('返回'));
+      }
+      await tester.pump();
+      expect(find.byType(WatchPage), findsNothing);
+      expect(socket.connected, isTrue);
+      socket.receive('ROOM_SNAPSHOT', {
+        'comic': true,
+        'space_kind': mode.toSpaceKindString(),
+        'media': media.toJson(),
+        'comic_state': {
+          'media_seq': 1,
+          'mode': 'VIEWPORT_FOLLOW',
+          'leader_id': 'other',
+          'anchor': {
+            'chapter_id': 'river:1',
+            'page_index': 1,
+            'viewport_ratio': .25
+          },
+          'members': [
+            {
+              'device_id': 'me',
+              'chapter_id': 'river:1',
+              'page_index': 0,
+              'viewport_ratio': 0,
+              'mode': 'FOLLOWING'
+            },
+          ],
+        },
+      });
+      await tester.pumpAndSettle();
+      expect(find.byType(ComicReaderPage), findsOneWidget);
+      expect(find.byType(WatchPage), findsNothing);
+      expect(reader.viewportRequest, isNull);
+      final scroll = tester.state<ScrollableState>(find
+          .descendant(
+              of: find.byKey(const ValueKey('comic_webtoon_canvas')),
+              matching: find.byType(Scrollable))
+          .first);
+      expect(scroll.position.pixels, closeTo(1804, .01));
+      expect(socket.sent, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    });
+  }
+
+  group(
+      'Wave 5 Track D: Discovery Comic Shelf, Detail Page & Three-Mode Reader',
+      () {
     testWidgets(
         'Discovery comic shelf renders across Light/Dark themes and mobile portrait (390x844) / landscape (844x390) with zero overflow',
         (tester) async {
@@ -105,7 +225,8 @@ void main() {
             isNull,
             reason: 'Comic shelf overflow @ $size ($themeMode)',
           );
-          expect(find.byKey(const ValueKey('comic_shelf_section')), findsOneWidget);
+          expect(find.byKey(const ValueKey('comic_shelf_section')),
+              findsOneWidget);
           expect(find.text('发现'), findsWidgets);
           expect(find.text('我的书架'), findsOneWidget);
         }
@@ -142,8 +263,8 @@ void main() {
         find.byKey(const ValueKey('comic_detail_desktop_layout')),
         findsOneWidget,
       );
-      final leftRect = tester
-          .getRect(find.byKey(const ValueKey('comic_detail_desktop_left_pane')));
+      final leftRect = tester.getRect(
+          find.byKey(const ValueKey('comic_detail_desktop_left_pane')));
       final rightRect = tester.getRect(
         find.byKey(const ValueKey('comic_detail_desktop_right_pane')),
       );
@@ -151,10 +272,10 @@ void main() {
       expect(leftRect.right, lessThanOrEqualTo(rightRect.left + 1));
 
       // Single-column chapter list: consecutive rows stack vertically with same left x
-      final ch5Rect = tester
-          .getRect(find.byKey(const ValueKey('comic_chapter_row_clocktower:5')));
-      final ch4Rect = tester
-          .getRect(find.byKey(const ValueKey('comic_chapter_row_clocktower:4')));
+      final ch5Rect = tester.getRect(
+          find.byKey(const ValueKey('comic_chapter_row_clocktower:5')));
+      final ch4Rect = tester.getRect(
+          find.byKey(const ValueKey('comic_chapter_row_clocktower:4')));
       expect(ch5Rect.left, closeTo(ch4Rect.left, 1.0));
       expect(ch4Rect.top, greaterThanOrEqualTo(ch5Rect.bottom));
 
@@ -225,7 +346,8 @@ void main() {
       expect(
         fabRect.bottom,
         lessThanOrEqualTo(screenSize.height - navBarHeight),
-        reason: 'Mobile detail FAB must stay strictly above 48dp 3-button nav bar',
+        reason:
+            'Mobile detail FAB must stay strictly above 48dp 3-button nav bar',
       );
 
       // Open co-read BottomSheet -> bottom cancel button also clears 48dp nav bar
@@ -406,11 +528,12 @@ void main() {
       expect(edgeTopRight.normY, 0.01);
 
       // Rendered cards stay strictly within page bounding box (zero clipping)
-      final pageRect = tester.getRect(find.byKey(const ValueKey('bubble_page_box')));
-      final blRect =
-          tester.getRect(find.byKey(const ValueKey('comic_bubble_card_b_edge_bl')));
-      final trRect =
-          tester.getRect(find.byKey(const ValueKey('comic_bubble_card_b_edge_tr')));
+      final pageRect =
+          tester.getRect(find.byKey(const ValueKey('bubble_page_box')));
+      final blRect = tester
+          .getRect(find.byKey(const ValueKey('comic_bubble_card_b_edge_bl')));
+      final trRect = tester
+          .getRect(find.byKey(const ValueKey('comic_bubble_card_b_edge_tr')));
 
       expect(blRect.left, greaterThanOrEqualTo(pageRect.left));
       expect(blRect.right, lessThanOrEqualTo(pageRect.right));
@@ -423,7 +546,8 @@ void main() {
       expect(trRect.bottom, lessThanOrEqualTo(pageRect.bottom));
 
       // Tapping expanded bubble collapses into minimal dot
-      await tester.tap(find.byKey(const ValueKey('comic_bubble_card_b_edge_bl')));
+      await tester
+          .tap(find.byKey(const ValueKey('comic_bubble_card_b_edge_bl')));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('comic_bubble_card_b_edge_bl')),
@@ -435,7 +559,8 @@ void main() {
       );
 
       // Tapping dot re-expands the bubble
-      await tester.tap(find.byKey(const ValueKey('comic_bubble_dot_b_edge_bl')));
+      await tester
+          .tap(find.byKey(const ValueKey('comic_bubble_dot_b_edge_bl')));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('comic_bubble_card_b_edge_bl')),
@@ -468,7 +593,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey('comic_webtoon_canvas')), findsOneWidget);
+      expect(
+          find.byKey(const ValueKey('comic_webtoon_canvas')), findsOneWidget);
 
       // Switch to Single Page mode via bottom cycle button
       await tester.tap(find.byKey(const ValueKey('comic_mode_cycle_btn')));
@@ -616,17 +742,20 @@ void main() {
       expect(
         bottomBarRect.bottom,
         lessThanOrEqualTo(screenSize.height - navBarHeight),
-        reason: 'Reader bottom bar must stay strictly above 48dp 3-button nav bar',
+        reason:
+            'Reader bottom bar must stay strictly above 48dp 3-button nav bar',
       );
 
       // Tap return-to-leader capsule -> jumps to leader page (index 2) & clears detached
-      await tester.tap(find.byKey(const ValueKey('comic_return_to_leader_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey('comic_return_to_leader_btn')));
       await tester.pumpAndSettle();
       expect(adapter.currentPageIndex, 2);
       expect(adapter.syncState.isDetached, isFalse);
 
       // Tap Party avatar rail member -> shows member popover
-      await tester.tap(find.byKey(const ValueKey('comic_rail_member_dev_host')));
+      await tester
+          .tap(find.byKey(const ValueKey('comic_rail_member_dev_host')));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('comic_party_member_popover')),
@@ -634,7 +763,8 @@ void main() {
       );
 
       // Tap「留在旧话独看」-> hot-detaches to Solo and opens previous chapter
-      await tester.tap(find.byKey(const ValueKey('comic_stay_old_chapter_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey('comic_stay_old_chapter_btn')));
       await tester.pumpAndSettle();
       expect(adapter.syncState.isSolo, isTrue);
       expect(adapter.currentChapter.chapterId, 'clocktower:3');

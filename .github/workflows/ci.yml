@@ -43,14 +43,14 @@ jobs:
           node-version: 24
       - name: Parse the message schema and plugin index
         run: |
-          for file in protocol/ws_messages.schema.json plugins-repo/index.json; do
+          for file in shared/protocol/protocol.v1.json shared/protocol/media-examples.json protocol/ws_messages.schema.json plugins-repo/index.json plugins/repo/comic-index.json; do
             echo "Checking $file"
             node -e "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8'))" "$file"
           done
       - name: Check every JavaScript plugin
         run: node scripts/check-plugin-syntax.mjs
-      - name: Run video plugin contract tests
-        run: node --test plugins-repo/test/*.test.js
+      - name: Run video and comic plugin contract tests
+        run: node --test plugins-repo/test/*.test.js plugins/test/*.test.js
 
   scaffold-gates:
     runs-on: ubuntu-latest
@@ -79,6 +79,10 @@ jobs:
       - if: hashFiles('client/pubspec.yaml') == ''
         working-directory: .
         run: echo "::notice::No client/pubspec.yaml yet. Flutter checks skipped."
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
       - uses: subosito/flutter-action@v2
         if: hashFiles('client/pubspec.yaml') != ''
         with:
@@ -94,7 +98,7 @@ jobs:
             flutter pub get
           fi
           # Analysis and host tests work before native runners are generated.
-          flutter analyze --no-pub --no-fatal-infos
+          flutter analyze --no-pub
       - name: Run Flutter tests
         if: hashFiles('client/pubspec.yaml') != ''
         run: |

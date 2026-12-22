@@ -136,12 +136,23 @@ class ComicMedia {
   final ComicPosition position;
   final String title;
   final String chapterTitle;
+  final bool _usesComicId;
 
   ComicMedia(
       {required this.book,
       required this.position,
       this.title = '',
-      this.chapterTitle = ''}) {
+      this.chapterTitle = ''})
+      : _usesComicId = false {
+    _validate();
+  }
+
+  ComicMedia._(this.book, this.position, this.title, this.chapterTitle,
+      this._usesComicId) {
+    _validate();
+  }
+
+  void _validate() {
     comicId(book.pluginId);
     comicId(book.mediaId);
     final uri = Uri.tryParse(book.repoUrl);
@@ -168,8 +179,7 @@ class ComicMedia {
     if (next.chapterId != position.chapterId) {
       throw const FormatException('漫画话号不匹配');
     }
-    return ComicMedia(
-        book: book, position: next, title: title, chapterTitle: chapterTitle);
+    return ComicMedia._(book, next, title, chapterTitle, _usesComicId);
   }
 
   factory ComicMedia.fromJson(Map<String, dynamic> json) {
@@ -191,25 +201,26 @@ class ComicMedia {
         json.keys.any((key) => !fields.contains(key) || json[key] == null)) {
       throw const FormatException('漫画媒体字段无效');
     }
-    return ComicMedia(
-        book: (
+    return ComicMedia._(
+        (
           repoUrl: json['repo_url'] as String,
           pluginId: comicId(json['plugin_id']),
           mediaId: comicId(json['media_id'] ?? json['comic_id'])
         ),
-        position: ComicPosition(
+        ComicPosition(
             comicId(json['chapter_id']),
             comicIndex(json['page_index'] ?? 0),
             comicRatio(json['viewport_ratio'] ?? 0)),
-        title: comicText(json['title'] ?? ''),
-        chapterTitle: comicText(json['chapter_title'] ?? ''));
+        comicText(json['title'] ?? ''),
+        comicText(json['chapter_title'] ?? ''),
+        json.containsKey('comic_id'));
   }
 
   Map<String, dynamic> toJson() => {
         'media_type': 'comic',
         'plugin_id': book.pluginId,
         'repo_url': book.repoUrl,
-        'media_id': book.mediaId,
+        (_usesComicId ? 'comic_id' : 'media_id'): book.mediaId,
         ...position.toJson(),
         if (title.isNotEmpty) 'title': title,
         if (chapterTitle.isNotEmpty) 'chapter_title': chapterTitle,

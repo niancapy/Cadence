@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/config/app_config.dart';
+import '../../../core/comic/comic_models.dart';
 import '../../../core/player/local_history_store.dart';
 import '../../../core/player/local_player_controller.dart';
 import '../../../core/plugin/plugin_models.dart';
@@ -16,6 +17,8 @@ import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../comic/comic_detail_page.dart';
 import '../comic/comic_hub_controller.dart';
+import '../comic/comic_library.dart';
+import '../comic/connected_comic_reader.dart';
 import '../comic/comic_reader_adapter.dart';
 import '../comic/comic_reader_page.dart';
 import '../comic/comic_ui_models.dart';
@@ -131,7 +134,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
     _discoveryFilter = widget.initialDiscoveryFilter;
     _serverUrl = widget.initialServerUrl ?? AppConfig.defaultServerUrl;
     _api = widget.apiClient ??
-        SpaceApiClient(credentialsStore: widget.syncSession.credentialsStore);
+        SpaceApiClient(
+            credentialsStore: widget.syncSession.credentialsStore,
+            supportsComics: widget.syncSession.localComic != null);
     _boundDuo = widget.initialDuoSummary;
     _historyController = SoloHistoryController(
       historyStore: widget.historyStore ?? widget.localPlayer.historyStore,
@@ -176,7 +181,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
     if (currentRevision != _lastObservedCatalogRevision) {
       _lastObservedCatalogRevision = currentRevision;
       if (_searchCtrl.text.trim().isNotEmpty) {
-        unawaited(_runHomeAggregatedSearch(_searchCtrl.text));
+        if (_discoveryFilter == DiscoveryMediaFilter.comic) {
+          unawaited(_comicHub.search(_searchCtrl.text));
+        } else {
+          unawaited(_runHomeAggregatedSearch(_searchCtrl.text));
+        }
       }
     }
     setState(() {});
@@ -199,7 +208,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
       return;
     }
 
-    final enabledNonBuiltIn = _pluginHub.enabledPlugins
+    final enabledNonBuiltIn = _pluginHub.enabledVideoPlugins
         .where((p) => !PluginHubController.isBuiltInPlugin(p))
         .toList();
     if (enabledNonBuiltIn.isEmpty && _pluginHub.onSearchPlugin == null) {
@@ -313,10 +322,17 @@ class _HomeHubPageState extends State<HomeHubPage> {
     final selectedServer = _serverUrl;
     try {
       final saved = await store.loadLatestDuo(serverBaseUrl: server);
-      if (!mounted || selectedServer != _serverUrl || saved == null) return;
+      final party =
+          await store.loadLatestParty(serverBaseUrl: server ?? selectedServer);
+      if (!mounted || selectedServer != _serverUrl) return;
+      if (party != null) setState(() => _lastPartyCreds = party.credentials);
+      if (saved == null) return;
       final creds = saved.credentials;
       final media = saved.lastMedia;
       final session = widget.syncSession;
+      final comic = session.activeCredentials?.spaceId == creds.spaceId
+          ? session.comic.duoSnapshot ?? saved.lastComic
+          : saved.lastComic;
       final pairing = session.activeCredentials?.spaceId == creds.spaceId &&
           session.activeCredentials?.serverBaseUrl == creds.serverBaseUrl &&
           !session.isRoomLocked;
@@ -327,8 +343,15 @@ class _HomeHubPageState extends State<HomeHubPage> {
           spaceName: creds.spaceName.isEmpty ? '我们的二人影院' : creds.spaceName,
           isLocked: !pairing,
           inviteCode: pairing ? creds.inviteCode : null,
-          lastMediaTitle: media?.title ?? '',
-          lastEpisodeTitle: media?.episodeTitle ?? '',
+          isComic: comic != null,
+          lastMediaTitle: comic == null
+              ? media?.title ?? ''
+              : comic.title.isEmpty
+                  ? comic.book.mediaId
+                  : comic.title,
+          lastEpisodeTitle: comic == null
+              ? media?.episodeTitle ?? ''
+              : '${comic.chapterTitle} · 第 ${comic.position.pageIndex + 1} 页',
           lastPosMs: media?.startPositionMs ?? 0,
         );
       });
@@ -363,28 +386,87 @@ class _HomeHubPageState extends State<HomeHubPage> {
     List<PlayLine>? lines,
     SharedMediaDescriptor? pendingMedia,
     String? initialControlMode,
+    ComicMedia? soloComic,
+    SessionMode initialMode = SessionMode.solo,
   }) async {
     _pluginHub.clearResolveState();
+    final session = widget.syncSession;
+    var reading = soloComic;
     await Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => WatchPage(
-          localPlayer: widget.localPlayer,
-          syncSession: widget.syncSession,
-          deviceId: widget.deviceId,
-          serverBaseUrl:
-              widget.syncSession.activeCredentials?.serverBaseUrl ?? _serverUrl,
-          nickname: _nickname,
-          availableLines: lines,
-          apiClient: _api,
-          pluginHub: _pluginHub,
-          pendingMedia: pendingMedia,
-          initialControlMode: initialControlMode,
-          videoSurfaceBuilder: widget.videoSurfaceBuilder,
+        builder: (_) => AnimatedBuilder(
+          animation: session,
+          builder: (context, child) {
+            if (session.localComic != null) {
+              if (session.comic.active) {
+                reading = session.comic.media;
+              } else if (!session.isSolo &&
+                  session.hasRoomSnapshot &&
+                  !session.comic.promoting) {
+                reading = null;
+              } else if (!session.isSolo && reading == null) {
+                return Scaffold(
+                    appBar: AppBar(title: Text(session.spaceName)),
+                    body: const Center(child: CircularProgressIndicator()));
+              }
+              if (reading != null) {
+                return ConnectedComicReader(
+                    session: session,
+                    hub: _comicHub,
+                    api: _api,
+                    deviceId: widget.deviceId,
+                    media: reading!,
+                    serverUrl:
+                        session.activeCredentials?.serverBaseUrl ?? _serverUrl,
+                    nickname: _nickname,
+                    initialMode: initialMode,
+                    onOpenSources: () {
+                      Navigator.of(context).popUntil((route) => route.isFirst);
+                      setState(() => _activeTab = _HomeTab.sources);
+                    });
+              }
+            }
+            return child!;
+          },
+          child: WatchPage(
+            localPlayer: widget.localPlayer,
+            syncSession: widget.syncSession,
+            deviceId: widget.deviceId,
+            serverBaseUrl:
+                widget.syncSession.activeCredentials?.serverBaseUrl ??
+                    _serverUrl,
+            nickname: _nickname,
+            availableLines: lines,
+            apiClient: _api,
+            pluginHub: _pluginHub,
+            pendingMedia: pendingMedia,
+            initialControlMode: initialControlMode,
+            videoSurfaceBuilder: widget.videoSurfaceBuilder,
+          ),
         ),
       ),
     );
     if (!mounted) return;
-    final session = widget.syncSession;
+    if (reading != null && session.localComic != null) {
+      final reader = session.localComic!;
+      await reader.flush();
+      if (!mounted) return;
+      final current = reader.current;
+      if (current != null) {
+        final saved = comicFromMedia(current, reader.store[current.book]);
+        final book = _comicHub.findBook(saved) ?? saved;
+        _comicHub.replaceComics([
+          book.copyWith(
+              lastChapterId: saved.lastChapterId,
+              lastPageIndex: saved.lastPageIndex,
+              lastViewportRatio: saved.lastViewportRatio,
+              lastPageTotal: reader.pages.length,
+              readChapterIds: saved.readChapterIds),
+          ..._comicHub.allComics.where((c) => c.bookKey != book.bookKey),
+        ]);
+      }
+      if (session.isPartyRoom) _lastPartyCreds = session.activeCredentials;
+    }
     if (session.isDuoPrivate && session.credentialsSaveError != null) {
       final creds = session.activeCredentials!;
       setState(() {
@@ -665,6 +747,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
       setState(() {
         if (_serverUrl != result.serverUrl) {
           _lastDuoCreds = null;
+          _lastPartyCreds = null;
           _boundDuo = null;
         }
         _serverUrl = result.serverUrl;
@@ -691,10 +774,25 @@ class _HomeHubPageState extends State<HomeHubPage> {
       widget.onOpenComicDetail!(comic);
       return;
     }
+    try {
+      comic = await _comicHub.loadDetail(comic);
+    } on Object catch (error) {
+      _showSnack('漫画目录加载失败，请检查漫画源（${error.runtimeType}）');
+      return;
+    }
+    if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => ComicDetailPage(
           comic: comic,
+          onOpenChapter: widget.syncSession.localComic == null
+              ? null
+              : (book, chapter,
+                      {initialMode = SessionMode.solo, initialPageIndex = 0}) =>
+                  unawaited(_openComicReader(book,
+                      chapter: chapter,
+                      pageIndex: initialPageIndex,
+                      initialMode: initialMode)),
           hubController: _comicHub,
           readerCanvasBuilder: widget.comicCanvasBuilder,
           serverBaseUrl: _serverUrl,
@@ -708,6 +806,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     ComicShelfEntry comic, {
     ComicChapterItem? chapter,
     int? pageIndex,
+    SessionMode initialMode = SessionMode.solo,
   }) async {
     final targetChapter = chapter ?? comic.resumeChapter;
     if (widget.onOpenComicReader != null) {
@@ -720,6 +819,23 @@ class _HomeHubPageState extends State<HomeHubPage> {
     }
     if (targetChapter == null) {
       await _openComicDetail(comic);
+      return;
+    }
+    if (widget.syncSession.localComic != null) {
+      widget.syncSession.detachToSoloMode();
+      if (widget.localPlayer.isPlaying) {
+        await widget.localPlayer
+            .runRemoteAction(widget.localPlayer.player.pause);
+        if (!mounted) return;
+      }
+      await _pushWatchPage(
+          soloComic: comic.mediaFor(
+              targetChapter,
+              pageIndex ?? comic.lastPageIndex,
+              targetChapter.chapterId == comic.lastChapterId
+                  ? comic.lastViewportRatio
+                  : 0),
+          initialMode: initialMode);
       return;
     }
     final adapter = ComicReaderAdapter(
@@ -761,8 +877,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final isDesktop = constraints.maxWidth >= 900;
-        final isCompactLandscape =
-            !isDesktop && constraints.maxWidth >= 600 && constraints.maxHeight < 500;
+        final isCompactLandscape = !isDesktop &&
+            constraints.maxWidth >= 600 &&
+            constraints.maxHeight < 500;
         final useSideRail = isDesktop || isCompactLandscape;
 
         return Scaffold(
@@ -1057,7 +1174,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     final bottomPad = isCompactLandscape ? 20.0 : 36.0;
     final builtInEnabled =
         _pluginHub.isPluginEnabled(PluginHubController.builtInDemoManifest);
-    final hasAnyEnabled = _pluginHub.enabledPlugins.isNotEmpty;
+    final hasAnyEnabled = _pluginHub.enabledVideoPlugins.isNotEmpty;
 
     return SingleChildScrollView(
       padding:
@@ -1121,8 +1238,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   externalSearching: _homeExternalSearching,
                   externalHits: _homeExternalHits,
                   partialFailureCount: _homePartialFailures.length,
-                  showPartialFailureBanner:
-                      _homePartialFailures.isNotEmpty &&
+                  showPartialFailureBanner: _homePartialFailures.isNotEmpty &&
                       !_homePartialBannerDismissed,
                   searchError: _homeSearchError,
                   detailError: _homeDetailError,
@@ -1278,7 +1394,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
     );
 
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(horizontalPad, topPad, horizontalPad, bottomPad),
+      padding:
+          EdgeInsets.fromLTRB(horizontalPad, topPad, horizontalPad, bottomPad),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 1080),
@@ -1345,7 +1462,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
     final bottomPad = isCompactLandscape ? 20.0 : 36.0;
 
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(horizontalPad, topPad, horizontalPad, bottomPad),
+      padding:
+          EdgeInsets.fromLTRB(horizontalPad, topPad, horizontalPad, bottomPad),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 640),
@@ -1382,7 +1500,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
                         segments: const [
                           ButtonSegment<ThemeMode>(
                             value: ThemeMode.system,
-                            icon: Icon(Icons.brightness_auto_outlined, size: 17),
+                            icon:
+                                Icon(Icons.brightness_auto_outlined, size: 17),
                             label: Text('跟随系统'),
                           ),
                           ButtonSegment<ThemeMode>(

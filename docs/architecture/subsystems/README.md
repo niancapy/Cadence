@@ -9,7 +9,7 @@
 | B · [插件宿主](../../../client/lib/core/plugin/) | QuickJS 沙箱、[插件仓库](../../../plugins-repo/)、缺源对齐与本地解析。 | [插件 SDK](plugin-sdk.md) |
 | C · [本地播放](../../../client/lib/core/player/)与[同步会话](../../../client/lib/core/sync/) | 个人进度、热切换、时钟和追帧。 | [客户端播放与同步](player-sync-client.md) |
 | D · [功能页面](../../../client/lib/features/) | 三模式首页、邀请、播放浮层和跨端交互。 | [界面设计](ui-design.md) |
-| A–D · 漫画阅读与共读（规划） | 本地书架、按话取图、视口跟随、分镜气泡与双人续读。 | [漫画阅读与同步](comic-reader-sync.md) |
+| A–D · 漫画阅读与共读 | 本地书架、按话取图、视口跟随、分镜气泡与双人续读。 | [漫画阅读与同步](comic-reader-sync.md) |
 
 ## 规则
 - 改动接口、状态机、兼容性或失败语义时同提交更新；纯内部重构不改。

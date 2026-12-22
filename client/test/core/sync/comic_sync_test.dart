@@ -501,6 +501,18 @@ void main() {
         seq: 10);
     await tester.pump();
     expect(comic.visiblePins.single.normY, .67);
+    current['pins'][0]['remaining_ms'] = 430;
+    socket.receive('ROOM_SNAPSHOT', {...snapshot(), 'comic_state': current},
+        seq: 10);
+    await tester.pump();
+    await tick(tester, 429);
+    expect(comic.pins.single.remainingMs, 430);
+    await tick(tester, 1);
+    expect(comic.pins, isEmpty);
+    current['pins'][0].remove('remaining_ms');
+    socket.receive('ROOM_SNAPSHOT', {...snapshot(), 'comic_state': current},
+        seq: 10);
+    await tester.pump();
     expect(comic.roomMode, ComicFollowMode.viewportFollow);
     expect(comic.mode, ComicFollowMode.freeRead);
     comic.requestFollowMode(ComicFollowMode.following);
@@ -552,6 +564,19 @@ void main() {
     expect(session.isSolo, isTrue);
     expect(reader.current!.position.pageIndex, 2);
     await tick(tester, 3000);
+  });
+
+  testWidgets(
+      'switching from playing video to comic pauses audio without sending a playback command',
+      (tester) async {
+    await start(tester, attach: false);
+    await session.localPlayer.player.play();
+    session.attachSpace(duo);
+    socket.receive('ROOM_SNAPSHOT', snapshot(), seq: 10);
+    await tester.pump();
+    expect(session.localPlayer.isPlaying, isFalse);
+    expect(comic.active, isTrue);
+    expect(socket.sent, isEmpty);
   });
 
   testWidgets(

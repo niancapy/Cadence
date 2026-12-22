@@ -28,15 +28,16 @@ type ComicState struct {
 }
 
 type comicPin struct {
-	MediaSeq   uint64  `json:"media_seq"`
-	ChapterID  string  `json:"chapter_id"`
-	PageIndex  int     `json:"page_index"`
-	NormX      float64 `json:"norm_x"`
-	NormY      float64 `json:"norm_y"`
-	Text       string  `json:"text"`
-	SenderID   string  `json:"sender_id"`
-	SenderName string  `json:"sender_name"`
-	created    time.Time
+	MediaSeq    uint64  `json:"media_seq"`
+	ChapterID   string  `json:"chapter_id"`
+	PageIndex   int     `json:"page_index"`
+	NormX       float64 `json:"norm_x"`
+	NormY       float64 `json:"norm_y"`
+	Text        string  `json:"text"`
+	SenderID    string  `json:"sender_id"`
+	SenderName  string  `json:"sender_name"`
+	RemainingMs int64   `json:"remaining_ms,omitempty"`
+	created     time.Time
 }
 
 type comicSession struct {
@@ -137,8 +138,12 @@ func (r *Room) comicState(snapshot bool) *ComicState {
 		state.Members = append(state.Members, ComicMember{id, mode, p.reader.position})
 	}
 	if snapshot {
-		r.comic.expirePins(time.Now())
-		state.Pins = r.comic.pins
+		now := time.Now()
+		r.comic.expirePins(now)
+		for _, pin := range r.comic.pins {
+			pin.RemainingMs = 10000 - now.Sub(pin.created).Milliseconds()
+			state.Pins = append(state.Pins, pin)
+		}
 	}
 	return state
 }
@@ -224,7 +229,9 @@ func (r *Room) changeFollowMode(p *PeerConn, req comicMode) {
 		r.sendError(p, "无效的共读模式")
 		return
 	}
-	req.LeaderID = c.LeaderID
+	if req.Mode != "FREE_READ" || req.LeaderID != "" {
+		req.LeaderID = c.LeaderID
+	}
 	r.seq++
 	r.broadcast(MsgComicFollowMode, p.DeviceID, r.seq, req, "")
 	r.broadcastComicState("")

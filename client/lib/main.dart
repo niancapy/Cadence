@@ -4,6 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:uuid/uuid.dart';
 
+import 'core/comic/local_comic_controller.dart';
+import 'core/plugin/comic_demo.dart';
+import 'features/comic/comic_hub_controller.dart';
+import 'features/comic/comic_library.dart';
 import 'core/player/local_history_store.dart';
 import 'core/player/local_player_controller.dart';
 import 'core/plugin/js_plugin_runtime.dart';
@@ -50,7 +54,11 @@ PluginHubController createPluginHub(PluginRepositoryService repository) {
       if (version == null) {
         throw const PluginHubException('脚本缺少明确的 manifest.version 声明');
       }
-      return repository.importLocalPlugin(
+      if (code == comicDemoSource.trim()) return repository.importComicDemo();
+      final importPlugin = PluginHubController.declaresComic(code)
+          ? repository.importLocalComicPlugin
+          : repository.importLocalPlugin;
+      return importPlugin(
         id: id,
         name: name,
         version: version,
@@ -101,6 +109,8 @@ class _CadenceAppState extends State<CadenceApp> {
   late final PluginRepositoryService _pluginRepository;
   late final PluginHubController _pluginHub;
   late final LocalPlayerController _localPlayer;
+  late final LocalComicController _localComic;
+  late final ComicHubController _comicHub;
   late final SpaceApiClient _spaceApi;
   late final SyncSessionController _syncSession;
   CadenceThemeController? _ownedThemeController;
@@ -114,7 +124,9 @@ class _CadenceAppState extends State<CadenceApp> {
     _historyStore = const LocalHistoryStore();
     _pluginRepository = PluginRepositoryService();
     _pluginHub = createPluginHub(_pluginRepository);
-    unawaited(_pluginHub.loadSavedRepositories());
+    _localComic = createLocalComic(_pluginRepository);
+    _comicHub = createComicHub(_pluginRepository, _localComic);
+    unawaited(_initializeLibrary());
 
     if (widget.themeController != null) {
       _themeController = widget.themeController!;
@@ -135,18 +147,50 @@ class _CadenceAppState extends State<CadenceApp> {
 
     // Optional overlay layer: starts dormant in SessionMode.solo (zero network calls)
     const credentials = SpaceCredentialsStore();
-    _spaceApi = SpaceApiClient(credentialsStore: credentials);
+    _spaceApi =
+        SpaceApiClient(credentialsStore: credentials, supportsComics: true);
     _syncSession = SyncSessionController(
       localPlayer: _localPlayer,
+      localComic: _localComic,
       credentialsStore: credentials,
       pluginRepository: _pluginRepository,
     );
   }
 
+  Future<void> _initializeLibrary() async {
+    try {
+      await _pluginHub.loadSavedRepositories();
+      await initializeComicDemo(_pluginHub);
+      if (!mounted) return;
+      _pluginHub.addListener(_onCatalogChanged);
+      _onCatalogChanged();
+    } on Object catch (error) {
+      if (mounted) {
+        _comicHub.reportError('漫画源初始化失败，请检查片源设置（${error.runtimeType}）');
+      }
+    }
+  }
+
+  int _catalogRevision = -1;
+  void _onCatalogChanged() {
+    if (_catalogRevision == _pluginHub.catalogRevision) return;
+    _catalogRevision = _pluginHub.catalogRevision;
+    unawaited(
+        restoreComicLibrary(_comicHub, _localComic.store, _pluginRepository)
+            .catchError((Object error) {
+      if (mounted) {
+        _comicHub.reportError('漫画书架加载失败，请检查片源与本机记录（${error.runtimeType}）');
+      }
+    }));
+  }
+
   @override
   void dispose() {
+    _pluginHub.removeListener(_onCatalogChanged);
+    _comicHub.dispose();
     _ownedThemeController?.dispose();
     _syncSession.dispose();
+    _localComic.dispose();
     _localPlayer.dispose();
     _pluginHub.dispose();
     _pluginRepository.dispose();
@@ -177,6 +221,7 @@ class _CadenceAppState extends State<CadenceApp> {
         deviceId: _deviceId,
         historyStore: _historyStore,
         pluginHub: _pluginHub,
+        comicHub: _comicHub,
         themeController: _themeController,
       ),
     );

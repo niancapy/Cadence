@@ -146,9 +146,15 @@ class SpaceCredentialsStore {
           .firstOrNull;
 
   Future<SavedSpace?> loadLatestDuo({String? serverBaseUrl}) async =>
+      _latest(SessionMode.duoPrivate, serverBaseUrl);
+
+  Future<SavedSpace?> loadLatestParty({String? serverBaseUrl}) =>
+      _latest(SessionMode.partyRoom, serverBaseUrl);
+
+  Future<SavedSpace?> _latest(SessionMode mode, String? serverBaseUrl) async =>
       _read(await _prefs)
           .where((s) =>
-              s.credentials.mode == SessionMode.duoPrivate &&
+              s.credentials.mode == mode &&
               (serverBaseUrl == null || s._matchesServer(serverBaseUrl)))
           .firstOrNull;
 

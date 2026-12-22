@@ -25,6 +25,7 @@ class ComicSyncController {
   final _pins = <ComicPinBubble, Timer>{};
 
   bool get active => _media != null;
+  bool get promoting => _invite || _requested;
   bool get supported => _capable;
   bool get _blocksVideo => active || _invite || _requested;
   int? get mediaSeq => _mediaSeq;
@@ -90,13 +91,13 @@ class ComicSyncController {
     return false;
   }
 
-  void loadMedia(ComicMedia next) {
+  Future<void> loadMedia(ComicMedia next) async {
     if (_session.localComic == null) {
       _session._setNotice('请先打开漫画阅读器');
       return;
     }
     if (_session.isSolo) {
-      unawaited(_reader.openChapter(next));
+      await _reader.openChapter(next);
       return;
     }
     if (!_capable) {
@@ -107,8 +108,32 @@ class ComicSyncController {
       _session._setNotice('仅房主可切换漫画章节');
       return;
     }
+    final generation = _generation;
+    final repository = _session.pluginRepository;
+    if (repository != null) {
+      try {
+        await repository.checkComicAuthorization(
+            repoUrl: next.book.repoUrl, pluginId: next.book.pluginId);
+      } on StateError {
+        if (generation == _generation) _unauthorized();
+        return;
+      } on Exception {
+        if (generation == _generation) _unauthorized();
+        return;
+      }
+      if (generation != _generation || !_capable) return;
+    }
     _requested = true;
     _socket?.send('LOAD_MEDIA', next.toJson());
+  }
+
+  void _unauthorized() {
+    const message = '漫画源不可用，请检查订阅或启用本机漫画源';
+    if (active) {
+      _session._setNotice(message);
+    } else {
+      _leave(message);
+    }
   }
 
   bool _snapshot(WsEnvelope env) {
@@ -129,7 +154,8 @@ class ComicSyncController {
       if (current == null || !_session.canControlRoom) {
         _leave('当前无法邀请共读，请先打开漫画并确认控场权限');
       } else {
-        loadMedia(current);
+        _requested = true;
+        unawaited(loadMedia(current));
       }
       return true;
     }
@@ -186,6 +212,8 @@ class ComicSyncController {
   }
 
   void _begin(ComicMedia next, int mediaSeq, int seq, ComicSyncState? state) {
+    final video = _session.localPlayer;
+    if (video.isPlaying) unawaited(video.runRemoteAction(video.player.pause));
     _media = next;
     _mediaSeq = mediaSeq;
     _lastSeq = _stateSeq = seq;
@@ -251,7 +279,8 @@ class ComicSyncController {
       case 'COMIC_FOLLOW_MODE':
         final next = ComicFollow.fromJson(data);
         if (next.mode == ComicFollowMode.detached ||
-            next.mode == ComicFollowMode.following) {
+            next.mode == ComicFollowMode.following ||
+            (next.mode == ComicFollowMode.freeRead && next.leaderId.isEmpty)) {
           _memberModes[env.senderId] = next.mode;
           if (env.senderId == _session.myDeviceId) {
             _session.isDetached = next.mode == ComicFollowMode.detached;
@@ -283,7 +312,7 @@ class ComicSyncController {
   bool _takingOver = false;
 
   void _addPin(ComicPinBubble pin) {
-    _pins[pin] = Timer(const Duration(seconds: 10), () {
+    _pins[pin] = Timer(Duration(milliseconds: pin.remainingMs ?? 10000), () {
       _pins.remove(pin);
       _session._comicChanged();
     });

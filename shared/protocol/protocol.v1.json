@@ -153,9 +153,10 @@
         "norm_y": { "$ref": "#/$defs/Ratio" },
         "text": { "$ref": "#/$defs/PlainText", "pattern": "\\S", "maxLength": 120 },
         "sender_id": { "type": "string" },
-        "sender_name": { "type": "string" }
+        "sender_name": { "type": "string" },
+        "remaining_ms": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "Server snapshot only. Time left until the original pin expires." }
       },
-      "dependentRequired": { "sender_id": ["sender_name"], "sender_name": ["sender_id"] },
+      "dependentRequired": { "sender_id": ["sender_name"], "sender_name": ["sender_id"], "remaining_ms": ["sender_id"] },
       "additionalProperties": false
     },
     "ComicState": {

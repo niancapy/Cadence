@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import '../../core/protocol/ws_models.dart';
 import '../../theme/cadence_theme.dart';
@@ -50,6 +51,11 @@ typedef PromoteComicCoReadCallback = Future<void> Function({
 /// `ComicSyncController` through the optional callbacks and state mutators,
 /// while keeping offline standalone reading and Widget tests zero-dependency.
 class ComicReaderAdapter extends ChangeNotifier {
+  final Future<void> Function(ComicChapterItem chapter, int page)?
+      onOpenChapter;
+  final ui.Image? Function(int index)? imageForPage;
+  final VoidCallback? onLayoutChanged;
+  int? viewportGeneration;
   final LoadChapterPagesCallback? onLoadChapterPages;
   final RetryComicPageCallback? onRetryPage;
   final UserViewportChangedCallback? onUserViewportChanged;
@@ -101,6 +107,9 @@ class ComicReaderAdapter extends ChangeNotifier {
     ComicSyncSnapshot initialSyncState = const ComicSyncSnapshot(),
     List<ComicPageImage>? initialPages,
     ComicReaderOverlayError? initialOverlayError,
+    this.onOpenChapter,
+    this.imageForPage,
+    this.onLayoutChanged,
     this.onLoadChapterPages,
     this.onRetryPage,
     this.onUserViewportChanged,
@@ -203,12 +212,14 @@ class ComicReaderAdapter extends ChangeNotifier {
   void setReadingMode(ComicReadingMode mode) {
     if (_readingMode == mode) return;
     _readingMode = mode;
+    onLayoutChanged?.call();
     notifyListeners();
   }
 
   void setDirection(ComicReadingDirection dir) {
     if (_direction == dir) return;
     _direction = dir;
+    onLayoutChanged?.call();
     notifyListeners();
   }
 
@@ -221,6 +232,7 @@ class ComicReaderAdapter extends ChangeNotifier {
   void setCoverSinglePage(bool enabled) {
     if (_coverSinglePage == enabled) return;
     _coverSinglePage = enabled;
+    onLayoutChanged?.call();
     notifyListeners();
   }
 
@@ -247,6 +259,34 @@ class ComicReaderAdapter extends ChangeNotifier {
     notifyListeners();
   }
 
+  void present({
+    required ComicShelfEntry comic,
+    required ComicChapterItem chapter,
+    required List<ComicPageImage> pages,
+    required int page,
+    required double ratio,
+    required bool loading,
+    required String? error,
+    required int? generation,
+  }) {
+    _comic = comic;
+    _currentChapter = chapter;
+    _pages = pages;
+    _currentPageIndex = page;
+    _viewportRatio = ratio;
+    _loadingChapter = loading;
+    viewportGeneration = generation;
+    _overlayError = error == null
+        ? null
+        : ComicReaderOverlayError(
+            kind: ComicOverlayErrorKind.loadFailed,
+            title: '漫画读取失败',
+            message: error,
+            canRetry: true,
+            canOpenSources: true);
+    notifyListeners();
+  }
+
   void updateSyncState(ComicSyncSnapshot snapshot) {
     _syncState = snapshot;
     notifyListeners();
@@ -256,8 +296,8 @@ class ComicReaderAdapter extends ChangeNotifier {
     if (_pages.isEmpty) return;
     final safePage = pageIndex.clamp(0, _pages.length - 1);
     final safeRatio = viewportRatio.clamp(0.0, 1.0);
-    final changed =
-        safePage != _currentPageIndex || (safeRatio - _viewportRatio).abs() > 0.01;
+    final changed = safePage != _currentPageIndex ||
+        (safeRatio - _viewportRatio).abs() > 0.01;
     _currentPageIndex = safePage;
     _viewportRatio = safeRatio;
 
@@ -306,7 +346,8 @@ class ComicReaderAdapter extends ChangeNotifier {
     }
 
     if (changed) {
-      onUserViewportChanged?.call(_currentChapter.chapterId, safePage, safeRatio);
+      onUserViewportChanged?.call(
+          _currentChapter.chapterId, safePage, safeRatio);
       notifyListeners();
     }
   }
@@ -325,6 +366,10 @@ class ComicReaderAdapter extends ChangeNotifier {
     int initialPage = 0,
     bool clearChapterNotice = true,
   }) async {
+    if (onOpenChapter != null) {
+      await onOpenChapter!(chapter, initialPage);
+      return;
+    }
     _loadingChapter = true;
     _overlayError = null;
     _returnOriginPageIndex = null;
@@ -409,7 +454,8 @@ class ComicReaderAdapter extends ChangeNotifier {
     }
     _syncState = _syncState.copyWith(
       followMode: mode,
-      isDetached: mode == ComicFollowMode.freeRead ? _syncState.isDetached : false,
+      isDetached:
+          mode == ComicFollowMode.freeRead ? _syncState.isDetached : false,
     );
     notifyListeners();
   }
@@ -462,7 +508,8 @@ class ComicReaderAdapter extends ChangeNotifier {
     if (_pokeCooldownSeconds > 0) return;
     onSendPoke?.call();
     final partnerName = _syncState.partnerMember?.nickname ?? '伴侣';
-    final partnerPage = (_syncState.partnerMember?.pageIndex ?? _currentPageIndex) + 1;
+    final partnerPage =
+        (_syncState.partnerMember?.pageIndex ?? _currentPageIndex) + 1;
     _pokeNotice = '已轻戳 $partnerName（在第 $partnerPage 页）';
     _pokeCooldownSeconds = 3;
     _pokeCooldownTimer?.cancel();
@@ -494,8 +541,12 @@ class ComicReaderAdapter extends ChangeNotifier {
   }
 
   void returnToLeader() {
-    onReturnToLeader?.call();
-    final leaderPage = _syncState.leaderMember?.pageIndex ?? _syncState.anchorPageIndex;
+    if (onReturnToLeader != null) {
+      onReturnToLeader!();
+      return;
+    }
+    final leaderPage =
+        _syncState.leaderMember?.pageIndex ?? _syncState.anchorPageIndex;
     if (_pages.isNotEmpty) {
       _currentPageIndex = leaderPage.clamp(0, _pages.length - 1);
       _viewportRatio = _syncState.anchorViewportRatio.clamp(0.0, 1.0);
@@ -512,7 +563,10 @@ class ComicReaderAdapter extends ChangeNotifier {
     if (_currentPageIndex != member.pageIndex) {
       _returnOriginPageIndex = _currentPageIndex;
     }
-    onJumpToMember?.call(member);
+    if (onJumpToMember != null) {
+      onJumpToMember!(member);
+      return;
+    }
     if (_pages.isNotEmpty) {
       _currentPageIndex = member.pageIndex.clamp(0, _pages.length - 1);
       _viewportRatio = member.viewportRatio.clamp(0.0, 1.0);
@@ -523,6 +577,11 @@ class ComicReaderAdapter extends ChangeNotifier {
   void returnToOriginPage() {
     final origin = _returnOriginPageIndex;
     if (origin == null || _pages.isEmpty) return;
+    if (onOpenChapter != null) {
+      _returnOriginPageIndex = null;
+      reportUserViewport(origin, 0);
+      return;
+    }
     _currentPageIndex = origin.clamp(0, _pages.length - 1);
     _returnOriginPageIndex = null;
     notifyListeners();
@@ -553,9 +612,8 @@ class ComicReaderAdapter extends ChangeNotifier {
       myDeviceId: 'dev_me',
       hostDeviceId: 'dev_me',
       leaderId: 'dev_me',
-      followMode: isDuo
-          ? ComicFollowMode.viewportFollow
-          : ComicFollowMode.freeRead,
+      followMode:
+          isDuo ? ComicFollowMode.viewportFollow : ComicFollowMode.freeRead,
       anchorChapterId: _currentChapter.chapterId,
       anchorPageIndex: _currentPageIndex,
       anchorViewportRatio: _viewportRatio,

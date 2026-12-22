@@ -57,7 +57,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
   @override
   void initState() {
     super.initState();
-    _comic = widget.hubController?.findByMediaId(widget.comic.mediaId) ??
+    _comic = widget.hubController?.findBook(widget.comic) ??
         widget.comic;
     widget.hubController?.addListener(_syncFromHub);
   }
@@ -70,7 +70,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
   }
 
   void _syncFromHub() {
-    final fresh = widget.hubController?.findByMediaId(_comic.mediaId);
+    final fresh = widget.hubController?.findBook(_comic);
     if (fresh != null && mounted) {
       setState(() => _comic = fresh);
     }
@@ -96,7 +96,14 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
 
   Future<void> _toggleFavorite() async {
     if (widget.hubController != null) {
-      await widget.hubController!.toggleFavorite(_comic);
+      try {
+        await widget.hubController!.toggleFavorite(_comic);
+      } on Object catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('收藏保存失败（${error.runtimeType}）')));
+        }
+      }
     } else {
       setState(() => _comic = _comic.copyWith(isFavorited: !_comic.isFavorited));
     }

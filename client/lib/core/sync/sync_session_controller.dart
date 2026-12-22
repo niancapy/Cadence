@@ -35,6 +35,7 @@ class SyncSessionController extends ChangeNotifier {
 
   SessionMode mode = SessionMode.solo;
   SpaceCredentials? activeCredentials;
+  bool hasRoomSnapshot = false;
 
   String spaceName = '';
   bool isRoomLocked = false;
@@ -359,6 +360,7 @@ class SyncSessionController extends ChangeNotifier {
         if (comic._load(env)) return;
       }
       if (env.type == 'ROOM_SNAPSHOT') {
+        hasRoomSnapshot = true;
         mode = SessionMode.fromSpaceKind(env.payload['space_kind'] as String?);
         spaceName = env.payload['space_name'] as String? ?? spaceName;
         _updateRoster(env.payload);
@@ -687,6 +689,7 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void _teardownWsOnly() {
+    hasRoomSnapshot = false;
     comic._reset();
     _tickTimer?.cancel();
     _wsSub?.cancel();

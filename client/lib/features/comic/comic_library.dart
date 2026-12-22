@@ -1,0 +1,196 @@
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../core/comic/comic_models.dart';
+import '../../core/comic/local_comic_controller.dart';
+import '../../core/plugin/comic_demo.dart';
+import '../../core/plugin/plugin_repository_service.dart';
+import '../../core/storage/local_comic_store.dart';
+import '../plugins/plugin_hub_controller.dart';
+import 'comic_hub_controller.dart';
+import 'comic_ui_models.dart';
+
+Future<void> initializeComicDemo(PluginHubController plugins) async {
+  const key = 'cadence_comic_demo_initialized';
+  const id = 'mock_comic_demo';
+  final prefs = await SharedPreferences.getInstance();
+  if (prefs.getBool(key) == true || plugins.hasCorruptedLocalPluginsStorage) {
+    return;
+  }
+  final repository = plugins.repositoryService;
+  final installed = await repository.listPlugins();
+  if (!installed.any((p) => p.id == id && p.repoUrl == 'local://custom') &&
+      !plugins.localPlugins.any((p) => p.manifest.id == id) &&
+      await repository.isPluginEnabled(id)) {
+    await plugins.importLocalPlugin(
+        id: id, name: '离线漫画演示源', code: comicDemoSource);
+  }
+  if (!await prefs.setBool(key, true)) throw StateError('漫画演示源初始化记录保存失败');
+}
+
+LocalComicController createLocalComic(PluginRepositoryService repository) =>
+    LocalComicController(
+      store: LocalComicStore(),
+      canReuse: (media) async {
+        await repository.checkComicAuthorization(
+            repoUrl: media.book.repoUrl, pluginId: media.book.pluginId);
+        return true;
+      },
+      loadPages: (media) async {
+        final pages = await repository.resolveComicChapterPages(
+          repoUrl: media.book.repoUrl,
+          pluginId: media.book.pluginId,
+          comicId: media.book.mediaId,
+          chapterId: media.position.chapterId,
+        );
+        return [
+          for (final page in pages)
+            ComicPageSource(
+                index: page.index,
+                url: page.url,
+                httpHeaders: page.httpHeaders,
+                width: page.width,
+                height: page.height),
+        ];
+      },
+    );
+
+extension ComicSelection on ComicShelfEntry {
+  ComicBookKey get book =>
+      (repoUrl: repoUrl, pluginId: pluginId, mediaId: mediaId);
+
+  ComicMedia mediaFor(ComicChapterItem chapter,
+          [int page = 0, double ratio = 0]) =>
+      ComicMedia(
+          book: book,
+          title: title,
+          chapterTitle: chapter.title,
+          position: ComicPosition(chapter.chapterId, page, ratio));
+}
+
+ComicShelfEntry comicFromMedia(ComicMedia media, ComicEntry? entry) {
+  final chapters = {...?entry?.chapters};
+  chapters.putIfAbsent(media.position.chapterId, () => media.chapterTitle);
+  return ComicShelfEntry(
+    pluginId: media.book.pluginId,
+    repoUrl: media.book.repoUrl,
+    mediaId: media.book.mediaId,
+    title: media.title,
+    sourceLabel: media.book.pluginId,
+    isFavorited: entry?.favorite ?? false,
+    chapters: [
+      for (final (index, chapter) in chapters.entries.indexed)
+        ComicChapterItem(
+            chapterId: chapter.key, title: chapter.value, index: index),
+    ],
+    readChapterIds: entry?.readChapterIds ?? const {},
+    lastChapterId:
+        entry?.started == true ? entry!.media.position.chapterId : null,
+    lastPageIndex: entry?.media.position.pageIndex ?? 0,
+    lastViewportRatio: entry?.media.position.viewportRatio ?? 0,
+  );
+}
+
+ComicHubController createComicHub(
+    PluginRepositoryService repository, LocalComicController reader) {
+  final store = reader.store;
+  return ComicHubController(
+    initialComics: const [],
+    onSearchComics: (query) async {
+      final result = await repository.searchComicsAcrossEnabledPlugins(query);
+      if (result.items.isEmpty && result.failures.isNotEmpty) {
+        throw StateError('请检查漫画源授权与网络连接');
+      }
+      return [
+        for (final hit in result.items)
+          ComicShelfEntry(
+              pluginId: hit.plugin.id,
+              repoUrl: hit.plugin.repoUrl,
+              mediaId: hit.item.mediaId,
+              title: hit.item.title,
+              coverUrl: hit.item.cover,
+              statusText: hit.item.remark,
+              sourceLabel: hit.plugin.name,
+              isFavorited: false),
+      ];
+    },
+    onLoadComicDetail: (comic) async {
+      final detail = await repository.getComicDetail(
+          repoUrl: comic.repoUrl,
+          pluginId: comic.pluginId,
+          comicId: comic.mediaId);
+      final chapters = [
+        for (final chapter in detail.chapters)
+          ComicChapterItem(
+              chapterId: chapter.chapterId,
+              title: chapter.title,
+              index: chapter.index,
+              updatedAtMs: chapter.updatedAtMs),
+      ];
+      final updated = comic.copyWith(
+          title: detail.title,
+          coverUrl: detail.cover,
+          description: detail.desc,
+          chapters: chapters);
+      await store.cacheBook(updated.mediaFor(chapters.first),
+          {for (final chapter in chapters) chapter.chapterId: chapter.title});
+      final saved = store[comic.book]!;
+      return updated.copyWith(
+        isFavorited: saved.favorite,
+        readChapterIds: saved.readChapterIds,
+        lastChapterId: saved.started ? saved.media.position.chapterId : null,
+        lastPageIndex: saved.media.position.pageIndex,
+        lastViewportRatio: saved.media.position.viewportRatio,
+      );
+    },
+    onToggleFavorite: (comic, favorite) =>
+        store.setFavorite(comic.mediaFor(comic.resumeChapter!), favorite),
+    onRecordReadProgress: (
+        {required comic,
+        required chapterId,
+        required pageIndex,
+        required pageTotal,
+        required viewportRatio,
+        required markChapterRead}) async {
+      reader.onUserViewport(ComicPosition(chapterId, pageIndex, viewportRatio));
+    },
+  );
+}
+
+Future<void> restoreComicLibrary(ComicHubController hub, LocalComicStore store,
+    PluginRepositoryService repository) async {
+  await store.load();
+  final entries = {...store.history, ...store.favorites};
+  final books = [
+    for (final entry in entries) comicFromMedia(entry.media, entry)
+  ];
+  hub.replaceComics(books);
+  final plugins = await repository.listPlugins();
+  if (!plugins.any((p) =>
+          p.repoUrl == 'local://custom' &&
+          p.id == 'mock_comic_demo' &&
+          p.type == 'comic') ||
+      !await repository.isPluginEnabled('mock_comic_demo')) {
+    return;
+  }
+  final demo = await repository.searchComics(
+      repoUrl: 'local://custom', pluginId: 'mock_comic_demo', keyword: '');
+  hub.replaceComics([
+    ...books,
+    for (final item in demo)
+      if (!entries.any((e) =>
+          e.media.book ==
+          (
+            pluginId: 'mock_comic_demo',
+            repoUrl: 'local://custom',
+            mediaId: item.mediaId
+          )))
+        ComicShelfEntry(
+            pluginId: 'mock_comic_demo',
+            repoUrl: 'local://custom',
+            mediaId: item.mediaId,
+            title: item.title,
+            coverUrl: item.cover,
+            statusText: item.remark,
+            isFavorited: false),
+  ]);
+}

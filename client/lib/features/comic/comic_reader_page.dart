@@ -85,8 +85,7 @@ class ComicReaderPage extends StatefulWidget {
 
 class _ComicReaderPageState extends State<ComicReaderPage> {
   final FocusNode _readerFocusNode = FocusNode(debugLabel: 'comic_reader_root');
-  final FocusNode _pinInputFocusNode =
-      FocusNode(debugLabel: 'comic_pin_input');
+  final FocusNode _pinInputFocusNode = FocusNode(debugLabel: 'comic_pin_input');
   final GlobalKey<_PersistentComicCanvasState> _canvasKey =
       GlobalKey<_PersistentComicCanvasState>();
 
@@ -117,6 +116,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
       );
     }
     widget.adapter.addListener(_onAdapterChanged);
+    _applyRequestedViewport();
   }
 
   @override
@@ -127,7 +127,22 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
     super.dispose();
   }
 
+  int? _scheduledViewport;
+  void _applyRequestedViewport() {
+    final adapter = widget.adapter;
+    final generation = adapter.viewportGeneration;
+    if (generation == null || generation == _scheduledViewport) return;
+    _scheduledViewport = generation;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || adapter.viewportGeneration != generation) return;
+      _canvasKey.currentState
+          ?.jumpToPage(adapter.currentPageIndex, adapter.viewportRatio);
+      adapter.reportViewportApplied(generation);
+    });
+  }
+
   void _onAdapterChanged() {
+    _applyRequestedViewport();
     if (!mounted) return;
     setState(() {});
   }
@@ -192,8 +207,8 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
             MediaQuery.sizeOf(context).width >= 900
         ? 2
         : 1;
-    final target = (widget.adapter.currentPageIndex + delta * step)
-        .clamp(0, total - 1);
+    final target =
+        (widget.adapter.currentPageIndex + delta * step).clamp(0, total - 1);
     _jumpToPage(target);
   }
 
@@ -260,7 +275,8 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
       child: Builder(
         builder: (themedCtx) {
           final colorScheme = Theme.of(themedCtx).colorScheme;
-          final paperBg = adapter.paperTheme.resolveBackgroundColor(colorScheme);
+          final paperBg =
+              adapter.paperTheme.resolveBackgroundColor(colorScheme);
           final size = MediaQuery.sizeOf(themedCtx);
           final isDesktop = size.width >= 900;
           final showDesktopDrawer =
@@ -408,8 +424,10 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                               adapter: adapter,
                               onJumpToMember: (member) {
                                 adapter.jumpToMember(member);
-                                _canvasKey.currentState
-                                    ?.jumpToPage(member.pageIndex);
+                                if (adapter.onJumpToMember == null) {
+                                  _canvasKey.currentState
+                                      ?.jumpToPage(member.pageIndex);
+                                }
                               },
                             ),
                           ),
@@ -497,8 +515,8 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                             error: adapter.overlayError!,
                             onRetry: () =>
                                 unawaited(adapter.retryCurrentChapter()),
-                            onOpenSources:
-                                widget.onOpenSources ?? adapter.onOpenPluginSources,
+                            onOpenSources: widget.onOpenSources ??
+                                adapter.onOpenPluginSources,
                           ),
                         ),
 
@@ -581,15 +599,27 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
     if (mounted) setState(() {});
   }
 
-  void jumpToPage(int pageIndex) {
+  List<double> _pageOffsets = const [];
+  bool _jumping = false;
+
+  void jumpToPage(int pageIndex, [double ratio = 0]) {
+    _jumping = true;
+    try {
+      _positionViewport(pageIndex, ratio);
+    } finally {
+      _jumping = false;
+    }
+  }
+
+  void _positionViewport(int pageIndex, double ratio) {
     final adapter = widget.adapter;
     if (adapter.readingMode == ComicReadingMode.webtoon) {
       if (_webtoonScrollCtrl.hasClients && adapter.pages.isNotEmpty) {
         final maxExtent = _webtoonScrollCtrl.position.maxScrollExtent;
-        final ratio = adapter.pages.length <= 1
-            ? 0.0
-            : pageIndex / (adapter.pages.length - 1);
-        _webtoonScrollCtrl.jumpTo((maxExtent * ratio).clamp(0.0, maxExtent));
+        if (pageIndex >= _pageOffsets.length - 1) return;
+        final top = _pageOffsets[pageIndex];
+        final height = _pageOffsets[pageIndex + 1] - top - 4;
+        _webtoonScrollCtrl.jumpTo((top + height * ratio).clamp(0.0, maxExtent));
       }
       return;
     }
@@ -662,9 +692,8 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
     if (adapter.pages.isEmpty) return;
     final isDouble = adapter.readingMode == ComicReadingMode.doublePage &&
         MediaQuery.sizeOf(context).width >= 900;
-    final nextPage =
-        (adapter.currentPageIndex + (isDouble ? delta * 2 : delta))
-            .clamp(0, adapter.pages.length - 1);
+    final nextPage = (adapter.currentPageIndex + (isDouble ? delta * 2 : delta))
+        .clamp(0, adapter.pages.length - 1);
     adapter.reportUserViewport(nextPage, 0.0);
     jumpToPage(nextPage);
   }
@@ -714,6 +743,14 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
             .clamp(420.0, constraints.maxWidth - 32)
         : constraints.maxWidth;
 
+    _pageOffsets = [0];
+    for (final page in adapter.pages) {
+      final height =
+          page.isFailed || (page.isLoading && adapter.imageForPage == null)
+              ? 220.0
+              : maxWidth / page.aspectRatio;
+      _pageOffsets.add(_pageOffsets.last + height + 4);
+    }
     return GestureDetector(
       key: const ValueKey('comic_webtoon_canvas'),
       behavior: HitTestBehavior.translucent,
@@ -722,23 +759,25 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
         onNotification: (notification) {
           if (notification is ScrollUpdateNotification &&
               _webtoonScrollCtrl.hasClients &&
-              adapter.pages.length > 1) {
-            final maxExtent = _webtoonScrollCtrl.position.maxScrollExtent;
-            if (maxExtent > 0) {
-              final fraction =
-                  (_webtoonScrollCtrl.offset / maxExtent).clamp(0.0, 1.0);
-              final pageIdx =
-                  (fraction * (adapter.pages.length - 1)).round();
-              adapter.reportUserViewport(pageIdx, fraction);
-            }
+              !_jumping &&
+              adapter.viewportGeneration == null) {
+            final offset = _webtoonScrollCtrl.offset;
+            final index = _pageOffsets
+                .lastIndexWhere((top) => top <= offset)
+                .clamp(0, adapter.pages.length - 1);
+            final height = _pageOffsets[index + 1] - _pageOffsets[index] - 4;
+            adapter.reportUserViewport(
+                index, (offset - _pageOffsets[index]) / height);
           }
           return false;
         },
-        child: ListView.separated(
+        child: ListView.builder(
           controller: _webtoonScrollCtrl,
-          padding: const EdgeInsets.symmetric(vertical: 72),
+          padding: EdgeInsets.only(
+              top: 72, bottom: math.max(72, constraints.maxHeight - 72)),
           itemCount: adapter.pages.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 4),
+          itemExtentBuilder: (index, _) =>
+              _pageOffsets[index + 1] - _pageOffsets[index],
           itemBuilder: (context, index) {
             final page = adapter.pages[index];
             return Center(
@@ -771,7 +810,11 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
         controller: _pageController,
         reverse: adapter.direction == ComicReadingDirection.rtl,
         itemCount: adapter.pages.length,
-        onPageChanged: (index) => adapter.reportUserViewport(index, 0.0),
+        onPageChanged: (index) {
+          if (!_jumping && adapter.viewportGeneration == null) {
+            adapter.reportUserViewport(index, 0.0);
+          }
+        },
         itemBuilder: (context, index) {
           final page = adapter.pages[index];
           return Center(
@@ -810,7 +853,10 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
         reverse: adapter.direction == ComicReadingDirection.rtl,
         itemCount: spreads.length,
         onPageChanged: (slot) {
-          if (slot >= 0 && slot < spreads.length) {
+          if (!_jumping &&
+              adapter.viewportGeneration == null &&
+              slot >= 0 &&
+              slot < spreads.length) {
             adapter.reportUserViewport(spreads[slot].first.index, 0.0);
           }
         },
@@ -881,7 +927,10 @@ class _ComicPageTile extends StatelessWidget {
     final bubbles = adapter.bubblesForPage(page.index);
 
     final Widget pageContent;
-    if (page.isLoading) {
+    final image = adapter.imageForPage?.call(page.index);
+    if (image != null) {
+      pageContent = RawImage(image: image, fit: BoxFit.contain);
+    } else if (page.isLoading) {
       pageContent = DecoratedBox(
         decoration: BoxDecoration(
           color: colorScheme.surfaceContainer,
@@ -952,7 +1001,8 @@ class _ComicPageTile extends StatelessWidget {
       pageContent = _buildDemoOrNetworkArtwork(context);
     }
 
-    if (!fitHeight && (page.isLoading || page.isFailed)) {
+    if (!fitHeight &&
+        (page.isFailed || (adapter.imageForPage == null && page.isLoading))) {
       return SizedBox(
         width: double.infinity,
         height: 220,
@@ -1000,15 +1050,12 @@ class _ComicPageTile extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDarkPaper = adapter.paperTheme.isDarkSurface(colorScheme);
-    final cardBg = isDarkPaper
-        ? const Color(0xFF1A1D24)
-        : const Color(0xFFFFFFFF);
-    final lineInk = isDarkPaper
-        ? const Color(0xFF343B4B)
-        : const Color(0xFFD9DEE8);
-    final textInk = isDarkPaper
-        ? const Color(0xFFE5E8F0)
-        : const Color(0xFF1C222D);
+    final cardBg =
+        isDarkPaper ? const Color(0xFF1A1D24) : const Color(0xFFFFFFFF);
+    final lineInk =
+        isDarkPaper ? const Color(0xFF343B4B) : const Color(0xFFD9DEE8);
+    final textInk =
+        isDarkPaper ? const Color(0xFFE5E8F0) : const Color(0xFF1C222D);
 
     final demoPanel = DecoratedBox(
       decoration: BoxDecoration(

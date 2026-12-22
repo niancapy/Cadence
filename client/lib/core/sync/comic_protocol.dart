@@ -71,10 +71,18 @@ class ComicSyncState {
       }
       positions[id] = position;
       if (member.containsKey('mode')) {
-        modes[id] = ComicFollowMode.parse(member['mode']);
+        final mode = ComicFollowMode.parse(member['mode']);
+        if (mode == ComicFollowMode.viewportFollow) {
+          throw const FormatException('漫画成员跟随模式无效');
+        }
+        modes[id] = mode;
       }
     }
     final follow = ComicFollow.fromJson(data);
+    if (follow.mode != ComicFollowMode.viewportFollow &&
+        follow.mode != ComicFollowMode.freeRead) {
+      throw const FormatException('漫画房间模式无效');
+    }
     final pins = [
       for (final pin in (data['pins'] as List? ?? const []))
         ComicPinBubble.fromJson(pin)
@@ -111,6 +119,7 @@ class ComicPinBubble {
   final String text;
   final String? senderId;
   final String? senderName;
+  final int? remainingMs;
 
   ComicPinBubble(
       {required this.mediaSeq,
@@ -120,9 +129,13 @@ class ComicPinBubble {
       required this.normY,
       required String text,
       this.senderId,
-      this.senderName})
+      this.senderName,
+      this.remainingMs})
       : text = comicText(text.trim()) {
     comicIndex(mediaSeq);
+    if (remainingMs != null && (remainingMs! < 1 || remainingMs! > 10000)) {
+      throw const FormatException('气泡有效期无效');
+    }
     comicId(chapterId);
     comicIndex(pageIndex);
     comicRatio(normX);
@@ -140,7 +153,8 @@ class ComicPinBubble {
       normY: comicRatio(data['norm_y']),
       text: comicText(data['text']),
       senderId: _identity(data['sender_id']),
-      senderName: comicText(data['sender_name']));
+      senderName: comicText(data['sender_name']),
+      remainingMs: data['remaining_ms'] as int?);
 
   Map<String, dynamic> toJson() => {
         'media_seq': mediaSeq,
@@ -151,6 +165,7 @@ class ComicPinBubble {
         'text': text,
         if (senderId != null) 'sender_id': senderId,
         if (senderName != null) 'sender_name': senderName,
+        if (remainingMs != null) 'remaining_ms': remainingMs,
       };
 
   /// Hit testing uses the rendered image after zoom, translation and safe-area offsets.

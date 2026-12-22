@@ -3,20 +3,20 @@
 > 仅用于需要落盘的大方案或跨窗口/跨 Agent 交接；完成后删除或归档，避免误提交临时草稿。
 
 - **目标与验收标准**：承接[路线图](2026-12-22-cadence-mvp-roadmap.md)的漫画部分。Wave 5 在无中转服、断网环境用已导入样例完成书架、条漫/翻页、预取和重启续读，并用真实 Go 服务验收协议。Wave 6 在 Android 与桌面跨端共读，完成双人锁房与跨天续读、多人领读与头像轨、定位气泡、弱网重连和无损退房。两波均需通过 V1 视频回归，房间数据无图片直链或请求头。
-- **当前状态**：规划基线为 `念念/plan-comic-arch` 的 `8f2852c`，起始工作树干净。本批交付[漫画契约](../architecture/subsystems/comic-reader-sync.md)、子系统入口、生成索引和本计划。业务实现待派发，界面稿由并行设计任务交付至 `docs/design/comic-ux.md`。
+- **当前状态**：规划基线为 `念念/plan-comic-arch` 的 `8f2852c`，起始工作树干净。本批交付[漫画契约](../architecture/subsystems/comic-reader-sync.md)、子系统入口、生成索引和本计划。Wave 5 四轨已集成，待独立审阅，界面稿由并行设计任务交付至 `docs/design/comic-ux.md`。
 
 ## 进度
 
 - [x] 核对 V1 的空间事务、视频屏障、插件清单、凭证解码、热切换与 UI 装配路径。
 - [x] 对齐双人停稳接管、多人按实际领读者归队、同话自由翻页与全员切话、已绑定房邀请与续读、逐话已读和可选更新时间。
 - [ ] 开工前由主人按 [AGENTS.md](../../AGENTS.md) 确认公开 SDK、Schema 和数据兼容方案，包括 `comic=1` 与混合版本入房策略。若需要新增外部依赖，另行确认。
-- [ ] Wave 5 同时派发 5A、5B、5C、5D。先冻结消息样例、插件返回值和 UI 回调，B、C 分别先交付可编译的接口提交。C 接 B，D 接 B/C，再由集成者串联四支。
+- [x] Wave 5 同时派发 5A、5B、5C、5D。先冻结消息样例、插件返回值和 UI 回调，B、C 分别先交付可编译的接口提交。C 接 B，D 接 B/C，再由集成者串联四支。
 - [ ] Wave 5 集成后跑全量门禁、独立审阅与复盘，通过后从同一基线并行派发 6A、6B、6C、6D。
 - [ ] Wave 6 集成后执行双端和多人真机矩阵，提交验收记录，独立审阅、修复回测、复盘并归档本计划。
 
 ## 已排除的死路 / 关键发现
 
-- [现有 Schema](../../protocol/ws_messages.schema.json) 对视频强制 `ep_id`，旧 Dart 会直接转换该字段。仅增加 `media_type` 仍会让旧端在 REST、快照或换片时失败。漫画用独立分支，加入前检查能力，重连按连接能力过滤，旧端在线的视频房拒绝换入漫画。新端连旧服缺能力回显时保留单人阅读。
+- [现有 Schema](../../protocol/ws_messages.schema.json) 对视频强制 `ep_id`，旧 Dart 会直接转换该字段。仅增加 `media_type` 仍会让旧端在 REST、快照或换片时失败。漫画用独立分支，加入前检查能力，重连在替换连接前拒绝旧端，旧端在线的视频房拒绝换入漫画。新端连旧服缺能力回显时保留单人阅读。
 - [Room](../../server/internal/hub/room.go) 对视频装载默认启动 10 秒屏障，`RESYNC_ME` 发送视频控制。漫画须在两处提前分派。双人平等跟随时，另一方主动滚动或翻页停稳可原子接管唯一锚点。多人归队对齐实际 `leader_id`。
 - `FREE_READ` 仅允许同话、同一 `media_seq` 内自由翻页。切话统一走 `LOAD_MEDIA`，按 `CO_CONTROL` 或 `HOST_ONLY` 校验，成功后推进 `media_seq` 并同步全员。想留在旧话时先热卸载回单人。
 - [仓库服务](../../client/lib/core/plugin/plugin_repository_service.dart) 和运行时固定检查视频，旧端遇到漫画会拒绝整个索引。演示源另列漫画索引，新宿主按类型恢复完整目录并过滤视频入口。只拿到地址不足以验收，须带头请求并解码真实图片。
@@ -43,13 +43,13 @@
 - 回归用临时目录与固定消息序列。覆盖旧档与非法旧 ID、旧端加入不耗票、混合连接、并发抢第二席、保存失败不广播且可重试、重启还原第 3 页比例 0.42、换回视频清理漫画状态。验证非法比值、URL、冒名、错话、旧连接、过期代次、越权切模式和气泡限频，检查慢连接不阻塞其他人。
 - 必跑根目录 `make validate-json`、`go -C server test -race ./internal/hub ./cmd/cadence-server`、`make e2e-smoke`。用 Go/Dart 固定样例核对字段和类型，JSON 解析只覆盖语法。
 
-**5B · 漫画源与宿主，依赖已确认 SDK。** 在 `mock_comic_demo.js`、`comic-index.json` 与 `plugins-repo/test/comic.test.js` 落实离线样例。为清单、QuickJS、仓库添加类型分派、详情和页表解析，交付给 C/D。保留 V1 索引、视频导入默认值和已有视频契约测试。
+**5B · 漫画源与宿主，依赖已确认 SDK。** 在 `mock_comic_demo.js`、`comic-index.json` 与 `plugins/test/comic.test.js` 落实离线样例。为清单、QuickJS、仓库添加类型分派、详情和页表解析，交付给 C/D。保留 V1 索引、视频导入默认值和已有视频契约测试。
 
 - `ComicChapter` 增加可选 `updated_at_ms`。两话样例分别提供固定 Unix 毫秒整数和省略字段两种输入，Node 与 Dart 对拍稳定 `chapter_id`、时间值和缺省行为。
 - 回归真实脚本的两话顺序、分页、空搜索、未知话报错、逻辑 ID、页码缺口、尺寸、PNG 解码、非法头和错误导出。验证混合目录、同 ID 跨仓隔离、禁用、退订、升级失败保留原版本、旧视频搜索只返回视频。
-- 必跑根目录 `node --check plugins-repo/examples/mock_comic_demo.js`、`node --test plugins-repo/test/comic.test.js`、`make test-plugins`。在 `client/` 执行 `flutter pub get`、`flutter test --no-pub test/core/plugin`。
+- 必跑根目录 `node --check plugins-repo/examples/mock_comic_demo.js`、`node --test plugins/test/comic.test.js`、`make test-plugins`。在 `client/` 执行 `flutter pub get`、`flutter test --no-pub test/core/plugin`。
 
-**5C · 本地控制器与协议模型，依赖已确认坐标定义，解析接线等 5B 接口。** 交付 `comic_models.dart`、`local_comic_history_store.dart`、`local_comic_controller.dart`、`comic_image_preloader.dart`，对齐 5A 的 Dart 解码与视频兼容分支。先给 D 阅读快照、动作和定位完成回调。单人路径零 REST、零 WS。
+**5C · 本地控制器与协议模型，依赖已确认坐标定义，解析接线等 5B 接口。** 交付 `comic_models.dart`、`local_comic_store.dart`、`local_comic_controller.dart`、`comic_image_preloader.dart`，对齐 5A 的 Dart 解码与视频兼容分支。先给 D 阅读快照、动作和定位完成回调。单人路径零 REST、零 WS。
 
 - `LocalComicHistoryStore` 按书持久化 `read_chapter_ids: Set<String>`，旧记录缺字段读为空集。跳读并读完第 2 话后重启，断言仅 `river:2` 已读、第 1 话未读、未读数为 1。重读、预取、目录重排和下架按当前目录与已读 ID 的差集计数。
 - 回归独读、同书跨仓、零页、换话竞态、坏档、写盘失败重试、后台保存及重启续读。固定图片和头核对可见页优先、预取去重、同 URL 异头隔离、过期请求失效、旋转后归一化定位。用旧视频消息与漫画样例双向编解码，拒绝缺字段与混搭。

@@ -16,7 +16,7 @@ Cadence 是本地优先的跨端播放器。Flutter 客户端负责播放，Quic
 | --- | --- |
 | [client/](client/) | `cadence_client`，播放器、插件宿主、同步会话与页面 |
 | [server/](server/) | `cadence-server`，含[启动入口](server/cmd/cadence-server/)与[部署配置](server/deploy/) |
-| [protocol/](protocol/) | [WebSocket 消息结构](protocol/ws_messages.schema.json) |
+| [protocol/](protocol/) | [WebSocket 消息结构](shared/protocol/protocol.v1.json) |
 | [plugins-repo/](plugins-repo/) | [插件索引](plugins-repo/index.json)、示例与模板 |
 | [docs/](docs/) · [scripts/](scripts/) | 架构、设计、计划、工程规则与索引生成脚本 |
 
@@ -40,7 +40,7 @@ go run ./cmd/cadence-server -addr 127.0.0.1:8080 -data ./data
 ```sh
 cd client
 flutter pub get
-flutter analyze --no-pub --no-fatal-infos
+flutter analyze --no-pub
 flutter test --no-pub
 flutter run -d windows --dart-define=CADENCE_SERVER_URL=http://127.0.0.1:8080
 ```
@@ -48,7 +48,7 @@ flutter run -d windows --dart-define=CADENCE_SERVER_URL=http://127.0.0.1:8080
 **协议、插件与规则**使用 Node.js 校验。修改规则头后先运行 `node scripts/rule-index.mjs write`。
 
 ```sh
-node -e "for (const f of process.argv.slice(1)) { JSON.parse(require('node:fs').readFileSync(f, 'utf8')); console.log(f, 'OK') }" protocol/ws_messages.schema.json plugins-repo/index.json
+node -e "for (const f of process.argv.slice(1)) { JSON.parse(require('node:fs').readFileSync(f, 'utf8')); console.log(f, 'OK') }" shared/protocol/protocol.v1.json shared/protocol/media-examples.json protocol/ws_messages.schema.json plugins-repo/index.json plugins/repo/comic-index.json
 node --check plugins-repo/examples/mock_vod_demo.js
 node --check plugins-repo/templates/maccms_v10_template.js
 node scripts/rule-index.mjs check

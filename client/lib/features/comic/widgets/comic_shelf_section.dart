@@ -46,7 +46,11 @@ class ComicShelfSection extends StatelessWidget {
     final continueItems = controller.continueReadingComics;
     final shelf = controller.shelfComics;
 
-    if (shelf.isEmpty && continueItems.isEmpty) {
+    final suggestions = controller.allComics
+        .where((book) => !book.isFavorited && !book.hasProgress)
+        .toList();
+    if (controller.libraryError != null) return Text(controller.libraryError!);
+    if (shelf.isEmpty && continueItems.isEmpty && suggestions.isEmpty) {
       return Center(
         child: Container(
           key: const ValueKey('comic_empty_shelf_state'),
@@ -116,20 +120,27 @@ class ComicShelfSection extends StatelessWidget {
           _buildContinueStrip(context, continueItems),
           const SizedBox(height: 30),
         ],
-        Row(
-          children: [
-            Text('我的书架', style: theme.textTheme.titleMedium),
-            const Spacer(),
-            Text(
-              '共 ${shelf.length} 部',
-              style: CadenceTypography.tabular(
-                theme.textTheme.bodySmall ?? const TextStyle(),
+        if (shelf.isNotEmpty) ...[
+          Row(
+            children: [
+              Text('我的书架', style: theme.textTheme.titleMedium),
+              const Spacer(),
+              Text(
+                '共 ${shelf.length} 部',
+                style: CadenceTypography.tabular(
+                  theme.textTheme.bodySmall ?? const TextStyle(),
+                ),
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
-        _buildCoverGrid(context, shelf),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _buildCoverGrid(context, shelf),
+        ],
+        if (suggestions.isNotEmpty) ...[
+          Text('发现漫画', style: theme.textTheme.titleMedium),
+          const SizedBox(height: 14),
+          _buildCoverGrid(context, suggestions),
+        ],
       ],
     );
   }

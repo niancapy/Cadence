@@ -137,7 +137,7 @@ void main() {
       ..remove('page_index')
       ..remove('viewport_ratio');
     expect(ComicMedia.fromJson(abbreviated).toJson(),
-        {...descriptor, 'page_index': 0, 'viewport_ratio': 0.0});
+        {...abbreviated, 'page_index': 0, 'viewport_ratio': 0.0});
     for (final invalid in [
       {'media_type': 'audio'},
       {'media_type': null},

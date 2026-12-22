@@ -211,7 +211,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     if (!mounted) return;
     final selected = _selectedPlugin;
     if (selected != null) {
-      final stillEnabled = widget.pluginHub.enabledPlugins.any(
+      final stillEnabled = widget.pluginHub.enabledVideoPlugins.any(
         (p) => p.id == selected.id && p.repoUrl == selected.repoUrl,
       );
       if (!stillEnabled) {
@@ -1036,7 +1036,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
           const SizedBox(width: 6),
           Flexible(
             child: Text(
-              enabled ? '本地导入 · v${plugin.version}' : '本地导入 · 已停用',
+              "${plugin.type == 'comic' ? '漫画' : '视频'} · 本地导入 · ${enabled ? 'v${plugin.version}' : '已停用'}",
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -1087,7 +1087,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                   overflow: TextOverflow.ellipsis,
                 ),
                 Text(
-                  enabled ? 'v${plugin.version}' : 'v${plugin.version} · 已停用',
+                  "${plugin.type == 'comic' ? '漫画' : '视频'} · v${plugin.version}${enabled ? '' : ' · 已停用'}",
                   style: CadenceTypography.tabular(
                     theme.textTheme.bodySmall ?? const TextStyle(),
                   ),
@@ -1108,7 +1108,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   Widget _buildSearchAndDetailSection(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final enabledPlugins = widget.pluginHub.enabledPlugins;
+    final enabledPlugins = widget.pluginHub.enabledVideoPlugins;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1209,7 +1209,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
-    if (widget.pluginHub.enabledPlugins.isEmpty) {
+    if (widget.pluginHub.enabledVideoPlugins.isEmpty) {
       return Container(
         key: const ValueKey('plugin_hub_no_enabled_sources'),
         width: double.infinity,
@@ -1298,7 +1298,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     }
 
     final showSourceLabel =
-        _selectedPlugin == null && widget.pluginHub.enabledPlugins.length > 1;
+        _selectedPlugin == null && widget.pluginHub.enabledVideoPlugins.length > 1;
 
     return Material(
       key: const ValueKey('plugin_hub_results'),

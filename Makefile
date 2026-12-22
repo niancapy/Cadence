@@ -13,7 +13,7 @@ client-get:
 	cd client && $(FLUTTER) pub get
 
 validate-json:
-	node -e "for (const file of process.argv.slice(1)) { JSON.parse(require('node:fs').readFileSync(file, 'utf8')); console.log(file, 'OK') }" protocol/ws_messages.schema.json plugins-repo/index.json
+	node -e "for (const file of process.argv.slice(1)) { JSON.parse(require('node:fs').readFileSync(file, 'utf8')); console.log(file, 'OK') }" shared/protocol/protocol.v1.json shared/protocol/media-examples.json protocol/ws_messages.schema.json plugins-repo/index.json plugins/repo/comic-index.json
 
 test-server:
 	go -C server mod verify
@@ -23,7 +23,7 @@ test-server:
 
 test-plugins: validate-json
 	node scripts/check-plugin-syntax.mjs
-	node --test plugins-repo/test/*.test.js
+	node --test plugins-repo/test/*.test.js plugins/test/*.test.js
 
 test-client: client-get
 	cd client && $(FLUTTER) analyze --no-pub
