@@ -1,0 +1,12 @@
+﻿.DS_Store
+Thumbs.db
+*.log
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+server/bin/
+server/data/
+.env
+
