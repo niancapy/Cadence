@@ -2640,6 +2640,45 @@
   let duoTakeoverTimer = null;
   const DUO_TAKEOVER_SETTLE_MS = 180;
 
+  // Anti-loop programmatic scroll isolation & 350ms cooldown (A:77, A:115)
+  const REMOTE_COOLDOWN_MS = 350;
+  let remoteApplyingOpId = 0;
+  let remoteApplyingActive = false;
+  let remoteCooldownUntil = 0;
+  let remoteApplyEndTimer = null;
+  let lastProgrammaticScrollTop = null;
+  let hasPendingUserScrollGesture = false;
+  let scrollTimer = null;
+
+  function beginRemoteViewportApply() {
+    cancelDuoTakeoverTimer();
+    clearTimeout(scrollTimer);
+    hasPendingUserScrollGesture = false;
+    const opId = ++remoteApplyingOpId;
+    remoteApplyingActive = true;
+    remoteCooldownUntil = Date.now() + REMOTE_COOLDOWN_MS;
+    if (remoteApplyEndTimer !== null) clearTimeout(remoteApplyEndTimer);
+    // Complete apply phase once programmatic smooth scroll settles, then enforce full 350ms cooldown
+    remoteApplyEndTimer = setTimeout(() => onViewportApplied(opId), 120);
+    return opId;
+  }
+
+  function onViewportApplied(opId) {
+    if (opId !== remoteApplyingOpId) return;
+    if (remoteApplyEndTimer !== null) {
+      clearTimeout(remoteApplyEndTimer);
+      remoteApplyEndTimer = null;
+    }
+    remoteApplyingActive = false;
+    remoteCooldownUntil = Date.now() + REMOTE_COOLDOWN_MS;
+    const vpEl = $('readerViewport');
+    if (vpEl) lastProgrammaticScrollTop = vpEl.scrollTop;
+  }
+
+  function isInRemoteAntiLoopLock() {
+    return remoteApplyingActive || Date.now() < remoteCooldownUntil;
+  }
+
   function cancelDuoTakeoverTimer() {
     if (duoTakeoverTimer !== null) {
       clearTimeout(duoTakeoverTimer);
@@ -3449,15 +3488,20 @@
     }
 
     if (userInitiated) {
-      if (state.mode === 'duo' && state.duoSync === 'follow') {
+      if (state.mode === 'duo') {
         if (state.duoLeaderId === 'me') {
+          // A:80: Active leader always maintains the shared resume bookmark (duoSnapshot),
+          // both in VIEWPORT_FOLLOW and in FREE_READ (without dragging partner in FREE_READ).
           state.duoDetached = false;
-          state.duoPartnerPage = clamped;
+          if (state.duoSync === 'follow') {
+            state.duoPartnerPage = clamped;
+          }
           persistDuoSnapshot(state.currentChapterId, clamped);
-        } else {
+        } else if (state.duoSync === 'follow') {
           // A:77 Duo equal follow: respond locally immediately, start 180ms settle timer to take over leader_id
           scheduleDuoLeaderTakeover(clamped);
         }
+        // In FREE_READ when duoLeaderId !== 'me': flipping does NOT trigger takeover or overwrite duoSnapshot
       }
       if (state.mode === 'party' && state.partySync === 'lead' && clamped !== getPartyLeader().page) {
         state.partyDetached = true;
@@ -3466,8 +3510,14 @@
 
     const effLayout = (state.layout === 'double' && state.viewport === 'mobile') ? 'single' : state.layout;
     if (effLayout !== 'webtoon') {
+      if (!userInitiated) {
+        beginRemoteViewportApply();
+      }
       renderPages();
     } else if (scrollIntoView) {
+      if (!userInitiated) {
+        beginRemoteViewportApply();
+      }
       const targetEl = persistentPageNodes.get(state.currentPage);
       if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
@@ -3720,13 +3770,19 @@
       state.duoSync = btn.dataset.duoSync;
       if (state.duoSync === 'follow') {
         state.duoDetached = false;
-        state.duoLeaderId = 'partner';
+        // Preserve actual room leader_id; only sync to partner if partner is currently leader
+        if (state.duoLeaderId === 'partner') {
+          goToPage(state.duoPartnerPage, true, { userInitiated: false });
+        } else {
+          state.duoPartnerPage = state.currentPage;
+          persistDuoSnapshot(state.currentChapterId, state.currentPage);
+        }
       }
       renderReaderHud();
       pushBanner(
         state.duoSync === 'follow'
           ? '已切换为「视口跟随」：由单一领读锚点 180ms 节流同步'
-          : '已切换为「同话自由翻页」：互不抢夺视口',
+          : '已切换为「同话自由翻页」：互不抢夺视口，领读者继续维护共享续读点',
         'duo', null, null, 2400
       );
     });
@@ -3734,22 +3790,40 @@
   $('duoStatusPill').addEventListener('click', () => {
     cancelDuoTakeoverTimer();
     state.duoDetached = false;
-    state.duoLeaderId = 'partner';
+    // In FREE_READ clicking partner badge jumps locally only without altering leader_id (A:80)
     goToPage(state.duoPartnerPage, true, { userInitiated: false });
     renderBubbles(state.duoPartnerPage);
   });
   $('btnSimPartnerTurn').addEventListener('click', () => {
     state.duoPartnerPage = (state.duoPartnerPage + 1) % MANGA_PAGES.length;
-    state.duoLeaderId = 'partner';
-    persistDuoSnapshot(state.currentChapterId, state.duoPartnerPage);
-    // Never force-jump when user is in free-read, detached, or mid-gesture settle window!
-    if (state.duoSync === 'follow' && !state.duoDetached && !state.duoGesturePending) {
+    if (state.duoSync === 'free') {
+      // A:80 FREE_READ: flipping never triggers takeover; only the current real leader updates duoSnapshot
+      if (state.duoLeaderId === 'partner') {
+        persistDuoSnapshot(state.currentChapterId, state.duoPartnerPage);
+      }
+      renderReaderHud();
+      pushBanner(
+        `小葵正在看第 ${state.duoPartnerPage + 1} 页（同话自由翻页，不抢领读权）`,
+        'duo',
+        '过去看看',
+        () => { cancelDuoTakeoverTimer(); goToPage(state.duoPartnerPage, true, { userInitiated: false }); },
+        3000
+      );
+      return;
+    }
+
+    // VIEWPORT_FOLLOW: partner takes over / advances anchor only if local user is not mid-gesture
+    if (!state.duoGesturePending) {
+      state.duoLeaderId = 'partner';
+      persistDuoSnapshot(state.currentChapterId, state.duoPartnerPage);
+    }
+    if (!state.duoDetached && !state.duoGesturePending) {
       goToPage(state.duoPartnerPage, true, { userInitiated: false });
       pushBanner(`小葵（领读）翻到了第 ${state.duoPartnerPage + 1} 页，视口已同步跟随`, 'duo', null, null, 2400);
     } else {
       renderReaderHud();
       pushBanner(
-        `小葵正在看第 ${state.duoPartnerPage + 1} 页（当前为${state.duoSync === 'free' ? '自由翻页' : '暂离'}态，未强制跳页）`,
+        `小葵正在看第 ${state.duoPartnerPage + 1} 页（当前为暂离态，未强制跳页）`,
         'duo',
         '过去看看',
         () => { cancelDuoTakeoverTimer(); state.duoDetached = false; goToPage(state.duoPartnerPage, true, { userInitiated: false }); },
@@ -3843,13 +3917,48 @@
     state.zoomPct = Number(e.target.value); renderPages(); renderReaderHud();
   });
 
-  // Webtoon Scroll Tracking — Top-Edge Viewport Anchor (strictly aligned with A:113)
-  let scrollTimer = null;
+  // Track genuine local user scroll gestures so programmatic/inertia scrolls never masquerade as user input
+  ['wheel', 'touchstart', 'pointerdown'].forEach((evName) => {
+    $('readerViewport').addEventListener(evName, () => {
+      if (!isInRemoteAntiLoopLock()) {
+        hasPendingUserScrollGesture = true;
+      }
+    }, { passive: true });
+  });
+
+  // Webtoon Scroll Tracking — Top-Edge Viewport Anchor + 350ms Anti-Loop Lock (A:77, A:113, A:115)
   $('readerViewport').addEventListener('scroll', () => {
     if (state.layout !== 'webtoon') return;
+    const vpEl = $('readerViewport');
+
+    // During programmatic remote scroll: keep extending completion debounce and never treat as user input
+    if (remoteApplyingActive) {
+      lastProgrammaticScrollTop = vpEl.scrollTop;
+      const opId = remoteApplyingOpId;
+      if (remoteApplyEndTimer !== null) clearTimeout(remoteApplyEndTimer);
+      remoteApplyEndTimer = setTimeout(() => onViewportApplied(opId), 80);
+      return;
+    }
+
+    // Strictly suppress echo/inertia scrolls during 350ms post-apply cooldown window
+    if (Date.now() < remoteCooldownUntil) {
+      lastProgrammaticScrollTop = vpEl.scrollTop;
+      return;
+    }
+
+    // Ignore residual browser scroll events when no local user gesture occurred
+    if (!hasPendingUserScrollGesture) {
+      return;
+    }
+
+    const scrollOpId = remoteApplyingOpId;
     clearTimeout(scrollTimer);
     scrollTimer = setTimeout(() => {
-      const vp = $('readerViewport').getBoundingClientRect();
+      // Re-verify anti-loop lock and opId after 60ms debounce
+      if (isInRemoteAntiLoopLock() || scrollOpId !== remoteApplyingOpId) return;
+      hasPendingUserScrollGesture = false;
+
+      const vp = vpEl.getBoundingClientRect();
       const topHudHeight = state.hudHidden ? 0 : $('readerTopHud').getBoundingClientRect().height;
       const viewportTop = vp.top + topHudHeight;
       const rects = [];
@@ -3863,11 +3972,13 @@
       if (activeIdx !== state.currentPage) {
         state.currentPage = activeIdx;
         maybeMarkChapterReadOnLastPage(activeIdx);
-        if (state.mode === 'duo' && state.duoSync === 'follow') {
+        if (state.mode === 'duo') {
           if (state.duoLeaderId === 'me') {
-            state.duoPartnerPage = activeIdx;
+            if (state.duoSync === 'follow') {
+              state.duoPartnerPage = activeIdx;
+            }
             persistDuoSnapshot(state.currentChapterId, activeIdx);
-          } else {
+          } else if (state.duoSync === 'follow') {
             scheduleDuoLeaderTakeover(activeIdx);
           }
         }
@@ -4021,6 +4132,50 @@
       results.item4TopEdgeAndPersistentDom = edgeNoPremature && gapPicksNext && duoNodesSame && partyNodesSame && backSoloSame;
       results.item6UnreadReadAndUpdatedAtMs = (unreadInitial === 3) && readSetNotPolluted && detachDidNotMarkRead && markedOnLastPage && updatedAtOk;
       results.item7DetailClickOpensReader = detailOpensReader;
+
+      // (8) Anti-loop 350ms cooldown: remote jump to last page (page 4) in tall viewport (1100px)
+      // where browser scroll lands with page 3 at top edge -> residual scroll after 60+180ms must NOT take over or revert shared page 4 -> 3
+      openComicReader('duo', 0);
+      state.layout = 'webtoon';
+      state.duoSync = 'follow';
+      state.duoLeaderId = 'partner';
+      state.duoDetached = false;
+      state.duoPartnerPage = 2;
+      renderPages();
+      // Simulate partner advancing to last page (idx 3 = page 4)
+      $('btnSimPartnerTurn').click();
+      const jumpedToLastPage = (state.currentPage === 3 && state.duoPartnerPage === 3 && state.duoSnapshot.pageIdx === 3 && state.duoLeaderId === 'partner');
+      // Fire residual browser scroll events at 70ms (inside 350ms cooldown) and at 420ms (without user gesture)
+      await wait(70);
+      $('readerViewport').dispatchEvent(new Event('scroll'));
+      await wait(220); // exceeds 60 + 180ms old bug window, still inside 350ms cooldown
+      const stillLockedInCooldown = (state.duoLeaderId === 'partner' && state.currentPage === 3 && state.duoSnapshot.pageIdx === 3);
+      await wait(240); // now past 350ms cooldown; fire another non-user programmatic scroll event
+      $('readerViewport').dispatchEvent(new Event('scroll'));
+      await wait(240);
+      const stillNoFalseTakeover = (state.duoLeaderId === 'partner' && state.currentPage === 3 && state.duoSnapshot.pageIdx === 3);
+      results.item8AntiLoop350msNoFalseTakeover = jumpedToLastPage && stillLockedInCooldown && stillNoFalseTakeover;
+
+      // (9) A:80 leader & duoSnapshot semantics:
+      // Invite at page 2 (idx 1) -> local is leader_id -> switch to FREE_READ -> flip to page 4 (idx 3) updates duoSnapshot to 3;
+      // simulate partner turning 1 page in FREE_READ -> must NOT steal leader_id or overwrite duoSnapshot;
+      // detach and resume Duo snapshot -> restores page 4 (idx 3)!
+      $('btnDetachSolo').click();
+      switchChapter(12, 1, { openReader: true, silent: true });
+      $('promoteToDuoBtn').click(); // local is now leader_id='me' at ch 12 page 2 (idx 1)
+      const invitedAsLeader = (state.duoLeaderId === 'me' && state.duoSnapshot.pageIdx === 1);
+      document.querySelector('[data-duo-sync="free"]').click(); // switch to FREE_READ, leader remains 'me'
+      const leaderPreservedInFree = (state.duoSync === 'free' && state.duoLeaderId === 'me');
+      goToPage(3, true, { userInitiated: true }); // local leader flips to page 4 (idx 3)
+      const leaderUpdatedSnapshotInFree = (state.duoSnapshot.pageIdx === 3 && state.duoLeaderId === 'me');
+      const partnerBefore = state.duoPartnerPage;
+      $('btnSimPartnerTurn').click(); // partner turns 1 page in FREE_READ -> must NOT steal leader_id or overwrite snapshot!
+      const partnerDidNotSteal = (state.duoPartnerPage === (partnerBefore + 1) % MANGA_PAGES.length && state.duoLeaderId === 'me' && state.duoSnapshot.pageIdx === 3);
+      $('btnDetachSolo').click();
+      switchChapter(12, 0, { openReader: true, silent: true }); // solo local moves elsewhere
+      resumeDuoSnapshot();
+      const resumedAccurateSharedAnchor = (state.currentChapterId === 12 && state.currentPage === 3 && state.duoSnapshot.pageIdx === 3);
+      results.item9DuoFreeReadLeaderSnapshot = invitedAsLeader && leaderPreservedInFree && leaderUpdatedSnapshotInFree && partnerDidNotSteal && resumedAccurateSharedAnchor;
 
       const out = document.createElement('pre');
       out.id = 'selftestResult';
