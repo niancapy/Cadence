@@ -54,21 +54,27 @@ class PartyCreateConfig {
 class PrivateDuoCard extends StatefulWidget {
   final DuoSpaceSummary? boundSpace;
   final bool busy;
+  final bool hasServerUrl;
   final String? errorText;
   final VoidCallback onCreateDuo;
   final ValueChanged<String> onJoinDuoByCode;
   final VoidCallback? onResumeBoundDuo;
   final VoidCallback? onResetBoundDuo;
+  final VoidCallback? onCopyInviteCode;
+  final VoidCallback? onOpenSyncSettings;
 
   const PrivateDuoCard({
     super.key,
     required this.boundSpace,
     required this.busy,
+    this.hasServerUrl = true,
     required this.onCreateDuo,
     required this.onJoinDuoByCode,
     this.errorText,
     this.onResumeBoundDuo,
     this.onResetBoundDuo,
+    this.onCopyInviteCode,
+    this.onOpenSyncSettings,
   });
 
   @override
@@ -311,6 +317,49 @@ class _PrivateDuoCardState extends State<PrivateDuoCard> {
             ],
           ),
         ),
+        if (!bound.isLocked &&
+            bound.inviteCode != null &&
+            bound.inviteCode!.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: duo.accentSurface,
+              borderRadius: BorderRadius.circular(tokens.radiusSm),
+              border: Border.all(color: duo.accentBorder),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.vpn_key_rounded, size: 15, color: duo.accentSoft),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '一次性配对码 ${CadenceTypography.formatRoomCode(bound.inviteCode!)}',
+                    style: CadenceTypography.tabular(
+                      CadenceTypography.bodyCompact(
+                        tokens,
+                        color: duo.accentSoft,
+                      ),
+                    ),
+                  ),
+                ),
+                if (widget.onCopyInviteCode != null)
+                  TextButton.icon(
+                    key: const ValueKey('home_duo_copy_code_btn'),
+                    onPressed: widget.onCopyInviteCode,
+                    icon: Icon(Icons.copy_rounded, size: 14, color: duo.accent),
+                    label: Text(
+                      '复制',
+                      style: CadenceTypography.labelCaption(
+                        tokens,
+                        color: duo.accent,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 14),
         Row(
           children: [
@@ -421,13 +470,30 @@ class _PrivateDuoCardState extends State<PrivateDuoCard> {
         ],
         if (widget.errorText != null) ...[
           const SizedBox(height: 10),
-          Text(
-            widget.errorText!,
-            style: CadenceTypography.labelCaption(
-              tokens,
-              color: tokens.semanticDanger,
-            ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.error_outline_rounded,
+                size: 14,
+                color: tokens.semanticDanger,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  widget.errorText!,
+                  style: CadenceTypography.labelCaption(
+                    tokens,
+                    color: tokens.semanticDanger,
+                  ),
+                ),
+              ),
+            ],
           ),
+        ],
+        if (!widget.hasServerUrl && widget.onOpenSyncSettings != null) ...[
+          const SizedBox(height: 10),
+          _UnconfiguredServerBanner(onConfigure: widget.onOpenSyncSettings!),
         ],
       ],
     );
@@ -438,16 +504,28 @@ class _PrivateDuoCardState extends State<PrivateDuoCard> {
 /// 6-char room code join bar with inline error feedback, and 1-tap creation.
 class PartyRoomCard extends StatefulWidget {
   final bool busy;
+  final bool hasServerUrl;
   final String? errorText;
+  final String? activePartyCode;
+  final String? activePartyName;
   final ValueChanged<String> onJoinByCode;
   final ValueChanged<PartyCreateConfig> onCreateParty;
+  final VoidCallback? onCopyActivePartyCode;
+  final VoidCallback? onReenterParty;
+  final VoidCallback? onOpenSyncSettings;
 
   const PartyRoomCard({
     super.key,
     required this.busy,
+    this.hasServerUrl = true,
     required this.onJoinByCode,
     required this.onCreateParty,
     this.errorText,
+    this.activePartyCode,
+    this.activePartyName,
+    this.onCopyActivePartyCode,
+    this.onReenterParty,
+    this.onOpenSyncSettings,
   });
 
   @override
@@ -608,6 +686,77 @@ class _PartyRoomCardState extends State<PartyRoomCard> {
                 ),
               ],
             ),
+          ],
+          if (widget.activePartyCode != null &&
+              widget.activePartyCode!.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              key: const ValueKey('home_party_created_banner'),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: party.accentSurface,
+                borderRadius: BorderRadius.circular(tokens.radiusSm),
+                border: Border.all(color: party.accentBorder),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          widget.activePartyName?.isNotEmpty == true
+                              ? widget.activePartyName!
+                              : '已创建的放映厅',
+                          style: CadenceTypography.labelMicro(
+                            tokens,
+                            color: tokens.textSecondary,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          '房间码 ${CadenceTypography.formatRoomCode(widget.activePartyCode!)}',
+                          style: CadenceTypography.tabular(
+                            CadenceTypography.bodyCompact(
+                              tokens,
+                              color: party.accentSoft,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (widget.onCopyActivePartyCode != null)
+                    IconButton(
+                      key: const ValueKey('home_party_copy_code_btn'),
+                      tooltip: '复制房间码',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: widget.onCopyActivePartyCode,
+                      icon: Icon(
+                        Icons.copy_rounded,
+                        size: 16,
+                        color: party.accent,
+                      ),
+                    ),
+                  if (widget.onReenterParty != null)
+                    TextButton(
+                      onPressed: widget.busy ? null : widget.onReenterParty,
+                      child: Text(
+                        '回房',
+                        style: CadenceTypography.labelCaption(
+                          tokens,
+                          color: party.accent,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          if (!widget.hasServerUrl && widget.onOpenSyncSettings != null) ...[
+            const SizedBox(height: 10),
+            _UnconfiguredServerBanner(onConfigure: widget.onOpenSyncSettings!),
           ],
           const SizedBox(height: 12),
           SizedBox(
@@ -897,6 +1046,49 @@ class _SyncConnectionDialogState extends State<SyncConnectionDialog> {
           child: const Text('保存设置'),
         ),
       ],
+    );
+  }
+}
+
+class _UnconfiguredServerBanner extends StatelessWidget {
+  final VoidCallback onConfigure;
+
+  const _UnconfiguredServerBanner({required this.onConfigure});
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.cadence;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: tokens.surfaceInput,
+        borderRadius: BorderRadius.circular(tokens.radiusSm),
+        border: Border.all(color: tokens.borderSubtle),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.cloud_off_rounded,
+            size: 14,
+            color: tokens.textMuted,
+          ),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              '未配置同步中转服（单人本地播放不受影响）',
+              style: CadenceTypography.labelMicro(tokens),
+            ),
+          ),
+          TextButton(
+            onPressed: onConfigure,
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            child: const Text('去配置'),
+          ),
+        ],
+      ),
     );
   }
 }

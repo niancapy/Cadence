@@ -1,0 +1,152 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../core/player/local_history_store.dart';
+import '../../core/protocol/ws_models.dart';
+import 'widgets/solo_hero_section.dart';
+
+/// Enriched recent local watch entry rendered in HomeHub's Solo Resume list.
+@immutable
+class SoloHistoryEntry {
+  final SharedMediaDescriptor descriptor;
+  final int estimatedDurationMs;
+  final int updatedAtMs;
+
+  const SoloHistoryEntry({
+    required this.descriptor,
+    this.estimatedDurationMs = 0,
+    this.updatedAtMs = 0,
+  });
+
+  double get progressFraction {
+    if (descriptor.startPositionMs <= 0) return 0.0;
+    if (estimatedDurationMs > 0) {
+      return (descriptor.startPositionMs / estimatedDurationMs).clamp(0.03, 0.99);
+    }
+    // Fallback visual progress when total duration was not recorded yet
+    return (descriptor.startPositionMs / const Duration(minutes: 45).inMilliseconds)
+        .clamp(0.05, 0.92);
+  }
+
+  factory SoloHistoryEntry.fromJson(Map<String, dynamic> json) {
+    final mediaRaw = json['media'];
+    if (mediaRaw is! Map) {
+      throw const FormatException('Missing media in history entry');
+    }
+    return SoloHistoryEntry(
+      descriptor: SharedMediaDescriptor.fromJson(
+        Map<String, dynamic>.from(mediaRaw),
+      ),
+      estimatedDurationMs: (json['duration_ms'] as num?)?.toInt() ?? 0,
+      updatedAtMs: (json['updated_at_ms'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'media': descriptor.toJson(),
+        'duration_ms': estimatedDurationMs,
+        'updated_at_ms': updatedAtMs,
+      };
+}
+
+/// Reads the authoritative latest progress from [LocalHistoryStore] and
+/// maintains a clean recent-watch list for HomeHub's Solo Resume section.
+class SoloHistoryController {
+  static const String _recentListKey = 'cadence_solo_recent_history_v1';
+  static const int _maxEntries = 10;
+
+  final LocalHistoryStore historyStore;
+
+  const SoloHistoryController({
+    required this.historyStore,
+  });
+
+  /// Loads recent entries, always merging the latest entry from [LocalHistoryStore]
+  /// at index 0 so single-item and multi-item histories stay completely in sync.
+  Future<List<SoloHistoryEntry>> loadEntries() async {
+    final latest = await historyStore.load();
+    final stored = await _readStoredList();
+
+    if (latest == null) {
+      return stored;
+    }
+
+    final existingIdx = stored.indexWhere(
+      (entry) => entry.descriptor.sameEpisode(latest),
+    );
+    final durationMs = existingIdx >= 0 && stored[existingIdx].estimatedDurationMs > 0
+        ? stored[existingIdx].estimatedDurationMs
+        : LocalCatalogItem.estimatedDurationFor(latest.mediaId)?.inMilliseconds ?? 0;
+
+    final mergedTop = SoloHistoryEntry(
+      descriptor: latest,
+      estimatedDurationMs: durationMs,
+      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+
+    return [
+      mergedTop,
+      ...stored.where((entry) => !entry.descriptor.sameEpisode(latest)),
+    ].take(_maxEntries).toList();
+  }
+
+  Future<void> recordWatch(
+    SharedMediaDescriptor media, {
+    int? durationMs,
+  }) async {
+    final stored = await _readStoredList();
+    final existingIdx = stored.indexWhere(
+      (entry) => entry.descriptor.sameEpisode(media),
+    );
+    final resolvedDuration = durationMs ??
+        (existingIdx >= 0 ? stored[existingIdx].estimatedDurationMs : null) ??
+        LocalCatalogItem.estimatedDurationFor(media.mediaId)?.inMilliseconds ??
+        0;
+
+    final updated = [
+      SoloHistoryEntry(
+        descriptor: media,
+        estimatedDurationMs: resolvedDuration,
+        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+      ...stored.where((entry) => !entry.descriptor.sameEpisode(media)),
+    ].take(_maxEntries).toList();
+
+    await _writeStoredList(updated);
+  }
+
+  Future<List<SoloHistoryEntry>> _readStoredList() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_recentListKey);
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      final entries = <SoloHistoryEntry>[];
+      for (final item in decoded) {
+        if (item is Map) {
+          try {
+            entries.add(SoloHistoryEntry.fromJson(Map<String, dynamic>.from(item)));
+          } on FormatException {
+            // Skip malformed item safely
+          } on TypeError {
+            // Skip malformed item safely
+          }
+        }
+      }
+      return entries;
+    } on FormatException {
+      return const [];
+    }
+  }
+
+  Future<void> _writeStoredList(List<SoloHistoryEntry> entries) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _recentListKey,
+      jsonEncode(entries.map((e) => e.toJson()).toList()),
+    );
+  }
+}
