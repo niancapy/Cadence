@@ -253,7 +253,16 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
       await _openUpdatesDialog();
       return;
     }
-    final result = await widget.pluginHub.checkForUpdates();
+    final PluginUpdateCheckResult result;
+    try {
+      result = await widget.pluginHub.checkForUpdates();
+    } on Exception catch (error) {
+      _showUpdateError(error);
+      return;
+    } on StateError catch (error) {
+      _showUpdateError(error);
+      return;
+    }
     if (!mounted) return;
     if (result.hasUpdates) {
       await _openUpdatesDialog();
@@ -269,6 +278,14 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     setState(() {
       _statusIsError = false;
       _statusNotice = '已是最新';
+    });
+  }
+
+  void _showUpdateError(Object error) {
+    if (!mounted) return;
+    setState(() {
+      _statusIsError = true;
+      _statusNotice = PluginHubController.formatPluginError(error);
     });
   }
 

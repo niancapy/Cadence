@@ -6,11 +6,14 @@ import 'package:uuid/uuid.dart';
 
 import 'core/player/local_history_store.dart';
 import 'core/player/local_player_controller.dart';
+import 'core/plugin/js_plugin_runtime.dart';
+import 'core/plugin/plugin_models.dart';
 import 'core/plugin/plugin_repository_service.dart';
 import 'core/sync/space_api_client.dart';
 import 'core/sync/space_credentials_store.dart';
 import 'core/sync/sync_session_controller.dart';
 import 'features/home/home_hub_page.dart';
+import 'features/home/widgets/solo_hero_section.dart';
 import 'features/plugins/plugin_hub_controller.dart';
 import 'theme/cadence_theme.dart';
 import 'theme/material_compat.dart';
@@ -19,6 +22,68 @@ void main() {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   runApp(const ProviderScope(child: CadenceApp()));
+}
+
+PluginHubController createPluginHub(PluginRepositoryService repository) {
+  Future<T> withRuntime<T>(
+    PluginManifest plugin,
+    Future<T> Function(JsPluginRuntime) operation,
+  ) async {
+    final runtime = await repository.ensureInstalled(
+      repoUrl: plugin.repoUrl,
+      pluginId: plugin.id,
+    );
+    try {
+      return await operation(runtime);
+    } finally {
+      runtime.dispose();
+    }
+  }
+
+  return PluginHubController(
+    repositoryService: repository,
+    onPluginToggle: (plugin, enabled) =>
+        repository.setPluginEnabled(plugin.id, enabled),
+    onUnsubscribeRepo: repository.unsubscribe,
+    onImportLocalPlugin: ({required id, required name, required code}) {
+      final version = PluginHubController.extractDeclaredManifestVersion(code);
+      if (version == null) {
+        throw const PluginHubException('脚本缺少明确的 manifest.version 声明');
+      }
+      return repository.importLocalPlugin(
+        id: id,
+        name: name,
+        version: version,
+        sourceCode: code,
+      );
+    },
+    onRemoveLocalPlugin: (plugin) => repository.removeLocalPlugin(plugin.id),
+    onCheckUpdates: (_) async => PluginUpdateCheckResult(
+      updates: [
+        for (final update in await repository.checkForUpdates())
+          PluginUpdateItem(
+            repoUrl: update.current.repoUrl,
+            current: update.current,
+            latest: update.latest,
+          ),
+      ],
+    ),
+    onApplyUpdates: (updates) async {
+      for (final update in updates) {
+        await repository.updatePlugin(update.latest.id,
+            repoUrl: update.repoUrl);
+      }
+    },
+    onSearchPlugin: (plugin, keyword) async {
+      if (PluginHubController.isBuiltInPlugin(plugin)) {
+        return LocalCatalogItem.searchBuiltIn(keyword);
+      }
+      return withRuntime(plugin, (runtime) => runtime.search(keyword));
+    },
+    onGetDetail: (plugin, mediaId) =>
+        withRuntime(plugin, (runtime) => runtime.getDetail(mediaId)),
+    onResolveStream: repository.resolve,
+  );
 }
 
 class CadenceApp extends StatefulWidget {
@@ -52,7 +117,7 @@ class _CadenceAppState extends State<CadenceApp> {
     _player = Player();
     _historyStore = const LocalHistoryStore();
     _pluginRepository = PluginRepositoryService();
-    _pluginHub = PluginHubController(repositoryService: _pluginRepository);
+    _pluginHub = createPluginHub(_pluginRepository);
     unawaited(_pluginHub.loadSavedRepositories());
 
     if (widget.themeController != null) {

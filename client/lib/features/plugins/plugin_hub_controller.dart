@@ -247,8 +247,7 @@ class PluginHubException implements Exception {
   String toString() => message;
 }
 
-/// Optional bridge callbacks reserved for `wave4-plugins-core` wiring without
-/// coupling the UI layer to unmerged core APIs.
+/// The app entry point shares these operations with room playback.
 typedef PluginToggleBridge = Future<void> Function(
   PluginManifest plugin,
   bool enabled,
@@ -306,7 +305,6 @@ class PluginHubController extends ChangeNotifier {
   final ValueNotifier<MediaResolveState> resolveState =
       ValueNotifier<MediaResolveState>(MediaResolveState.idle);
 
-  // Reserved optional core-layer bridges for seamless Wave 4 integration.
   final PluginToggleBridge? onPluginToggle;
   final RepoUnsubscribeBridge? onUnsubscribeRepo;
   final PluginUpdateCheckBridge? onCheckUpdates;
@@ -409,8 +407,12 @@ class PluginHubController extends ChangeNotifier {
   static String pluginKey(String repoUrl, String pluginId) =>
       '$repoUrl::$pluginId';
 
+  // Repository authorization is per ID, even across removal and re-subscription.
+  String _toggleKey(PluginManifest plugin) =>
+      pluginKey(onPluginToggle == null ? plugin.repoUrl : '', plugin.id);
+
   bool isPluginEnabled(PluginManifest manifest) =>
-      !_disabledPlugins.contains(pluginKey(manifest.repoUrl, manifest.id));
+      !_disabledPlugins.contains(_toggleKey(manifest));
 
   bool isPluginInstalled(PluginManifest manifest) {
     if (isBuiltInPlugin(manifest) || isLocalPlugin(manifest)) {
@@ -494,6 +496,15 @@ class PluginHubController extends ChangeNotifier {
     final rawDisabled = prefs.getStringList(_disabledPluginsStorageKey);
     if (rawDisabled != null) {
       _disabledPlugins.addAll(rawDisabled);
+      if (onPluginToggle != null) {
+        for (final plugin in allPlugins) {
+          final oldKey = pluginKey(plugin.repoUrl, plugin.id);
+          if (oldKey != _toggleKey(plugin) && _disabledPlugins.remove(oldKey)) {
+            await onPluginToggle!(plugin, false);
+            _disabledPlugins.add(_toggleKey(plugin));
+          }
+        }
+      }
     }
 
     _loaded = true;
@@ -557,7 +568,7 @@ class PluginHubController extends ChangeNotifier {
   /// Toggles an installed plugin on/off. Calls [onPluginToggle] FIRST to ensure
   /// underlying authorization matches UI state, rolling back on any failure.
   Future<void> setPluginEnabled(PluginManifest manifest, bool enabled) async {
-    final key = pluginKey(manifest.repoUrl, manifest.id);
+    final key = _toggleKey(manifest);
     final wasDisabled = _disabledPlugins.contains(key);
     if (wasDisabled == !enabled) return;
 
@@ -1158,12 +1169,21 @@ class PluginHubController extends ChangeNotifier {
     }
   }
 
+  void _markInstalled(PluginManifest plugin) {
+    if (!isPluginInstalled(plugin)) {
+      _verifiedRemotePlugins.add(pluginKey(plugin.repoUrl, plugin.id));
+      notifyListeners();
+    }
+  }
+
   Future<List<MediaSearchItem>> _searchSinglePlugin(
     PluginManifest target,
     String keyword,
   ) async {
     if (onSearchPlugin != null) {
-      return onSearchPlugin!(target, keyword);
+      final items = await onSearchPlugin!(target, keyword);
+      _markInstalled(target);
+      return items;
     }
 
     if (isBuiltInPlugin(target)) {
@@ -1197,13 +1217,8 @@ class PluginHubController extends ChangeNotifier {
       pluginId: target.id,
     );
     try {
-      final newlyVerified =
-          _verifiedRemotePlugins.add(pluginKey(target.repoUrl, target.id));
       final items = await runtime.search(keyword);
-      if (newlyVerified) {
-        // Verified cache changed without altering catalogRevision.
-        notifyListeners();
-      }
+      _markInstalled(target);
       return items;
     } finally {
       runtime.dispose();
@@ -1212,21 +1227,23 @@ class PluginHubController extends ChangeNotifier {
 
   /// Loads media detail (description, play lines, episodes) for a search hit.
   Future<MediaDetail> getDetail(PluginManifest plugin, String mediaId) async {
-    if (onGetDetail != null) {
-      try {
-        return await onGetDetail!(plugin, mediaId);
-      } catch (e) {
-        if (e is PluginHubException) rethrow;
-        throw PluginHubException(formatPluginError(e));
-      }
-    }
-
     if (isBuiltInPlugin(plugin)) {
       final detail = LocalCatalogItem.detailForBuiltIn(mediaId);
       if (detail == null) {
         throw const PluginHubException('未在内置演示源中找到该剧目');
       }
       return detail;
+    }
+
+    if (onGetDetail != null) {
+      try {
+        final detail = await onGetDetail!(plugin, mediaId);
+        _markInstalled(plugin);
+        return detail;
+      } catch (e) {
+        if (e is PluginHubException) rethrow;
+        throw PluginHubException(formatPluginError(e));
+      }
     }
 
     if (isLocalPlugin(plugin)) {
@@ -1260,12 +1277,8 @@ class PluginHubController extends ChangeNotifier {
         pluginId: plugin.id,
       );
       try {
-        final newlyVerified =
-            _verifiedRemotePlugins.add(pluginKey(plugin.repoUrl, plugin.id));
         final detail = await runtime.getDetail(mediaId);
-        if (newlyVerified) {
-          notifyListeners();
-        }
+        _markInstalled(plugin);
         return detail;
       } finally {
         runtime.dispose();
@@ -1280,26 +1293,6 @@ class PluginHubController extends ChangeNotifier {
   /// subscribed QuickJS plugins, updating [resolveState] so `WatchPage` can
   /// display alignment & retry UI.
   Future<PlayStreamSource> resolveStream(SharedMediaDescriptor descriptor) async {
-    if (onResolveStream != null) {
-      resolveState.value = MediaResolveState(
-        phase: MediaResolvePhase.resolvingStream,
-        descriptor: descriptor,
-        message: '正在本地解析播放地址…',
-      );
-      try {
-        final source = await onResolveStream!(descriptor);
-        resolveState.value = MediaResolveState.idle;
-        return source;
-      } catch (e) {
-        resolveState.value = MediaResolveState(
-          phase: MediaResolvePhase.error,
-          descriptor: descriptor,
-          message: formatPluginError(e),
-        );
-        rethrow;
-      }
-    }
-
     final effectiveRepo = _resolveRepoUrlFor(descriptor);
 
     // Built-in offline demo source (zero server / zero subscription required)
@@ -1324,7 +1317,7 @@ class PluginHubController extends ChangeNotifier {
     }
 
     // Locally imported standalone JS script
-    if (effectiveRepo == localPluginRepoUrl) {
+    if (effectiveRepo == localPluginRepoUrl && onResolveStream == null) {
       final record = _localPlugins
           .where((item) => item.manifest.id == descriptor.pluginId)
           .firstOrNull;
@@ -1377,7 +1370,8 @@ class PluginHubController extends ChangeNotifier {
     }
 
     final key = pluginKey(effectiveRepo, descriptor.pluginId);
-    final needsAlign = !_verifiedRemotePlugins.contains(key);
+    final needsAlign = effectiveRepo != localPluginRepoUrl &&
+        !_verifiedRemotePlugins.contains(key);
 
     resolveState.value = MediaResolveState(
       phase: MediaResolvePhase.verifyingPlugin,
@@ -1416,8 +1410,9 @@ class PluginHubController extends ChangeNotifier {
         isMissingPluginAlignment: needsAlign,
       );
 
-      final source = await repositoryService.resolve(targetDescriptor);
-      _verifiedRemotePlugins.add(key);
+      final resolve = onResolveStream ?? repositoryService.resolve;
+      final source = await resolve(targetDescriptor);
+      if (needsAlign) _verifiedRemotePlugins.add(key);
       resolveState.value = MediaResolveState.idle;
       notifyListeners();
       return source;
@@ -1458,7 +1453,13 @@ class PluginHubController extends ChangeNotifier {
   /// Extracts the statically declared `manifest.id` string literal from a JS
   /// plugin script (supporting `globalThis.manifest = { id: '...' }` and
   /// `const/let/var manifest = { "id": "..." }`, ignoring comments).
-  static String? extractDeclaredManifestId(String code) {
+  static String? extractDeclaredManifestId(String code) =>
+      _manifestString(code, 'id');
+
+  static String? extractDeclaredManifestVersion(String code) =>
+      _manifestString(code, 'version');
+
+  static String? _manifestString(String code, String field) {
     final stripped = _stripJsComments(code);
     final match = RegExp(
       r'(?:globalThis\.|(?:var|let|const)\s+)?manifest\s*=\s*\{',
@@ -1470,11 +1471,13 @@ class PluginHubController extends ChangeNotifier {
     if (endBrace == -1) return null;
 
     final objectBody = stripped.substring(startBrace + 1, endBrace);
-    final idMatch = RegExp(
-      r'''(?:^|[,{\s])(?:id|'id'|"id")\s*:\s*(?:'([^'\\\r\n]+)'|"([^"\\\r\n]+)")''',
+    final value = RegExp(
+      r'(?:^|[,{\s])'
+      '''(?:$field|'$field'|"$field")'''
+      r'''\s*:\s*(?:'([^'\\\r\n]+)'|"([^"\\\r\n]+)")''',
     ).firstMatch(objectBody);
-    if (idMatch == null) return null;
-    final raw = idMatch.group(1) ?? idMatch.group(2);
+    if (value == null) return null;
+    final raw = value.group(1) ?? value.group(2);
     return raw?.trim();
   }
 

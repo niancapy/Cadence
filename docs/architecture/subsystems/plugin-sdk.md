@@ -27,6 +27,8 @@ SDK 调用失败会拒绝 Promise。加载失败清空当前清单。宿主校�
 | `getPlayUrl(epId)` | `url`、`format`、`headers`。只交给本机播放器，原样传递 `Referer`、`User-Agent` 等请求头。 |
 
 ## 插件管理
+[应用入口的 createPluginHub](../../../client/lib/main.dart) 将插件中心、独看和共看接入同一份仓库服务。内置片库在本机查找，其他片源的搜索和详情通过 `ensureInstalled` 获取运行时，用完立即释放。插件中心从本地脚本的 `manifest.version` 字符串字面量读取版本，由仓库服务校验脚本声明与登记信息。更新检查只读，用户确认后逐项按仓库和 ID 升级。
+
 [PluginRepositoryService](../../../client/lib/core/plugin/plugin_repository_service.dart) 的下列方法均异步执行。仓库地址和插件 ID 共同确定脚本来源，调用方应保留搜索命中的 `plugin.repoUrl` 和 `plugin.id`。
 
 | 方法 | 行为 |

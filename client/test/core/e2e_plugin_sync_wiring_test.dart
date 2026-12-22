@@ -5,6 +5,8 @@ import 'package:cadence_client/core/sync/space_api_client.dart';
 import 'package:cadence_client/core/sync/space_credentials_store.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:cadence_client/core/sync/ws_client.dart';
+import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
+import 'package:cadence_client/main.dart' show createPluginHub;
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
@@ -68,6 +70,7 @@ void main() {
 
   late Dio dio;
   late PluginRepositoryService repository;
+  late String version;
   late List<String> requests;
   late _GuardedPlayer platform;
   late TestSocket socket;
@@ -78,15 +81,16 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     requests = [];
+    version = '1';
     dio = Dio();
     dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
       final url = options.uri.toString();
       requests.add(url);
       final data = switch (url) {
         repo =>
-          '''{"plugins":[{"id":"demo","name":"Demo","version":"1","type":"video","script_url":"video.js"}]}''',
+          '''{"plugins":[{"id":"demo","name":"Demo","version":"$version","type":"video","script_url":"video.js"}]}''',
         script => '''
-          globalThis.manifest = {id:"demo",name:"Demo",version:"1",type:"video"};
+          globalThis.manifest = {id:"demo",name:"Demo",version:"$version",type:"video"};
           globalThis.search = async () => [];
           globalThis.getDetail = async () => ({});
           globalThis.getPlayUrl = async id => {
@@ -144,6 +148,114 @@ void main() {
   tearDown(() {
     repository.dispose();
     dio.close(force: true);
+  });
+
+  test('hub disable blocks cached LOAD_MEDIA until re-enabled', () async {
+    start();
+    addTearDown(finish);
+    final hub = createPluginHub(repository);
+    addTearDown(hub.dispose);
+    final plugin = (await hub.subscribeRepository(repo)).single;
+    expect((await hub.resolveStream(episode)).headers, headers);
+    await hub.setPluginEnabled(plugin, false);
+    await expectLater(
+        repository.resolve(episode), throwsA(isA<PluginDisabledError>()));
+    session.attachSpace(room);
+    await socket.exchange('LOAD_MEDIA', coordinates);
+    expect(session.mediaError?.cause, PluginDisabledError);
+    expect(platform.opened, isEmpty);
+    await hub.setPluginEnabled(plugin, true);
+    expect((await repository.resolve(episode)).headers, headers);
+    expect(requests, [repo, script]);
+  });
+
+  test('hub unsubscribe revokes cached LOAD_MEDIA', () async {
+    start();
+    addTearDown(finish);
+    final hub = createPluginHub(repository);
+    addTearDown(hub.dispose);
+    await hub.subscribeRepository(repo);
+    expect((await repository.resolve(episode)).headers, headers);
+    await hub.removeRepository(repo);
+    await expectLater(repository.resolve(episode),
+        throwsA(isA<RepositoryNotSubscribedError>()));
+    session.attachSpace(room);
+    await socket.exchange('LOAD_MEDIA', coordinates);
+    expect(session.mediaError?.code, MediaFailure.repositoryNotSubscribed);
+    expect(platform.opened, isEmpty);
+    expect(requests, [repo, script]);
+  });
+
+  test('hub carries forward disables saved before the repository bridge',
+      () async {
+    final oldHub = PluginHubController(repositoryService: repository);
+    addTearDown(oldHub.dispose);
+    final plugin = (await oldHub.subscribeRepository(repo)).single;
+    await oldHub.setPluginEnabled(plugin, false);
+    final hub = createPluginHub(repository);
+    addTearDown(hub.dispose);
+    await hub.loadSavedRepositories();
+    expect(hub.isPluginEnabled(plugin), isFalse);
+    await expectLater(
+        repository.resolve(episode), throwsA(isA<PluginDisabledError>()));
+    expect(requests, [repo]);
+  });
+
+  test('hub keeps the disabled ID across unsubscribe and restart', () async {
+    final hub = createPluginHub(repository);
+    addTearDown(hub.dispose);
+    final plugin = (await hub.subscribeRepository(repo)).single;
+    await hub.setPluginEnabled(plugin, false);
+    await hub.removeRepository(repo);
+    final restored = createPluginHub(repository);
+    addTearDown(restored.dispose);
+    await restored.loadSavedRepositories();
+    final resubscribed = (await restored.subscribeRepository(repo)).single;
+    expect(restored.isPluginEnabled(resubscribed), isFalse);
+    await restored.setPluginEnabled(resubscribed, true);
+    expect((await repository.resolve(episode)).headers, headers);
+  });
+
+  test('hub local import and removal share the room registration', () async {
+    final hub = createPluginHub(repository);
+    addTearDown(hub.dispose);
+    final plugin =
+        await hub.importLocalPlugin(id: 'demo', name: 'Demo', code: '''
+      globalThis.manifest = {id:"demo",name:"Demo",version:"2.3",type:"video"};
+      globalThis.search = async key => [{mediaId:"series", title:key}];
+      globalThis.getDetail = async id => ({title:id});
+      globalThis.getPlayUrl = async id => ({url:"https://cdn.test/"+id+".mp4",format:"mp4"});
+    ''');
+    final media = SharedMediaDescriptor.fromJson(
+        {...coordinates, 'repo_url': 'local://custom'});
+    expect((await repository.resolve(media)).url, 'https://cdn.test/ep1.mp4');
+    expect(plugin.version, '2.3');
+    final hit = (await hub.search('Demo', plugin: plugin)).single;
+    expect(hit.item.title, 'Demo');
+    expect((await hub.getDetail(plugin, hit.item.mediaId)).title, 'series');
+    expect((await hub.resolveStream(media)).url, 'https://cdn.test/ep1.mp4');
+    await hub.removeLocalPlugin('demo');
+    await expectLater(
+        repository.resolve(media),
+        throwsA(isA<StateError>().having(
+            (e) => e.message, 'missing local plugin', contains('本机导入'))));
+    expect(requests, isEmpty);
+  });
+
+  test('hub updates only the installed version after confirmation', () async {
+    final hub = createPluginHub(repository);
+    addTearDown(hub.dispose);
+    final plugin = (await hub.subscribeRepository(repo)).single;
+    await hub.search('Demo', plugin: plugin);
+    expect(hub.isPluginInstalled(plugin), isTrue);
+    version = '2';
+    final result = await hub.checkForUpdates();
+    expect(result.updates.single.latest.version, '2');
+    expect((await repository.listPlugins()).single.version, '1');
+    expect(await hub.applyAvailableUpdates(), 1);
+    expect((await repository.listPlugins()).single.version, '2');
+    expect(hub.repositories.single.plugins.single.version, '2');
+    expect(requests, [repo, script, repo, repo, script]);
   });
 
   test(

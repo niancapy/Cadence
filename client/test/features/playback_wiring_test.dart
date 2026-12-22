@@ -7,6 +7,7 @@ import 'package:cadence_client/features/home/home_hub_page.dart';
 import 'package:cadence_client/features/home/widgets/solo_hero_section.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
+import 'package:cadence_client/main.dart' show createPluginHub;
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,7 +37,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final player = FakePlayer();
     final repository = PluginRepositoryService(storage: MemoryStorage());
-    hub = PluginHubController(repositoryService: repository);
+    hub = createPluginHub(repository);
     final local =
         LocalPlayerController(player: player, resolveStream: hub.resolveStream);
     session = SyncSessionController(

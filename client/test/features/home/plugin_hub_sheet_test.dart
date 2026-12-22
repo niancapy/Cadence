@@ -558,9 +558,11 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
         tester.view.resetDevicePixelRatio();
       });
 
+      var failCheck = true;
       var simulateUpdate = false;
       final hub = PluginHubController(
         onCheckUpdates: (_) async {
+          if (failCheck) throw StateError('插件仓库不可用');
           if (!simulateUpdate) return const PluginUpdateCheckResult();
           return const PluginUpdateCheckResult(
             updates: [
@@ -601,7 +603,12 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(find.byKey(const ValueKey('plugin_check_updates_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('插件仓库不可用'), findsOneWidget);
+
       // No updates -> quiet toast "已是最新"
+      failCheck = false;
       await tester.tap(find.byKey(const ValueKey('plugin_check_updates_btn')));
       await tester.pumpAndSettle();
       expect(find.text('已是最新'), findsOneWidget);
