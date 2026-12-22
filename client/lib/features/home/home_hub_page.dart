@@ -1,11 +1,23 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import '../../../core/config/app_config.dart';
+import '../../../core/player/local_history_store.dart';
 import '../../../core/player/local_player_controller.dart';
+import '../../../core/plugin/plugin_models.dart';
+import '../../../core/plugin/plugin_repository_service.dart';
 import '../../../core/protocol/ws_models.dart';
 import '../../../core/sync/space_api_client.dart';
 import '../../../core/sync/sync_session_controller.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
+import '../plugins/plugin_hub_controller.dart';
 import '../watch_room/watch_page.dart';
+import 'solo_history_controller.dart';
+import 'widgets/plugin_hub_sheet.dart';
 import 'widgets/solo_hero_section.dart';
 import 'widgets/space_cards.dart';
 
@@ -17,6 +29,10 @@ class HomeHubPage extends StatefulWidget {
   final String deviceId;
   final SpaceApiClient? apiClient;
   final DuoSpaceSummary? initialDuoSummary;
+  final LocalHistoryStore? historyStore;
+  final PluginHubController? pluginHub;
+  final PluginRepositoryService? pluginRepositoryService;
+  final String? initialServerUrl;
 
   const HomeHubPage({
     super.key,
@@ -25,6 +41,10 @@ class HomeHubPage extends StatefulWidget {
     required this.deviceId,
     this.apiClient,
     this.initialDuoSummary,
+    this.historyStore,
+    this.pluginHub,
+    this.pluginRepositoryService,
+    this.initialServerUrl,
   });
 
   @override
@@ -32,14 +52,22 @@ class HomeHubPage extends StatefulWidget {
 }
 
 class _HomeHubPageState extends State<HomeHubPage> {
+  static const _serverUrlPrefKey = 'cadence_sync_server_url_v1';
+  static const _nicknamePrefKey = 'cadence_sync_nickname_v1';
+
   late final SpaceApiClient _api;
+  late final SoloHistoryController _historyController;
+  PluginHubController? _ownedPluginHub;
+  late final PluginHubController _pluginHub;
   final _searchCtrl = TextEditingController();
 
-  String _serverUrl = AppConfig.defaultServerUrl;
+  late String _serverUrl;
   String _nickname = '念念';
   SharedMediaDescriptor? _savedSoloMedia;
+  List<SoloHistoryEntry> _recentHistory = const [];
   DuoSpaceSummary? _boundDuo;
   SpaceCredentials? _lastDuoCreds;
+  SpaceCredentials? _lastPartyCreds;
 
   bool _busy = false;
   String? _duoError;
@@ -49,27 +77,87 @@ class _HomeHubPageState extends State<HomeHubPage> {
   @override
   void initState() {
     super.initState();
+    _serverUrl = widget.initialServerUrl ?? AppConfig.defaultServerUrl;
     _api = widget.apiClient ?? SpaceApiClient();
     _boundDuo = widget.initialDuoSummary;
-    _refreshSoloHistory();
+    _historyController = SoloHistoryController(
+      historyStore: widget.historyStore ?? widget.localPlayer.historyStore,
+    );
+
+    if (widget.pluginHub != null) {
+      _pluginHub = widget.pluginHub!;
+    } else {
+      _ownedPluginHub = PluginHubController(
+        repositoryService: widget.pluginRepositoryService,
+      );
+      _pluginHub = _ownedPluginHub!;
+      unawaited(_pluginHub.loadSavedRepositories());
+    }
+    _pluginHub.addListener(_onPluginHubChanged);
+
+    unawaited(_loadPreferences());
+    unawaited(_refreshSoloHistory());
   }
 
-  Future<void> _refreshSoloHistory() async {
-    final saved = await widget.localPlayer.loadSavedSoloProgress();
-    if (mounted) {
-      setState(() => _savedSoloMedia = saved);
+  void _onPluginHubChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadPreferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    final storedServer = prefs.getString(_serverUrlPrefKey);
+    final storedNick = prefs.getString(_nicknamePrefKey);
+    if ((storedServer != null && widget.initialServerUrl == null) ||
+        (storedNick != null && storedNick.isNotEmpty)) {
+      setState(() {
+        if (storedServer != null && widget.initialServerUrl == null) {
+          _serverUrl = storedServer;
+        }
+        if (storedNick != null && storedNick.isNotEmpty) {
+          _nickname = storedNick;
+        }
+      });
     }
   }
 
-  Future<void> _openSolo(SharedMediaDescriptor item) async {
-    widget.syncSession.detachToSoloMode();
-    await widget.localPlayer.openAndPlaySolo(item);
-    if (!mounted) return;
-    await _pushWatchPage(mediaId: item.mediaId);
-    _refreshSoloHistory();
+  Future<void> _refreshSoloHistory() async {
+    final entries = await _historyController.loadEntries();
+    if (mounted) {
+      setState(() {
+        _recentHistory = entries;
+        _savedSoloMedia = entries.isNotEmpty ? entries.first.descriptor : null;
+      });
+    }
   }
 
-  Future<void> _pushWatchPage({String? mediaId}) async {
+  Future<void> _openSolo(
+    SharedMediaDescriptor item, {
+    List<PlayLine>? lines,
+  }) async {
+    widget.syncSession.detachToSoloMode();
+    _pluginHub.clearResolveState();
+    unawaited(_historyController.recordWatch(item));
+    try {
+      await widget.localPlayer.openAndPlaySolo(item);
+    } catch (_) {
+      // Error state is surfaced via _pluginHub.resolveState on WatchPage so
+      // users can inspect the exact failure reason and retry cleanly.
+    }
+    if (!mounted) return;
+    await _pushWatchPage(
+      mediaId: item.mediaId,
+      lines: lines,
+      pendingMedia: item,
+    );
+    await _refreshSoloHistory();
+  }
+
+  Future<void> _pushWatchPage({
+    String? mediaId,
+    List<PlayLine>? lines,
+    SharedMediaDescriptor? pendingMedia,
+  }) async {
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => WatchPage(
@@ -78,40 +166,100 @@ class _HomeHubPageState extends State<HomeHubPage> {
           deviceId: widget.deviceId,
           serverBaseUrl: _serverUrl,
           nickname: _nickname,
-          availableLines: mediaId != null
-              ? LocalCatalogItem.linesForMedia(mediaId)
-              : LocalCatalogItem.builtInCatalog.first.lines,
+          availableLines: lines ??
+              (mediaId != null
+                  ? LocalCatalogItem.linesForMedia(mediaId)
+                  : LocalCatalogItem.builtInCatalog.first.lines),
           apiClient: _api,
+          mediaResolveState: _pluginHub.resolveState,
+          pendingMedia: pendingMedia,
         ),
       ),
     );
   }
 
+  void _showSnack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(milliseconds: 2400),
+      ),
+    );
+  }
+
+  Future<void> _copyCode(String code, {String label = '邀请码'}) async {
+    await Clipboard.setData(ClipboardData(text: code));
+    _showSnack('已复制$label ${CadenceTypography.formatRoomCode(code)}');
+  }
+
   String _formatSpaceError(Object error, {required bool isDuo}) {
-    final raw = error.toString();
-    final lower = raw.toLowerCase();
-    if (lower.contains('lock') || lower.contains('423')) {
+    String detail = error.toString();
+    int? statusCode;
+    if (error is DioException) {
+      statusCode = error.response?.statusCode;
+      final data = error.response?.data;
+      if (data is Map) {
+        final serverMsg = data['error'] ?? data['message'];
+        if (serverMsg is String && serverMsg.trim().isNotEmpty) {
+          detail = serverMsg.trim();
+        }
+      } else if (error.type == DioExceptionType.connectionTimeout ||
+          error.type == DioExceptionType.receiveTimeout) {
+        return '连接同步中转服超时，请检查服务器地址或网络（单人播放不受影响）';
+      } else if (error.type == DioExceptionType.connectionError) {
+        return '无法连接同步中转服，请检查地址是否正确（单人播放不受影响）';
+      }
+    }
+
+    final lower = detail.toLowerCase();
+    if (statusCode == 423 || lower.contains('lock') || lower.contains('423')) {
       return isDuo
           ? '该私密双人空间已绑定满 2 人并永久锁房，无法再加入第 3 台设备'
           : '该放映厅已由房主锁房，暂不允许新成员加入';
     }
-    if (lower.contains('full') || lower.contains('max')) {
+    if (statusCode == 409 || lower.contains('full') || lower.contains('max')) {
       return isDuo ? '私密双人空间人数已满（2/2）' : '该放映厅人数已达上限';
     }
-    if (lower.contains('404') || lower.contains('invalid') || lower.contains('expired')) {
+    if (statusCode == 404 ||
+        lower.contains('404') ||
+        lower.contains('invalid') ||
+        lower.contains('expired')) {
       return isDuo ? '配对码无效或已失效，请核对 6 位码后重试' : '房间码无效或已过期，请核对后重试';
     }
-    return '无法连接同步中转服（单人本地播放不受影响）：$raw';
+    return '同步服务请求失败（单人本地播放不受影响）：$detail';
+  }
+
+  bool _ensureServerConfigured({required bool isDuo}) {
+    final trimmed = _serverUrl.trim();
+    final uri = Uri.tryParse(trimmed);
+    if (trimmed.isEmpty ||
+        uri == null ||
+        !['http', 'https'].contains(uri.scheme) ||
+        uri.host.isEmpty) {
+      const msg = '尚未配置有效的同步中转服地址，请先点击「配置」填写服务器地址';
+      setState(() {
+        if (isDuo) {
+          _duoError = msg;
+        } else {
+          _partyError = msg;
+        }
+      });
+      return false;
+    }
+    return true;
   }
 
   Future<void> _createDuoSpace() async {
+    if (!_ensureServerConfigured(isDuo: true)) return;
     setState(() {
       _busy = true;
       _duoError = null;
     });
     try {
       final creds = await _api.createSpace(
-        serverBaseUrl: _serverUrl,
+        serverBaseUrl: _serverUrl.trim(),
         mode: SessionMode.duoPrivate,
         deviceId: widget.deviceId,
         nickname: _nickname.isEmpty ? '我' : _nickname,
@@ -127,6 +275,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
       );
       widget.syncSession.attachSpace(creds);
       if (!mounted) return;
+      if (creds.inviteCode != null && creds.inviteCode!.isNotEmpty) {
+        _showSnack(
+          '已创建私密双人空间 · 配对码 ${CadenceTypography.formatRoomCode(creds.inviteCode!)}',
+        );
+      }
       await _pushWatchPage();
     } catch (e) {
       if (mounted) {
@@ -145,11 +298,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
       await _pushWatchPage();
       return;
     }
-    // Fallback if preview summary exists without active credentials yet
     await _createDuoSpace();
   }
 
   Future<void> _joinSpaceByCode(String code, {required bool isDuo}) async {
+    if (!_ensureServerConfigured(isDuo: isDuo)) return;
     setState(() {
       _busy = true;
       if (isDuo) {
@@ -160,7 +313,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     });
     try {
       final creds = await _api.joinSpaceByCode(
-        serverBaseUrl: _serverUrl,
+        serverBaseUrl: _serverUrl.trim(),
         code: code,
         deviceId: widget.deviceId,
         nickname: _nickname.isEmpty ? '伙伴' : _nickname,
@@ -174,6 +327,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
           partnerOnline: true,
           isLocked: true,
         );
+      } else {
+        _lastPartyCreds = creds;
       }
       widget.syncSession.attachSpace(creds);
       if (!mounted) return;
@@ -195,21 +350,28 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   Future<void> _createPartyRoom(PartyCreateConfig config) async {
+    if (!_ensureServerConfigured(isDuo: false)) return;
     setState(() {
       _busy = true;
       _partyError = null;
     });
     try {
       final creds = await _api.createSpace(
-        serverBaseUrl: _serverUrl,
+        serverBaseUrl: _serverUrl.trim(),
         mode: SessionMode.partyRoom,
         deviceId: widget.deviceId,
         nickname: _nickname.isEmpty ? '房主' : _nickname,
         spaceName: config.spaceName,
         maxMembers: config.maxMembers,
       );
+      _lastPartyCreds = creds;
       widget.syncSession.attachSpace(creds);
       if (!mounted) return;
+      if (creds.inviteCode != null && creds.inviteCode!.isNotEmpty) {
+        _showSnack(
+          '放映厅已创建 · 房间码 ${CadenceTypography.formatRoomCode(creds.inviteCode!)}',
+        );
+      }
       await _pushWatchPage();
     } catch (e) {
       if (mounted) {
@@ -218,6 +380,14 @@ class _HomeHubPageState extends State<HomeHubPage> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _reenterLastParty() async {
+    final creds = _lastPartyCreds;
+    if (creds == null) return;
+    widget.syncSession.attachSpace(creds);
+    if (!mounted) return;
+    await _pushWatchPage();
   }
 
   Future<void> _openSyncSettings() async {
@@ -229,15 +399,36 @@ class _HomeHubPageState extends State<HomeHubPage> {
       ),
     );
     if (result != null && mounted) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_serverUrlPrefKey, result.serverUrl);
+      if (result.nickname.isNotEmpty) {
+        await prefs.setString(_nicknamePrefKey, result.nickname);
+      }
+      if (!mounted) return;
       setState(() {
-        if (result.serverUrl.isNotEmpty) _serverUrl = result.serverUrl;
+        _serverUrl = result.serverUrl;
         if (result.nickname.isNotEmpty) _nickname = result.nickname;
+        _duoError = null;
+        _partyError = null;
       });
     }
   }
 
+  Future<void> _openPluginHubModal() async {
+    await showPluginHubSheet(
+      context,
+      pluginHub: _pluginHub,
+      initialQuery: _searchCtrl.text,
+      onPlayEpisode: (descriptor, lines) {
+        unawaited(_openSolo(descriptor, lines: lines));
+      },
+    );
+  }
+
   @override
   void dispose() {
+    _pluginHub.removeListener(_onPluginHubChanged);
+    _ownedPluginHub?.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -290,6 +481,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                           tokens: tokens,
                           isExpanded: isExpanded,
                           isWideCinema: isWideCinema,
+                          hasServerUrl: hasServerUrl,
                         ),
                       ),
                     ],
@@ -314,7 +506,6 @@ class _HomeHubPageState extends State<HomeHubPage> {
       color: tokens.surfaceCanvas,
       child: Row(
         children: [
-          // Brand mark
           Container(
             width: 28,
             height: 28,
@@ -338,11 +529,22 @@ class _HomeHubPageState extends State<HomeHubPage> {
             const SizedBox(width: 20),
             Expanded(
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 480),
+                constraints: const BoxConstraints(maxWidth: 460),
                 child: _buildSearchField(tokens),
               ),
             ),
-            const SizedBox(width: 16),
+            const SizedBox(width: 10),
+            OutlinedButton.icon(
+              key: const ValueKey('home_open_plugin_hub_btn'),
+              onPressed: _openPluginHubModal,
+              icon: Icon(
+                Icons.extension_rounded,
+                size: 16,
+                color: tokens.modePalette.accentSoft,
+              ),
+              label: Text('插件源 (${_pluginHub.allPlugins.length})'),
+            ),
+            const SizedBox(width: 12),
           ] else
             const Spacer(),
 
@@ -407,6 +609,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
         key: const ValueKey('home_search_input'),
         controller: _searchCtrl,
         onChanged: (_) => setState(() {}),
+        onSubmitted: (_) => _openPluginHubModal(),
         style: CadenceTypography.bodyCompact(tokens),
         decoration: InputDecoration(
           hintText: '搜索本地插件片源（离线纯本地可用）...',
@@ -451,7 +654,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           const SizedBox(height: 4),
           _SidebarItem(
             icon: Icons.extension_rounded,
-            label: '本地插件源 (1)',
+            label: '本地插件源 (${_pluginHub.allPlugins.length})',
             selected: _activeTab == _HomeTab.plugins,
             onTap: () => setState(() => _activeTab = _HomeTab.plugins),
           ),
@@ -597,9 +800,16 @@ class _HomeHubPageState extends State<HomeHubPage> {
     required CadenceTokens tokens,
     required bool isExpanded,
     required bool isWideCinema,
+    required bool hasServerUrl,
   }) {
     if (_activeTab == _HomeTab.plugins) {
-      return _buildPluginsView(tokens);
+      return PluginHubPanel(
+        pluginHub: _pluginHub,
+        initialQuery: _searchCtrl.text,
+        onPlayEpisode: (descriptor, lines) {
+          unawaited(_openSolo(descriptor, lines: lines));
+        },
+      );
     }
     if (_activeTab == _HomeTab.settings) {
       return _buildSettingsView(tokens);
@@ -607,8 +817,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
     final soloColumn = SoloHeroSection(
       savedSoloMedia: _savedSoloMedia,
+      recentHistory: _recentHistory,
       searchQuery: _searchCtrl.text,
-      onPlaySolo: _openSolo,
+      onPlaySolo: (desc) => _openSolo(desc),
       onClearSearch: () {
         _searchCtrl.clear();
         setState(() {});
@@ -622,10 +833,15 @@ class _HomeHubPageState extends State<HomeHubPage> {
         PrivateDuoCard(
           boundSpace: _boundDuo,
           busy: _busy,
+          hasServerUrl: hasServerUrl,
           errorText: _duoError,
           onCreateDuo: _createDuoSpace,
           onJoinDuoByCode: (code) => _joinSpaceByCode(code, isDuo: true),
           onResumeBoundDuo: _resumeBoundDuo,
+          onCopyInviteCode: _boundDuo?.inviteCode != null
+              ? () => _copyCode(_boundDuo!.inviteCode!, label: '配对码')
+              : null,
+          onOpenSyncSettings: _openSyncSettings,
           onResetBoundDuo: _boundDuo == null
               ? null
               : () => setState(() {
@@ -636,9 +852,17 @@ class _HomeHubPageState extends State<HomeHubPage> {
         const SizedBox(height: 16),
         PartyRoomCard(
           busy: _busy,
+          hasServerUrl: hasServerUrl,
           errorText: _partyError,
+          activePartyCode: _lastPartyCreds?.inviteCode,
+          activePartyName: _lastPartyCreds?.spaceName,
           onJoinByCode: (code) => _joinSpaceByCode(code, isDuo: false),
           onCreateParty: _createPartyRoom,
+          onCopyActivePartyCode: _lastPartyCreds?.inviteCode != null
+              ? () => _copyCode(_lastPartyCreds!.inviteCode!, label: '房间码')
+              : null,
+          onReenterParty: _lastPartyCreds != null ? _reenterLastParty : null,
+          onOpenSyncSettings: _openSyncSettings,
         ),
       ],
     );
@@ -672,75 +896,6 @@ class _HomeHubPageState extends State<HomeHubPage> {
     );
   }
 
-  Widget _buildPluginsView(CadenceTokens tokens) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 820),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('本地 QuickJS 插件源', style: CadenceTypography.displayPage(tokens)),
-              const SizedBox(height: 8),
-              Text(
-                '所有解析在各端本地独立运行，同步房间仅传递逻辑坐标，不代理媒体流。',
-                style: CadenceTypography.labelCaption(tokens),
-              ),
-              const SizedBox(height: 20),
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: tokens.surfaceCard,
-                  borderRadius: BorderRadius.circular(tokens.radiusCard),
-                  border: Border.all(color: tokens.borderSubtle),
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: CadenceModePalette.solo.accentSurface,
-                        borderRadius: BorderRadius.circular(tokens.radiusSm),
-                      ),
-                      child: Icon(
-                        Icons.extension_rounded,
-                        color: CadenceModePalette.solo.accentSoft,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'mock_vod_demo · 内置开源测试源',
-                            style: CadenceTypography.bodyCompact(tokens),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '状态：已内置 · 3 部测试片源可直接单人或同看播放',
-                            style: CadenceTypography.labelMicro(tokens),
-                          ),
-                        ],
-                      ),
-                    ),
-                    OutlinedButton(
-                      onPressed: () =>
-                          _openSolo(LocalCatalogItem.builtInCatalog.first.descriptor),
-                      child: const Text('试播'),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildSettingsView(CadenceTokens tokens) {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
@@ -769,7 +924,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   children: [
                     _SettingRow(
                       label: '同步中转服地址',
-                      value: _serverUrl,
+                      value: _serverUrl.trim().isEmpty
+                          ? '未配置（纯单机模式）'
+                          : _serverUrl,
                     ),
                     Divider(height: 24, color: tokens.borderSubtle),
                     _SettingRow(

@@ -1,11 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:uuid/uuid.dart';
 
+import 'core/player/local_history_store.dart';
 import 'core/player/local_player_controller.dart';
-import 'core/plugin/plugin_models.dart';
+import 'core/plugin/plugin_repository_service.dart';
 import 'core/sync/sync_session_controller.dart';
 import 'features/home/home_hub_page.dart';
+import 'features/plugins/plugin_hub_controller.dart';
 import 'theme/cadence_theme.dart';
 import 'theme/material_compat.dart';
 
@@ -25,6 +29,9 @@ class CadenceApp extends StatefulWidget {
 class _CadenceAppState extends State<CadenceApp> {
   late final String _deviceId;
   late final Player _player;
+  late final LocalHistoryStore _historyStore;
+  late final PluginRepositoryService _pluginRepository;
+  late final PluginHubController _pluginHub;
   late final LocalPlayerController _localPlayer;
   late final SyncSessionController _syncSession;
 
@@ -33,21 +40,21 @@ class _CadenceAppState extends State<CadenceApp> {
     super.initState();
     _deviceId = 'dev_${const Uuid().v4().substring(0, 8)}';
     _player = Player();
+    _historyStore = const LocalHistoryStore();
+    _pluginRepository = PluginRepositoryService();
+    _pluginHub = PluginHubController(repositoryService: _pluginRepository);
+    unawaited(_pluginHub.loadSavedRepositories());
 
-    // Base layer: works 100% standalone offline without any server connection!
+    // Base layer (Red Line 1): 100% Local-First offline foundation.
+    // Routes built-in demo episodes and subscribed QuickJS repository plugins
+    // through PluginHubController without any hardcoded single HLS stream.
     _localPlayer = LocalPlayerController(
       player: _player,
-      resolveStream: (descriptor) async {
-        // Route descriptor.pluginId -> JsPluginRuntime.getPlayUrl(descriptor.epId)
-        return const PlayStreamSource(
-          url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-          format: 'hls',
-          headers: {'User-Agent': 'Cadence/0.3'},
-        );
-      },
+      historyStore: _historyStore,
+      resolveStream: _pluginHub.resolveStream,
     );
 
-    // Optional overlay layer: starts in SessionMode.solo (zero network connections)
+    // Optional overlay layer: starts dormant in SessionMode.solo (zero network calls)
     _syncSession = SyncSessionController(localPlayer: _localPlayer);
   }
 
@@ -55,6 +62,8 @@ class _CadenceAppState extends State<CadenceApp> {
   void dispose() {
     _syncSession.dispose();
     _localPlayer.dispose();
+    _pluginHub.dispose();
+    _pluginRepository.dispose();
     _player.dispose();
     super.dispose();
   }
@@ -77,6 +86,8 @@ class _CadenceAppState extends State<CadenceApp> {
         localPlayer: _localPlayer,
         syncSession: _syncSession,
         deviceId: _deviceId,
+        historyStore: _historyStore,
+        pluginHub: _pluginHub,
       ),
     );
   }

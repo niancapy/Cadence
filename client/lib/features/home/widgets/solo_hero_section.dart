@@ -2,6 +2,7 @@ import '../../../core/plugin/plugin_models.dart';
 import '../../../core/protocol/ws_models.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
+import '../solo_history_controller.dart';
 
 /// Built-in local demo media catalog so Solo mode works immediately offline
 /// without any relay server or external plugin download.
@@ -99,18 +100,119 @@ class LocalCatalogItem {
     ),
   ];
 
+  static const Map<String, PlayStreamSource> _builtInStreamMap = {
+    'bbb_hls_1080p': PlayStreamSource(
+      url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+      format: 'hls',
+      headers: {'User-Agent': 'Cadence/0.3'},
+    ),
+    'bbb_hls_720p': PlayStreamSource(
+      url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+      format: 'hls',
+      headers: {'User-Agent': 'Cadence/0.3'},
+    ),
+    'bbb_hls_bonus': PlayStreamSource(
+      url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+      format: 'hls',
+      headers: {'User-Agent': 'Cadence/0.3'},
+    ),
+    'bbb_backup_720p': PlayStreamSource(
+      url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+      format: 'hls',
+      headers: {'User-Agent': 'Cadence/0.3'},
+    ),
+    'bbb_backup_480p': PlayStreamSource(
+      url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+      format: 'hls',
+      headers: {'User-Agent': 'Cadence/0.3'},
+    ),
+    'bbb_demo_ep1': PlayStreamSource(
+      url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+      format: 'hls',
+      headers: {'User-Agent': 'Cadence/0.3'},
+    ),
+    'sintel_ep01': PlayStreamSource(
+      url: 'https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8',
+      format: 'hls',
+      headers: {'User-Agent': 'Cadence/0.3'},
+    ),
+    'sintel_ep02': PlayStreamSource(
+      url: 'https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8',
+      format: 'hls',
+      headers: {'User-Agent': 'Cadence/0.3'},
+    ),
+    'sintel_demo_ep1': PlayStreamSource(
+      url: 'https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8',
+      format: 'hls',
+      headers: {'User-Agent': 'Cadence/0.3'},
+    ),
+    'tos_ep01': PlayStreamSource(
+      url:
+          'https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8',
+      format: 'hls',
+      headers: {'User-Agent': 'Cadence/0.3'},
+    ),
+  };
+
   static List<PlayLine> linesForMedia(String mediaId) {
     for (final item in builtInCatalog) {
       if (item.descriptor.mediaId == mediaId) return item.lines;
     }
     return builtInCatalog.first.lines;
   }
+
+  static Duration? estimatedDurationFor(String mediaId) {
+    for (final item in builtInCatalog) {
+      if (item.descriptor.mediaId == mediaId) return item.duration;
+    }
+    return null;
+  }
+
+  static List<MediaSearchItem> searchBuiltIn(String keyword) {
+    final q = keyword.trim().toLowerCase();
+    return builtInCatalog
+        .where((item) {
+          if (q.isEmpty) return true;
+          return item.descriptor.title.toLowerCase().contains(q) ||
+              item.descriptor.episodeTitle.toLowerCase().contains(q) ||
+              item.subtitle.toLowerCase().contains(q) ||
+              item.sourceLabel.toLowerCase().contains(q);
+        })
+        .map(
+          (item) => MediaSearchItem(
+            mediaId: item.descriptor.mediaId,
+            title: item.descriptor.title,
+            cover: '',
+            remark: item.descriptor.episodeTitle,
+          ),
+        )
+        .toList();
+  }
+
+  static MediaDetail? detailForBuiltIn(String mediaId) {
+    for (final item in builtInCatalog) {
+      if (item.descriptor.mediaId == mediaId) {
+        return MediaDetail(
+          title: item.descriptor.title,
+          cover: '',
+          desc: item.subtitle,
+          lines: item.lines,
+        );
+      }
+    }
+    return null;
+  }
+
+  static PlayStreamSource? resolveBuiltInStream(String epId) =>
+      _builtInStreamMap[epId];
 }
 
 /// Solo Local-First primary viewing area: Hero resume/onboarding card,
-/// instant plugin search results, and recent local catalog strip.
+/// real `LocalHistoryStore` recent watch list, instant plugin search results,
+/// and offline demo catalog strip.
 class SoloHeroSection extends StatelessWidget {
   final SharedMediaDescriptor? savedSoloMedia;
+  final List<SoloHistoryEntry> recentHistory;
   final String searchQuery;
   final ValueChanged<SharedMediaDescriptor> onPlaySolo;
   final VoidCallback onClearSearch;
@@ -119,6 +221,7 @@ class SoloHeroSection extends StatelessWidget {
   const SoloHeroSection({
     super.key,
     required this.savedSoloMedia,
+    this.recentHistory = const [],
     required this.searchQuery,
     required this.onPlaySolo,
     required this.onClearSearch,
@@ -141,6 +244,8 @@ class SoloHeroSection extends StatelessWidget {
     final tokens = context.cadence;
     final query = searchQuery.trim();
     final results = _filteredCatalog;
+    final heroMedia = savedSoloMedia ??
+        (recentHistory.isNotEmpty ? recentHistory.first.descriptor : null);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -169,14 +274,22 @@ class SoloHeroSection extends StatelessWidget {
 
         // Primary Hero Card: Resume last Solo watch OR zero-friction starter card
         _SoloPrimaryCard(
-          savedSoloMedia: savedSoloMedia,
+          savedSoloMedia: heroMedia,
+          estimatedDuration: heroMedia != null
+              ? LocalCatalogItem.estimatedDurationFor(heroMedia.mediaId)
+              : null,
           onPlaySolo: onPlaySolo,
           onOpenPluginTab: onOpenPluginTab,
         ),
 
         const SizedBox(height: 28),
 
-        // Local catalog / recent watch strip
+        // Real LocalHistoryStore recent watch section (with empty state)
+        _buildRecentHistorySection(tokens),
+
+        const SizedBox(height: 28),
+
+        // Offline built-in demo catalog strip
         Row(
           children: [
             Icon(
@@ -187,7 +300,7 @@ class SoloHeroSection extends StatelessWidget {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                '本地片源与最近观看',
+                '本地演示片库',
                 style: CadenceTypography.titleSection(tokens),
                 overflow: TextOverflow.ellipsis,
               ),
@@ -242,6 +355,107 @@ class SoloHeroSection extends StatelessWidget {
     );
   }
 
+  Widget _buildRecentHistorySection(CadenceTokens tokens) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(
+              Icons.history_rounded,
+              size: 16,
+              color: tokens.modePalette.accentSoft,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '最近观看（本地续播）',
+                style: CadenceTypography.titleSection(tokens),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (recentHistory.isNotEmpty)
+              Text(
+                '${recentHistory.length} 条记录',
+                style: CadenceTypography.tabular(
+                  CadenceTypography.labelMicro(tokens),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (recentHistory.isEmpty)
+          Container(
+            key: const ValueKey('home_recent_history_empty'),
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: tokens.surfaceCard,
+              borderRadius: BorderRadius.circular(tokens.radiusControl),
+              border: Border.all(color: tokens.borderSubtle),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: tokens.surfaceElevated,
+                    borderRadius: BorderRadius.circular(tokens.radiusSm),
+                    border: Border.all(color: tokens.borderSubtle),
+                  ),
+                  child: Icon(
+                    Icons.schedule_rounded,
+                    size: 18,
+                    color: tokens.textMuted,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '暂无本地观看记录',
+                        style: CadenceTypography.bodyCompact(tokens),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '开始单人播放后将自动离线保存进度，下次一键续播。',
+                        style: CadenceTypography.labelMicro(tokens),
+                      ),
+                    ],
+                  ),
+                ),
+                if (onOpenPluginTab != null) ...[
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: onOpenPluginTab,
+                    child: const Text('搜片'),
+                  ),
+                ],
+              ],
+            ),
+          )
+        else
+          Column(
+            key: const ValueKey('home_recent_history_section'),
+            children: recentHistory
+                .map(
+                  (entry) => Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _HistoryListRow(
+                      entry: entry,
+                      onTap: () => onPlaySolo(entry.descriptor),
+                    ),
+                  ),
+                )
+                .toList(),
+          ),
+      ],
+    );
+  }
+
   Widget _buildSearchResultsHeader(
     CadenceTokens tokens,
     String query,
@@ -268,6 +482,7 @@ class SoloHeroSection extends StatelessWidget {
 
   Widget _buildEmptySearchState(CadenceTokens tokens, String query) {
     return Container(
+      key: const ValueKey('home_empty_search_state'),
       width: double.infinity,
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
@@ -284,10 +499,135 @@ class SoloHeroSection extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            '可尝试搜索“Big Buck Bunny”、“Sintel”或“MockVOD”，或在插件源页导入自定义仓库。',
+            '可尝试搜索“Big Buck Bunny”、“Sintel”或“MockVOD”，或打开插件中心订阅更多仓库。',
             style: CadenceTypography.labelCaption(tokens),
           ),
+          if (onOpenPluginTab != null) ...[
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: onOpenPluginTab,
+              icon: const Icon(Icons.extension_rounded, size: 16),
+              label: const Text('前往插件中心搜片'),
+            ),
+          ],
         ],
+      ),
+    );
+  }
+}
+
+class _HistoryListRow extends StatelessWidget {
+  final SoloHistoryEntry entry;
+  final VoidCallback onTap;
+
+  const _HistoryListRow({
+    required this.entry,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.cadence;
+    final solo = CadenceModePalette.solo;
+    final media = entry.descriptor;
+    final posStr = CadenceTypography.formatDuration(
+      Duration(milliseconds: media.startPositionMs),
+    );
+    final totalStr = entry.estimatedDurationMs > 0
+        ? CadenceTypography.formatDuration(
+            Duration(milliseconds: entry.estimatedDurationMs),
+          )
+        : null;
+    final timeLabel = totalStr != null ? '$posStr / $totalStr' : '已看至 $posStr';
+
+    return Material(
+      key: ValueKey('home_history_item_${media.epId}'),
+      color: tokens.surfaceCard,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(tokens.radiusControl),
+        side: BorderSide(color: tokens.borderSubtle),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(tokens.radiusControl),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: solo.accentSurface,
+                  borderRadius: BorderRadius.circular(tokens.radiusSm),
+                  border: Border.all(color: solo.accentBorder),
+                ),
+                child: Icon(
+                  Icons.play_arrow_rounded,
+                  color: solo.accent,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            media.title.isNotEmpty ? media.title : media.mediaId,
+                            style: CadenceTypography.bodyCompact(tokens),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          timeLabel,
+                          style: CadenceTypography.tabular(
+                            CadenceTypography.labelCaption(
+                              tokens,
+                              color: tokens.textPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      media.episodeTitle.isNotEmpty
+                          ? '${media.episodeTitle} · ${media.pluginId}'
+                          : media.pluginId,
+                      style: CadenceTypography.labelMicro(tokens),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 8),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(tokens.radiusPill),
+                      child: LinearProgressIndicator(
+                        value: entry.progressFraction,
+                        minHeight: 3,
+                        backgroundColor: tokens.borderDefault,
+                        valueColor: AlwaysStoppedAnimation<Color>(solo.accent),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Text(
+                '续播',
+                style: CadenceTypography.labelCaption(
+                  tokens,
+                  color: solo.accentSoft,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -295,11 +635,13 @@ class SoloHeroSection extends StatelessWidget {
 
 class _SoloPrimaryCard extends StatelessWidget {
   final SharedMediaDescriptor? savedSoloMedia;
+  final Duration? estimatedDuration;
   final ValueChanged<SharedMediaDescriptor> onPlaySolo;
   final VoidCallback? onOpenPluginTab;
 
   const _SoloPrimaryCard({
     required this.savedSoloMedia,
+    this.estimatedDuration,
     required this.onPlaySolo,
     this.onOpenPluginTab,
   });
@@ -313,7 +655,7 @@ class _SoloPrimaryCard extends StatelessWidget {
         savedSoloMedia ?? LocalCatalogItem.builtInCatalog.first.descriptor;
 
     final currentPos = Duration(milliseconds: activeMedia.startPositionMs);
-    const estTotal = Duration(minutes: 9, seconds: 56);
+    final estTotal = estimatedDuration ?? const Duration(minutes: 9, seconds: 56);
     final progress = hasHistory && estTotal.inMilliseconds > 0
         ? (activeMedia.startPositionMs / estTotal.inMilliseconds).clamp(0.04, 0.98)
         : 0.0;
@@ -444,12 +786,12 @@ class _SoloPrimaryCard extends StatelessWidget {
                       ),
                       icon: const Icon(Icons.replay_rounded, size: 16),
                       label: const Text('从头播放测试片'),
-                    )
-                  else if (onOpenPluginTab != null)
+                    ),
+                  if (onOpenPluginTab != null)
                     OutlinedButton.icon(
                       onPressed: onOpenPluginTab,
                       icon: const Icon(Icons.extension_rounded, size: 16),
-                      label: const Text('管理本地插件源'),
+                      label: const Text('插件搜片与订阅'),
                     ),
                 ],
               ),

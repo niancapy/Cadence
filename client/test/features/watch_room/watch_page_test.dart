@@ -1,8 +1,10 @@
 import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -483,6 +485,333 @@ void main() {
 
       // Drain bubble expiry timer cleanly
       await tester.pump(const Duration(seconds: 4));
+    });
+
+    testWidgets(
+        'Desktop keyboard shortcuts control playback, seek, volume, speed, immersive HUD, and Escape dismiss',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final player = FakePlayer(
+        playing: false,
+        position: const Duration(seconds: 72),
+        duration: const Duration(minutes: 9, seconds: 56),
+        volume: 80.0,
+        rate: 1.0,
+      );
+      final localPlayer = createTestLocalPlayer(
+        player: player,
+        initialMedia: sampleMedia,
+      );
+      final session = TestSyncSessionController(localPlayer: localPlayer);
+      addTearDown(() async {
+        session.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceTheme(SessionMode.solo),
+          home: WatchPage(
+            localPlayer: localPlayer,
+            syncSession: session,
+            deviceId: 'dev_me',
+            availableLines: sampleLines,
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Space toggles play -> true, then pause -> false
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(player.state.playing, isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(player.state.playing, isFalse);
+
+      // ArrowRight seeks +10s (72s -> 82s) and shows +10s indicator
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(player.state.position, const Duration(seconds: 82));
+      expect(find.byKey(const ValueKey('watch_gesture_indicator')), findsOneWidget);
+      expect(find.text('+10s'), findsOneWidget);
+
+      // ArrowLeft seeks -10s (82s -> 72s)
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      expect(player.state.position, const Duration(seconds: 72));
+      expect(find.text('-10s'), findsOneWidget);
+
+      // ArrowDown / ArrowUp adjust volume (80 -> 75 -> 80)
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(player.state.volume, 75.0);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pump();
+      expect(player.state.volume, 80.0);
+
+      // [ and ] step playback speed down/up (1.0 -> 0.75 -> 1.0 -> 1.25)
+      await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
+      await tester.pump();
+      expect(localPlayer.baseSpeed, 0.75);
+      expect(player.state.rate, 0.75);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.bracketRight);
+      await tester.pump();
+      expect(localPlayer.baseSpeed, 1.0);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.bracketRight);
+      await tester.pump();
+      expect(localPlayer.baseSpeed, 1.25);
+
+      // F toggles immersive HUD off (opacity 0.0) and back on (opacity 1.0)
+      AnimatedOpacity topOpacity() => tester.widget<AnimatedOpacity>(
+            find.byKey(const ValueKey('watch_top_hud_opacity')),
+          );
+      expect(topOpacity().opacity, 1.0);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.pump();
+      expect(topOpacity().opacity, 0.0);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.pump();
+      expect(topOpacity().opacity, 1.0);
+
+      // E opens episode selector panel, Escape closes it
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyE);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('watch_episode_selector_panel')),
+        findsOneWidget,
+      );
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('watch_episode_selector_panel')),
+        findsNothing,
+      );
+
+      // Drain transient indicator timer
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets(
+        'Desktop keyboard shortcuts do NOT steal keys while chat TextField is focused',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final player = FakePlayer(
+        playing: false,
+        position: const Duration(seconds: 72),
+        rate: 1.0,
+      );
+      final localPlayer = createTestLocalPlayer(
+        player: player,
+        initialMedia: sampleMedia,
+      );
+      final session = TestSyncSessionController(localPlayer: localPlayer);
+      addTearDown(() async {
+        session.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      session.applyState(
+        mode: SessionMode.duoPrivate,
+        spaceName: '我们的二人影院',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceTheme(SessionMode.duoPrivate),
+          home: WatchPage(
+            localPlayer: localPlayer,
+            syncSession: session,
+            deviceId: 'dev_me',
+            availableLines: sampleLines,
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Focus the bubble TextField
+      await tester.tap(find.byKey(const ValueKey('watch_bubble_input')));
+      await tester.pump();
+
+      // Pressing Space / ArrowRight / ] / F must NOT alter playback or HUD
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.sendKeyEvent(LogicalKeyboardKey.bracketRight);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.pump();
+
+      expect(player.state.playing, isFalse);
+      expect(player.state.position, const Duration(seconds: 72));
+      expect(localPlayer.baseSpeed, 1.0);
+      final topOpacity = tester.widget<AnimatedOpacity>(
+        find.byKey(const ValueKey('watch_top_hud_opacity')),
+      );
+      expect(topOpacity.opacity, 1.0);
+
+      // Escape unfocuses the input, restoring shortcut control
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(player.state.playing, isTrue);
+
+      await tester.pump(const Duration(seconds: 4));
+    });
+
+    testWidgets(
+        'Mobile horizontal drag seek preview, single-tap HUD toggle, and boundary overlays preserve video surface (Red Line 1)',
+        (tester) async {
+      tester.view.physicalSize = const Size(900, 520);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      int initCount = 0;
+      int disposeCount = 0;
+      SharedMediaDescriptor? retriedMedia;
+
+      final player = FakePlayer(
+        playing: false,
+        position: const Duration(seconds: 100),
+        duration: const Duration(seconds: 600),
+      );
+      final localPlayer = createTestLocalPlayer(
+        player: player,
+        initialMedia: sampleMedia,
+      );
+      final session = TestSyncSessionController(localPlayer: localPlayer);
+      final resolveNotifier =
+          ValueNotifier<MediaResolveState>(MediaResolveState.idle);
+      final reconnectNotifier = ValueNotifier<String?>(null);
+      addTearDown(() async {
+        resolveNotifier.dispose();
+        reconnectNotifier.dispose();
+        session.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceTheme(SessionMode.solo),
+          home: WatchPage(
+            localPlayer: localPlayer,
+            syncSession: session,
+            deviceId: 'dev_me',
+            availableLines: sampleLines,
+            mediaResolveState: resolveNotifier,
+            reconnectStatus: reconnectNotifier,
+            onRetryMedia: (desc) async {
+              retriedMedia = desc;
+              resolveNotifier.value = MediaResolveState.idle;
+            },
+            videoSurfaceBuilder: (_) => _LifecycleTrackingVideoSurface(
+              onInit: () => initCount++,
+              onDispose: () => disposeCount++,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      // Single tap toggles HUD visibility (after double-tap disambiguation timeout)
+      // without rebuilding video surface
+      await tester.tapAt(const Offset(450, 260));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find.byKey(const ValueKey('watch_top_hud_opacity')),
+            )
+            .opacity,
+        0.0,
+      );
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      // Horizontal drag previews seek and commits seek on drag end
+      final gesture = await tester.startGesture(const Offset(300, 260));
+      await gesture.moveBy(const Offset(30, 0));
+      await tester.pump();
+      await gesture.moveBy(const Offset(180, 0));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('watch_drag_seek_preview')),
+          findsOneWidget);
+      await gesture.up();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('watch_drag_seek_preview')),
+          findsNothing);
+      expect(player.state.position.inSeconds, 142);
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      // Missing plugin auto-align 3-step loading overlay
+      resolveNotifier.value = const MediaResolveState(
+        phase: MediaResolvePhase.installingPlugin,
+        descriptor: sampleMedia,
+        message: '检测到本地缺少插件，正在从已订阅仓库自动拉取安装…',
+        isMissingPluginAlignment: true,
+      );
+      await tester.pump();
+      expect(find.byKey(const ValueKey('watch_plugin_align_overlay')),
+          findsOneWidget);
+      expect(find.text('缺失插件自动对齐中'), findsOneWidget);
+      expect(find.text('2. 自动拉取安装'), findsOneWidget);
+
+      // Parse failure overlay + Retry action
+      resolveNotifier.value = const MediaResolveState(
+        phase: MediaResolvePhase.error,
+        descriptor: sampleMedia,
+        message: '仓库源不可达，请稍后重试',
+      );
+      await tester.pump();
+      expect(find.byKey(const ValueKey('watch_media_error_overlay')),
+          findsOneWidget);
+      expect(find.text('仓库源不可达，请稍后重试'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('watch_media_retry_btn')));
+      await tester.pump();
+      expect(retriedMedia?.epId, sampleMedia.epId);
+      expect(find.byKey(const ValueKey('watch_media_error_overlay')),
+          findsNothing);
+
+      // Weak-network reconnect pill in Duo mode keeps video mounted
+      session.applyState(mode: SessionMode.duoPrivate, spaceName: '二人影院');
+      reconnectNotifier.value = '同步重连中 (第2次)…';
+      await tester.pump();
+      expect(find.byKey(const ValueKey('watch_reconnect_pill')), findsOneWidget);
+      expect(find.text('同步重连中 (第2次)…'), findsOneWidget);
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      await tester.pump(const Duration(seconds: 2));
     });
   });
 }

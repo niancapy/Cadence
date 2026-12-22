@@ -2,6 +2,7 @@ import '../../../core/protocol/ws_models.dart';
 import '../../../core/sync/sync_session_controller.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
+import '../../plugins/plugin_hub_controller.dart';
 
 /// Z3 + Z4 synchronization overlays for `WatchPage`:
 /// - `PartyBarrierHud`: Smart buffering barrier roll-call (`等待就绪 (x/y)`) + Force Start
@@ -604,6 +605,389 @@ class _RoleTag extends StatelessWidget {
       child: Text(
         label,
         style: CadenceTypography.labelMicro(tokens, color: color),
+      ),
+    );
+  }
+}
+
+/// Restrained cinema indicator for double-tap seek, volume, and speed adjustments.
+class CinemaGestureIndicator extends StatelessWidget {
+  final IconData icon;
+  final String label;
+
+  const CinemaGestureIndicator({
+    super.key,
+    required this.icon,
+    required this.label,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.cadence;
+    return IgnorePointer(
+      child: Container(
+        key: const ValueKey('watch_gesture_indicator'),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        decoration: BoxDecoration(
+          color: tokens.overlayHudStrong,
+          borderRadius: BorderRadius.circular(tokens.radiusPill),
+          border: Border.all(color: tokens.borderDefault),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 20, color: tokens.modePalette.accent),
+            const SizedBox(width: 8),
+            Text(
+              label,
+              style: CadenceTypography.tabular(
+                CadenceTypography.bodyCompact(
+                  tokens,
+                  color: tokens.textPrimary,
+                ).copyWith(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Mobile horizontal drag seek preview bar showing target timestamp, signed
+/// offset delta, and a 3px progress track in the active mode accent.
+class HorizontalDragSeekPreview extends StatelessWidget {
+  final Duration targetPosition;
+  final Duration totalDuration;
+  final int deltaSeconds;
+
+  const HorizontalDragSeekPreview({
+    super.key,
+    required this.targetPosition,
+    required this.totalDuration,
+    required this.deltaSeconds,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.cadence;
+    final accent = tokens.modePalette.accent;
+    final sign = deltaSeconds >= 0 ? '+' : '-';
+    final absDelta = Duration(seconds: deltaSeconds.abs());
+    final ratio = totalDuration.inMilliseconds > 0
+        ? (targetPosition.inMilliseconds / totalDuration.inMilliseconds)
+            .clamp(0.0, 1.0)
+        : 0.0;
+
+    return IgnorePointer(
+      child: Container(
+        key: const ValueKey('watch_drag_seek_preview'),
+        width: 240,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: tokens.overlayHudStrong,
+          borderRadius: BorderRadius.circular(tokens.radiusControl),
+          border: Border.all(color: tokens.borderDefault),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  deltaSeconds >= 0
+                      ? Icons.fast_forward_rounded
+                      : Icons.fast_rewind_rounded,
+                  size: 18,
+                  color: accent,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '$sign${CadenceTypography.formatDuration(absDelta)}',
+                  style: CadenceTypography.tabular(
+                    CadenceTypography.bodyCompact(tokens, color: accent),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${CadenceTypography.formatDuration(targetPosition)} / ${CadenceTypography.formatDuration(totalDuration)}',
+              style: CadenceTypography.tabular(
+                CadenceTypography.labelCaption(
+                  tokens,
+                  color: tokens.textPrimary,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(tokens.radiusPill),
+              child: LinearProgressIndicator(
+                value: ratio,
+                minHeight: 3,
+                backgroundColor: tokens.borderDefault,
+                valueColor: AlwaysStoppedAnimation<Color>(accent),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Z4 non-blocking weak-network reconnect micro-pill (video stays uninterrupted).
+class ReconnectStatusPill extends StatelessWidget {
+  final String message;
+
+  const ReconnectStatusPill({
+    super.key,
+    required this.message,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.cadence;
+    return IgnorePointer(
+      child: Container(
+        key: const ValueKey('watch_reconnect_pill'),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: tokens.overlayHudStrong,
+          borderRadius: BorderRadius.circular(tokens.radiusPill),
+          border: Border.all(
+            color: tokens.semanticWarning.withValues(alpha: 0.65),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 12,
+              height: 12,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.8,
+                color: tokens.semanticWarning,
+              ),
+            ),
+            const SizedBox(width: 7),
+            Text(
+              message,
+              style: CadenceTypography.labelCaption(
+                tokens,
+                color: tokens.semanticWarning,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Z6 3-step loading overlay for missing plugin auto-alignment & stream resolve.
+class PluginAlignLoadingOverlay extends StatelessWidget {
+  final MediaResolveState state;
+  final bool isSolo;
+  final VoidCallback onCancel;
+
+  const PluginAlignLoadingOverlay({
+    super.key,
+    required this.state,
+    required this.isSolo,
+    required this.onCancel,
+  });
+
+  static const _steps = [
+    '1. 校验插件源',
+    '2. 自动拉取安装',
+    '3. 解析片源缓冲',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.cadence;
+    final activeStep = state.stepIndex;
+    final pluginId = state.descriptor?.pluginId ?? '';
+
+    return Center(
+      child: Container(
+        key: const ValueKey('watch_plugin_align_overlay'),
+        constraints: const BoxConstraints(maxWidth: 420),
+        margin: const EdgeInsets.symmetric(horizontal: 20),
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: tokens.overlayHudStrong,
+          borderRadius: BorderRadius.circular(tokens.radiusCard),
+          border: Border.all(color: tokens.borderDefault),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: tokens.semanticInfo,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    state.isMissingPluginAlignment
+                        ? '缺失插件自动对齐中'
+                        : '正在本地解析片源',
+                    style: CadenceTypography.titleCard(tokens),
+                  ),
+                ),
+              ],
+            ),
+            if (pluginId.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                '插件：$pluginId',
+                style: CadenceTypography.labelMicro(tokens),
+              ),
+            ],
+            const SizedBox(height: 12),
+            Text(
+              state.message ?? '正在准备播放流…',
+              style: CadenceTypography.labelCaption(
+                tokens,
+                color: tokens.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 14),
+            for (int i = 0; i < _steps.length; i++)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 7),
+                child: Row(
+                  children: [
+                    Icon(
+                      i < activeStep
+                          ? Icons.check_circle_rounded
+                          : i == activeStep
+                              ? Icons.radio_button_checked_rounded
+                              : Icons.radio_button_unchecked_rounded,
+                      size: 15,
+                      color: i < activeStep
+                          ? tokens.semanticSuccess
+                          : i == activeStep
+                              ? tokens.semanticInfo
+                              : tokens.textMuted,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      _steps[i],
+                      style: CadenceTypography.labelCaption(
+                        tokens,
+                        color: i <= activeStep
+                            ? tokens.textPrimary
+                            : tokens.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: onCancel,
+                child: Text(isSolo ? '取消返回' : '退回独看'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Z6 parse/install failure overlay with direct Retry & Fallback controls.
+class MediaResolveErrorOverlay extends StatelessWidget {
+  final String message;
+  final bool isSolo;
+  final VoidCallback onRetry;
+  final VoidCallback onFallback;
+
+  const MediaResolveErrorOverlay({
+    super.key,
+    required this.message,
+    required this.isSolo,
+    required this.onRetry,
+    required this.onFallback,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.cadence;
+    return Center(
+      child: Container(
+        key: const ValueKey('watch_media_error_overlay'),
+        constraints: const BoxConstraints(maxWidth: 420),
+        margin: const EdgeInsets.symmetric(horizontal: 20),
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: tokens.overlayHudStrong,
+          borderRadius: BorderRadius.circular(tokens.radiusCard),
+          border: Border.all(
+            color: tokens.semanticDanger.withValues(alpha: 0.55),
+          ),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.error_outline_rounded,
+                  size: 20,
+                  color: tokens.semanticDanger,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '片源解析失败',
+                    style: CadenceTypography.titleCard(tokens),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              message,
+              style: CadenceTypography.labelCaption(
+                tokens,
+                color: tokens.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                OutlinedButton(
+                  onPressed: onFallback,
+                  child: Text(isSolo ? '返回片库' : '退回独看'),
+                ),
+                const SizedBox(width: 10),
+                FilledButton.icon(
+                  key: const ValueKey('watch_media_retry_btn'),
+                  onPressed: onRetry,
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: const Text('重试解析'),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -1,4 +1,8 @@
+import 'dart:convert';
+
+import 'package:cadence_client/core/player/local_history_store.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/core/sync/space_api_client.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
 import 'package:cadence_client/features/home/widgets/space_cards.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
@@ -7,6 +11,36 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../test_helpers.dart';
+
+class _StubSpaceApiClient extends SpaceApiClient {
+  final SpaceCredentials? createResult;
+  final Object? joinError;
+
+  _StubSpaceApiClient({this.createResult, this.joinError});
+
+  @override
+  Future<SpaceCredentials> createSpace({
+    required String serverBaseUrl,
+    required SessionMode mode,
+    required String deviceId,
+    required String nickname,
+    String spaceName = '',
+    int maxMembers = 8,
+  }) async {
+    return createResult!;
+  }
+
+  @override
+  Future<SpaceCredentials> joinSpaceByCode({
+    required String serverBaseUrl,
+    required String code,
+    required String deviceId,
+    required String nickname,
+  }) async {
+    if (joinError != null) throw joinError!;
+    return createResult!;
+  }
+}
 
 void main() {
   setUp(() {
@@ -17,6 +51,9 @@ void main() {
     WidgetTester tester, {
     required Size surfaceSize,
     DuoSpaceSummary? initialDuoSummary,
+    LocalHistoryStore? historyStore,
+    SpaceApiClient? apiClient,
+    String? initialServerUrl,
   }) async {
     tester.view.physicalSize = surfaceSize;
     tester.view.devicePixelRatio = 1.0;
@@ -42,6 +79,9 @@ void main() {
           syncSession: syncSession,
           deviceId: 'dev_home_test',
           initialDuoSummary: initialDuoSummary,
+          historyStore: historyStore,
+          apiClient: apiClient,
+          initialServerUrl: initialServerUrl,
         ),
       ),
     );
@@ -131,6 +171,147 @@ void main() {
       expect(find.text('房主控场'), findsOneWidget);
       expect(find.text('自由协同'), findsOneWidget);
       expect(find.text('16 人'), findsOneWidget);
+    });
+
+    testWidgets(
+        'renders empty local history state when LocalHistoryStore has no saved records',
+        (tester) async {
+      await pumpHomeHub(tester, surfaceSize: const Size(1280, 840));
+
+      expect(
+        find.byKey(const ValueKey('home_recent_history_empty')),
+        findsOneWidget,
+      );
+      expect(find.text('暂无本地观看记录'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('home_recent_history_section')),
+        findsNothing,
+      );
+    });
+
+    testWidgets(
+        'reads real LocalHistoryStore entry and renders title, episode, progress bar, and tabular timestamp',
+        (tester) async {
+      const savedMedia = SharedMediaDescriptor(
+        pluginId: 'mock_vod_demo',
+        repoUrl: '',
+        mediaId: 'sintel_demo',
+        lineIndex: 0,
+        epId: 'sintel_ep01',
+        title: 'Sintel 寻龙奇旅',
+        episodeTitle: '第01集 · 剧场版',
+        startPositionMs: 245000, // 04:05
+      );
+      SharedPreferences.setMockInitialValues({
+        'cadence_solo_last_media': jsonEncode(savedMedia.toJson()),
+      });
+
+      await pumpHomeHub(
+        tester,
+        surfaceSize: const Size(1280, 900),
+        historyStore: const LocalHistoryStore(),
+      );
+
+      expect(
+        find.byKey(const ValueKey('home_recent_history_empty')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('home_recent_history_section')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('home_history_item_sintel_ep01')),
+        findsOneWidget,
+      );
+      expect(find.text('Sintel 寻龙奇旅'), findsWidgets);
+      expect(find.text('04:05 / 14:48'), findsWidgets);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('home_history_item_sintel_ep01')),
+          matching: find.byType(LinearProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets(
+        'handles unconfigured server URL gracefully without crashing',
+        (tester) async {
+      await pumpHomeHub(
+        tester,
+        surfaceSize: const Size(1280, 900),
+        initialServerUrl: '',
+      );
+
+      await tester.tap(find.byKey(const ValueKey('home_duo_create_cta')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.text('尚未配置有效的同步中转服地址，请先点击「配置」填写服务器地址'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets(
+        'displays clear inline error when joining a locked Party Room',
+        (tester) async {
+      await pumpHomeHub(
+        tester,
+        surfaceSize: const Size(1280, 900),
+        initialServerUrl: 'http://127.0.0.1:8080',
+        apiClient: _StubSpaceApiClient(
+          joinError: StateError('HTTP 423 room is locked'),
+        ),
+      );
+
+      await tester.enterText(
+        find.byKey(const ValueKey('home_party_code_input')),
+        '482910',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('home_party_join_btn')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.text('该放映厅已由房主锁房，暂不允许新成员加入'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets(
+        'displays copyable pairing code on unbound Private Duo summary card',
+        (tester) async {
+      final stubApi = _StubSpaceApiClient(
+        createResult: const SpaceCredentials(
+          serverBaseUrl: 'http://127.0.0.1:8080',
+          spaceId: 'duo_new',
+          spaceName: '我们的二人影院',
+          mode: SessionMode.duoPrivate,
+          deviceId: 'dev_home_test',
+          nickname: '念念',
+          token: 'tok',
+          inviteCode: '482910',
+        ),
+      );
+      await pumpHomeHub(
+        tester,
+        surfaceSize: const Size(1280, 900),
+        apiClient: stubApi,
+        initialDuoSummary: const DuoSpaceSummary(
+          spaceId: 'duo_new',
+          spaceName: '我们的二人影院',
+          partnerNickname: '等待伴侣配对',
+          isLocked: false,
+          inviteCode: '482910',
+        ),
+      );
+
+      expect(find.text('一次性配对码 482 910'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('home_duo_copy_code_btn')),
+        findsOneWidget,
+      );
     });
   });
 }
