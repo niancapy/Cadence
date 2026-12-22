@@ -49,17 +49,14 @@ class JsPluginRuntime {
       _evaluate(_sdk);
       final raw = _evaluate('''
         $jsCode
-        if (typeof globalThis.search !== 'function' ||
-            typeof globalThis.getDetail !== 'function' ||
-            typeof globalThis.getPlayUrl !== 'function') throw Error('Missing video exports');
         JSON.stringify(globalThis.manifest);
       ''');
       final data = jsonDecode(raw.stringResult);
       if (data is! Map<String, dynamic>) {
         throw const FormatException('Invalid plugin manifest');
       }
-      final declared =
-          PluginManifest.video(data, repoUrl: registration?.repoUrl ?? repoUrl);
+      final declared = PluginManifest.validated(data,
+          repoUrl: registration?.repoUrl ?? repoUrl);
       if (registration != null &&
           (declared.id != registration.id ||
               declared.name != registration.name ||
@@ -67,6 +64,13 @@ class JsPluginRuntime {
               declared.type != registration.type)) {
         throw const FormatException('Plugin manifest differs from index');
       }
+      final resolver =
+          declared.type == 'comic' ? 'getChapterPages' : 'getPlayUrl';
+      _evaluate('''
+        if (typeof globalThis.search !== 'function' ||
+            typeof globalThis.getDetail !== 'function' ||
+            typeof globalThis.$resolver !== 'function') throw Error('Missing plugin exports');
+      ''');
       // Standalone callers have no trusted registration and cannot share its keys.
       _storageScope = registration == null
           ? ['standalone', repoUrl, declared.id]
@@ -148,18 +152,44 @@ class JsPluginRuntime {
   }
 
   Future<List<MediaSearchItem>> search(String keyword, {int page = 1}) async {
+    final comic = _manifest?.type == 'comic';
+    if (comic && page < 1) throw const FormatException('Invalid search page');
     return _call('search', [keyword, page], (data) {
-      return (data as List)
-          .map((item) => MediaSearchItem.fromJson(item))
-          .toList();
+      return (data as List).map((item) {
+        final hit = MediaSearchItem.fromJson(item);
+        if (comic) logicalComicId(hit.mediaId);
+        return hit;
+      }).toList();
     });
   }
 
+  Future<ComicDetail> getComicDetail(String comicId) async {
+    if (_manifest?.type != 'comic') throw StateError('Expected comic plugin');
+    return _call('getDetail', [logicalComicId(comicId)],
+        (data) => ComicDetail.fromJson(data));
+  }
+
+  Future<List<ComicPage>> getChapterPages(
+      String comicId, String chapterId) async {
+    final plugin = _manifest;
+    if (plugin == null || plugin.type != 'comic') {
+      throw StateError('Expected comic plugin');
+    }
+    final ids = [logicalComicId(comicId), logicalComicId(chapterId)];
+    // A one-argument SDK export uses a globally unique chapter ID.
+    final chapterOnly =
+        _evaluate('globalThis.getChapterPages.length').stringResult == '1';
+    return _call('getChapterPages', chapterOnly ? [chapterId] : ids,
+        (data) => ComicPage.parsePages(data, pluginId: plugin.id));
+  }
+
   Future<MediaDetail> getDetail(String mediaId) async {
+    if (_manifest?.type == 'comic') throw StateError('Expected video plugin');
     return _call('getDetail', [mediaId], (data) => MediaDetail.fromJson(data));
   }
 
   Future<PlayStreamSource> getPlayUrl(String epId) async {
+    if (_manifest?.type == 'comic') throw StateError('Expected video plugin');
     return _call('getPlayUrl', [logicalEpisodeId(epId)],
         (data) => PlayStreamSource.fromJson(data));
   }
@@ -176,7 +206,14 @@ class JsPluginRuntime {
       return parse(jsonDecode(raw as String));
     } on TypeError {
       throw FormatException('Invalid $method result');
+    } on FormatException catch (error) {
+      // Parser diagnostics can include source bytes or signed image URLs.
+      if (_manifest?.type == 'comic' && error.source != null) {
+        throw FormatException('Invalid $method result');
+      }
+      rethrow;
     } on JSError catch (error) {
+      if (_manifest?.type == 'comic') throw StateError('$method failed');
       throw StateError('$method failed: ${error.message}');
     }
   }

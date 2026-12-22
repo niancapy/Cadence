@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../protocol/ws_models.dart';
+import 'comic_demo.dart';
 import 'js_plugin_runtime.dart';
 import 'plugin_models.dart';
 
@@ -16,7 +17,8 @@ String _cacheKey(_Entry entry) {
     plugin.repoUrl,
     plugin.id,
     plugin.version,
-    entry.script.toString()
+    entry.script.toString(),
+    if (plugin.type == 'comic') plugin.name,
   ];
   return 'plugin.script:${jsonEncode(identity)}';
 }
@@ -93,7 +95,7 @@ class PluginRepositoryService {
       if (item is! Map<String, dynamic> || item['script_url'] is! String) {
         throw const FormatException('Invalid plugin entry');
       }
-      final manifest = PluginManifest.video(item, repoUrl: repo.toString());
+      final manifest = PluginManifest.validated(item, repoUrl: repo.toString());
       final path = item['script_url'] as String;
       final script = repo.resolve(path);
       if (path.trim().isEmpty ||
@@ -136,12 +138,52 @@ class PluginRepositoryService {
     try {
       final index = await _fetch(repo);
       final entries = _parse(repo, index);
-      await _serialized(() async {
-        if (_subscriptionsBlocked ||
-            _pendingSubscriptions[repo] != generation) {
-          throw RepositoryNotSubscribedError();
+      final key = '$_indexPrefix$repo';
+      final previous = await _storage.getString(key);
+      final replacements = <_Entry, String>{};
+      if (previous != null) {
+        for (final old in _parse(repo, previous).values) {
+          final next = entries[old.manifest.id];
+          if (next == null) continue;
+          if (old.manifest.type != next.manifest.type) {
+            throw const FormatException('Plugin type changed');
+          }
+          // Keep installed comics readable offline until the replacement validates.
+          if (next.manifest.type == 'comic' &&
+              _cacheKey(old) != _cacheKey(next) &&
+              await isPluginEnabled(next.manifest.id) &&
+              await _storage.getString(_cacheKey(old)) != null) {
+            replacements[next] = await _fetch(next.script);
+          }
         }
-        await _storage.setString('$_indexPrefix$repo', index);
+      }
+      await _serialized(() async {
+        void checkGeneration() {
+          if (_subscriptionsBlocked ||
+              _pendingSubscriptions[repo] != generation) {
+            throw RepositoryNotSubscribedError();
+          }
+        }
+
+        checkGeneration();
+        if (replacements.isNotEmpty &&
+            await _storage.getString(key) != previous) {
+          throw ObsoletePluginUpdateError('刷新期间插件已变更，请重新刷新');
+        }
+        for (final replacement in replacements.entries) {
+          final plugin = replacement.key.manifest;
+          await _requireEnabled(plugin.id);
+          checkGeneration();
+          final runtime = await _load(plugin, replacement.value);
+          runtime.dispose();
+        }
+        for (final replacement in replacements.entries) {
+          checkGeneration();
+          await _storage.setString(
+              _cacheKey(replacement.key), replacement.value);
+        }
+        checkGeneration();
+        await _storage.setString(key, index);
       });
       if (_pendingSubscriptions[repo] != generation) {
         throw RepositoryNotSubscribedError();
@@ -204,7 +246,7 @@ class PluginRepositoryService {
     if (data['id'] != id) {
       throw const FormatException('Local plugin ID mismatch');
     }
-    return PluginManifest.video(data, repoUrl: PluginManifest.localRepoUrl);
+    return PluginManifest.validated(data, repoUrl: PluginManifest.localRepoUrl);
   }
 
   Future<PluginManifest> importLocalPlugin({
@@ -212,28 +254,54 @@ class PluginRepositoryService {
     required String name,
     required String version,
     required String sourceCode,
-  }) async {
+  }) =>
+      _importLocal(id, name, version, sourceCode, 'video');
+
+  Future<PluginManifest> importLocalComicPlugin({
+    required String id,
+    required String name,
+    required String version,
+    required String sourceCode,
+  }) =>
+      _importLocal(id, name, version, sourceCode, 'comic');
+
+  Future<PluginManifest> importComicDemo() => importLocalComicPlugin(
+        id: 'mock_comic_demo',
+        name: '离线漫画演示源',
+        version: '1.0.0',
+        sourceCode: comicDemoSource,
+      );
+
+  Future<PluginManifest> _importLocal(String id, String name, String version,
+      String sourceCode, String type) async {
     if (!RegExp(r'^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$').hasMatch(id)) {
       throw const FormatException('Invalid plugin ID');
     }
     logicalEpisodeId(id);
     if (sourceCode.trim().isEmpty) throw const FormatException('Empty script');
-    final manifest = PluginManifest.video({
+    final manifest = PluginManifest.validated({
       'id': id,
       'name': name,
       'version': version,
-      'type': 'video',
+      'type': type,
     }, repoUrl: PluginManifest.localRepoUrl);
     final code =
         '$sourceCode\nglobalThis.manifest ??= ${jsonEncode(manifest.toJson())};';
     final runtime = await _load(manifest, code);
     runtime.dispose();
-    await _serialized(() => _storage.setString(
-        '$_localPrefix$id',
-        jsonEncode({
-          ...manifest.toJson(),
-          'source': code,
-        })));
+    await _serialized(() async {
+      final previous = await _storage.getString('$_localPrefix$id');
+      if (previous != null &&
+          _localManifest(id, jsonDecode(previous)).type != type) {
+        throw const FormatException('Plugin type changed');
+      }
+      await _storage.setString(
+          '$_localPrefix$id',
+          jsonEncode({
+            ...manifest.toJson(),
+            'source': code,
+          }));
+    });
     return manifest;
   }
 
@@ -271,32 +339,60 @@ class PluginRepositoryService {
   }
 
   /// Reusing an open player needs fresh authorization but no script execution.
-  Future<void> checkPlaybackAuthorization(SharedMediaDescriptor media) =>
+  Future<void> checkPlaybackAuthorization(SharedMediaDescriptor media) async {
+    await _authorization(media.repoUrl, media.pluginId, 'video');
+  }
+
+  Future<PluginManifest> checkComicAuthorization({
+    required String repoUrl,
+    required String pluginId,
+  }) =>
+      _authorization(repoUrl, pluginId, 'comic');
+
+  Future<PluginManifest> _authorization(
+          String repoUrl, String pluginId, String type) =>
       _serialized(() async {
-        await _requireEnabled(media.pluginId);
-        if (media.repoUrl == PluginManifest.localRepoUrl) {
-          _localManifest(
-              media.pluginId, await _localRegistration(media.pluginId));
+        await _requireEnabled(pluginId);
+        final PluginManifest plugin;
+        if (repoUrl == PluginManifest.localRepoUrl) {
+          plugin = _localManifest(pluginId, await _localRegistration(pluginId));
         } else {
-          final repo = pluginHttpUri(media.repoUrl);
-          _subscribedPlugin(repo, await _subscribedIndex(repo), media.pluginId);
+          final repo = pluginHttpUri(repoUrl);
+          plugin =
+              _subscribedPlugin(repo, await _subscribedIndex(repo), pluginId)
+                  .manifest;
         }
+        if (plugin.type != type) throw StateError('Expected $type plugin');
+        return plugin;
       });
 
   /// The caller owns the returned runtime and must dispose it.
   Future<JsPluginRuntime> ensureInstalled(
-      {required String repoUrl, required String pluginId}) async {
+          {required String repoUrl, required String pluginId}) =>
+      _install(repoUrl, pluginId);
+
+  Future<JsPluginRuntime> _install(String repoUrl, String pluginId,
+      {String? type}) async {
+    void checkType(PluginManifest plugin) {
+      if (type != null && plugin.type != type) {
+        throw StateError('Expected $type plugin');
+      }
+    }
+
     if (repoUrl == PluginManifest.localRepoUrl) {
       return _serialized(() async {
         await _requireEnabled(pluginId);
         final data = await _localRegistration(pluginId);
-        return _load(_localManifest(pluginId, data), data['source']);
+        final manifest = _localManifest(pluginId, data);
+        checkType(manifest);
+        return _load(manifest, data['source']);
       });
     }
     await _requireEnabled(pluginId);
     final repo = pluginHttpUri(repoUrl);
     final index = await _subscribedIndex(repo);
     final entry = _subscribedPlugin(repo, index, pluginId);
+    checkType(entry.manifest);
     final key = _cacheKey(entry);
     final cached = await _storage.getString(key);
     final code = cached ?? await _fetch(entry.script);
@@ -307,7 +403,8 @@ class PluginRepositoryService {
         final current = _parse(repo, active)[pluginId];
         if (current == null ||
             _cacheKey(current) != key ||
-            current.manifest.name != entry.manifest.name) {
+            current.manifest.name != entry.manifest.name ||
+            current.manifest.type != entry.manifest.type) {
           throw StateError('Plugin changed during install');
         }
       }
@@ -350,6 +447,7 @@ class PluginRepositoryService {
         final current = entry.manifest;
         final next = latest[current.id]?.manifest;
         if (next != null &&
+            next.type == current.type &&
             _isNewer(next.version, current.version) &&
             await isPluginEnabled(current.id)) {
           updates.add(PluginUpdateInfo(current: current, latest: next));
@@ -376,6 +474,9 @@ class PluginRepositoryService {
     if (latest == null) {
       throw ObsoletePluginUpdateError('远端索引已移除该插件，请重新检查更新');
     }
+    if (latest.manifest.type != current.type) {
+      throw const FormatException('Plugin type changed');
+    }
     if (!_isNewer(latest.manifest.version, current.version)) {
       throw ObsoletePluginUpdateError(
           '远端版本 ${latest.manifest.version} 不高于已安装版本 ${current.version}，请重新检查更新');
@@ -388,7 +489,9 @@ class PluginRepositoryService {
       final index = jsonDecode(await _subscribedIndex(repo));
       final item = (index['plugins'] as List)
           .singleWhere((p) => p['id'] == pluginId, orElse: () => null);
-      if (item == null || item['version'] != current.version) {
+      if (item == null ||
+          item['version'] != current.version ||
+          item['type'] != current.type) {
         throw ObsoletePluginUpdateError('升级期间插件已变更，请重新检查更新');
       }
       final runtime =
@@ -402,23 +505,76 @@ class PluginRepositoryService {
     return latest.manifest;
   }
 
-  Future<PluginSearchResult> searchAcrossEnabledPlugins(String keyword) async {
-    final plugins = await listPlugins();
+  Future<T> _withPlugin<T>(String repoUrl, String pluginId, String type,
+      Future<T> Function(JsPluginRuntime) action) async {
+    final runtime = await _install(repoUrl, pluginId, type: type);
+    try {
+      final result = await action(runtime);
+      if (type == 'comic') {
+        final current =
+            await checkComicAuthorization(repoUrl: repoUrl, pluginId: pluginId);
+        if (current.version != runtime.manifest!.version) {
+          throw StateError('Comic plugin changed during request');
+        }
+      }
+      return result;
+    } finally {
+      runtime.dispose();
+    }
+  }
+
+  Future<List<MediaSearchItem>> searchComics({
+    required String repoUrl,
+    required String pluginId,
+    required String keyword,
+    int page = 1,
+  }) =>
+      _withPlugin(repoUrl, pluginId, 'comic',
+          (runtime) => runtime.search(keyword, page: page));
+
+  Future<ComicDetail> getComicDetail({
+    required String repoUrl,
+    required String pluginId,
+    required String comicId,
+  }) =>
+      _withPlugin(repoUrl, pluginId, 'comic',
+          (runtime) => runtime.getComicDetail(comicId));
+
+  Future<List<ComicPage>> resolveComicChapterPages({
+    required String repoUrl,
+    required String pluginId,
+    required String comicId,
+    required String chapterId,
+  }) async {
+    // Reject invalid room coordinates before downloading or executing any script.
+    logicalComicId(pluginId);
+    logicalComicId(comicId);
+    logicalComicId(chapterId);
+    return _withPlugin(repoUrl, pluginId, 'comic',
+        (runtime) => runtime.getChapterPages(comicId, chapterId));
+  }
+
+  Future<PluginSearchResult> searchAcrossEnabledPlugins(String keyword) =>
+      _searchEnabled(keyword, 'video', 1);
+
+  Future<PluginSearchResult> searchComicsAcrossEnabledPlugins(String keyword,
+          {int page = 1}) =>
+      _searchEnabled(keyword, 'comic', page);
+
+  Future<PluginSearchResult> _searchEnabled(
+      String keyword, String type, int page) async {
+    final plugins =
+        (await listPlugins()).where((plugin) => plugin.type == type);
     final results = await Future.wait(plugins.map((plugin) async {
       PluginSearchResult failure(Object error) => PluginSearchResult(
           items: const [],
           failures: [PluginSearchFailure(plugin: plugin, error: error)]);
       try {
-        final runtime =
-            await ensureInstalled(repoUrl: plugin.repoUrl, pluginId: plugin.id);
-        try {
-          final items = await runtime.search(keyword);
-          return PluginSearchResult(
-              items: [for (final item in items) (plugin: plugin, item: item)],
-              failures: const []);
-        } finally {
-          runtime.dispose();
-        }
+        final items = await _withPlugin(plugin.repoUrl, plugin.id, type,
+            (runtime) => runtime.search(keyword, page: page));
+        return PluginSearchResult(
+            items: [for (final item in items) (plugin: plugin, item: item)],
+            failures: const []);
       } on PluginDisabledError {
         return const PluginSearchResult(items: [], failures: []);
       } on StateError catch (error) {
@@ -438,13 +594,8 @@ class PluginRepositoryService {
       throw const FormatException('Expected logical media identifiers');
     }
     logicalEpisodeId(media.epId);
-    final runtime =
-        await ensureInstalled(repoUrl: media.repoUrl, pluginId: media.pluginId);
-    try {
-      return await runtime.getPlayUrl(media.epId);
-    } finally {
-      runtime.dispose();
-    }
+    return _withPlugin(media.repoUrl, media.pluginId, 'video',
+        (runtime) => runtime.getPlayUrl(media.epId));
   }
 
   void dispose() {
