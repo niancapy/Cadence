@@ -228,6 +228,11 @@ class SyncSessionController extends ChangeNotifier {
 
   void resyncToRoom() {
     if (isSolo) return;
+    // RESYNC_ME only sends the clock. A failed load needs a fresh media snapshot.
+    if (mediaError != null) {
+      attachSpace(activeCredentials!);
+      return;
+    }
     isDetached = false;
     notifyListeners();
     _wsClient?.send('RESYNC_ME', {});

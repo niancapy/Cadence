@@ -106,7 +106,10 @@ class LocalPlayerController extends ChangeNotifier {
     }
     if (id != _openId) return;
     final reuse = !solo && currentMedia?.sameEpisode(descriptor) == true;
-    final resolve = repository?.resolve ?? resolveStream;
+    // Built-in episodes have no repository and use the local catalog.
+    final resolve = descriptor.repoUrl.isEmpty
+        ? resolveStream
+        : repository?.resolve ?? resolveStream;
     final source = reuse ? null : await resolve(descriptor);
     if (id != _openId) return;
     await runRemoteAction(() async {

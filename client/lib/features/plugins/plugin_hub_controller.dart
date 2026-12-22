@@ -412,6 +412,7 @@ class PluginHubController extends ChangeNotifier {
     if (descriptor.repoUrl.trim().isNotEmpty) {
       return descriptor.repoUrl.trim();
     }
+    if (descriptor.pluginId == builtInDemoManifest.id) return '';
     for (final repo in _repositories) {
       if (repo.plugins.any((p) => p.id == descriptor.pluginId)) {
         return repo.repoUrl;

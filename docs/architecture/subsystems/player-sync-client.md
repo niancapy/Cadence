@@ -19,7 +19,9 @@
 2. [SharedMediaDescriptor.sameEpisode](../../../client/lib/core/protocol/ws_models.dart) 同时比较仓库、插件、媒体、线路和集 ID。相同坐标复用原流，其余重新解析。换片或加入正在播放的房间时，定位暂停成功才发 `CLIENT_READY`，等待 `PLAY_AT` 定时起播。等待时长超过 15 秒或解析异常时提示重试并上报暂离。
 3. `HOST_ONLY` 下普通成员暂停时进入 `DETACHED`，只影响本机。`RESYNC_ME` 请求单播追平。暂时断线走重连，主动退出走 `detachToSoloMode`，取消订阅、连接和播放定时器，恢复基速并继续独看。退出、新快照或换片会使旧的异步准备结果失效。
 
-为会话注入 `pluginRepository` 后，独看 `loadMedia`、远端换片和快照准备共用插件解析路径。准备失败时 `mediaError` 提供逻辑坐标、原因类型和 `MediaFailure` 分类（未订阅、解析或加载失败、超时），`latestNotice` 供界面直接展示。此时上报 `DETACHED`，下一次准备或退出时清除错误。
+应用启动时，`SpaceApiClient` 与会话共用一份凭证存储，插件中心与会话共用一份 `PluginRepositoryService`。独看首播、切集与远端换片都在本机解析。内置片库用空 `repo_url` 标识，优先使用本地目录，即使订阅仓库含有同名插件也能独看。
+
+准备失败时会话上报 `DETACHED`，`mediaError` 提供逻辑坐标、原因类型和 `MediaFailure` 分类（未订阅、解析或加载失败、超时）。此时点击重试会以原身份重新挂载，按最新房间快照准备媒体，避免向全房间广播换片。普通暂离追平仍使用 `RESYNC_ME`。下一次准备或退出时清除错误。
 
 ## 防回环与时钟校正
 - 所有远端播放、暂停、跳转和调速经过 `runRemoteAction`。执行期间和最后一个重叠操作结束后 350 ms 内，`inRemoteGuard` 抑制播放事件回发和定时进度上报。

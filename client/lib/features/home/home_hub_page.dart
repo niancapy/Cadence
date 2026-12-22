@@ -78,7 +78,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
   void initState() {
     super.initState();
     _serverUrl = widget.initialServerUrl ?? AppConfig.defaultServerUrl;
-    _api = widget.apiClient ?? SpaceApiClient();
+    _api = widget.apiClient ??
+        SpaceApiClient(credentialsStore: widget.syncSession.credentialsStore);
     _boundDuo = widget.initialDuoSummary;
     _historyController = SoloHistoryController(
       historyStore: widget.historyStore ?? widget.localPlayer.historyStore,
@@ -88,7 +89,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
       _pluginHub = widget.pluginHub!;
     } else {
       _ownedPluginHub = PluginHubController(
-        repositoryService: widget.pluginRepositoryService,
+        repositoryService: widget.pluginRepositoryService ??
+            widget.syncSession.pluginRepository,
       );
       _pluginHub = _ownedPluginHub!;
       unawaited(_pluginHub.loadSavedRepositories());
@@ -119,6 +121,39 @@ class _HomeHubPageState extends State<HomeHubPage> {
         }
       });
     }
+    await _refreshDuo(widget.initialServerUrl ?? storedServer);
+  }
+
+  Future<void> _refreshDuo(String? server) async {
+    final store = widget.syncSession.credentialsStore;
+    if (store == null) return;
+    final selectedServer = _serverUrl;
+    try {
+      final saved = await store.loadLatestDuo(serverBaseUrl: server);
+      if (!mounted || selectedServer != _serverUrl || saved == null) return;
+      final creds = saved.credentials;
+      final media = saved.lastMedia;
+      final session = widget.syncSession;
+      final pairing = session.activeCredentials?.spaceId == creds.spaceId &&
+          session.activeCredentials?.serverBaseUrl == creds.serverBaseUrl &&
+          !session.isRoomLocked;
+      setState(() {
+        _lastDuoCreds = creds;
+        _boundDuo = DuoSpaceSummary(
+          spaceId: creds.spaceId,
+          spaceName: creds.spaceName.isEmpty ? '我们的二人影院' : creds.spaceName,
+          isLocked: !pairing,
+          inviteCode: pairing ? creds.inviteCode : null,
+          lastMediaTitle: media?.title ?? '',
+          lastEpisodeTitle: media?.episodeTitle ?? '',
+          lastPosMs: media?.startPositionMs ?? 0,
+        );
+      });
+    } on FormatException {
+      if (mounted) setState(() => _duoError = '本机双人空间记录损坏，无法读取续播进度');
+    } on PlatformException {
+      if (mounted) setState(() => _duoError = '无法读取双人空间记录，请检查本机存储后重试');
+    }
   }
 
   Future<void> _refreshSoloHistory() async {
@@ -136,46 +171,46 @@ class _HomeHubPageState extends State<HomeHubPage> {
     List<PlayLine>? lines,
   }) async {
     widget.syncSession.detachToSoloMode();
-    _pluginHub.clearResolveState();
     unawaited(_historyController.recordWatch(item));
-    try {
-      await widget.localPlayer.openAndPlaySolo(item);
-    } catch (_) {
-      // Error state is surfaced via _pluginHub.resolveState on WatchPage so
-      // users can inspect the exact failure reason and retry cleanly.
-    }
-    if (!mounted) return;
-    await _pushWatchPage(
-      mediaId: item.mediaId,
-      lines: lines,
-      pendingMedia: item,
-    );
-    await _refreshSoloHistory();
+    await _pushWatchPage(lines: lines, pendingMedia: item);
+    if (mounted) await _refreshSoloHistory();
   }
 
   Future<void> _pushWatchPage({
-    String? mediaId,
     List<PlayLine>? lines,
     SharedMediaDescriptor? pendingMedia,
   }) async {
+    _pluginHub.clearResolveState();
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => WatchPage(
           localPlayer: widget.localPlayer,
           syncSession: widget.syncSession,
           deviceId: widget.deviceId,
-          serverBaseUrl: _serverUrl,
+          serverBaseUrl:
+              widget.syncSession.activeCredentials?.serverBaseUrl ?? _serverUrl,
           nickname: _nickname,
-          availableLines: lines ??
-              (mediaId != null
-                  ? LocalCatalogItem.linesForMedia(mediaId)
-                  : LocalCatalogItem.builtInCatalog.first.lines),
+          availableLines: lines,
           apiClient: _api,
-          mediaResolveState: _pluginHub.resolveState,
+          pluginHub: _pluginHub,
           pendingMedia: pendingMedia,
         ),
       ),
     );
+    if (!mounted) return;
+    final session = widget.syncSession;
+    if (session.isDuoPrivate && session.credentialsSaveError != null) {
+      final creds = session.activeCredentials!;
+      setState(() {
+        _lastDuoCreds = creds;
+        _boundDuo = DuoSpaceSummary(spaceId: creds.spaceId, spaceName: creds.spaceName);
+        _duoError = '凭证保存失败，请在关闭应用前重新连接以重试保存';
+      });
+      return;
+    }
+    await _refreshDuo(session.isDuoPrivate
+        ? session.activeCredentials!.serverBaseUrl
+        : _lastDuoCreds?.serverBaseUrl ?? _serverUrl);
   }
 
   void _showSnack(String message) {
@@ -264,7 +299,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
         deviceId: widget.deviceId,
         nickname: _nickname.isEmpty ? '我' : _nickname,
         spaceName: '我们的二人影院',
-      );
+      ).onError<SpaceSaveException>((error, _) => error.credentials);
+      if (!mounted) return;
       _lastDuoCreds = creds;
       _boundDuo = DuoSpaceSummary(
         spaceId: creds.spaceId,
@@ -291,14 +327,32 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   Future<void> _resumeBoundDuo() async {
-    final creds = _lastDuoCreds;
-    if (creds != null) {
-      widget.syncSession.attachSpace(creds);
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _duoError = null;
+    });
+    try {
+      final session = widget.syncSession;
+      final creds = _lastDuoCreds;
+      if (creds != null && (session.credentialsStore == null ||
+          (session.credentialsSaveError != null && session.activeCredentials == creds))) {
+        session.attachSpace(creds);
+      } else if (!await session.reconnectLatestDuo(
+        serverBaseUrl: creds?.serverBaseUrl ?? _serverUrl,
+      )) {
+        if (mounted) setState(() => _duoError = '未找到双人空间凭证，请重新配对');
+        return;
+      }
       if (!mounted) return;
       await _pushWatchPage();
-      return;
+    } on FormatException {
+      if (mounted) setState(() => _duoError = '本机双人空间记录损坏，无法恢复');
+    } on PlatformException {
+      if (mounted) setState(() => _duoError = '无法恢复双人空间，请检查本机记录后重试');
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
-    await _createDuoSpace();
   }
 
   Future<void> _joinSpaceByCode(String code, {required bool isDuo}) async {
@@ -317,7 +371,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
         code: code,
         deviceId: widget.deviceId,
         nickname: _nickname.isEmpty ? '伙伴' : _nickname,
-      );
+      ).onError<SpaceSaveException>((error, _) => error.credentials);
+      if (!mounted) return;
       if (creds.mode == SessionMode.duoPrivate) {
         _lastDuoCreds = creds;
         _boundDuo = DuoSpaceSummary(
@@ -363,7 +418,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
         nickname: _nickname.isEmpty ? '房主' : _nickname,
         spaceName: config.spaceName,
         maxMembers: config.maxMembers,
-      );
+      ).onError<SpaceSaveException>((error, _) => error.credentials);
+      if (!mounted) return;
       _lastPartyCreds = creds;
       widget.syncSession.attachSpace(creds);
       if (!mounted) return;
@@ -406,11 +462,16 @@ class _HomeHubPageState extends State<HomeHubPage> {
       }
       if (!mounted) return;
       setState(() {
+        if (_serverUrl != result.serverUrl) {
+          _lastDuoCreds = null;
+          _boundDuo = null;
+        }
         _serverUrl = result.serverUrl;
         if (result.nickname.isNotEmpty) _nickname = result.nickname;
         _duoError = null;
         _partyError = null;
       });
+      await _refreshDuo(_serverUrl);
     }
   }
 

@@ -7,6 +7,8 @@ import 'package:uuid/uuid.dart';
 import 'core/player/local_history_store.dart';
 import 'core/player/local_player_controller.dart';
 import 'core/plugin/plugin_repository_service.dart';
+import 'core/sync/space_api_client.dart';
+import 'core/sync/space_credentials_store.dart';
 import 'core/sync/sync_session_controller.dart';
 import 'features/home/home_hub_page.dart';
 import 'features/plugins/plugin_hub_controller.dart';
@@ -33,6 +35,7 @@ class _CadenceAppState extends State<CadenceApp> {
   late final PluginRepositoryService _pluginRepository;
   late final PluginHubController _pluginHub;
   late final LocalPlayerController _localPlayer;
+  late final SpaceApiClient _spaceApi;
   late final SyncSessionController _syncSession;
 
   @override
@@ -55,7 +58,13 @@ class _CadenceAppState extends State<CadenceApp> {
     );
 
     // Optional overlay layer: starts dormant in SessionMode.solo (zero network calls)
-    _syncSession = SyncSessionController(localPlayer: _localPlayer);
+    const credentials = SpaceCredentialsStore();
+    _spaceApi = SpaceApiClient(credentialsStore: credentials);
+    _syncSession = SyncSessionController(
+      localPlayer: _localPlayer,
+      credentialsStore: credentials,
+      pluginRepository: _pluginRepository,
+    );
   }
 
   @override
@@ -85,6 +94,7 @@ class _CadenceAppState extends State<CadenceApp> {
       child: HomeHubPage(
         localPlayer: _localPlayer,
         syncSession: _syncSession,
+        apiClient: _spaceApi,
         deviceId: _deviceId,
         historyStore: _historyStore,
         pluginHub: _pluginHub,

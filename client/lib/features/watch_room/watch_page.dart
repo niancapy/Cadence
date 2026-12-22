@@ -96,6 +96,7 @@ class WatchPage extends StatefulWidget {
   final String nickname;
   final List<PlayLine>? availableLines;
   final SpaceApiClient? apiClient;
+  final PluginHubController? pluginHub;
 
   /// Optional media resolution state (missing-plugin auto-align & error retry).
   final ValueListenable<MediaResolveState>? mediaResolveState;
@@ -122,6 +123,7 @@ class WatchPage extends StatefulWidget {
     this.nickname = '念念',
     this.availableLines,
     this.apiClient,
+    this.pluginHub,
     this.mediaResolveState,
     this.pendingMedia,
     this.reconnectStatus,
@@ -176,9 +178,7 @@ class _WatchPageState extends State<WatchPage>
   Duration? _dragPreviewPosition;
   int _dragDeltaSeconds = 0;
 
-  // Local media load error fallback (when resolveState notifier is not supplied)
-  String? _localResolveError;
-  SharedMediaDescriptor? _lastAttemptedMedia;
+  MediaResolveState _localResolve = MediaResolveState.idle;
 
   int _pokeCooldownSeconds = 0;
   int _barrierCountdown = 10;
@@ -195,20 +195,14 @@ class _WatchPageState extends State<WatchPage>
   Timer? _detachedTimer;
   final List<Timer> _bubbleExpireTimers = [];
 
-  List<PlayLine> get _effectiveLines =>
-      widget.availableLines ??
-      LocalCatalogItem.linesForMedia(
-        widget.localPlayer.currentMedia?.mediaId ??
-            widget.pendingMedia?.mediaId ??
-            'bbb_demo',
-      );
+  List<PlayLine> _episodeLines = const [];
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _api = widget.apiClient ?? SpaceApiClient();
-    _lastAttemptedMedia = widget.pendingMedia ?? widget.localPlayer.currentMedia;
+    _api = widget.apiClient ??
+        SpaceApiClient(credentialsStore: widget.syncSession.credentialsStore);
 
     // RED LINE 1: Build the video surface ONCE so Solo <-> Duo <-> Party mode
     // switches, HUD toggles, and gestures NEVER destroy or recreate the player!
@@ -258,6 +252,10 @@ class _WatchPageState extends State<WatchPage>
     widget.syncSession.addListener(_onSessionChanged);
     _bubbleFocusNode.addListener(_onBubbleFocusChanged);
     _syncOverlayTimers();
+    final pending = widget.pendingMedia;
+    if (pending != null && widget.syncSession.isSolo) {
+      unawaited(_loadMedia(pending));
+    }
   }
 
   bool _isTextInputFocused() {
@@ -279,6 +277,10 @@ class _WatchPageState extends State<WatchPage>
   }
 
   void _onSessionChanged() {
+    if (widget.syncSession.isWaitingRoomReady &&
+        _activeDrawer == _ActiveDrawer.episodes) {
+      _activeDrawer = _ActiveDrawer.none;
+    }
     _syncOverlayTimers();
   }
 
@@ -568,7 +570,7 @@ class _WatchPageState extends State<WatchPage>
     setState(() {
       _activeBubbles.clear();
       _activeDrawer = _ActiveDrawer.none;
-      _localResolveError = null;
+      _localResolve = MediaResolveState.idle;
     });
     _showLocalToast('已切回单人本地播放 · 当前进度已保留');
   }
@@ -587,37 +589,46 @@ class _WatchPageState extends State<WatchPage>
       episodeTitle: ep.title,
       startPositionMs: 0,
     );
-    setState(() {
-      _activeDrawer = _ActiveDrawer.none;
-      _localResolveError = null;
-      _lastAttemptedMedia = next;
-    });
-    try {
-      await widget.syncSession.loadMedia(next);
-      if (mounted) _showLocalToast('已切换至 ${ep.title}');
-    } catch (e) {
-      if (mounted) {
-        setState(() => _localResolveError = PluginHubController.formatPluginError(e));
-      }
+    setState(() => _activeDrawer = _ActiveDrawer.none);
+    await _loadMedia(next);
+    if (mounted && widget.localPlayer.currentMedia?.sameEpisode(next) == true) {
+      _showLocalToast('已切换至 ${ep.title}');
     }
   }
 
-  Future<void> _retryMediaLoad(SharedMediaDescriptor? target) async {
-    final descriptor = target ??
-        _lastAttemptedMedia ??
-        widget.localPlayer.currentMedia ??
-        widget.pendingMedia ??
-        LocalCatalogItem.builtInCatalog.first.descriptor;
-    setState(() => _localResolveError = null);
+  Future<void> _loadMedia(
+    SharedMediaDescriptor descriptor, {
+    bool retry = false,
+  }) async {
+    final session = widget.syncSession;
+    if (retry && session.mediaError != null) {
+      session.resyncToRoom();
+      return;
+    }
+    final customRetry = retry ? widget.onRetryMedia : null;
+    if (!session.isSolo && customRetry == null) {
+      return session.loadMedia(descriptor);
+    }
+    final loading = MediaResolveState(
+      phase: MediaResolvePhase.resolvingStream,
+      descriptor: descriptor,
+    );
+    setState(() => _localResolve = loading);
     try {
-      if (widget.onRetryMedia != null) {
-        await widget.onRetryMedia!(descriptor);
-      } else {
-        await widget.syncSession.loadMedia(descriptor);
+      await (customRetry ?? session.loadMedia)(descriptor);
+      if (mounted && _localResolve == loading) {
+        setState(() => _localResolve = MediaResolveState.idle);
       }
     } catch (e) {
-      if (mounted) {
-        setState(() => _localResolveError = PluginHubController.formatPluginError(e));
+      if (e is! Exception && e is! StateError) rethrow;
+      if (mounted && _localResolve == loading) {
+        setState(() {
+          _localResolve = MediaResolveState(
+            phase: MediaResolvePhase.error,
+            descriptor: descriptor,
+            message: PluginHubController.formatPluginError(e),
+          );
+        });
       }
     }
   }
@@ -642,7 +653,8 @@ class _WatchPageState extends State<WatchPage>
             ? '我们的二人影院'
             : '好友多人放映厅',
         maxMembers: maxMembers,
-      );
+      ).onError<SpaceSaveException>((error, _) => error.credentials);
+      if (!mounted) return;
       widget.syncSession.attachSpace(
         creds,
         promoteCurrentPlayback: true,
@@ -665,7 +677,39 @@ class _WatchPageState extends State<WatchPage>
     }
   }
 
-  void _openDrawer(_ActiveDrawer drawer) {
+  Future<void> _openDrawer(_ActiveDrawer drawer) async {
+    if (drawer == _ActiveDrawer.episodes && _activeDrawer != drawer) {
+      final initial = widget.pendingMedia;
+      final media = widget.localPlayer.currentMedia ?? initial;
+      final hub = widget.pluginHub;
+      final sameTitle = initial == null ||
+          (initial.mediaId == media!.mediaId &&
+              initial.pluginId == media.pluginId &&
+              initial.repoUrl == media.repoUrl);
+      if (widget.availableLines != null && sameTitle) {
+        _episodeLines = widget.availableLines!;
+      } else if (media == null || media.repoUrl.isEmpty) {
+        _episodeLines =
+            LocalCatalogItem.linesForMedia(media?.mediaId ?? 'bbb_demo');
+      } else {
+        final plugin = hub?.allPlugins
+            .where((item) =>
+                item.id == media.pluginId && item.repoUrl == media.repoUrl)
+            .firstOrNull;
+        if (plugin == null) {
+          _showLocalToast('请先在插件中心订阅「${media.pluginId}」的仓库');
+          return;
+        }
+        try {
+          final detail = await hub!.getDetail(plugin, media.mediaId);
+          if (!mounted || widget.localPlayer.currentMedia != media) return;
+          _episodeLines = detail.lines;
+        } on PluginHubException catch (error) {
+          if (mounted) _showLocalToast(error.message);
+          return;
+        }
+      }
+    }
     _hudAutoHideTimer?.cancel();
     setState(() {
       _hudVisible = true;
@@ -833,6 +877,7 @@ class _WatchPageState extends State<WatchPage>
 
   String? _effectiveReconnectMessage(SyncSessionController session) {
     if (session.isSolo) return null;
+    if (session.credentialsSaveError != null) return '空间凭证保存失败，退出后可能无法恢复';
     final explicit = widget.reconnectStatus?.value;
     if (explicit != null && explicit.trim().isNotEmpty) return explicit.trim();
     final notice = session.latestNotice;
@@ -844,6 +889,9 @@ class _WatchPageState extends State<WatchPage>
 
   @override
   void dispose() {
+    if (_localResolve.isLoading && widget.syncSession.isSolo) {
+      widget.localPlayer.cancelPendingOpen();
+    }
     WidgetsBinding.instance.removeObserver(this);
     widget.syncSession.removeListener(_onSessionChanged);
     _bubbleFocusNode.removeListener(_onBubbleFocusChanged);
@@ -873,11 +921,12 @@ class _WatchPageState extends State<WatchPage>
   Widget build(BuildContext context) {
     final session = widget.syncSession;
     final lp = widget.localPlayer;
+    final resolution = widget.mediaResolveState ?? widget.pluginHub?.resolveState;
 
     final listenables = <Listenable>[
       session,
       lp,
-      if (widget.mediaResolveState != null) widget.mediaResolveState!,
+      if (resolution != null) resolution,
       if (widget.reconnectStatus != null) widget.reconnectStatus!,
     ];
 
@@ -885,11 +934,20 @@ class _WatchPageState extends State<WatchPage>
       animation: Listenable.merge(listenables),
       child: _persistentVideoSurface,
       builder: (context, videoChild) {
-        final resolveState =
-            widget.mediaResolveState?.value ?? MediaResolveState.idle;
-        final errorMessage = resolveState.hasError
-            ? (resolveState.message ?? '片源解析失败，请重试')
-            : _localResolveError;
+        final failure = session.mediaError;
+        final pluginState = resolution?.value ?? MediaResolveState.idle;
+        final resolveState = pluginState.phase == MediaResolvePhase.idle
+            ? _localResolve
+            : pluginState;
+        final errorMessage = switch (failure?.code) {
+          MediaFailure.repositoryNotSubscribed =>
+            '尚未订阅插件「${failure!.media.pluginId}」的仓库，请在插件中心确认来源并订阅后重试',
+          MediaFailure.resolutionFailed => '媒体解析或加载失败，请检查插件和片源后重试',
+          MediaFailure.timeout => '媒体准备超时，请检查网络后重试',
+          null => resolveState.hasError
+              ? resolveState.message ?? '片源解析失败，请重试'
+              : null,
+        };
         final reconnectMsg = _effectiveReconnectMessage(session);
 
         return CadenceModeTheme(
@@ -1088,8 +1146,8 @@ class _WatchPageState extends State<WatchPage>
                                   ),
 
                                 // Z4: Transient Notice Pill
-                                if ((_localToast ?? session.latestNotice) !=
-                                    null)
+                                if (failure == null &&
+                                    (_localToast ?? session.latestNotice) != null)
                                   Positioned(
                                     top: session.isWaitingRoomReady ? 128 : 68,
                                     left: 16,
@@ -1235,7 +1293,7 @@ class _WatchPageState extends State<WatchPage>
                                 ),
 
                                 // Z6: Missing Plugin Auto-Align Loading Overlay
-                                if (resolveState.isLoading)
+                                if (failure == null && resolveState.isLoading)
                                   Positioned.fill(
                                     child: PluginAlignLoadingOverlay(
                                       state: resolveState,
@@ -1251,15 +1309,18 @@ class _WatchPageState extends State<WatchPage>
                                   ),
 
                                 // Z6: Parse Failure Retry Overlay
-                                if (!resolveState.isLoading &&
-                                    errorMessage != null)
+                                if (errorMessage != null)
                                   Positioned.fill(
                                     child: MediaResolveErrorOverlay(
                                       message: errorMessage,
                                       isSolo: session.isSolo,
                                       onRetry: () => unawaited(
-                                        _retryMediaLoad(
-                                            resolveState.descriptor),
+                                        _loadMedia(
+                                          failure?.media ?? resolveState.descriptor ??
+                                              lp.currentMedia ?? widget.pendingMedia ??
+                                              LocalCatalogItem.builtInCatalog.first.descriptor,
+                                          retry: true,
+                                        ),
                                       ),
                                       onFallback: () {
                                         if (session.isSolo) {
@@ -1286,7 +1347,7 @@ class _WatchPageState extends State<WatchPage>
                                     child: _activeDrawer ==
                                             _ActiveDrawer.episodes
                                         ? EpisodeSelectorPanel(
-                                            lines: _effectiveLines,
+                                            lines: _episodeLines,
                                             currentMedia: lp.currentMedia ??
                                                 widget.pendingMedia,
                                             canControl: session.canControlRoom,
