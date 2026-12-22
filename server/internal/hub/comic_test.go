@@ -156,6 +156,33 @@ func TestComicLoadValidation(t *testing.T) {
 	}
 }
 
+func TestComicInvalidIPv6PreservesBookmarkOnRestart(t *testing.T) {
+	r, host, peer := comicDuo(t)
+	progress(r, host, 1, progressJSON)
+	receive[ComicState](t, peer, MsgComicSyncState)
+	for _, addr := range []string{"[abcd]", "[::1::2]", "[127.0.0.1]"} {
+		send(r, host, MsgLoadMedia, strings.Replace(comicJSON, "local://custom", "https://"+addr+"/index.json", 1))
+		if len(messages(t, host, MsgError)) != 1 {
+			t.Errorf("missing rejection for %s", addr)
+		}
+		expectNone(t, MsgLoadMedia, peer)
+	}
+	want := ComicPosition{"river:2", 3, 0.42}
+	if r.media.RepoURL != "local://custom" || r.media.ComicPosition != want {
+		t.Errorf("changed active bookmark: %+v", r.media)
+	}
+	reloaded := newStore(t, filepath.Dir(r.store.filePath))
+	saved, _ := reloaded.GetSpaceSnapshot(r.SpaceID)
+	if saved.LastMedia == nil || saved.LastMedia.RepoURL != "local://custom" || saved.LastMedia.ComicPosition != want {
+		t.Fatalf("changed persisted bookmark: %+v", saved.LastMedia)
+	}
+	restored := NewRoom(saved, reloaded)
+	snap := receive[RoomSnapshotPayload](t, readerPeer(t, restored, "host"), MsgRoomSnapshot)
+	if snap.Media == nil || snap.Media.RepoURL != "local://custom" || snap.ComicState == nil || snap.ComicState.Anchor != want {
+		t.Fatalf("changed restart snapshot: %+v", snap)
+	}
+}
+
 func TestComicConcurrentAdmission(t *testing.T) {
 	store := newStore(t, t.TempDir())
 	sp, code := createSpace(t, store, SpaceKindDuoPrivate)

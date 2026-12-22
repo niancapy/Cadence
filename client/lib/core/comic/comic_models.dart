@@ -177,7 +177,13 @@ class ComicMedia {
       if (!_repoIndex.hasMatch(repo) || _invalidRepoPath.hasMatch(repo)) {
         throw const FormatException('漫画仓库地址无效');
       }
-      final uri = Uri.tryParse(repo);
+      final Uri? uri;
+      try {
+        uri = Uri.tryParse(repo);
+      } on RangeError {
+        // An overfull compressed IPv6 host can overflow Dart's address buffer.
+        throw const FormatException('漫画仓库地址无效');
+      }
       if (uri == null || uri.port > 65535 || _mediaFile.hasMatch(uri.path)) {
         throw const FormatException('漫画仓库地址无效');
       }

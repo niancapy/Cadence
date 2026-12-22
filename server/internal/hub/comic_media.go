@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/json"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -126,6 +127,12 @@ func (m MediaDescriptor) validComic() bool {
 	u, err := url.Parse(m.RepoURL)
 	if err != nil || mediaFile.MatchString(u.Path) {
 		return false
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		addr, err := netip.ParseAddr(u.Hostname())
+		if err != nil || !addr.Is6() || addr.Zone() != "" {
+			return false
+		}
 	}
 	if port := u.Port(); port != "" {
 		_, err = strconv.ParseUint(port, 10, 16)

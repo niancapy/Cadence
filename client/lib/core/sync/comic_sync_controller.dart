@@ -351,18 +351,23 @@ class ComicSyncController {
     if (switched) _cancelGesture();
     _positions.addAll(state.members);
     _anchor = state.anchor;
-    for (final pin in state.pins) {
-      if (_ready && pin.pageIndex >= _reader.pages.length) continue;
-      // A repeated state must not restart an existing bubble's lifetime.
-      if (_pins.keys.any((p) =>
-          p.senderId == pin.senderId &&
-          p.pageIndex == pin.pageIndex &&
-          p.normX == pin.normX &&
-          p.normY == pin.normY &&
-          p.text == pin.text)) {
-        continue;
+    if (state.pins.isNotEmpty) {
+      // Only pins present before this frame can account for a replay, once each.
+      final unmatched = _pins.keys.toList();
+      for (final pin in state.pins) {
+        if (_ready && pin.pageIndex >= _reader.pages.length) continue;
+        final match = unmatched.indexWhere((p) =>
+            p.senderId == pin.senderId &&
+            p.pageIndex == pin.pageIndex &&
+            p.normX == pin.normX &&
+            p.normY == pin.normY &&
+            p.text == pin.text);
+        if (match < 0) {
+          _addPin(pin);
+        } else {
+          unmatched.removeAt(match);
+        }
       }
-      _addPin(pin);
     }
     if (leaderId.isNotEmpty &&
         _memberModes[leaderId] != ComicFollowMode.detached &&

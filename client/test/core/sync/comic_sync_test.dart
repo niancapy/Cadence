@@ -147,6 +147,59 @@ void main() {
   void move(int page, [double ratio = 0]) =>
       reader.onUserViewport(ComicPosition('river:2', page, ratio));
 
+  for (final frame in ['ROOM_SNAPSHOT', 'COMIC_SYNC_STATE']) {
+    testWidgets('$frame preserves separate lifetimes for identical pins',
+        (tester) async {
+      await start(tester);
+      const pin = {
+        'media_seq': 7,
+        'chapter_id': 'river:2',
+        'page_index': 1,
+        'norm_x': .5,
+        'norm_y': .5,
+        'text': 'hi',
+        'sender_id': 'other',
+        'sender_name': 'reader.png'
+      };
+      socket.receive('COMIC_PIN_BUBBLE', pin, seq: 11);
+      await tick(tester, 8000);
+      if (frame == 'ROOM_SNAPSHOT') {
+        socket.receive('COMIC_PIN_BUBBLE', pin, seq: 12);
+        await tester.pump();
+        expect(comic.pins, hasLength(2));
+      }
+      final update = {
+        ...state(),
+        'pins': [
+          {...pin, 'remaining_ms': 2000},
+          {...pin, 'remaining_ms': 10000}
+        ]
+      };
+      socket.receive(
+          frame,
+          frame == 'ROOM_SNAPSHOT'
+              ? {...snapshot(), 'comic_state': update}
+              : update,
+          seq: 13);
+      await tester.pump();
+      expect(comic.pins, hasLength(2));
+      if (frame == 'ROOM_SNAPSHOT') {
+        expect(comic.pins.map((p) => p.remainingMs), [2000, 10000]);
+      }
+      final newer = comic.pins.last;
+      await tick(tester, 1000);
+      socket.receive('COMIC_SYNC_STATE', update, seq: 14);
+      await tester.pump();
+      expect(comic.pins, hasLength(2));
+      await tick(tester, 1100);
+      expect(comic.pins.single, same(newer));
+      await tick(tester, 7899);
+      expect(comic.pins.single, same(newer));
+      await tick(tester, 1);
+      expect(comic.pins, isEmpty);
+    });
+  }
+
   for (final frame in ['COMIC_SYNC_STATE', 'ROOM_SNAPSHOT']) {
     testWidgets('$frame isolates stale pins from the new anchor and valid pins',
         (tester) async {
