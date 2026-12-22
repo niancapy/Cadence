@@ -768,12 +768,14 @@ void main() {
         name: '故障片源',
         id: 'broken_ext',
         code:
+            "globalThis.manifest = { id: 'broken_ext', name: '故障片源', version: '1.0.0', type: 'video' };\n"
             'async function search(){} async function getDetail(){} async function getPlayUrl(){}',
       );
       await hub.importLocalPlugin(
         name: '健康扩展源',
         id: 'healthy_ext',
         code:
+            "globalThis.manifest = { id: 'healthy_ext', name: '健康扩展源', version: '1.0.0', type: 'video' };\n"
             'async function search(){} async function getDetail(){} async function getPlayUrl(){}',
       );
       addTearDown(() async {
@@ -1014,6 +1016,116 @@ void main() {
         reason: 'Local import CTA must stay strictly above 48dp 3-button nav bar',
       );
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'Home search does NOT loop when hub notifies during search, displays error when all sources fail, and stays on Watch tab when detail fails (P1-3, P1-6)',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final player = FakePlayer();
+      final localPlayer = createTestLocalPlayer(player: player);
+      final syncSession = TestSyncSessionController(localPlayer: localPlayer);
+
+      var failAllSources = false;
+      var searchInvocations = 0;
+      late PluginHubController hub;
+      hub = PluginHubController(
+        onSearchPlugin: (plugin, keyword) async {
+          if (plugin.id == 'ext_source') {
+            searchInvocations++;
+            // Simulate non-catalog listener notification during search (e.g.
+            // remote plugin verification); must NOT trigger re-search loop.
+            // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+            hub.notifyListeners();
+          }
+          if (failAllSources) {
+            throw StateError('全部片源服务维护中');
+          }
+          if (plugin.id == 'ext_source') {
+            return const [
+              MediaSearchItem(
+                mediaId: 'ext_99',
+                title: '星际远航测试片',
+                cover: '',
+                remark: 'HD',
+              ),
+            ];
+          }
+          return const [];
+        },
+        onGetDetail: (plugin, mediaId) async {
+          throw StateError('详情接口异常 500');
+        },
+      );
+      await hub.importLocalPlugin(
+        name: '扩展测试源',
+        id: 'ext_source',
+        code:
+            "globalThis.manifest = { id: 'ext_source', name: '扩展测试源', version: '1.0.0', type: 'video' };\n"
+            'async function search(){} async function getDetail(){} async function getPlayUrl(){}',
+      );
+      addTearDown(() async {
+        hub.dispose();
+        syncSession.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: HomeHubPage(
+            localPlayer: localPlayer,
+            syncSession: syncSession,
+            deviceId: 'dev_home_errors',
+            pluginHub: hub,
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Enter query -> executes search exactly ONCE (zero infinite loop)
+      await tester.enterText(
+        find.byKey(const ValueKey('home_search_input')),
+        '星际',
+      );
+      await tester.pumpAndSettle();
+      expect(searchInvocations, 1);
+      expect(find.text('星际远航测试片'), findsOneWidget);
+
+      // 2. Tap external hit whose getDetail throws -> shows error and stays on Watch tab (no WatchPage push or tab jump)
+      await tester
+          .tap(find.byKey(const ValueKey('home_external_hit_ext_source_ext_99')));
+      await tester.pumpAndSettle();
+      expect(find.byType(WatchPage), findsNothing);
+      expect(find.byKey(const ValueKey('home_search_input')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('home_detail_error_banner')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('详情接口异常 500'), findsWidgets);
+
+      // 3. All sources fail -> surfaces clear search error banner (never swallowed)
+      failAllSources = true;
+      await tester.enterText(
+        find.byKey(const ValueKey('home_search_input')),
+        '星际2',
+      );
+      await tester.pumpAndSettle();
+      expect(searchInvocations, 2);
+      expect(
+        find.byKey(const ValueKey('home_search_error_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('全部片源服务维护中'), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_search_retry_btn')), findsOneWidget);
     });
   });
 }

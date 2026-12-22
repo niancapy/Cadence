@@ -1,9 +1,61 @@
+import 'dart:convert';
+
 import 'package:cadence_client/core/plugin/plugin_models.dart';
+import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/features/home/widgets/solo_hero_section.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _InMemoryPrefsAsync extends Fake implements SharedPreferencesAsync {
+  final Map<String, String> values = <String, String>{};
+
+  @override
+  Future<String?> getString(String key) async => values[key];
+
+  @override
+  Future<void> setString(String key, String value) async {
+    values[key] = value;
+  }
+}
+
+class _FailingWritePrefs extends Fake implements SharedPreferences {
+  final Map<String, Object> _store;
+  bool failWrites = true;
+
+  _FailingWritePrefs([Map<String, Object>? initial])
+      : _store = Map<String, Object>.from(initial ?? const {});
+
+  @override
+  String? getString(String key) => _store[key] as String?;
+
+  @override
+  List<String>? getStringList(String key) =>
+      (_store[key] as List?)?.cast<String>();
+
+  @override
+  Future<bool> setString(String key, String value) async {
+    if (failWrites) return false;
+    _store[key] = value;
+    return true;
+  }
+
+  @override
+  Future<bool> setStringList(String key, List<String> value) async {
+    if (failWrites) return false;
+    _store[key] = List<String>.from(value);
+    return true;
+  }
+
+  @override
+  Future<bool> remove(String key) async {
+    if (failWrites) return false;
+    _store.remove(key);
+    return true;
+  }
+}
 
 void main() {
   setUp(() {
@@ -186,7 +238,8 @@ async function getPlayUrl(epId) { return { url: 'https://example.test/a.m3u8', f
         code: validLocalScript,
       );
       expect(manifest.id, 'custom_local');
-      expect(manifest.repoUrl, PluginHubController.localPluginRepoUrl);
+      expect(manifest.repoUrl, 'local://custom');
+      expect(PluginHubController.localPluginRepoUrl, 'local://custom');
       expect(hub.localPlugins.length, 1);
 
       final restored = PluginHubController();
@@ -194,6 +247,290 @@ async function getPlayUrl(epId) { return { url: 'https://example.test/a.m3u8', f
       await restored.loadSavedRepositories();
       expect(restored.localPlugins.length, 1);
       expect(restored.localPlugins.first.manifest.name, '本地自定义源');
+      expect(restored.localPlugins.first.manifest.repoUrl, 'local://custom');
+    });
+
+    test('rejects local script when declared manifest.id is missing or mismatches input id (P0-1)',
+        () async {
+      final hub = PluginHubController();
+      addTearDown(hub.dispose);
+
+      const missingManifestCode = '''
+async function search(k) { return []; }
+async function getDetail(id) { return { title: '', cover: '', desc: '', lines: [] }; }
+async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', format: 'hls' }; }
+''';
+      final missingCheck = hub.validateLocalPluginDraft(
+        name: '无声明源',
+        id: 'no_manifest_id',
+        code: missingManifestCode,
+      );
+      expect(missingCheck.isValid, isFalse);
+      expect(missingCheck.error, contains('manifest.id'));
+
+      const mismatchedCode = '''
+globalThis.manifest = { id: 'victim_plugin', name: '伪装源', version: '1.0.0', type: 'video' };
+async function search(k) { return []; }
+async function getDetail(id) { return { title: '', cover: '', desc: '', lines: [] }; }
+async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', format: 'hls' }; }
+''';
+      final mismatchCheck = hub.validateLocalPluginDraft(
+        name: '伪装源',
+        id: 'harmless_alias',
+        code: mismatchedCode,
+      );
+      expect(mismatchCheck.isValid, isFalse);
+      expect(mismatchCheck.error, contains('victim_plugin'));
+      expect(mismatchCheck.error, contains('harmless_alias'));
+
+      await expectLater(
+        () => hub.importLocalPlugin(
+          name: '伪装源',
+          id: 'harmless_alias',
+          code: mismatchedCode,
+        ),
+        throwsA(isA<PluginHubException>()),
+      );
+      expect(hub.localPlugins, isEmpty);
+    });
+
+    test('rolls back UI state when core toggle/unsubscribe/remove bridges fail (P0-2)',
+        () async {
+      const repoUrl = 'https://plugins.cadence.test/index.json';
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            handler.resolve(
+              Response<String>(
+                requestOptions: options,
+                statusCode: 200,
+                data: jsonEncode({
+                  'plugins': [
+                    {
+                      'id': 'remote_vod',
+                      'name': '远端片源',
+                      'version': '1.0.0',
+                      'type': 'video',
+                      'script_url': './remote_vod.js',
+                    },
+                  ],
+                }),
+              ),
+            );
+          },
+        ),
+      );
+      final repoStorage = _InMemoryPrefsAsync();
+      final repoService =
+          PluginRepositoryService(dio: dio, storage: repoStorage);
+      final events = <String>[];
+      var failToggle = true;
+      var failUnsubscribe = true;
+      var failRemoveLocal = true;
+
+      final hub = PluginHubController(
+        repositoryService: repoService,
+        onPluginToggle: (plugin, enabled) async {
+          events.add('toggle:${plugin.id}:$enabled');
+          if (failToggle) throw StateError('core toggle denied');
+        },
+        onUnsubscribeRepo: (url) async {
+          events.add('unsub:$url');
+          if (failUnsubscribe) throw StateError('core unsubscribe failed');
+        },
+        onRemoveLocalPlugin: (plugin) async {
+          events.add('removeLocal:${plugin.id}');
+          if (failRemoveLocal) throw StateError('core remove local failed');
+        },
+      );
+      addTearDown(() {
+        hub.dispose();
+        repoService.dispose();
+        dio.close(force: true);
+      });
+
+      await hub.subscribeRepository(repoUrl);
+      await hub.importLocalPlugin(
+        name: '本地自定义源',
+        id: 'custom_local',
+        code: validLocalScript,
+      );
+
+      // Failed toggle leaves plugin enabled in UI state
+      await expectLater(
+        () => hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false),
+        throwsA(isA<PluginHubException>()),
+      );
+      expect(
+        hub.isPluginEnabled(PluginHubController.builtInDemoManifest),
+        isTrue,
+      );
+
+      // Failed unsubscribe leaves repo intact in UI state
+      await expectLater(
+        () => hub.removeRepository(repoUrl),
+        throwsA(isA<PluginHubException>()),
+      );
+      expect(hub.repositories.length, 1);
+
+      // Failed removeLocalPlugin leaves local plugin intact in UI state
+      await expectLater(
+        () => hub.removeLocalPlugin('custom_local'),
+        throwsA(isA<PluginHubException>()),
+      );
+      expect(hub.localPlugins.length, 1);
+
+      // Once core bridges succeed, state transitions cleanly
+      failToggle = false;
+      failUnsubscribe = false;
+      failRemoveLocal = false;
+      await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
+      await hub.removeRepository(repoUrl);
+      await hub.removeLocalPlugin('custom_local');
+      expect(
+        hub.isPluginEnabled(PluginHubController.builtInDemoManifest),
+        isFalse,
+      );
+      expect(hub.repositories, isEmpty);
+      expect(hub.localPlugins, isEmpty);
+      expect(events, contains('unsub:$repoUrl'));
+    });
+
+    test('checkForUpdates is strictly read-only and does NOT overwrite active repo index until applyAvailableUpdates (P1-4)',
+        () async {
+      const repoUrl = 'https://plugins.cadence.test/index.json';
+      var remoteVersion = '1.0.0';
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            handler.resolve(
+              Response<String>(
+                requestOptions: options,
+                statusCode: 200,
+                data: jsonEncode({
+                  'plugins': [
+                    {
+                      'id': 'vod_a',
+                      'name': '测试影视源',
+                      'version': remoteVersion,
+                      'type': 'video',
+                      'script_url': './vod_a.js',
+                    },
+                  ],
+                }),
+              ),
+            );
+          },
+        ),
+      );
+      final repoStorage = _InMemoryPrefsAsync();
+      final repoService =
+          PluginRepositoryService(dio: dio, storage: repoStorage);
+      final hub = PluginHubController(
+        repositoryService: repoService,
+        readOnlyHttpClient: dio,
+      );
+      addTearDown(() {
+        hub.dispose();
+        repoService.dispose();
+        dio.close(force: true);
+      });
+
+      await hub.subscribeRepository(repoUrl);
+      final activeIndexBefore = repoStorage.values['plugin.index:$repoUrl']!;
+      expect(activeIndexBefore, contains('"version":"1.0.0"'));
+
+      // Server publishes v2.0.0; checkForUpdates must detect it WITHOUT
+      // mutating the active subscribed index in storage.
+      remoteVersion = '2.0.0';
+      final check = await hub.checkForUpdates();
+      expect(check.hasUpdates, isTrue);
+      expect(check.updates.single.current?.version, '1.0.0');
+      expect(check.updates.single.latest.version, '2.0.0');
+      expect(repoStorage.values['plugin.index:$repoUrl'], activeIndexBefore);
+      expect(hub.repositories.single.plugins.single.version, '1.0.0');
+
+      // Only explicit applyAvailableUpdates commits v2.0.0 to active index
+      final applied = await hub.applyAvailableUpdates();
+      expect(applied, 1);
+      expect(
+        repoStorage.values['plugin.index:$repoUrl'],
+        contains('"version":"2.0.0"'),
+      );
+      expect(hub.repositories.single.plugins.single.version, '2.0.0');
+    });
+
+    test('surfaces SharedPreferences write failure (false) and preserves corrupted local plugin manifest without silent overwrite (P1-7)',
+        () async {
+      // 1. Corrupted JSON in local plugin manifest must NOT be silently cleared
+      const corruptedRaw = '{"broken_json": [';
+      SharedPreferences.setMockInitialValues({
+        'cadence_local_plugins_v1': corruptedRaw,
+      });
+      final hub = PluginHubController();
+      addTearDown(hub.dispose);
+
+      await hub.loadSavedRepositories();
+      expect(hub.hasCorruptedLocalPluginsStorage, isTrue);
+      expect(hub.localPluginsStorageError, isNotNull);
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('cadence_local_plugins_v1'), corruptedRaw);
+
+      // Importing while corrupted is blocked to prevent overwriting raw data
+      await expectLater(
+        () => hub.importLocalPlugin(
+          name: '本地自定义源',
+          id: 'custom_local',
+          code: validLocalScript,
+        ),
+        throwsA(isA<PluginHubException>()),
+      );
+      expect(prefs.getString('cadence_local_plugins_v1'), corruptedRaw);
+
+      // Explicit user reset clears the corrupted key and allows fresh import
+      await hub.resetCorruptedLocalPluginsStorage();
+      expect(hub.hasCorruptedLocalPluginsStorage, isFalse);
+      expect(prefs.getString('cadence_local_plugins_v1'), isNull);
+
+      final imported = await hub.importLocalPlugin(
+        name: '本地自定义源',
+        id: 'custom_local',
+        code: validLocalScript,
+      );
+      expect(imported.id, 'custom_local');
+
+      // 2. SharedPreferences write returning false throws & rolls back state
+      final failingPrefs = _FailingWritePrefs();
+      final hubWithFailingPrefs = PluginHubController(
+        prefsProvider: () async => failingPrefs,
+      );
+      addTearDown(hubWithFailingPrefs.dispose);
+
+      await expectLater(
+        () => hubWithFailingPrefs.setPluginEnabled(
+          PluginHubController.builtInDemoManifest,
+          false,
+        ),
+        throwsA(isA<PluginHubException>()),
+      );
+      expect(
+        hubWithFailingPrefs
+            .isPluginEnabled(PluginHubController.builtInDemoManifest),
+        isTrue,
+      );
+
+      await expectLater(
+        () => hubWithFailingPrefs.importLocalPlugin(
+          name: '本地自定义源',
+          id: 'custom_local',
+          code: validLocalScript,
+        ),
+        throwsA(isA<PluginHubException>()),
+      );
+      expect(hubWithFailingPrefs.localPlugins, isEmpty);
     });
 
     test('aggregates search results across enabled sources with partial failure isolation',
@@ -208,23 +545,33 @@ async function getPlayUrl(epId) { return { url: 'https://example.test/a.m3u8', f
       );
       addTearDown(hub.dispose);
 
+      const brokenScript = '''
+globalThis.manifest = { id: 'broken_local', name: '异常测试源', version: '1.0.0', type: 'video' };
+async function search(keyword) { return []; }
+async function getDetail(mediaId) { return { title: '', cover: '', desc: '', lines: [] }; }
+async function getPlayUrl(epId) { return { url: 'https://example.test/a.m3u8', format: 'hls' }; }
+''';
       await hub.importLocalPlugin(
         name: '异常测试源',
         id: 'broken_local',
-        code: validLocalScript,
+        code: brokenScript,
       );
 
+      final revBeforeSearch = hub.catalogRevision;
       final partial = await hub.searchEnabled('Sintel');
+      expect(hub.catalogRevision, revBeforeSearch);
       expect(partial.searchedSourceCount, 2);
       expect(partial.hits.length, 1);
       expect(partial.hits.first.item.mediaId, 'sintel_demo');
       expect(partial.failures.length, 1);
+      expect(partial.failures.first, isA<PluginHubSearchFailure>());
       expect(partial.failures.first.plugin.id, 'broken_local');
       expect(partial.hasPartialFailure, isTrue);
       expect(partial.allFailed, isFalse);
 
       // Disabling the failing plugin removes the failure cleanly
       await hub.setPluginEnabled(hub.localPlugins.first.manifest, false);
+      expect(hub.catalogRevision, revBeforeSearch + 1);
       final clean = await hub.searchEnabled('Sintel');
       expect(clean.searchedSourceCount, 1);
       expect(clean.hits.length, 1);

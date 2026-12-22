@@ -259,11 +259,14 @@ class SoloHeroSection extends StatelessWidget {
   final List<PluginSearchHit> externalHits;
   final int partialFailureCount;
   final bool showPartialFailureBanner;
+  final String? searchError;
+  final String? detailError;
   final ValueChanged<SharedMediaDescriptor> onPlaySolo;
   final ValueChanged<PluginSearchHit>? onOpenExternalHit;
   final VoidCallback onClearSearch;
   final VoidCallback? onRetrySearch;
   final VoidCallback? onDismissPartialFailure;
+  final VoidCallback? onDismissDetailError;
   final VoidCallback? onOpenPluginTab;
 
   const SoloHeroSection({
@@ -277,11 +280,14 @@ class SoloHeroSection extends StatelessWidget {
     this.externalHits = const [],
     this.partialFailureCount = 0,
     this.showPartialFailureBanner = false,
+    this.searchError,
+    this.detailError,
     required this.onPlaySolo,
     this.onOpenExternalHit,
     required this.onClearSearch,
     this.onRetrySearch,
     this.onDismissPartialFailure,
+    this.onDismissDetailError,
     this.onOpenPluginTab,
   });
 
@@ -330,7 +336,8 @@ class SoloHeroSection extends StatelessWidget {
   Widget _buildSearchResults(BuildContext context, String query) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final builtInResults = _filteredCatalog;
+    final builtInResults =
+        searchError != null ? const <LocalCatalogItem>[] : _filteredCatalog;
     final totalCount = builtInResults.length + externalHits.length;
 
     return Column(
@@ -355,6 +362,50 @@ class SoloHeroSection extends StatelessWidget {
             ),
           ],
         ),
+        if (detailError != null) ...[
+          const SizedBox(height: 10),
+          Container(
+            key: const ValueKey('home_detail_error_banner'),
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
+            decoration: BoxDecoration(
+              color: colorScheme.errorContainer,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.error_outline_rounded,
+                  size: 16,
+                  color: colorScheme.onErrorContainer,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    detailError!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onErrorContainer,
+                    ),
+                  ),
+                ),
+                if (onDismissDetailError != null)
+                  IconButton(
+                    tooltip: '关闭提示',
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
+                    onPressed: onDismissDetailError,
+                    icon: Icon(
+                      Icons.close_rounded,
+                      size: 16,
+                      color: colorScheme.onErrorContainer,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
         if (showPartialFailureBanner && partialFailureCount > 0) ...[
           const SizedBox(height: 10),
           PartialSearchFailureBanner(
@@ -364,7 +415,41 @@ class SoloHeroSection extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 16),
-        if (!hasAnyEnabledSources)
+        if (searchError != null)
+          Container(
+            key: const ValueKey('home_search_error_banner'),
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: colorScheme.errorContainer,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.error_outline_rounded,
+                  size: 18,
+                  color: colorScheme.onErrorContainer,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    searchError!,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onErrorContainer,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                OutlinedButton(
+                  key: const ValueKey('home_search_retry_btn'),
+                  onPressed: onRetrySearch,
+                  child: const Text('重试'),
+                ),
+              ],
+            ),
+          )
+        else if (!hasAnyEnabledSources)
           Container(
             key: const ValueKey('home_empty_search_state'),
             width: double.infinity,

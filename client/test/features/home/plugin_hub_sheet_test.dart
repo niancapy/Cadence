@@ -483,6 +483,7 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
         name: '波动片源',
         id: 'flaky_local',
         code:
+            "globalThis.manifest = { id: 'flaky_local', name: '波动片源', version: '1.0.0', type: 'video' };\n"
             'async function search(){} async function getDetail(){} async function getPlayUrl(){}',
       );
 
@@ -618,6 +619,88 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
       await tester.pumpAndSettle();
       expect(find.text('已更新 1 个片源'), findsOneWidget);
       expect(find.byKey(const ValueKey('plugin_updates_badge')), findsNothing);
+    });
+
+    testWidgets(
+        'Import Local Plugin dialog blocks mismatched manifest.id and corrupted storage banner requires explicit reset',
+        (tester) async {
+      tester.view.physicalSize = const Size(1100, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      SharedPreferences.setMockInitialValues({
+        'cadence_local_plugins_v1': '{invalid-json',
+      });
+      final hub = PluginHubController();
+      await hub.loadSavedRepositories();
+      addTearDown(hub.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: hub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Corrupted storage banner is shown and raw key is preserved
+      expect(
+        find.byKey(const ValueKey('plugin_corrupted_storage_banner')),
+        findsOneWidget,
+      );
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('cadence_local_plugins_v1'), '{invalid-json');
+
+      // Explicit reset clears the banner
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_reset_corrupted_storage_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('plugin_corrupted_storage_banner')),
+        findsNothing,
+      );
+
+      // Mismatched manifest.id is rejected in Import Local Plugin dialog
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_local_import_btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('local_plugin_name_input')),
+        '越权测试源',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('local_plugin_id_input')),
+        'alias_id',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('local_plugin_code_input')),
+        "globalThis.manifest = { id: 'real_target_id', name: '越权测试源', version: '1.0.0', type: 'video' };\n"
+        'async function search(){} async function getDetail(){} async function getPlayUrl(){}',
+      );
+      await tester
+          .tap(find.byKey(const ValueKey('local_plugin_import_submit_btn')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('local_plugin_error_banner')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('local_plugin_error_banner')),
+          matching: find.textContaining('real_target_id'),
+        ),
+        findsOneWidget,
+      );
+      expect(hub.localPlugins, isEmpty);
     });
   });
 }

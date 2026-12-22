@@ -78,11 +78,14 @@ class _HomeHubPageState extends State<HomeHubPage> {
   String? _partyError;
   _HomeTab _activeTab = _HomeTab.watch;
 
-  // Multi-source Home search state (external/local plugins + partial failures)
+  // Multi-source Home search state (external/local plugins + partial/all failures)
+  int _lastObservedCatalogRevision = 0;
   bool _homeExternalSearching = false;
   List<PluginSearchHit> _homeExternalHits = const [];
-  List<PluginSearchFailure> _homePartialFailures = const [];
+  List<PluginHubSearchFailure> _homePartialFailures = const [];
   bool _homePartialBannerDismissed = false;
+  String? _homeSearchError;
+  String? _homeDetailError;
   int _homeSearchGeneration = 0;
 
   @override
@@ -106,6 +109,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
       _pluginHub = _ownedPluginHub!;
       unawaited(_pluginHub.loadSavedRepositories());
     }
+    _lastObservedCatalogRevision = _pluginHub.catalogRevision;
     _pluginHub.addListener(_onDependencyChanged);
     widget.themeController?.addListener(_onDependencyChanged);
 
@@ -124,8 +128,12 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   void _onDependencyChanged() {
     if (!mounted) return;
-    if (_searchCtrl.text.trim().isNotEmpty) {
-      unawaited(_runHomeAggregatedSearch(_searchCtrl.text));
+    final currentRevision = _pluginHub.catalogRevision;
+    if (currentRevision != _lastObservedCatalogRevision) {
+      _lastObservedCatalogRevision = currentRevision;
+      if (_searchCtrl.text.trim().isNotEmpty) {
+        unawaited(_runHomeAggregatedSearch(_searchCtrl.text));
+      }
     }
     setState(() {});
   }
@@ -140,6 +148,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
           _homeExternalHits = const [];
           _homePartialFailures = const [];
           _homePartialBannerDismissed = false;
+          _homeSearchError = null;
+          _homeDetailError = null;
         });
       }
       return;
@@ -155,6 +165,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
           _homeExternalHits = const [];
           _homePartialFailures = const [];
           _homePartialBannerDismissed = false;
+          _homeSearchError = null;
+          _homeDetailError = null;
         });
       }
       return;
@@ -164,11 +176,22 @@ class _HomeHubPageState extends State<HomeHubPage> {
       setState(() {
         _homeExternalSearching = true;
         _homePartialBannerDismissed = false;
+        _homeSearchError = null;
+        _homeDetailError = null;
       });
     }
 
     final result = await _pluginHub.searchEnabled(query);
     if (!mounted || generation != _homeSearchGeneration) return;
+    if (result.allFailed) {
+      setState(() {
+        _homeExternalSearching = false;
+        _homeExternalHits = const [];
+        _homePartialFailures = const [];
+        _homeSearchError = result.failures.first.message;
+      });
+      return;
+    }
     final externalOnly = result.hits
         .where((h) => !PluginHubController.isBuiltInPlugin(h.plugin))
         .toList();
@@ -177,32 +200,39 @@ class _HomeHubPageState extends State<HomeHubPage> {
       _homeExternalHits = externalOnly;
       _homePartialFailures =
           result.hasPartialFailure ? result.failures : const [];
+      _homeSearchError = null;
     });
   }
 
   Future<void> _openExternalHitFromHome(PluginSearchHit hit) async {
+    if (mounted && _homeDetailError != null) {
+      setState(() => _homeDetailError = null);
+    }
     try {
       final detail = await _pluginHub.getDetail(hit.plugin, hit.item.mediaId);
       if (!mounted) return;
-      if (detail.lines.isNotEmpty && detail.lines.first.episodes.isNotEmpty) {
-        final ep = detail.lines.first.episodes.first;
-        final descriptor = SharedMediaDescriptor(
-          pluginId: hit.plugin.id,
-          repoUrl: hit.plugin.repoUrl,
-          mediaId: hit.item.mediaId,
-          lineIndex: 0,
-          epId: ep.epId,
-          title: detail.title.isNotEmpty ? detail.title : hit.item.title,
-          episodeTitle: ep.title,
-        );
-        await _openSolo(descriptor, lines: detail.lines);
+      if (detail.lines.isEmpty || detail.lines.first.episodes.isEmpty) {
+        const msg = '该影片暂无可播线路或剧集';
+        setState(() => _homeDetailError = msg);
+        _showSnack(msg);
         return;
       }
-    } catch (_) {
-      // Fall back to Sources tab when detail cannot be opened directly.
-    }
-    if (mounted) {
-      setState(() => _activeTab = _HomeTab.sources);
+      final ep = detail.lines.first.episodes.first;
+      final descriptor = SharedMediaDescriptor(
+        pluginId: hit.plugin.id,
+        repoUrl: hit.plugin.repoUrl,
+        mediaId: hit.item.mediaId,
+        lineIndex: 0,
+        epId: ep.epId,
+        title: detail.title.isNotEmpty ? detail.title : hit.item.title,
+        episodeTitle: ep.title,
+      );
+      await _openSolo(descriptor, lines: detail.lines);
+    } catch (e) {
+      if (!mounted) return;
+      final msg = '加载影片详情失败：${PluginHubController.formatPluginError(e)}';
+      setState(() => _homeDetailError = msg);
+      _showSnack(msg);
     }
   }
 
@@ -935,6 +965,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
                 showPartialFailureBanner:
                     _homePartialFailures.isNotEmpty &&
                     !_homePartialBannerDismissed,
+                searchError: _homeSearchError,
+                detailError: _homeDetailError,
                 onPlaySolo: (desc) => _openSolo(desc),
                 onOpenExternalHit: (hit) =>
                     unawaited(_openExternalHitFromHome(hit)),
@@ -947,6 +979,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
                     unawaited(_runHomeAggregatedSearch(_searchCtrl.text)),
                 onDismissPartialFailure: () =>
                     setState(() => _homePartialBannerDismissed = true),
+                onDismissDetailError: () =>
+                    setState(() => _homeDetailError = null),
                 onOpenPluginTab: () =>
                     setState(() => _activeTab = _HomeTab.sources),
               ),

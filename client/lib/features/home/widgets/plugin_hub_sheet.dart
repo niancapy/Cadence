@@ -190,7 +190,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   bool _searching = false;
   String? _searchError;
   List<PluginSearchHit> _hits = const [];
-  List<PluginSearchFailure> _partialFailures = const [];
+  List<PluginHubSearchFailure> _partialFailures = const [];
   bool _partialBannerDismissed = false;
   int _searchGeneration = 0;
 
@@ -286,7 +286,17 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   }
 
   Future<void> _togglePlugin(PluginManifest plugin, bool enabled) async {
-    await widget.pluginHub.setPluginEnabled(plugin, enabled);
+    try {
+      await widget.pluginHub.setPluginEnabled(plugin, enabled);
+    } on PluginHubException catch (e) {
+      if (mounted) {
+        setState(() {
+          _statusIsError = true;
+          _statusNotice = e.message;
+        });
+      }
+      return;
+    }
     if (!mounted) return;
     if (!enabled &&
         _selectedPlugin != null &&
@@ -303,6 +313,51 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
       _detailError = null;
     }
     await _runSearch(_searchCtrl.text);
+  }
+
+  Future<void> _removeRepo(String repoUrl) async {
+    try {
+      await widget.pluginHub.removeRepository(repoUrl);
+    } on PluginHubException catch (e) {
+      if (mounted) {
+        setState(() {
+          _statusIsError = true;
+          _statusNotice = e.message;
+        });
+      }
+    }
+  }
+
+  Future<void> _removeLocalPlugin(String pluginId) async {
+    try {
+      await widget.pluginHub.removeLocalPlugin(pluginId);
+    } on PluginHubException catch (e) {
+      if (mounted) {
+        setState(() {
+          _statusIsError = true;
+          _statusNotice = e.message;
+        });
+      }
+    }
+  }
+
+  Future<void> _resetCorruptedLocalStorage() async {
+    try {
+      await widget.pluginHub.resetCorruptedLocalPluginsStorage();
+      if (mounted) {
+        setState(() {
+          _statusIsError = false;
+          _statusNotice = '已重置损坏的本地片源清单，现在可以重新导入';
+        });
+      }
+    } on PluginHubException catch (e) {
+      if (mounted) {
+        setState(() {
+          _statusIsError = true;
+          _statusNotice = e.message;
+        });
+      }
+    }
   }
 
   Future<void> _refreshRepo(String repoUrl) async {
@@ -519,6 +574,48 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                           color: _statusIsError
                               ? colorScheme.onErrorContainer
                               : colorScheme.onPrimaryContainer,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (widget.pluginHub.hasCorruptedLocalPluginsStorage) ...[
+                const SizedBox(height: 16),
+                Container(
+                  key: const ValueKey('plugin_corrupted_storage_banner'),
+                  width: double.infinity,
+                  padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+                  decoration: BoxDecoration(
+                    color: colorScheme.errorContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.warning_amber_rounded,
+                        size: 18,
+                        color: colorScheme.onErrorContainer,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          widget.pluginHub.localPluginsStorageError ??
+                              '本机自定义片源清单已损坏，未自动清空原始数据',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onErrorContainer,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      TextButton(
+                        key: const ValueKey(
+                          'plugin_reset_corrupted_storage_btn',
+                        ),
+                        onPressed: _resetCorruptedLocalStorage,
+                        child: Text(
+                          '重置清单',
+                          style: TextStyle(color: colorScheme.onErrorContainer),
                         ),
                       ),
                     ],
@@ -830,8 +927,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                               minWidth: 48,
                               minHeight: 48,
                             ),
-                            onPressed: () =>
-                                widget.pluginHub.removeRepository(repo.repoUrl),
+                            onPressed: () => _removeRepo(repo.repoUrl),
                             icon: const Icon(
                               Icons.delete_outline_rounded,
                               size: 19,
@@ -918,7 +1014,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
           IconButton(
             tooltip: '移除本地片源',
             constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            onPressed: () => widget.pluginHub.removeLocalPlugin(plugin.id),
+            onPressed: () => _removeLocalPlugin(plugin.id),
             icon: const Icon(Icons.delete_outline_rounded, size: 19),
           ),
           Switch(
@@ -1693,13 +1789,23 @@ class _PluginUpdatesDialog extends StatefulWidget {
 
 class _PluginUpdatesDialogState extends State<_PluginUpdatesDialog> {
   bool _applying = false;
+  String? _error;
 
   Future<void> _applyAll() async {
-    setState(() => _applying = true);
+    setState(() {
+      _applying = true;
+      _error = null;
+    });
     try {
       final count = await widget.pluginHub.applyAvailableUpdates();
       if (!mounted) return;
       Navigator.of(context).pop(count);
+    } on PluginHubException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _error = PluginHubController.formatPluginError(e));
+      }
     } finally {
       if (mounted) setState(() => _applying = false);
     }
@@ -1748,6 +1854,23 @@ class _PluginUpdatesDialogState extends State<_PluginUpdatesDialog> {
               ],
             ),
           ),
+        if (_error != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: colorScheme.errorContainer,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              _error!,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colorScheme.onErrorContainer,
+              ),
+            ),
+          ),
+        ],
         if (!isWide) ...[
           const SizedBox(height: 20),
           Row(
