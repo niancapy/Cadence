@@ -22,6 +22,13 @@ class WsClient {
 
   final _incomingCtrl = StreamController<WsEnvelope>.broadcast();
   Stream<WsEnvelope> get messages => _incomingCtrl.stream;
+  void Function()? onDisconnect;
+
+  Uri get connectionUri {
+    final base = Uri.parse(wsUrl);
+    return base
+        .replace(queryParameters: {...base.queryParametersAll, 'comic': '1'});
+  }
 
   WsClient({
     required this.wsUrl,
@@ -46,7 +53,7 @@ class WsClient {
     if (_disposed) return;
     _cleanupChannel();
 
-    final ch = WebSocketChannel.connect(Uri.parse(wsUrl));
+    final ch = WebSocketChannel.connect(connectionUri);
     _channel = ch;
 
     _sub = ch.stream.listen(
@@ -101,6 +108,7 @@ class WsClient {
     _retryAttempt++;
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(Duration(seconds: delaySec), connect);
+    onDisconnect?.call();
   }
 
   void _cleanupChannel() {

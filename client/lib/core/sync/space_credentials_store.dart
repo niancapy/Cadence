@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../comic/comic_models.dart';
 import '../config/app_config.dart';
 import '../protocol/ws_models.dart';
 
@@ -9,8 +10,10 @@ class SavedSpace {
   final SpaceCredentials credentials;
   final int updatedAtMs;
   final SharedMediaDescriptor? lastMedia;
+  final ComicMedia? lastComic;
 
-  SavedSpace(this.credentials, this.updatedAtMs, this.lastMedia) {
+  SavedSpace(this.credentials, this.updatedAtMs, this.lastMedia,
+      {this.lastComic}) {
     final server = Uri.tryParse(credentials.serverBaseUrl);
     if (server == null ||
         !['http', 'https'].contains(server.scheme) ||
@@ -21,7 +24,7 @@ class SavedSpace {
         credentials.token.isEmpty) {
       throw const FormatException('Invalid space credentials');
     }
-    if (lastMedia != null && !lastMedia!.hasLogicalIds) {
+    if (lastMedia != null && (!lastMedia!.hasLogicalIds || lastComic != null)) {
       throw const FormatException('Invalid saved media identifiers');
     }
   }
@@ -46,6 +49,7 @@ class SavedSpace {
         'inviteCode': credentials.inviteCode,
         'updatedAtMs': updatedAtMs,
         'lastMedia': lastMedia?.toJson(),
+        if (lastComic != null) 'lastComic': lastComic!.toJson(),
       };
 
   factory SavedSpace.fromJson(Map<String, dynamic> data) {
@@ -69,6 +73,9 @@ class SavedSpace {
       ),
       data['updatedAtMs'] as int,
       media == null ? null : SharedMediaDescriptor.fromJson(media),
+      lastComic: data['lastComic'] == null
+          ? null
+          : ComicMedia.fromJson(data['lastComic']),
     );
   }
 }
@@ -110,19 +117,25 @@ class SpaceCredentialsStore {
   }
 
   Future<void> save(SpaceCredentials credentials,
-      {SharedMediaDescriptor? lastMedia, bool clearLastMedia = false}) async {
+      {SharedMediaDescriptor? lastMedia,
+      ComicMedia? lastComic,
+      bool clearLastMedia = false}) async {
     final prefs = await _prefs;
     final spaces = _read(prefs);
     final index = spaces.indexWhere(
         (s) => s._matches(credentials.serverBaseUrl, credentials.spaceId));
     if (index >= 0) {
       final previous = spaces.removeAt(index);
-      if (!clearLastMedia) lastMedia ??= previous.lastMedia;
+      if (!clearLastMedia && lastMedia == null && lastComic == null) {
+        lastMedia = previous.lastMedia;
+        lastComic = previous.lastComic;
+      }
     }
     spaces.insert(
         0,
         SavedSpace(
-            credentials, DateTime.now().millisecondsSinceEpoch, lastMedia));
+            credentials, DateTime.now().millisecondsSinceEpoch, lastMedia,
+            lastComic: lastComic));
     await _write(prefs, spaces);
   }
 

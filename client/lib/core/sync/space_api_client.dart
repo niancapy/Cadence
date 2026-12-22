@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 
+import '../comic/comic_models.dart';
 import '../config/app_config.dart';
 import '../protocol/ws_models.dart';
 import 'space_credentials_store.dart';
@@ -16,8 +17,9 @@ class SpaceSaveException implements Exception {
 class SpaceApiClient {
   final Dio _dio;
   final SpaceCredentialsStore? credentialsStore;
+  final bool supportsComics;
 
-  SpaceApiClient({Dio? dio, this.credentialsStore})
+  SpaceApiClient({Dio? dio, this.credentialsStore, this.supportsComics = false})
       : _dio = dio ??
             Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 8),
@@ -66,14 +68,26 @@ class SpaceApiClient {
     required String nickname,
   }) async {
     final base = AppConfig.normalizeServerBaseUrl(serverBaseUrl);
-    final resp = await _dio.post<Map<String, dynamic>>(
-      '$base/api/v1/space/join',
-      data: {
-        'code': code.trim(),
-        'device_id': deviceId,
-        'nickname': nickname,
-      },
-    );
+    final Response<Map<String, dynamic>> resp;
+    try {
+      resp = await _dio.post<Map<String, dynamic>>(
+        '$base/api/v1/space/join',
+        queryParameters: supportsComics ? {'comic': '1'} : null,
+        data: {
+          'code': code.trim(),
+          'device_id': deviceId,
+          'nickname': nickname,
+        },
+      );
+    } on DioException catch (error) {
+      final detail = error.response?.data;
+      if (error.response?.statusCode == 400 &&
+          detail is String &&
+          detail.startsWith('COMIC_CAPABILITY_REQUIRED')) {
+        throw StateError('该房间正在共读漫画，请升级客户端后再加入');
+      }
+      rethrow;
+    }
     final data = resp.data!;
     final credentials = SpaceCredentials(
       serverBaseUrl: base,
@@ -94,9 +108,17 @@ class SpaceApiClient {
     final store = credentialsStore;
     if (store == null) return credentials;
     try {
-      final media = response?['last_media'];
+      final media = response?['last_media'] as Map<String, dynamic>?;
+      final comic = media != null && media['media_type'] == 'comic';
+      if (media != null &&
+          media.containsKey('media_type') &&
+          !comic &&
+          media['media_type'] != 'video') {
+        throw const FormatException('未知媒体类型');
+      }
       await store.save(credentials,
-          lastMedia: media == null
+          lastComic: comic ? ComicMedia.fromJson(media) : null,
+          lastMedia: media == null || comic
               ? null
               : SharedMediaDescriptor.fromJson(media).copyWith(
                   startPositionMs:
