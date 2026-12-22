@@ -6,9 +6,7 @@ import '../../plugins/plugin_hub_controller.dart';
 
 /// Z3 + Z4 synchronization overlays for `WatchPage`.
 /// Translucent video pills stay white-on-dark for legibility over video frames;
-/// Cards & Dialogs (`WatchEmptyMediaGuide`, `PartyMembersDialog`,
-/// `PluginAlignLoadingOverlay`, `MediaResolveErrorOverlay`) use native Material 3
-/// surfaces that adapt seamlessly to Light and Dark themes.
+/// Cards & Dialogs adapt cleanly to Light and Dark Material 3 surfaces.
 class PartyBarrierHud extends StatelessWidget {
   final BarrierProgress? progress;
   final List<RoomMemberPresence> members;
@@ -25,7 +23,7 @@ class PartyBarrierHud extends StatelessWidget {
     required this.onForceStart,
   });
 
-  static const Color _hudPartyAccent = Color(0xFF90CAF9);
+  static const Color _hudPartyAccent = Color(0xFF9ACBE0);
 
   @override
   Widget build(BuildContext context) {
@@ -43,7 +41,7 @@ class PartyBarrierHud extends StatelessWidget {
         .toList();
 
     final waitingSummary = waiting.isEmpty
-        ? '同步缓冲对齐中...'
+        ? '同步缓冲中…'
         : waiting.length <= 2
             ? '正在缓冲：${waiting.join('、')}'
             : '正在缓冲：${waiting.take(2).join('、')} 等 ${waiting.length} 人';
@@ -53,11 +51,11 @@ class PartyBarrierHud extends StatelessWidget {
 
     return Container(
       key: const ValueKey('watch_party_barrier_hud'),
-      constraints: const BoxConstraints(maxWidth: 680),
+      constraints: const BoxConstraints(maxWidth: 660),
       decoration: BoxDecoration(
         color: tokens.overlayHudStrong,
         borderRadius: BorderRadius.circular(tokens.radiusControl),
-        border: Border.all(color: _hudPartyAccent.withValues(alpha: 0.45)),
+        border: Border.all(color: _hudPartyAccent.withValues(alpha: 0.42)),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -103,7 +101,7 @@ class PartyBarrierHud extends StatelessWidget {
                 ),
                 if (exempted.isNotEmpty)
                   Text(
-                    '（${exempted.take(2).join('、')}切后台/暂离免等）',
+                    '（${exempted.take(2).join('、')}已切后台免等）',
                     style: CadenceTypography.labelMicro(
                       tokens,
                       color: tokens.videoHudSecondary,
@@ -157,8 +155,7 @@ class PartyBarrierHud extends StatelessWidget {
   }
 }
 
-/// High-visibility amber pill shown in Z4 when a member detaches locally
-/// under `HOST_ONLY` mode, allowing 1-tap `RESYNC_ME` catch-up.
+/// Amber catch-up pill shown in Z4 when locally detached under host control.
 class DetachedCatchUpPill extends StatelessWidget {
   final Duration detachedDuration;
   final VoidCallback onResync;
@@ -192,7 +189,7 @@ class DetachedCatchUpPill extends StatelessWidget {
               const SizedBox(width: 6),
               Flexible(
                 child: Text(
-                  '已暂离房间进度 · 落后 $lagStr · 点击一键追上大部队',
+                  '已暂离房间进度 · 落后 $lagStr · 点击一键追平',
                   style: CadenceTypography.tabular(
                     CadenceTypography.bodyCompact(
                       tokens,
@@ -242,7 +239,7 @@ class FloatingBubbleOverlay extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: visible.map((item) {
             final color = mode == SessionMode.duoPrivate
-                ? const Color(0xFFF4B4C6)
+                ? const Color(0xFFEBA8B7)
                 : CadenceTypography.memberColorFor(item.colorHex);
             return Container(
               margin: const EdgeInsets.only(bottom: 8),
@@ -250,14 +247,14 @@ class FloatingBubbleOverlay extends StatelessWidget {
               decoration: BoxDecoration(
                 color: tokens.overlayHud,
                 borderRadius: BorderRadius.circular(tokens.radiusControl),
-                border: Border.all(color: color.withValues(alpha: 0.45)),
+                border: Border.all(color: color.withValues(alpha: 0.4)),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(
-                    width: 8,
-                    height: 8,
+                    width: 7,
+                    height: 7,
                     decoration: BoxDecoration(
                       color: color,
                       shape: BoxShape.circle,
@@ -298,7 +295,7 @@ class FloatingBubbleOverlay extends StatelessWidget {
   }
 }
 
-/// Non-modal gentle concentric ripple & toast for Private Duo `POKE`.
+/// Non-modal gentle concentric ripple & toast for Private Duo poke.
 class DuoPokeRippleOverlay extends StatelessWidget {
   final Animation<double> progress;
   final String? toastText;
@@ -309,7 +306,7 @@ class DuoPokeRippleOverlay extends StatelessWidget {
     required this.toastText,
   });
 
-  static const Color _pokePrimary = Color(0xFFF4B4C6);
+  static const Color _pokePrimary = Color(0xFFEBA8B7);
   static const Color _pokeOuter = Color(0xFFFFD8E4);
 
   @override
@@ -356,7 +353,7 @@ class DuoPokeRippleOverlay extends StatelessWidget {
                       color: tokens.overlayHudStrong,
                       borderRadius: BorderRadius.circular(tokens.radiusPill),
                       border: Border.all(
-                        color: _pokePrimary.withValues(alpha: 0.55),
+                        color: _pokePrimary.withValues(alpha: 0.5),
                       ),
                     ),
                     child: Row(
@@ -427,7 +424,7 @@ class _PokeRipplePainter extends CustomPainter {
       oldDelegate.progress != progress;
 }
 
-/// Native Material 3 Party Room member roster dialog adapting to Light & Dark.
+/// Clean Party Room member roster dialog adapting to Light & Dark themes.
 class PartyMembersDialog extends StatelessWidget {
   final SyncSessionController session;
 
@@ -443,75 +440,90 @@ class PartyMembersDialog extends StatelessWidget {
     final members = session.members;
 
     return AlertDialog(
-      icon: const Icon(Icons.groups_outlined),
       title: Text(
         '房间成员 (${members.where((m) => m.isOnline).length}/${members.length})',
         style: CadenceTypography.tabular(
           theme.textTheme.titleLarge ?? const TextStyle(),
         ),
       ),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 360, maxHeight: 340),
-        child: members.isEmpty
-            ? Text(
-                '暂无在线成员列表，等待同步快照...',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
-                ),
-              )
-            : ListView.separated(
-                shrinkWrap: true,
-                itemCount: members.length,
-                separatorBuilder: (_, __) => const Divider(height: 1),
-                itemBuilder: (context, index) {
-                  final m = members[index];
-                  final color = CadenceTypography.memberColorFor(m.colorHex);
-                  final fg = color.computeLuminance() > 0.45
-                      ? Colors.black87
-                      : Colors.white;
-                  final isHost =
-                      m.deviceId == session.hostDeviceId || m.role == 'HOST';
-                  final isTimekeeper = m.deviceId == session.timekeeperId;
-                  return ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: CircleAvatar(
-                      radius: 16,
-                      backgroundColor: color,
-                      foregroundColor: fg,
-                      child: Text(
-                        m.nickname.isNotEmpty
-                            ? m.nickname.characters.first
-                            : '友',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
+      content: SizedBox(
+        width: 340,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 340),
+          child: members.isEmpty
+              ? Text(
+                  '等待成员加入…',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                )
+              : SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (int index = 0; index < members.length; index++) ...[
+                        if (index > 0) const Divider(height: 1),
+                        Builder(
+                          builder: (context) {
+                            final m = members[index];
+                            final color =
+                                CadenceTypography.memberColorFor(m.colorHex);
+                            final fg = color.computeLuminance() > 0.45
+                                ? Colors.black87
+                                : Colors.white;
+                            final isHost =
+                                m.deviceId == session.hostDeviceId ||
+                                    m.role == 'HOST';
+                            final isTimekeeper =
+                                m.deviceId == session.timekeeperId;
+                            return ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              leading: CircleAvatar(
+                                radius: 16,
+                                backgroundColor: color,
+                                foregroundColor: fg,
+                                child: Text(
+                                  m.nickname.isNotEmpty
+                                      ? m.nickname.characters.first
+                                      : '友',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              title: Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text(m.nickname),
+                                  if (isHost)
+                                    _RoleTag(
+                                      label: '房主',
+                                      background: colorScheme.primaryContainer,
+                                      foreground:
+                                          colorScheme.onPrimaryContainer,
+                                    ),
+                                  if (isTimekeeper)
+                                    _RoleTag(
+                                      label: '时间基准',
+                                      background:
+                                          colorScheme.secondaryContainer,
+                                      foreground:
+                                          colorScheme.onSecondaryContainer,
+                                    ),
+                                ],
+                              ),
+                              subtitle: Text(_memberStateText(m)),
+                            );
+                          },
                         ),
-                      ),
-                    ),
-                    title: Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(m.nickname),
-                        if (isHost)
-                          _RoleTag(
-                            label: '房主',
-                            background: colorScheme.primaryContainer,
-                            foreground: colorScheme.onPrimaryContainer,
-                          ),
-                        if (isTimekeeper)
-                          _RoleTag(
-                            label: 'Timekeeper',
-                            background: colorScheme.secondaryContainer,
-                            foreground: colorScheme.onSecondaryContainer,
-                          ),
                       ],
-                    ),
-                    subtitle: Text(_memberStateText(m)),
-                  );
-                },
-              ),
+                    ],
+                  ),
+                ),
+        ),
       ),
       actions: [
         TextButton(
@@ -526,7 +538,7 @@ class PartyMembersDialog extends StatelessWidget {
     if (!m.isOnline) return '离线';
     return switch (m.state) {
       'BUFFERING' => '缓冲中…',
-      'BACKGROUND' => '已切后台（免等）',
+      'BACKGROUND' => '后台运行',
       'DETACHED' => '本地暂离',
       _ => '同步播放中',
     };
@@ -589,7 +601,7 @@ class CinemaGestureIndicator extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 20, color: tokens.videoHudForeground),
+            Icon(icon, size: 19, color: tokens.videoHudForeground),
             const SizedBox(width: 8),
             Text(
               label,
@@ -633,7 +645,7 @@ class HorizontalDragSeekPreview extends StatelessWidget {
     return IgnorePointer(
       child: Container(
         key: const ValueKey('watch_drag_seek_preview'),
-        width: 240,
+        width: 236,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
           color: tokens.overlayHudStrong,
@@ -713,7 +725,7 @@ class ReconnectStatusPill extends StatelessWidget {
         decoration: BoxDecoration(
           color: tokens.overlayHudStrong,
           borderRadius: BorderRadius.circular(tokens.radiusPill),
-          border: Border.all(color: _hudWarning.withValues(alpha: 0.6)),
+          border: Border.all(color: _hudWarning.withValues(alpha: 0.55)),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -741,8 +753,7 @@ class ReconnectStatusPill extends StatelessWidget {
   }
 }
 
-/// Z6 3-step loading card for missing plugin auto-alignment & stream resolve.
-/// Uses native Material 3 Card adapting automatically to Light & Dark themes.
+/// Z6 3-step loading card for missing plugin alignment & stream resolve.
 class PluginAlignLoadingOverlay extends StatelessWidget {
   final MediaResolveState state;
   final bool isSolo;
@@ -756,9 +767,9 @@ class PluginAlignLoadingOverlay extends StatelessWidget {
   });
 
   static const _steps = [
-    '1. 校验插件源',
+    '1. 校验片源插件',
     '2. 自动拉取安装',
-    '3. 解析片源缓冲',
+    '3. 解析播放地址',
   ];
 
   @override
@@ -767,19 +778,22 @@ class PluginAlignLoadingOverlay extends StatelessWidget {
     final colorScheme = theme.colorScheme;
     final tokens = context.cadence;
     final activeStep = state.stepIndex;
-    final pluginId = state.descriptor?.pluginId ?? '';
 
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
+        constraints: const BoxConstraints(maxWidth: 400),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 20),
           child: Card(
             key: const ValueKey('watch_plugin_align_overlay'),
-            elevation: 6,
-            color: colorScheme.surfaceContainerHigh,
+            elevation: 4,
+            color: tokens.surfaceElevated,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(tokens.radiusSheet),
+              side: BorderSide(color: colorScheme.outlineVariant),
+            ),
             child: Padding(
-              padding: const EdgeInsets.all(20),
+              padding: const EdgeInsets.all(24),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -798,31 +812,22 @@ class PluginAlignLoadingOverlay extends StatelessWidget {
                       Expanded(
                         child: Text(
                           state.isMissingPluginAlignment
-                              ? '缺失插件自动对齐中'
-                              : '正在本地解析片源',
+                              ? '正在准备所需片源'
+                              : '正在解析播放地址',
                           style: theme.textTheme.titleMedium,
                         ),
                       ),
                     ],
                   ),
-                  if (pluginId.isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      '插件：$pluginId',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
                   const SizedBox(height: 10),
                   Text(
-                    state.message ?? '正在准备播放流…',
-                    style: theme.textTheme.bodyMedium,
+                    state.message ?? '请稍候…',
+                    style: theme.textTheme.bodySmall,
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 16),
                   for (int i = 0; i < _steps.length; i++)
                     Padding(
-                      padding: const EdgeInsets.only(bottom: 7),
+                      padding: const EdgeInsets.only(bottom: 8),
                       child: Row(
                         children: [
                           Icon(
@@ -855,7 +860,7 @@ class PluginAlignLoadingOverlay extends StatelessWidget {
                     alignment: Alignment.centerRight,
                     child: TextButton(
                       onPressed: onCancel,
-                      child: Text(isSolo ? '取消返回' : '退回独看'),
+                      child: Text(isSolo ? '取消' : '退出同看'),
                     ),
                   ),
                 ],
@@ -868,7 +873,7 @@ class PluginAlignLoadingOverlay extends StatelessWidget {
   }
 }
 
-/// Z6 parse/install failure card with native Material 3 styling for Light & Dark.
+/// Z6 parse/install failure card adapting seamlessly to Light & Dark themes.
 class MediaResolveErrorOverlay extends StatelessWidget {
   final String message;
   final bool isSolo;
@@ -887,17 +892,22 @@ class MediaResolveErrorOverlay extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final tokens = context.cadence;
     return Center(
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
+        constraints: const BoxConstraints(maxWidth: 400),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 20),
           child: Card(
             key: const ValueKey('watch_media_error_overlay'),
-            elevation: 6,
-            color: colorScheme.surfaceContainerHigh,
+            elevation: 4,
+            color: tokens.surfaceElevated,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(tokens.radiusSheet),
+              side: BorderSide(color: colorScheme.outlineVariant),
+            ),
             child: Padding(
-              padding: const EdgeInsets.all(20),
+              padding: const EdgeInsets.all(24),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -906,7 +916,7 @@ class MediaResolveErrorOverlay extends StatelessWidget {
                     children: [
                       Icon(
                         Icons.error_outline_rounded,
-                        size: 22,
+                        size: 20,
                         color: colorScheme.error,
                       ),
                       const SizedBox(width: 8),
@@ -920,20 +930,20 @@ class MediaResolveErrorOverlay extends StatelessWidget {
                   ),
                   const SizedBox(height: 10),
                   Text(message, style: theme.textTheme.bodyMedium),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 20),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
                       OutlinedButton(
                         onPressed: onFallback,
-                        child: Text(isSolo ? '返回片库' : '退回独看'),
+                        child: Text(isSolo ? '返回' : '退出同看'),
                       ),
                       const SizedBox(width: 10),
                       FilledButton.icon(
                         key: const ValueKey('watch_media_retry_btn'),
                         onPressed: onRetry,
                         icon: const Icon(Icons.refresh_rounded, size: 17),
-                        label: const Text('重试解析'),
+                        label: const Text('重试'),
                       ),
                     ],
                   ),
@@ -947,8 +957,8 @@ class MediaResolveErrorOverlay extends StatelessWidget {
   }
 }
 
-/// Non-destructive center guidance card shown when entering an empty WatchPage.
-/// Uses native Material 3 Card that adapts cleanly to Light and Dark themes.
+/// Ultra-minimal centered empty-room guide:
+/// 1 soft icon + 1 short headline + 1 primary CTA ("选择影片").
 class WatchEmptyMediaGuide extends StatelessWidget {
   final SessionMode mode;
   final bool canControl;
@@ -967,73 +977,64 @@ class WatchEmptyMediaGuide extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final palette = context.cadence.modePalette;
-    final isSolo = mode == SessionMode.solo;
-    final headline = canControl
-        ? (isSolo ? '尚未选片 · 点击选择剧集/搜索片源开始播放' : '尚未选片 · 点击选择剧集/搜索片源开始同看')
-        : '尚未选片 · 等待房主选择剧集开始同看';
-    final subtitle = canControl
-        ? (isSolo
-            ? '可从内置公开测试片库直接挑选，或通过插件中心检索剧目。'
-            : '选定剧集后将仅向房间同步逻辑片源坐标，各端本地独立解析播放。')
-        : '当前为房主控场模式，房主选片后将自动同步准备并开播。';
+    final tokens = context.cadence;
+    final palette = tokens.modePalette;
+    final headline = canControl ? '选择影片开始观看' : '等待房主选择影片';
 
     return ConstrainedBox(
       key: const ValueKey('watch_empty_media_guide'),
-      constraints: const BoxConstraints(maxWidth: 440),
+      constraints: const BoxConstraints(maxWidth: 340),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
         child: Card(
-          elevation: 6,
-          color: colorScheme.surfaceContainerHigh,
+          elevation: 4,
+          color: tokens.surfaceElevated,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(tokens.radiusSheet),
+            side: BorderSide(color: colorScheme.outlineVariant),
+          ),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 22),
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 30),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                CircleAvatar(
-                  radius: 24,
-                  backgroundColor: palette.accentSurface,
-                  foregroundColor: palette.onAccentSurface,
-                  child: const Icon(Icons.movie_filter_outlined, size: 24),
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: BoxDecoration(
+                    color: palette.accentSurface,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.movie_outlined,
+                    size: 26,
+                    color: palette.onAccentSurface,
+                  ),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 18),
                 Text(
                   headline,
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleMedium,
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  subtitle,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                ),
                 if (canControl) ...[
-                  const SizedBox(height: 18),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 8,
-                    alignment: WrapAlignment.center,
-                    children: [
-                      FilledButton.icon(
-                        key: const ValueKey('watch_empty_open_episodes_btn'),
-                        onPressed: onOpenEpisodes,
-                        icon: const Icon(Icons.playlist_play_rounded, size: 18),
-                        label: const Text('选择剧集 / 演示片库'),
-                      ),
-                      if (onOpenPluginSearch != null)
-                        OutlinedButton.icon(
-                          key: const ValueKey(
-                              'watch_empty_open_plugin_search_btn'),
-                          onPressed: onOpenPluginSearch,
-                          icon: const Icon(Icons.search_rounded, size: 17),
-                          label: const Text('搜索插件片源'),
-                        ),
-                    ],
+                  const SizedBox(height: 22),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      key: const ValueKey('watch_empty_open_episodes_btn'),
+                      onPressed: onOpenEpisodes,
+                      child: const Text('选择影片'),
+                    ),
                   ),
+                  if (onOpenPluginSearch != null) ...[
+                    const SizedBox(height: 8),
+                    TextButton(
+                      key: const ValueKey('watch_empty_open_plugin_search_btn'),
+                      onPressed: onOpenPluginSearch,
+                      child: const Text('搜索更多片源'),
+                    ),
+                  ],
                 ],
               ],
             ),

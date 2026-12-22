@@ -4,7 +4,7 @@ import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../solo_history_controller.dart';
 
-/// Built-in local demo media catalog so Solo mode works immediately offline
+/// Built-in local demo media catalog so Solo viewing works immediately offline
 /// without any relay server or external plugin download.
 class LocalCatalogItem {
   final SharedMediaDescriptor descriptor;
@@ -21,6 +21,9 @@ class LocalCatalogItem {
     required this.lines,
   });
 
+  int get totalEpisodeCount =>
+      lines.isEmpty ? 1 : lines.first.episodes.length;
+
   static const List<LocalCatalogItem> builtInCatalog = [
     LocalCatalogItem(
       descriptor: SharedMediaDescriptor(
@@ -30,14 +33,14 @@ class LocalCatalogItem {
         lineIndex: 0,
         epId: 'bbb_hls_1080p',
         title: 'Big Buck Bunny 开源测试片',
-        episodeTitle: '第01集 · 1080P HLS',
+        episodeTitle: '第01集 · 1080P 正片',
       ),
-      sourceLabel: 'MockVOD',
-      subtitle: 'Blender 开源动画 · 零服务器直播',
+      sourceLabel: '内置片库',
+      subtitle: 'Blender 开源动画短片',
       duration: Duration(minutes: 9, seconds: 56),
       lines: [
         PlayLine(
-          name: '超清 HLS 线路',
+          name: '超清线路',
           episodes: [
             EpisodeItem(epId: 'bbb_hls_1080p', title: '第01集 · 1080P 正片'),
             EpisodeItem(epId: 'bbb_hls_720p', title: '第02集 · 导演剪辑版'),
@@ -45,7 +48,7 @@ class LocalCatalogItem {
           ],
         ),
         PlayLine(
-          name: '备用流畅线路',
+          name: '流畅备用',
           episodes: [
             EpisodeItem(epId: 'bbb_backup_720p', title: '第01集 · 720P 流畅'),
             EpisodeItem(epId: 'bbb_backup_480p', title: '第02集 · 480P 省流'),
@@ -63,12 +66,12 @@ class LocalCatalogItem {
         title: 'Sintel 寻龙奇旅',
         episodeTitle: '第01集 · 剧场版',
       ),
-      sourceLabel: 'MockVOD',
-      subtitle: '奇幻冒险短片 · 本地 QuickJS 插件示例',
+      sourceLabel: '内置片库',
+      subtitle: '奇幻冒险动画短片',
       duration: Duration(minutes: 14, seconds: 48),
       lines: [
         PlayLine(
-          name: '默认原画线路',
+          name: '原画线路',
           episodes: [
             EpisodeItem(epId: 'sintel_ep01', title: '第01集 · 剧场版'),
             EpisodeItem(epId: 'sintel_ep02', title: '第02集 · 概念原画集'),
@@ -86,18 +89,18 @@ class LocalCatalogItem {
         title: 'Tears of Steel 钢铁之泪',
         episodeTitle: '第01集 · 科幻样片',
       ),
-      sourceLabel: 'MockVOD',
-      subtitle: '实拍特效短片 · 支持中途热升级同看',
+      sourceLabel: '内置片库',
+      subtitle: '实拍科幻特效短片',
       duration: Duration(minutes: 12, seconds: 14),
       lines: [
         PlayLine(
-          name: '默认原画线路',
+          name: '原画线路',
           episodes: [
             EpisodeItem(epId: 'tos_ep01', title: '第01集 · 科幻样片'),
           ],
         ),
         PlayLine(
-          name: '备用 HLS 线路',
+          name: '备用线路',
           episodes: [
             EpisodeItem(epId: 'tos_backup_720p', title: '第01集 · 720P 备用'),
           ],
@@ -224,8 +227,26 @@ class LocalCatalogItem {
       _builtInStreamMap[epId];
 }
 
-/// Solo Local-First primary viewing area using clean Material 3 cards,
-/// recent history list, search results, and Kazumi-inspired catalog cards.
+/// Curated subtle cinema cover palettes (low saturation, refined in light & dark).
+const List<(Color, Color, IconData)> _kCoverArtPalettes = [
+  (Color(0xFF222E44), Color(0xFF394E72), Icons.movie_creation_outlined),
+  (Color(0xFF20383F), Color(0xFF385E68), Icons.auto_awesome_outlined),
+  (Color(0xFF382834), Color(0xFF5D4353), Icons.local_movies_outlined),
+];
+
+(Color, Color, IconData) _paletteForMediaId(String mediaId, int fallbackIndex) {
+  return switch (mediaId) {
+    'bbb_demo' => _kCoverArtPalettes[0],
+    'sintel_demo' => _kCoverArtPalettes[1],
+    'tos_demo' => _kCoverArtPalettes[2],
+    _ => _kCoverArtPalettes[fallbackIndex % _kCoverArtPalettes.length],
+  };
+}
+
+/// Minimal, gallery-grade Watch view:
+/// - Continue Watching (shown ONLY when local history exists; completely hidden when empty)
+/// - Curated 16:9 library grid (strictly 1-line title + 1-line minimal sub-info)
+/// - Clean inline search results when searching
 class SoloHeroSection extends StatelessWidget {
   final SharedMediaDescriptor? savedSoloMedia;
   final List<SoloHistoryEntry> recentHistory;
@@ -250,266 +271,177 @@ class SoloHeroSection extends StatelessWidget {
     return LocalCatalogItem.builtInCatalog.where((item) {
       return item.descriptor.title.toLowerCase().contains(q) ||
           item.descriptor.episodeTitle.toLowerCase().contains(q) ||
-          item.subtitle.toLowerCase().contains(q) ||
-          item.sourceLabel.toLowerCase().contains(q);
+          item.subtitle.toLowerCase().contains(q);
     }).toList();
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
     final query = searchQuery.trim();
-    final results = _filteredCatalog;
-    final heroMedia = savedSoloMedia ??
-        (recentHistory.isNotEmpty ? recentHistory.first.descriptor : null);
+
+    if (query.isNotEmpty) {
+      return _buildSearchResults(context, query);
+    }
+
+    final hasHistory = recentHistory.isNotEmpty;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (query.isNotEmpty) ...[
-          Row(
-            children: [
-              Icon(Icons.search_rounded, size: 18, color: colorScheme.primary),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '本地插件搜索「$query」(${results.length})',
-                  style: theme.textTheme.titleMedium,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              TextButton(
-                onPressed: onClearSearch,
-                child: const Text('清除'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          if (results.isEmpty)
-            _buildEmptySearchState(context, query)
-          else
-            Card.outlined(
-              child: Column(
-                children: [
-                  for (int i = 0; i < results.length; i++) ...[
-                    if (i > 0) const Divider(height: 1),
-                    _CatalogListTile(
-                      item: results[i],
-                      onTap: () => onPlaySolo(results[i].descriptor),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          const SizedBox(height: 24),
+        if (hasHistory) ...[
+          Text('继续观看', style: theme.textTheme.titleMedium),
+          const SizedBox(height: 16),
+          _buildContinueWatchingGrid(context),
+          const SizedBox(height: 36),
         ],
-
-        // Primary Hero Card
-        _SoloPrimaryCard(
-          savedSoloMedia: heroMedia,
-          estimatedDuration: heroMedia != null
-              ? LocalCatalogItem.estimatedDurationFor(heroMedia.mediaId)
-              : null,
-          onPlaySolo: onPlaySolo,
-          onOpenPluginTab: onOpenPluginTab,
-        ),
-
-        const SizedBox(height: 24),
-
-        // Recent Watch History
-        _buildRecentHistorySection(context),
-
-        const SizedBox(height: 24),
-
-        // Built-in Demo Catalog
-        Row(
-          children: [
-            Icon(
-              Icons.video_library_outlined,
-              size: 18,
-              color: colorScheme.primary,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                '本地演示片库',
-                style: theme.textTheme.titleMedium,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            Text(
-              '离线可用 · 零服务器门槛',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            if (width >= 560) {
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (int i = 0;
-                      i < LocalCatalogItem.builtInCatalog.length;
-                      i++) ...[
-                    if (i > 0) const SizedBox(width: 12),
-                    Expanded(
-                      child: _CatalogPosterCard(
-                        item: LocalCatalogItem.builtInCatalog[i],
-                        toneIndex: i,
-                        onTap: () => onPlaySolo(
-                          LocalCatalogItem.builtInCatalog[i].descriptor,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              );
-            }
-
-            return SizedBox(
-              height: 176,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: LocalCatalogItem.builtInCatalog.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 12),
-                itemBuilder: (context, index) {
-                  final item = LocalCatalogItem.builtInCatalog[index];
-                  return SizedBox(
-                    width: 220,
-                    child: _CatalogPosterCard(
-                      item: item,
-                      toneIndex: index,
-                      onTap: () => onPlaySolo(item.descriptor),
-                    ),
-                  );
-                },
-              ),
-            );
-          },
+        Text('精选片库', style: theme.textTheme.titleMedium),
+        const SizedBox(height: 16),
+        _buildCatalogGrid(
+          context,
+          items: LocalCatalogItem.builtInCatalog,
+          attachPrimaryKey: !hasHistory,
         ),
       ],
     );
   }
 
-  Widget _buildRecentHistorySection(BuildContext context) {
+  Widget _buildSearchResults(BuildContext context, String query) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final results = _filteredCatalog;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
-            Icon(Icons.history_rounded, size: 18, color: colorScheme.primary),
-            const SizedBox(width: 8),
             Expanded(
               child: Text(
-                '最近观看（本地续播）',
+                '搜索「$query」(${results.length})',
                 style: theme.textTheme.titleMedium,
+                maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            if (recentHistory.isNotEmpty)
-              Text(
-                '${recentHistory.length} 条记录',
-                style: CadenceTypography.tabular(
-                  (theme.textTheme.labelSmall ?? const TextStyle()).copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
+            TextButton(
+              onPressed: onClearSearch,
+              child: const Text('清除'),
+            ),
           ],
         ),
-        const SizedBox(height: 10),
-        if (recentHistory.isEmpty)
-          Card.outlined(
-            key: const ValueKey('home_recent_history_empty'),
-            child: ListTile(
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 6,
-              ),
-              leading: CircleAvatar(
-                backgroundColor: colorScheme.surfaceContainerHighest,
-                foregroundColor: colorScheme.onSurfaceVariant,
-                child: const Icon(Icons.schedule_rounded, size: 20),
-              ),
-              title: const Text('暂无本地观看记录'),
-              subtitle: const Text('开始单人播放后将自动离线保存进度，下次一键续播。'),
-              trailing: onOpenPluginTab != null
-                  ? OutlinedButton(
-                      onPressed: onOpenPluginTab,
-                      child: const Text('搜片'),
-                    )
-                  : null,
+        const SizedBox(height: 16),
+        if (results.isEmpty)
+          Container(
+            key: const ValueKey('home_empty_search_state'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 36),
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: colorScheme.outlineVariant),
             ),
-          )
-        else
-          Card.outlined(
-            key: const ValueKey('home_recent_history_section'),
             child: Column(
               children: [
-                for (int i = 0; i < recentHistory.length; i++) ...[
-                  if (i > 0) const Divider(height: 1),
-                  _HistoryListRow(
-                    entry: recentHistory[i],
-                    onTap: () => onPlaySolo(recentHistory[i].descriptor),
+                Icon(
+                  Icons.search_off_rounded,
+                  size: 32,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '片库中未找到「$query」',
+                  style: theme.textTheme.titleSmall,
+                ),
+                if (onOpenPluginTab != null) ...[
+                  const SizedBox(height: 16),
+                  OutlinedButton(
+                    onPressed: onOpenPluginTab,
+                    child: const Text('前往片源搜索'),
                   ),
                 ],
               ],
             ),
-          ),
+          )
+        else
+          _buildCatalogGrid(context, items: results, attachPrimaryKey: false),
       ],
     );
   }
 
-  Widget _buildEmptySearchState(BuildContext context, String query) {
-    final theme = Theme.of(context);
-    return Card.outlined(
-      key: const ValueKey('home_empty_search_state'),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _buildContinueWatchingGrid(BuildContext context) {
+    final visible = recentHistory.take(3).toList();
+    return LayoutBuilder(
+      key: const ValueKey('home_recent_history_section'),
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final columns = width >= 720 ? 3 : (width >= 480 ? 2 : 1);
+        const gap = 20.0;
+        final cardWidth = (width - gap * (columns - 1)) / columns;
+
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
           children: [
-            Text(
-              '未在已加载本地插件中找到「$query」',
-              style: theme.textTheme.titleSmall,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '可尝试搜索“Big Buck Bunny”、“Sintel”或“MockVOD”，或打开插件中心订阅更多仓库。',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+            for (int i = 0; i < visible.length; i++)
+              SizedBox(
+                width: cardWidth,
+                child: _ContinueWatchingCard(
+                  entry: visible[i],
+                  paletteIndex: i,
+                  isPrimaryCta: i == 0,
+                  onTap: () => onPlaySolo(visible[i].descriptor),
+                ),
               ),
-            ),
-            if (onOpenPluginTab != null) ...[
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: onOpenPluginTab,
-                icon: const Icon(Icons.extension_outlined, size: 16),
-                label: const Text('前往插件中心搜片'),
-              ),
-            ],
           ],
-        ),
-      ),
+        );
+      },
+    );
+  }
+
+  Widget _buildCatalogGrid(
+    BuildContext context, {
+    required List<LocalCatalogItem> items,
+    required bool attachPrimaryKey,
+  }) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final columns = width >= 720 ? 3 : (width >= 480 ? 2 : 1);
+        const gap = 20.0;
+        final cardWidth = (width - gap * (columns - 1)) / columns;
+
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: [
+            for (int i = 0; i < items.length; i++)
+              SizedBox(
+                width: cardWidth,
+                child: _CatalogPosterCard(
+                  item: items[i],
+                  paletteIndex: i,
+                  isPrimaryCta: attachPrimaryKey && i == 0,
+                  onTap: () => onPlaySolo(items[i].descriptor),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }
 
-class _HistoryListRow extends StatelessWidget {
+class _ContinueWatchingCard extends StatelessWidget {
   final SoloHistoryEntry entry;
+  final int paletteIndex;
+  final bool isPrimaryCta;
   final VoidCallback onTap;
 
-  const _HistoryListRow({
+  const _ContinueWatchingCard({
     required this.entry,
+    required this.paletteIndex,
+    required this.isPrimaryCta,
     required this.onTap,
   });
 
@@ -518,6 +450,9 @@ class _HistoryListRow extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final media = entry.descriptor;
+    final (startColor, endColor, artIcon) =
+        _paletteForMediaId(media.mediaId, paletteIndex);
+
     final posStr = CadenceTypography.formatDuration(
       Duration(milliseconds: media.startPositionMs),
     );
@@ -526,385 +461,143 @@ class _HistoryListRow extends StatelessWidget {
             Duration(milliseconds: entry.estimatedDurationMs),
           )
         : null;
-    final timeLabel = totalStr != null ? '$posStr / $totalStr' : '已看至 $posStr';
+    final timeBadge = totalStr != null ? '$posStr / $totalStr' : posStr;
 
-    return InkWell(
+    final card = CadenceHoverSurface(
       key: ValueKey('home_history_item_${media.epId}'),
       onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        child: Row(
-          children: [
-            CircleAvatar(
-              radius: 20,
-              backgroundColor: colorScheme.primaryContainer,
-              foregroundColor: colorScheme.onPrimaryContainer,
-              child: const Icon(Icons.play_arrow_rounded, size: 22),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+      borderRadius: 16,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AspectRatio(
+            aspectRatio: 16 / 9,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [startColor, endColor],
+                ),
+              ),
+              child: Stack(
                 children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          media.title.isNotEmpty ? media.title : media.mediaId,
-                          style: theme.textTheme.titleSmall,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                  Center(
+                    child: Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.34),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.28),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        timeLabel,
-                        style: CadenceTypography.tabular(
-                          (theme.textTheme.labelMedium ?? const TextStyle())
-                              .copyWith(color: colorScheme.primary),
-                        ),
+                      child: const Icon(
+                        Icons.play_arrow_rounded,
+                        color: Colors.white,
+                        size: 24,
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    media.episodeTitle.isNotEmpty
-                        ? '${media.episodeTitle} · ${media.pluginId}'
-                        : media.pluginId,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
-                  const SizedBox(height: 8),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(999),
+                  Positioned(
+                    top: 12,
+                    left: 12,
+                    child: Icon(
+                      artIcon,
+                      size: 16,
+                      color: Colors.white.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  Positioned(
+                    right: 10,
+                    bottom: 10,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.54),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        timeBadge,
+                        style: CadenceTypography.tabular(
+                          const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            fontFamilyFallback: CadenceTypography.fontFallback,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
                     child: LinearProgressIndicator(
                       value: entry.progressFraction,
-                      minHeight: 4,
+                      minHeight: 3,
+                      backgroundColor: Colors.white.withValues(alpha: 0.22),
+                      valueColor: const AlwaysStoppedAnimation<Color>(
+                        Colors.white,
+                      ),
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(width: 12),
-            FilledButton.tonal(
-              onPressed: onTap,
-              style: FilledButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-              ),
-              child: const Text('续播'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _SoloPrimaryCard extends StatelessWidget {
-  final SharedMediaDescriptor? savedSoloMedia;
-  final Duration? estimatedDuration;
-  final ValueChanged<SharedMediaDescriptor> onPlaySolo;
-  final VoidCallback? onOpenPluginTab;
-
-  const _SoloPrimaryCard({
-    required this.savedSoloMedia,
-    this.estimatedDuration,
-    required this.onPlaySolo,
-    this.onOpenPluginTab,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final hasHistory = savedSoloMedia != null;
-    final activeMedia =
-        savedSoloMedia ?? LocalCatalogItem.builtInCatalog.first.descriptor;
-
-    final currentPos = Duration(milliseconds: activeMedia.startPositionMs);
-    final estTotal = estimatedDuration ?? const Duration(minutes: 9, seconds: 56);
-    final progress = hasHistory && estTotal.inMilliseconds > 0
-        ? (activeMedia.startPositionMs / estTotal.inMilliseconds)
-            .clamp(0.04, 0.98)
-        : 0.0;
-
-    return Card.filled(
-      color: colorScheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: colorScheme.outlineVariant),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(20),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final isWide = constraints.maxWidth >= 460;
-            final poster = _TonalPosterThumb(
-              isResume: hasHistory,
-              sourceLabel: activeMedia.pluginId == 'mock_vod_demo'
-                  ? 'MockVOD'
-                  : activeMedia.pluginId,
-            );
-            final info = Column(
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colorScheme.primaryContainer,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.person_outline_rounded,
-                            size: 14,
-                            color: colorScheme.onPrimaryContainer,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            hasHistory ? '单人续播 · 本地进度' : '单人独看 · 零服务器门槛',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: colorScheme.onPrimaryContainer,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (activeMedia.episodeTitle.isNotEmpty)
-                      Text(
-                        activeMedia.episodeTitle,
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 10),
                 Text(
-                  activeMedia.title,
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                  maxLines: 2,
+                  media.title.isNotEmpty ? media.title : media.mediaId,
+                  style: theme.textTheme.titleSmall,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 4),
                 Text(
-                  hasHistory
-                      ? '离线自动保存本机进度；播放途中随时点右上角「拉人同看」不断流热升级为双人或多人房。'
-                      : '无需配置同步中转服即可直接用本地插件播放；看至精彩处随时可无缝拉伴侣或好友进房。',
+                  media.episodeTitle.isNotEmpty
+                      ? media.episodeTitle
+                      : '继续播放',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: colorScheme.onSurfaceVariant,
                   ),
-                ),
-                if (hasHistory) ...[
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(999),
-                          child: LinearProgressIndicator(
-                            value: progress,
-                            minHeight: 5,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Text(
-                        '${CadenceTypography.formatDuration(currentPos)} / ${CadenceTypography.formatDuration(estTotal)}',
-                        style: CadenceTypography.tabular(
-                          theme.textTheme.labelMedium ?? const TextStyle(),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-                const SizedBox(height: 16),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
-                  children: [
-                    FilledButton.icon(
-                      key: const ValueKey('home_solo_primary_cta'),
-                      onPressed: () => onPlaySolo(activeMedia),
-                      icon: const Icon(Icons.play_arrow_rounded, size: 19),
-                      label: Text(hasHistory ? '继续单人观看' : '立即单人播放'),
-                    ),
-                    if (hasHistory)
-                      OutlinedButton.icon(
-                        onPressed: () => onPlaySolo(
-                          LocalCatalogItem.builtInCatalog.first.descriptor,
-                        ),
-                        icon: const Icon(Icons.replay_rounded, size: 17),
-                        label: const Text('从头播放测试片'),
-                      ),
-                    if (onOpenPluginTab != null)
-                      FilledButton.tonalIcon(
-                        onPressed: onOpenPluginTab,
-                        icon: const Icon(Icons.extension_outlined, size: 17),
-                        label: const Text('插件搜片与订阅'),
-                      ),
-                  ],
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
-            );
-
-            if (!isWide) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(height: 112, width: double.infinity, child: poster),
-                  const SizedBox(height: 14),
-                  info,
-                ],
-              );
-            }
-
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SizedBox(width: 152, height: 112, child: poster),
-                const SizedBox(width: 18),
-                Expanded(child: info),
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-class _TonalPosterThumb extends StatelessWidget {
-  final bool isResume;
-  final String sourceLabel;
-
-  const _TonalPosterThumb({
-    required this.isResume,
-    required this.sourceLabel,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Container(
-      decoration: BoxDecoration(
-        color: colorScheme.primaryContainer,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Stack(
-        children: [
-          Center(
-            child: CircleAvatar(
-              radius: 22,
-              backgroundColor: colorScheme.primary,
-              foregroundColor: colorScheme.onPrimary,
-              child: Icon(
-                isResume ? Icons.play_arrow_rounded : Icons.movie_outlined,
-                size: 26,
-              ),
-            ),
-          ),
-          Positioned(
-            left: 8,
-            bottom: 8,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: colorScheme.surface.withValues(alpha: 0.9),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                sourceLabel,
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: colorScheme.onSurface,
-                      fontWeight: FontWeight.w500,
-                    ),
-              ),
             ),
           ),
         ],
       ),
     );
-  }
-}
 
-class _CatalogListTile extends StatelessWidget {
-  final LocalCatalogItem item;
-  final VoidCallback onTap;
-
-  const _CatalogListTile({
-    required this.item,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    return ListTile(
-      onTap: onTap,
-      leading: CircleAvatar(
-        backgroundColor: colorScheme.primaryContainer,
-        foregroundColor: colorScheme.onPrimaryContainer,
-        child: const Icon(Icons.play_arrow_rounded),
-      ),
-      title: Text(
-        item.descriptor.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      subtitle: Text(
-        '${item.descriptor.episodeTitle} · ${item.subtitle}',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      trailing: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Text(
-            CadenceTypography.formatDuration(item.duration),
-            style: CadenceTypography.tabular(
-              theme.textTheme.labelMedium ?? const TextStyle(),
-            ),
-          ),
-          Text(
-            item.sourceLabel,
-            style: theme.textTheme.labelSmall?.copyWith(
-              color: colorScheme.primary,
-            ),
-          ),
-        ],
-      ),
+    if (!isPrimaryCta) return card;
+    return KeyedSubtree(
+      key: const ValueKey('home_solo_primary_cta'),
+      child: card,
     );
   }
 }
 
 class _CatalogPosterCard extends StatelessWidget {
   final LocalCatalogItem item;
-  final int toneIndex;
+  final int paletteIndex;
+  final bool isPrimaryCta;
   final VoidCallback onTap;
 
   const _CatalogPosterCard({
     required this.item,
-    required this.toneIndex,
+    required this.paletteIndex,
+    required this.isPrimaryCta,
     required this.onTap,
   });
 
@@ -912,68 +605,70 @@ class _CatalogPosterCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final (bg, fg) = switch (toneIndex % 3) {
-      0 => (colorScheme.primaryContainer, colorScheme.onPrimaryContainer),
-      1 => (colorScheme.secondaryContainer, colorScheme.onSecondaryContainer),
-      _ => (colorScheme.tertiaryContainer, colorScheme.onTertiaryContainer),
-    };
+    final (startColor, endColor, artIcon) =
+        _paletteForMediaId(item.descriptor.mediaId, paletteIndex);
+    final epCount = item.totalEpisodeCount;
+    final lineCount = item.lines.length;
+    final metaLine = '$epCount 集 · $lineCount 条线路';
 
-    return Card.outlined(
-      child: InkWell(
-        onTap: onTap,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              height: 88,
-              width: double.infinity,
-              color: bg,
+    final card = CadenceHoverSurface(
+      key: ValueKey('home_catalog_card_${item.descriptor.mediaId}'),
+      onTap: onTap,
+      borderRadius: 16,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AspectRatio(
+            aspectRatio: 16 / 9,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [startColor, endColor],
+                ),
+              ),
               child: Stack(
                 children: [
                   Center(
-                    child: Icon(
-                      Icons.play_circle_outline_rounded,
-                      size: 36,
-                      color: fg,
-                    ),
-                  ),
-                  Positioned(
-                    left: 8,
-                    top: 8,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 2,
-                      ),
+                      width: 44,
+                      height: 44,
                       decoration: BoxDecoration(
-                        color: colorScheme.surface.withValues(alpha: 0.88),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        item.sourceLabel,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: colorScheme.onSurface,
+                        color: Colors.white.withValues(alpha: 0.14),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.24),
                         ),
                       ),
+                      child: Icon(
+                        artIcon,
+                        size: 21,
+                        color: Colors.white.withValues(alpha: 0.92),
+                      ),
                     ),
                   ),
                   Positioned(
-                    right: 8,
-                    bottom: 8,
+                    right: 10,
+                    bottom: 10,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 2,
+                        horizontal: 8,
+                        vertical: 3,
                       ),
                       decoration: BoxDecoration(
-                        color: colorScheme.surface.withValues(alpha: 0.88),
+                        color: Colors.black.withValues(alpha: 0.45),
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
                         CadenceTypography.formatDuration(item.duration),
                         style: CadenceTypography.tabular(
-                          (theme.textTheme.labelSmall ?? const TextStyle())
-                              .copyWith(color: colorScheme.onSurface),
+                          const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            fontFamilyFallback: CadenceTypography.fontFallback,
+                          ),
                         ),
                       ),
                     ),
@@ -981,32 +676,40 @@ class _CatalogPosterCard extends StatelessWidget {
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    item.descriptor.title,
-                    style: theme.textTheme.titleSmall,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    item.descriptor.episodeTitle,
-                    style: theme.textTheme.bodySmall?.copyWith(
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item.descriptor.title,
+                  style: theme.textTheme.titleSmall,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  metaLine,
+                  style: CadenceTypography.tabular(
+                    (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
                       color: colorScheme.onSurfaceVariant,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
-                ],
-              ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
+    );
+
+    if (!isPrimaryCta) return card;
+    return KeyedSubtree(
+      key: const ValueKey('home_solo_primary_cta'),
+      child: card,
     );
   }
 }

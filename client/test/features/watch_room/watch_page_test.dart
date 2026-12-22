@@ -64,26 +64,25 @@ void main() {
 
   const sampleLines = [
     PlayLine(
-      name: '超清 HLS 线路',
+      name: '超清线路',
       episodes: [
         EpisodeItem(epId: 'bbb_hls_1080p', title: '第01集 · 1080P 正片'),
         EpisodeItem(epId: 'bbb_hls_720p', title: '第02集 · 导演剪辑版'),
       ],
     ),
     PlayLine(
-      name: '备用流畅线路',
+      name: '流畅备用',
       episodes: [
         EpisodeItem(epId: 'bbb_backup_720p', title: '第01集 · 720P 流畅'),
       ],
     ),
   ];
 
-  group('WatchPage three-mode HUD, episode drawer, and Red Line 1 invariance',
-      () {
+  group('WatchPage minimal cinema HUD, drawers, and Red Line 1 invariance', () {
     testWidgets(
         'RED LINE 1: preserves persistent video surface across Solo -> Duo -> Party -> Solo switches',
         (tester) async {
-      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -107,7 +106,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildCadenceTheme(SessionMode.solo),
+          theme: buildCadenceLightTheme(SessionMode.solo),
           home: WatchPage(
             localPlayer: localPlayer,
             syncSession: session,
@@ -146,14 +145,14 @@ void main() {
       // Switch to Party Room
       session.applyState(
         mode: SessionMode.partyRoom,
-        spaceName: '周末开黑看番房',
+        spaceName: '周末放映厅',
         hostDeviceId: 'dev_me',
       );
       await tester.pumpAndSettle();
       expect(initCount, 1);
       expect(disposeCount, 0);
 
-      // Hot-detach back to Solo
+      // Detach back to Solo
       session.detachToSoloMode();
       await tester.pump(const Duration(milliseconds: 400));
       expect(initCount, 1);
@@ -162,9 +161,9 @@ void main() {
     });
 
     testWidgets(
-        'Solo HUD shows Hot-Promote sheet and switches episodes/lines cleanly',
+        'Solo HUD shows clean invite & episode drawers, switches episodes/lines, and auto-hides HUD after 3s playback',
         (tester) async {
-      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -185,7 +184,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildCadenceTheme(SessionMode.solo),
+          theme: buildCadenceLightTheme(SessionMode.solo),
           home: WatchPage(
             localPlayer: localPlayer,
             syncSession: session,
@@ -197,24 +196,38 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Solo shows Hot-Promote CTA and does NOT show bubble input
+      // Solo shows clean icon actions and hides bubble input
       expect(find.byKey(const ValueKey('watch_hot_promote_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('watch_episodes_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('watch_fullscreen_btn')), findsOneWidget);
       expect(find.byKey(const ValueKey('watch_bubble_input')), findsNothing);
 
-      // Open Hot-Promote panel
+      // Open Invite (Hot-Promote) panel
       await tester.tap(find.byKey(const ValueKey('watch_hot_promote_btn')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('watch_hot_promote_panel')), findsOneWidget);
-      expect(find.byKey(const ValueKey('hot_promote_duo_option')), findsOneWidget);
-      expect(find.byKey(const ValueKey('hot_promote_party_option')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('watch_hot_promote_panel')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('hot_promote_duo_option')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('hot_promote_party_option')),
+        findsOneWidget,
+      );
 
-      // Close Hot-Promote panel, then open Episode & PlayLine selector panel
+      // Close Invite panel, open Episode selector panel
       await tester.tap(find.descendant(
         of: find.byKey(const ValueKey('watch_hot_promote_panel')),
         matching: find.byIcon(Icons.close_rounded),
       ));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('watch_hot_promote_panel')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('watch_hot_promote_panel')),
+        findsNothing,
+      );
 
       await tester.tap(find.byKey(const ValueKey('watch_episodes_btn')));
       await tester.pumpAndSettle();
@@ -229,20 +242,39 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('第01集 · 720P 流畅'), findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey('episode_item_bbb_backup_720p')));
+      await tester
+          .tap(find.byKey(const ValueKey('episode_item_bbb_backup_720p')));
       await tester.pump();
       expect(session.loadedDescriptors.length, 1);
       expect(session.loadedDescriptors.first.epId, 'bbb_backup_720p');
       expect(session.loadedDescriptors.first.lineIndex, 1);
 
-      // Drain transient toast timer
+      // Start playing -> HUD smoothly auto-hides after 3s idle
+      await player.play();
+      await tester.pump();
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find.byKey(const ValueKey('watch_top_hud_opacity')),
+            )
+            .opacity,
+        1.0,
+      );
       await tester.pump(const Duration(seconds: 3));
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find.byKey(const ValueKey('watch_top_hud_opacity')),
+            )
+            .opacity,
+        0.0,
+      );
     });
 
     testWidgets(
-        'Private Duo HUD displays lock badge, partner status, POKE ripple & cooldown, and detach',
+        'Private Duo HUD displays lock badge, partner status, poke ripple & cooldown, and detach',
         (tester) async {
-      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -295,7 +327,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildCadenceTheme(SessionMode.duoPrivate),
+          theme: buildCadenceLightTheme(SessionMode.duoPrivate),
           home: WatchPage(
             localPlayer: localPlayer,
             syncSession: session,
@@ -311,12 +343,15 @@ void main() {
       expect(find.text('小葵 · 缓冲中…'), findsOneWidget);
       expect(find.byKey(const ValueKey('watch_bubble_input')), findsOneWidget);
 
-      // Tap POKE -> triggers ripple, toast, and 3s cooldown
+      // Tap poke -> triggers ripple, toast, and 3s cooldown
       await tester.tap(find.byKey(const ValueKey('watch_duo_poke_btn')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 150));
       expect(session.pokeCount, 1);
-      expect(find.byKey(const ValueKey('watch_duo_poke_ripple')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('watch_duo_poke_ripple')),
+        findsOneWidget,
+      );
       expect(find.byKey(const ValueKey('watch_duo_poke_toast')), findsOneWidget);
       expect(find.text('戳一戳 (3s)'), findsOneWidget);
 
@@ -326,14 +361,13 @@ void main() {
       expect(session.isSolo, isTrue);
       expect(find.byKey(const ValueKey('watch_hot_promote_btn')), findsOneWidget);
 
-      // Drain remaining timers cleanly
       await tester.pump(const Duration(seconds: 4));
     });
 
     testWidgets(
-        'Party Room HUD shows avatar cluster overflow, barrier roll-call, detached catch-up pill, and subtitle-safe bubbles',
+        'Party Room HUD shows avatar cluster overflow, barrier roll-call, detached catch-up pill, natural Chinese member roles, and subtitle-safe bubbles',
         (tester) async {
-      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -354,7 +388,7 @@ void main() {
 
       session.applyState(
         mode: SessionMode.partyRoom,
-        spaceName: '周末开黑看番房',
+        spaceName: '周末放映厅',
         controlMode: 'HOST_ONLY',
         hostDeviceId: 'dev_me',
         timekeeperId: 'dev_me',
@@ -364,7 +398,7 @@ void main() {
         activeCredentials: const SpaceCredentials(
           serverBaseUrl: 'http://127.0.0.1:8080',
           spaceId: 'party_1',
-          spaceName: '周末开黑看番房',
+          spaceName: '周末放映厅',
           mode: SessionMode.partyRoom,
           deviceId: 'dev_me',
           nickname: '念念',
@@ -430,7 +464,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildCadenceTheme(SessionMode.partyRoom),
+          theme: buildCadenceLightTheme(SessionMode.partyRoom),
           home: WatchPage(
             localPlayer: localPlayer,
             syncSession: session,
@@ -442,25 +476,35 @@ void main() {
       );
       await tester.pump();
 
-      // Avatar cluster overflow (+1 for 6 online members) & copyable room code
-      expect(find.byKey(const ValueKey('watch_party_avatar_overflow')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('watch_party_avatar_overflow')),
+        findsOneWidget,
+      );
       expect(find.text('+1'), findsOneWidget);
-      expect(find.text('码 482 910'), findsOneWidget);
+      expect(find.text('482 910'), findsOneWidget);
       expect(find.text('房主控场'), findsOneWidget);
       expect(find.text('锁房'), findsOneWidget);
 
       // Barrier roll-call HUD + Force Start button
-      expect(find.byKey(const ValueKey('watch_party_barrier_hud')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('watch_party_barrier_hud')),
+        findsOneWidget,
+      );
       expect(find.text('等待就绪 (2/4)'), findsOneWidget);
       expect(find.text('正在缓冲：阿强、小林'), findsOneWidget);
-      expect(find.byKey(const ValueKey('watch_barrier_force_start_btn')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('watch_barrier_force_start_btn')),
+        findsOneWidget,
+      );
 
       // Detached catch-up pill
-      expect(find.byKey(const ValueKey('watch_detached_catchup_pill')), findsOneWidget);
-      expect(find.textContaining('点击一键追上大部队'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('watch_detached_catchup_pill')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('点击一键追平'), findsOneWidget);
 
-      // Emit a light danmaku bubble and assert it stays inside top-right safe zone
-      // well above the bottom 22% subtitle zone (720 * 0.78 = 561.6)
+      // Subtitle-safe light danmaku bubble
       session.emitIncomingBubble(
         const FloatingBubbleItem(
           id: 'b1',
@@ -470,27 +514,39 @@ void main() {
         ),
       );
       await tester.pump();
-      final bubbleFinder = find.byKey(const ValueKey('watch_floating_bubbles_zone'));
+      final bubbleFinder =
+          find.byKey(const ValueKey('watch_floating_bubbles_zone'));
       expect(bubbleFinder, findsOneWidget);
       final bubbleRect = tester.getRect(bubbleFinder);
       expect(bubbleRect.right, greaterThan(900));
-      expect(bubbleRect.bottom, lessThan(720 * 0.78));
+      expect(bubbleRect.bottom, lessThan(800 * 0.78));
+
+      // Open members dialog -> verify natural Chinese labels (no "Timekeeper" jargon)
+      await tester.tap(find.byKey(const ValueKey('watch_party_roster_pill')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('时间基准'), findsOneWidget);
+      expect(find.text('Timekeeper'), findsNothing);
+      await tester.tap(find.text('关闭'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
 
       // Tap Force Start and Resync
-      await tester.tap(find.byKey(const ValueKey('watch_barrier_force_start_btn')));
-      await tester.tap(find.byKey(const ValueKey('watch_detached_catchup_pill')));
+      await tester
+          .tap(find.byKey(const ValueKey('watch_barrier_force_start_btn')));
+      await tester
+          .tap(find.byKey(const ValueKey('watch_detached_catchup_pill')));
       await tester.pump();
       expect(session.forceStartCount, 1);
       expect(session.resyncCount, 1);
 
-      // Drain bubble expiry timer cleanly
       await tester.pump(const Duration(seconds: 4));
     });
 
     testWidgets(
         'Desktop keyboard shortcuts control playback, seek, volume, speed, immersive HUD, and Escape dismiss',
         (tester) async {
-      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -517,7 +573,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildCadenceTheme(SessionMode.solo),
+          theme: buildCadenceLightTheme(SessionMode.solo),
           home: WatchPage(
             localPlayer: localPlayer,
             syncSession: session,
@@ -529,7 +585,6 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Space toggles play -> true, then pause -> false
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
       await tester.pump();
       expect(player.state.playing, isTrue);
@@ -538,20 +593,20 @@ void main() {
       await tester.pump();
       expect(player.state.playing, isFalse);
 
-      // ArrowRight seeks +10s (72s -> 82s) and shows +10s indicator
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pump();
       expect(player.state.position, const Duration(seconds: 82));
-      expect(find.byKey(const ValueKey('watch_gesture_indicator')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('watch_gesture_indicator')),
+        findsOneWidget,
+      );
       expect(find.text('+10s'), findsOneWidget);
 
-      // ArrowLeft seeks -10s (82s -> 72s)
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
       await tester.pump();
       expect(player.state.position, const Duration(seconds: 72));
       expect(find.text('-10s'), findsOneWidget);
 
-      // ArrowDown / ArrowUp adjust volume (80 -> 75 -> 80)
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pump();
       expect(player.state.volume, 75.0);
@@ -560,7 +615,6 @@ void main() {
       await tester.pump();
       expect(player.state.volume, 80.0);
 
-      // [ and ] step playback speed down/up (1.0 -> 0.75 -> 1.0 -> 1.25)
       await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
       await tester.pump();
       expect(localPlayer.baseSpeed, 0.75);
@@ -574,7 +628,6 @@ void main() {
       await tester.pump();
       expect(localPlayer.baseSpeed, 1.25);
 
-      // F toggles immersive HUD off (opacity 0.0) and back on (opacity 1.0)
       AnimatedOpacity topOpacity() => tester.widget<AnimatedOpacity>(
             find.byKey(const ValueKey('watch_top_hud_opacity')),
           );
@@ -588,7 +641,6 @@ void main() {
       await tester.pump();
       expect(topOpacity().opacity, 1.0);
 
-      // E opens episode selector panel, Escape closes it
       await tester.sendKeyEvent(LogicalKeyboardKey.keyE);
       await tester.pumpAndSettle();
       expect(
@@ -603,14 +655,13 @@ void main() {
         findsNothing,
       );
 
-      // Drain transient indicator timer
       await tester.pump(const Duration(seconds: 1));
     });
 
     testWidgets(
         'Desktop keyboard shortcuts do NOT steal keys while chat TextField is focused',
         (tester) async {
-      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -640,7 +691,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildCadenceTheme(SessionMode.duoPrivate),
+          theme: buildCadenceLightTheme(SessionMode.duoPrivate),
           home: WatchPage(
             localPlayer: localPlayer,
             syncSession: session,
@@ -652,11 +703,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Focus the bubble TextField
       await tester.tap(find.byKey(const ValueKey('watch_bubble_input')));
       await tester.pump();
 
-      // Pressing Space / ArrowRight / ] / F must NOT alter playback or HUD
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.sendKeyEvent(LogicalKeyboardKey.bracketRight);
@@ -671,7 +720,6 @@ void main() {
       );
       expect(topOpacity.opacity, 1.0);
 
-      // Escape unfocuses the input, restoring shortcut control
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
@@ -718,7 +766,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildCadenceTheme(SessionMode.solo),
+          theme: buildCadenceLightTheme(SessionMode.solo),
           home: WatchPage(
             localPlayer: localPlayer,
             syncSession: session,
@@ -741,8 +789,7 @@ void main() {
       expect(initCount, 1);
       expect(disposeCount, 0);
 
-      // Single tap toggles HUD visibility (after double-tap disambiguation timeout)
-      // without rebuilding video surface
+      // Single tap toggles HUD without rebuilding video surface
       await tester.tapAt(const Offset(450, 260));
       await tester.pump(const Duration(milliseconds: 350));
       expect(
@@ -762,17 +809,21 @@ void main() {
       await tester.pump();
       await gesture.moveBy(const Offset(180, 0));
       await tester.pump();
-      expect(find.byKey(const ValueKey('watch_drag_seek_preview')),
-          findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('watch_drag_seek_preview')),
+        findsOneWidget,
+      );
       await gesture.up();
       await tester.pump();
-      expect(find.byKey(const ValueKey('watch_drag_seek_preview')),
-          findsNothing);
+      expect(
+        find.byKey(const ValueKey('watch_drag_seek_preview')),
+        findsNothing,
+      );
       expect(player.state.position.inSeconds, 142);
       expect(initCount, 1);
       expect(disposeCount, 0);
 
-      // Missing plugin auto-align 3-step loading overlay
+      // Missing plugin alignment loading overlay
       resolveNotifier.value = const MediaResolveState(
         phase: MediaResolvePhase.installingPlugin,
         descriptor: sampleMedia,
@@ -780,9 +831,11 @@ void main() {
         isMissingPluginAlignment: true,
       );
       await tester.pump();
-      expect(find.byKey(const ValueKey('watch_plugin_align_overlay')),
-          findsOneWidget);
-      expect(find.text('缺失插件自动对齐中'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('watch_plugin_align_overlay')),
+        findsOneWidget,
+      );
+      expect(find.text('正在准备所需片源'), findsOneWidget);
       expect(find.text('2. 自动拉取安装'), findsOneWidget);
 
       // Parse failure overlay + Retry action
@@ -792,15 +845,19 @@ void main() {
         message: '仓库源不可达，请稍后重试',
       );
       await tester.pump();
-      expect(find.byKey(const ValueKey('watch_media_error_overlay')),
-          findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('watch_media_error_overlay')),
+        findsOneWidget,
+      );
       expect(find.text('仓库源不可达，请稍后重试'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('watch_media_retry_btn')));
       await tester.pump();
       expect(retriedMedia?.epId, sampleMedia.epId);
-      expect(find.byKey(const ValueKey('watch_media_error_overlay')),
-          findsNothing);
+      expect(
+        find.byKey(const ValueKey('watch_media_error_overlay')),
+        findsNothing,
+      );
 
       // Weak-network reconnect pill in Duo mode keeps video mounted
       session.applyState(mode: SessionMode.duoPrivate, spaceName: '二人影院');
@@ -815,9 +872,9 @@ void main() {
     });
 
     testWidgets(
-        'Empty room enters WatchPage with media selection guide instead of defaulting to BBB, and preserves Red Line 1',
+        'Empty room shows minimal WatchEmptyMediaGuide ("选择影片") without defaulting to BBB, and preserves Red Line 1',
         (tester) async {
-      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -860,7 +917,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildCadenceTheme(SessionMode.partyRoom),
+          theme: buildCadenceLightTheme(SessionMode.partyRoom),
           home: WatchPage(
             localPlayer: localPlayer,
             syncSession: session,
@@ -875,33 +932,37 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Empty room shows guidance prompt and does NOT bind default BBB media
       expect(localPlayer.currentMedia, isNull);
-      expect(find.byKey(const ValueKey('watch_empty_media_guide')),
-          findsOneWidget);
       expect(
-        find.text('尚未选片 · 点击选择剧集/搜索片源开始同看'),
+        find.byKey(const ValueKey('watch_empty_media_guide')),
         findsOneWidget,
       );
+      expect(find.text('选择影片开始观看'), findsOneWidget);
+      expect(find.text('选择影片'), findsOneWidget);
       expect(initCount, 1);
       expect(disposeCount, 0);
 
-      // Opening drawer from empty-room CTA shows empty-room picker (NOT forced BBB episode list)
       await tester.tap(
         find.byKey(const ValueKey('watch_empty_open_episodes_btn')),
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('watch_episode_selector_panel')),
-          findsOneWidget);
-      expect(find.byKey(const ValueKey('episode_empty_room_guide')),
-          findsOneWidget);
-      expect(find.byKey(const ValueKey('episode_item_bbb_hls_1080p')),
-          findsNothing);
+      expect(
+        find.byKey(const ValueKey('watch_episode_selector_panel')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('episode_empty_room_guide')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('episode_item_bbb_hls_1080p')),
+        findsNothing,
+      );
       expect(find.byIcon(Icons.equalizer_rounded), findsNothing);
       expect(initCount, 1);
       expect(disposeCount, 0);
 
-      // Picking Sintel from catalog loads Sintel, dismisses empty guide, and highlights active episode on reopen
+      // Picking Sintel from catalog loads Sintel and dismisses empty guide
       await tester.tap(
         find.byKey(const ValueKey('episode_catalog_item_sintel_demo')),
       );
@@ -909,18 +970,24 @@ void main() {
       expect(session.loadedDescriptors.length, 1);
       expect(session.loadedDescriptors.first.mediaId, 'sintel_demo');
       expect(session.loadedDescriptors.first.epId, 'sintel_ep01');
-      expect(find.byKey(const ValueKey('watch_empty_media_guide')),
-          findsNothing);
+      expect(
+        find.byKey(const ValueKey('watch_empty_media_guide')),
+        findsNothing,
+      );
       expect(initCount, 1);
       expect(disposeCount, 0);
 
-      // Reopening episode drawer now shows Sintel episodes and highlights current episode
+      // Reopening episode drawer highlights current episode
       await tester.tap(find.byKey(const ValueKey('watch_episodes_btn')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('episode_empty_room_guide')),
-          findsNothing);
-      expect(find.byKey(const ValueKey('episode_item_sintel_ep01')),
-          findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('episode_empty_room_guide')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('episode_item_sintel_ep01')),
+        findsOneWidget,
+      );
       expect(find.byIcon(Icons.equalizer_rounded), findsOneWidget);
       expect(initCount, 1);
       expect(disposeCount, 0);
@@ -929,9 +996,9 @@ void main() {
     });
 
     testWidgets(
-        'Empty HOST_ONLY Party Room shows read-only wait guidance for non-host members',
+        'Empty HOST_ONLY Party Room shows concise read-only wait guidance for non-host members',
         (tester) async {
-      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -968,7 +1035,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildCadenceTheme(SessionMode.partyRoom),
+          theme: buildCadenceLightTheme(SessionMode.partyRoom),
           home: WatchPage(
             localPlayer: localPlayer,
             syncSession: session,
@@ -979,17 +1046,21 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey('watch_empty_media_guide')),
-          findsOneWidget);
-      expect(find.text('尚未选片 · 等待房主选择剧集开始同看'), findsOneWidget);
-      expect(find.byKey(const ValueKey('watch_empty_open_episodes_btn')),
-          findsNothing);
+      expect(
+        find.byKey(const ValueKey('watch_empty_media_guide')),
+        findsOneWidget,
+      );
+      expect(find.text('等待房主选择影片'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('watch_empty_open_episodes_btn')),
+        findsNothing,
+      );
     });
 
     testWidgets(
-        'WatchPage adapts empty guide and drawers across Light & Dark themes while keeping pure-black video canvas and Red Line 1',
+        'WatchPage adapts across Light & Dark themes and compact mobile (390x844) without overflow while keeping pure-black canvas and Red Line 1',
         (tester) async {
-      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -1039,7 +1110,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Light mode: video Scaffold stays pure black, empty guide Card uses Light surface
+      expect(tester.takeException(), isNull);
       final lightScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
       expect(lightScaffold.backgroundColor, const Color(0xFF000000));
       final lightGuideCard = tester.widget<Card>(
@@ -1048,7 +1119,7 @@ void main() {
           matching: find.byType(Card),
         ),
       );
-      expect(lightGuideCard.color!.computeLuminance(), greaterThan(0.75));
+      expect(lightGuideCard.color, const Color(0xFFFFFFFF));
       expect(initCount, 1);
       expect(disposeCount, 0);
 
@@ -1056,6 +1127,7 @@ void main() {
       await themeController.setThemeMode(ThemeMode.dark);
       await tester.pumpAndSettle();
 
+      expect(tester.takeException(), isNull);
       final darkScaffold = tester.widget<Scaffold>(find.byType(Scaffold));
       expect(darkScaffold.backgroundColor, const Color(0xFF000000));
       final darkGuideCard = tester.widget<Card>(
@@ -1064,8 +1136,7 @@ void main() {
           matching: find.byType(Card),
         ),
       );
-      expect(darkGuideCard.color!.computeLuminance(), lessThan(0.25));
-      expect(darkGuideCard.color, isNot(lightGuideCard.color));
+      expect(darkGuideCard.color, const Color(0xFF252A35));
       expect(initCount, 1);
       expect(disposeCount, 0);
     });

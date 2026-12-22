@@ -28,12 +28,11 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  group('PluginHubPanel repository subscriptions, validation, search & detail',
-      () {
+  group('PluginHubPanel subscription dialog, validation, search & detail', () {
     testWidgets(
-        'validates non-HTTPS repository input and displays clear error banner',
+        'opens Add Subscription dialog from top-right button and validates non-HTTPS input',
         (tester) async {
-      tester.view.physicalSize = const Size(1100, 860);
+      tester.view.physicalSize = const Size(1100, 820);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -52,7 +51,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildCadenceTheme(SessionMode.solo),
+          theme: buildCadenceLightTheme(SessionMode.solo),
           home: Scaffold(
             body: PluginHubPanel(
               pluginHub: hub,
@@ -63,33 +62,48 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Built-in offline demo card is always present
-      expect(find.byKey(const ValueKey('plugin_builtin_demo_card')),
-          findsOneWidget);
+      // Built-in demo source row is cleanly listed; URL input is tucked in dialog
+      expect(
+        find.byKey(const ValueKey('plugin_builtin_demo_card')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('plugin_repo_url_input')), findsNothing);
+
+      // Open Add Subscription dialog
+      await tester.tap(find.byKey(const ValueKey('plugin_open_subscribe_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('plugin_repo_url_input')),
+        findsOneWidget,
+      );
 
       // Empty submit shows validation error
       await tester.tap(find.byKey(const ValueKey('plugin_repo_subscribe_btn')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('plugin_repo_error_banner')),
-          findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('plugin_repo_error_banner')),
+        findsOneWidget,
+      );
       expect(find.text('请输入 HTTPS 插件仓库 index.json 地址'), findsOneWidget);
 
-      // HTTP (non-HTTPS) URL rejected with clear security message
+      // Non-HTTPS URL rejected
       await tester.enterText(
         find.byKey(const ValueKey('plugin_repo_url_input')),
         'http://insecure.example/plugins/index.json',
       );
       await tester.tap(find.byKey(const ValueKey('plugin_repo_subscribe_btn')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('plugin_repo_error_banner')),
-          findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('plugin_repo_error_banner')),
+        findsOneWidget,
+      );
       expect(find.text('仅支持 HTTPS 插件仓库地址（安全校验未通过）'), findsOneWidget);
     });
 
     testWidgets(
-        'subscribes to a valid HTTPS index.json via PluginRepositoryService and lists plugins',
+        'subscribes to a valid HTTPS index.json via dialog and displays repository cleanly',
         (tester) async {
-      tester.view.physicalSize = const Size(1100, 860);
+      tester.view.physicalSize = const Size(1100, 820);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -118,7 +132,7 @@ void main() {
                       },
                       {
                         'id': 'maccms_v10_template',
-                        'name': 'MacCMS V10 通用模板源',
+                        'name': '通用影视模板源',
                         'version': '2.0.0',
                         'type': 'video',
                         'script_url': './templates/maccms_v10_template.js',
@@ -151,7 +165,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildCadenceTheme(SessionMode.solo),
+          theme: buildCadenceLightTheme(SessionMode.solo),
           home: Scaffold(
             body: PluginHubPanel(
               pluginHub: hub,
@@ -162,6 +176,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(find.byKey(const ValueKey('plugin_open_subscribe_btn')));
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('plugin_repo_url_input')),
         repoUrl,
@@ -169,27 +185,29 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('plugin_repo_subscribe_btn')));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey('plugin_repo_error_banner')),
-          findsNothing);
-      expect(find.byKey(const ValueKey('plugin_repo_success_banner')),
-          findsOneWidget);
-      expect(find.text('订阅成功，已加载 2 个视频插件'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('plugin_repo_error_banner')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('plugin_repo_success_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('订阅成功，已加载 2 个片源'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('plugin_repo_card_$repoUrl')),
         findsOneWidget,
       );
-      expect(
-        find.text('MacCMS V10 通用模板源 (maccms_v10_template v2.0.0)'),
-        findsOneWidget,
-      );
+      expect(find.text('plugins.cadence.test'), findsOneWidget);
+      expect(find.text('通用影视模板源'), findsWidgets);
       expect(hub.repositories.length, 1);
       expect(hub.repositories.first.plugins.length, 2);
     });
 
     testWidgets(
-        'searches built-in demo source, handles empty search, opens detail/lines, and plays selected episode',
+        'searches built-in source, handles empty search, opens detail/lines, and plays selected episode',
         (tester) async {
-      tester.view.physicalSize = const Size(1100, 900);
+      tester.view.physicalSize = const Size(1100, 860);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -211,7 +229,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildCadenceTheme(SessionMode.solo),
+          theme: buildCadenceLightTheme(SessionMode.solo),
           home: Scaffold(
             body: PluginHubPanel(
               pluginHub: hub,
@@ -233,8 +251,10 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
       await tester.pumpAndSettle();
       expect(
-          find.byKey(const ValueKey('plugin_hub_empty_search')), findsOneWidget);
-      expect(find.text('未搜索到匹配剧目'), findsOneWidget);
+        find.byKey(const ValueKey('plugin_hub_empty_search')),
+        findsOneWidget,
+      );
+      expect(find.text('未搜索到匹配影片'), findsOneWidget);
 
       // Search Big Buck Bunny -> open detail -> switch play line -> tap episode
       await tester.enterText(
@@ -243,16 +263,20 @@ void main() {
       );
       await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
-          findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
+        findsOneWidget,
+      );
 
       await tester.ensureVisible(
         find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
       );
       await tester.tap(find.byKey(const ValueKey('plugin_search_hit_bbb_demo')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('plugin_hub_detail_panel')),
-          findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('plugin_hub_detail_panel')),
+        findsOneWidget,
+      );
 
       await tester.ensureVisible(
         find.byKey(const ValueKey('plugin_detail_line_1')),

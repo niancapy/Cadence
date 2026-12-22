@@ -55,29 +55,39 @@ void main() {
   });
 
   testWidgets(
-      'Duo card restores the saved episode and reconnects as the original device',
+      'Duo card on Together tab restores the saved episode and reconnects as the original device',
       (tester) async {
-    await store.save(_duo,
-        lastMedia: const SharedMediaDescriptor(
-          pluginId: 'movie',
-          repoUrl: 'https://plugins.test/index.json',
-          mediaId: 'series',
-          lineIndex: 0,
-          epId: 'ep2',
-          title: '昨日影院',
-          episodeTitle: '第二集',
-          startPositionMs: 83000,
-        ));
-    await tester.pumpWidget(MaterialApp(
-      theme: buildCadenceTheme(SessionMode.solo),
-      home: HomeHubPage(
-        localPlayer: session.localPlayer,
-        syncSession: session,
-        deviceId: 'new-device',
-        initialServerUrl: 'https://relay.test',
+    await store.save(
+      _duo,
+      lastMedia: const SharedMediaDescriptor(
+        pluginId: 'movie',
+        repoUrl: 'https://plugins.test/index.json',
+        mediaId: 'series',
+        lineIndex: 0,
+        epId: 'ep2',
+        title: '昨日影院',
+        episodeTitle: '第二集',
+        startPositionMs: 83000,
       ),
-    ));
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildCadenceLightTheme(SessionMode.solo),
+        home: HomeHubPage(
+          localPlayer: session.localPlayer,
+          syncSession: session,
+          deviceId: 'new-device',
+          initialServerUrl: 'https://relay.test',
+          videoSurfaceBuilder: (_) => const SizedBox.expand(),
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
+
+    // Navigate to Together tab
+    await tester.tap(find.text('同看'));
+    await tester.pumpAndSettle();
+
     expect(find.text('昨日影院'), findsOneWidget);
     expect(find.text('上次看到：第二集'), findsOneWidget);
     expect(find.text('01:23'), findsOneWidget);
@@ -97,17 +107,19 @@ void main() {
   testWidgets(
       'remote plugin failure retries the snapshot without changing room media',
       (tester) async {
-    await tester.pumpWidget(MaterialApp(
-      theme: buildCadenceTheme(SessionMode.duoPrivate),
-      home: WatchPage(
-        localPlayer: session.localPlayer,
-        syncSession: session,
-        deviceId: 'saved-device',
-        pluginHub: hub,
-        pendingMedia: LocalCatalogItem.builtInCatalog.first.descriptor,
-        videoSurfaceBuilder: (_) => const SizedBox.expand(),
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildCadenceLightTheme(SessionMode.duoPrivate),
+        home: WatchPage(
+          localPlayer: session.localPlayer,
+          syncSession: session,
+          deviceId: 'saved-device',
+          pluginHub: hub,
+          pendingMedia: LocalCatalogItem.builtInCatalog.first.descriptor,
+          videoSurfaceBuilder: (_) => const SizedBox.expand(),
+        ),
       ),
-    ));
+    );
     await tester.pumpAndSettle();
     expect(session.localPlayer.currentMedia?.epId, 'bbb_hls_1080p');
     expect(session.localPlayer.isPlaying, isTrue);
@@ -148,7 +160,9 @@ void main() {
     });
     await tester.pumpAndSettle();
     expect(
-        find.byKey(const ValueKey('watch_media_error_overlay')), findsNothing);
+      find.byKey(const ValueKey('watch_media_error_overlay')),
+      findsNothing,
+    );
     expect(session.localPlayer.currentMedia?.epId, 'bbb_hls_1080p');
     expect(session.localPlayer.currentPositionMs, 17000);
     expect(session.localPlayer.isPlaying, isFalse);

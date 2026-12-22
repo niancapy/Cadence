@@ -2,9 +2,8 @@ import '../../../core/protocol/ws_models.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
-/// Non-destructive Hot-Promote panel for upgrading Solo playback mid-episode
-/// into Private Duo or Party Room without restarting the stream.
-/// Styled with native Material 3 cards adapting to Light & Dark themes.
+/// Clean side/bottom drawer for inviting friends mid-episode without
+/// interrupting local video playback.
 class HotPromotePanel extends StatefulWidget {
   final String initialServerUrl;
   final String initialNickname;
@@ -61,7 +60,6 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final tokens = context.cadence;
     final posStr = CadenceTypography.formatDuration(widget.currentPosition);
 
     return Container(
@@ -72,23 +70,14 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
       ),
       child: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(18, 14, 18, 22),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  Icon(
-                    Icons.group_add_outlined,
-                    size: 21,
-                    color: colorScheme.primary,
-                  ),
-                  const SizedBox(width: 8),
                   Expanded(
-                    child: Text(
-                      '拉人同看 · 不断流热升级',
-                      style: theme.textTheme.titleMedium,
-                    ),
+                    child: Text('邀请一起看', style: theme.textTheme.titleMedium),
                   ),
                   IconButton(
                     tooltip: '关闭',
@@ -97,55 +86,44 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
-              Card.filled(
-                color: colorScheme.surfaceContainerLow,
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.play_circle_outline_rounded,
-                        size: 18,
-                        color: tokens.semanticSuccess,
+              const SizedBox(height: 10),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: colorScheme.surfaceContainer,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        widget.mediaTitle,
+                        style: theme.textTheme.bodyMedium,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '当前播放：${widget.mediaTitle}',
-                          style: theme.textTheme.bodySmall,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      posStr,
+                      style: CadenceTypography.tabular(
+                        (theme.textTheme.labelMedium ?? const TextStyle())
+                            .copyWith(color: colorScheme.primary),
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        posStr,
-                        style: CadenceTypography.tabular(
-                          (theme.textTheme.labelMedium ?? const TextStyle())
-                              .copyWith(color: colorScheme.primary),
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 8),
-              Text(
-                '底层视频流保持播放不断流，对方入房就绪后自动对齐至当前画面秒数。',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 18),
               _PromoteOptionCard(
                 key: const ValueKey('hot_promote_duo_option'),
                 icon: Icons.favorite_outline_rounded,
                 badgeBackground: colorScheme.tertiaryContainer,
                 badgeForeground: colorScheme.onTertiaryContainer,
-                title: '升级为「私密双人空间」',
-                subtitle: '生成一次性 6 位配对码，伴侣绑定后立即永久锁房（2/2）并共享续播进度。',
-                actionLabel: '创建私密双人并同步',
+                title: '私密双人空间',
+                subtitle: '两人专属，配对后永久锁房',
+                actionLabel: '创建并邀请',
                 busy: widget.busy,
                 onTap: () => widget.onPromote(
                   targetMode: SessionMode.duoPrivate,
@@ -156,14 +134,14 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                   maxMembers: 2,
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               _PromoteOptionCard(
                 key: const ValueKey('hot_promote_party_option'),
                 icon: Icons.groups_outlined,
                 badgeBackground: colorScheme.secondaryContainer,
                 badgeForeground: colorScheme.onSecondaryContainer,
-                title: '升级为「好友多人放映厅」',
-                subtitle: '生成可复用 6 位房间码，支持多位好友空降追平、智能缓冲点名与房主控场。',
+                title: '好友放映厅',
+                subtitle: '多人实时同看，灵活控场',
                 actionLabel: '创建 $_partyMaxMembers 人放映厅',
                 busy: widget.busy,
                 extraContent: Wrap(
@@ -188,7 +166,7 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                 ),
               ),
               if (widget.errorText != null) ...[
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.all(12),
@@ -204,7 +182,7 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                   ),
                 ),
               ],
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               TextButton.icon(
                 onPressed: () =>
                     setState(() => _showServerFields = !_showServerFields),
@@ -212,16 +190,16 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                   _showServerFields
                       ? Icons.expand_less_rounded
                       : Icons.tune_rounded,
-                  size: 17,
+                  size: 16,
                 ),
-                label: Text(_showServerFields ? '收起同步中转服配置' : '修改同步中转服或昵称'),
+                label: Text(_showServerFields ? '收起服务器配置' : '修改服务器或昵称'),
               ),
               if (_showServerFields) ...[
                 const SizedBox(height: 8),
                 TextField(
                   controller: _serverCtrl,
                   decoration: const InputDecoration(
-                    labelText: '同步中转服地址',
+                    labelText: '同步服务器地址',
                     isDense: true,
                   ),
                 ),
@@ -229,7 +207,7 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                 TextField(
                   controller: _nicknameCtrl,
                   decoration: const InputDecoration(
-                    labelText: '房间昵称',
+                    labelText: '显示昵称',
                     isDense: true,
                   ),
                 ),
@@ -270,47 +248,53 @@ class _PromoteOptionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    return Card.outlined(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                CircleAvatar(
-                  radius: 16,
-                  backgroundColor: badgeBackground,
-                  foregroundColor: badgeForeground,
-                  child: Icon(icon, size: 17),
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: colorScheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: badgeBackground,
+                  borderRadius: BorderRadius.circular(10),
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(title, style: theme.textTheme.titleSmall),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              subtitle,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: colorScheme.onSurfaceVariant,
+                child: Icon(icon, size: 18, color: badgeForeground),
               ),
-            ),
-            if (extraContent != null) ...[
-              const SizedBox(height: 10),
-              extraContent!,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: theme.textTheme.titleSmall),
+                    const SizedBox(height: 2),
+                    Text(subtitle, style: theme.textTheme.bodySmall),
+                  ],
+                ),
+              ),
             ],
+          ),
+          if (extraContent != null) ...[
             const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                onPressed: busy ? null : onTap,
-                child: Text(actionLabel),
-              ),
-            ),
+            extraContent!,
           ],
-        ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: busy ? null : onTap,
+              child: Text(actionLabel),
+            ),
+          ),
+        ],
       ),
     );
   }

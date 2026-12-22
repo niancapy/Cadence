@@ -616,7 +616,7 @@ class _WatchPageState extends State<WatchPage>
       _activeDrawer = _ActiveDrawer.none;
       _localResolve = MediaResolveState.idle;
     });
-    _showLocalToast('已切回单人本地播放 · 当前进度已保留');
+    _showLocalToast('已退出同看 · 当前进度已保留');
   }
 
   Future<void> _selectEpisode(int lineIndex, EpisodeItem ep) async {
@@ -741,13 +741,13 @@ class _WatchPageState extends State<WatchPage>
       setState(() => _activeDrawer = _ActiveDrawer.none);
       if (creds.inviteCode != null && creds.inviteCode!.isNotEmpty) {
         _showLocalToast(
-          '已热升级 · 邀请码 ${CadenceTypography.formatRoomCode(creds.inviteCode!)}',
+          '房间已创建 · 邀请码 ${CadenceTypography.formatRoomCode(creds.inviteCode!)}',
         );
       }
     } catch (e) {
       if (mounted) {
         setState(
-          () => _promoteError = '无法连接同步中转服（当前视频继续独看播放）：$e',
+          () => _promoteError = '无法连接同步服务器（当前播放不受影响）：$e',
         );
       }
     } finally {
@@ -1128,7 +1128,8 @@ class _WatchPageState extends State<WatchPage>
                                     child: AnimatedOpacity(
                                       opacity: _hudVisible ? 1 : 0,
                                       duration:
-                                          const Duration(milliseconds: 220),
+                                          CadenceTokens.modeTransitionDuration,
+                                      curve: CadenceTokens.modeTransitionCurve,
                                       child: const DecoratedBox(
                                         decoration: BoxDecoration(
                                           gradient: CadenceTokens.scrimTop,
@@ -1141,12 +1142,13 @@ class _WatchPageState extends State<WatchPage>
                                   bottom: 0,
                                   left: 0,
                                   right: 0,
-                                  height: 160,
+                                  height: 150,
                                   child: IgnorePointer(
                                     child: AnimatedOpacity(
                                       opacity: _hudVisible ? 1 : 0,
                                       duration:
-                                          const Duration(milliseconds: 220),
+                                          CadenceTokens.modeTransitionDuration,
+                                      curve: CadenceTokens.modeTransitionCurve,
                                       child: const DecoratedBox(
                                         decoration: BoxDecoration(
                                           gradient: CadenceTokens.scrimBottom,
@@ -1329,7 +1331,8 @@ class _WatchPageState extends State<WatchPage>
                                           'watch_top_hud_opacity'),
                                       opacity: _hudVisible ? 1 : 0,
                                       duration:
-                                          const Duration(milliseconds: 220),
+                                          CadenceTokens.modeTransitionDuration,
+                                      curve: CadenceTokens.modeTransitionCurve,
                                       child: IgnorePointer(
                                         ignoring: !_hudVisible,
                                         child: WatchTopHud(
@@ -1373,7 +1376,8 @@ class _WatchPageState extends State<WatchPage>
                                           'watch_bottom_hud_opacity'),
                                       opacity: _hudVisible ? 1 : 0,
                                       duration:
-                                          const Duration(milliseconds: 220),
+                                          CadenceTokens.modeTransitionDuration,
+                                      curve: CadenceTokens.modeTransitionCurve,
                                       child: IgnorePointer(
                                         ignoring: !_hudVisible,
                                         child: WatchBottomControls(
@@ -1390,8 +1394,8 @@ class _WatchPageState extends State<WatchPage>
                                           onSpeedSelected: (rate) =>
                                               lp.setSpeedByUser(rate),
                                           onToggleMute: _toggleMute,
-                                          onOpenEpisodes: () => _openDrawer(
-                                              _ActiveDrawer.episodes),
+                                          onToggleFullscreen:
+                                              _toggleImmersiveHud,
                                           onSendBubble: _sendQuickBubble,
                                           onUserInteraction: () => _revealHud(),
                                         ),
@@ -1466,7 +1470,7 @@ class _WatchPageState extends State<WatchPage>
                                       borderRadius: isWideOverlay
                                           ? BorderRadius.zero
                                           : const BorderRadius.vertical(
-                                              top: Radius.circular(24),
+                                              top: Radius.circular(20),
                                             ),
                                       child: _activeDrawer ==
                                               _ActiveDrawer.episodes

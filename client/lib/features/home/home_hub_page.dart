@@ -21,7 +21,7 @@ import 'widgets/plugin_hub_sheet.dart';
 import 'widgets/solo_hero_section.dart';
 import 'widgets/space_cards.dart';
 
-enum _HomeTab { home, plugins, settings }
+enum _HomeTab { watch, together, sources, settings }
 
 class HomeHubPage extends StatefulWidget {
   final LocalPlayerController localPlayer;
@@ -76,7 +76,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
   bool _busy = false;
   String? _duoError;
   String? _partyError;
-  _HomeTab _activeTab = _HomeTab.home;
+  _HomeTab _activeTab = _HomeTab.watch;
 
   @override
   void initState() {
@@ -138,6 +138,14 @@ class _HomeHubPageState extends State<HomeHubPage> {
     await _refreshDuo(widget.initialServerUrl ?? storedServer);
   }
 
+  Future<void> _persistNicknameIfChanged(String candidate) async {
+    final trimmed = candidate.trim();
+    if (trimmed.isEmpty || trimmed == _nickname) return;
+    setState(() => _nickname = trimmed);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_nicknamePrefKey, trimmed);
+  }
+
   Future<void> _refreshDuo(String? server) async {
     final store = widget.syncSession.credentialsStore;
     if (store == null) return;
@@ -166,7 +174,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     } on FormatException {
       if (mounted) setState(() => _duoError = '本机双人空间记录损坏，无法读取续播进度');
     } on PlatformException {
-      if (mounted) setState(() => _duoError = '无法读取双人空间记录，请检查本机存储后重试');
+      if (mounted) setState(() => _duoError = '无法读取双人空间记录，请稍后重试');
     }
   }
 
@@ -222,7 +230,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
         _lastDuoCreds = creds;
         _boundDuo =
             DuoSpaceSummary(spaceId: creds.spaceId, spaceName: creds.spaceName);
-        _duoError = '凭证保存失败，请在关闭应用前重新连接以重试保存';
+        _duoError = '空间凭证保存失败，请重新连接重试';
       });
       return;
     }
@@ -237,7 +245,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
-        duration: const Duration(milliseconds: 2400),
+        duration: const Duration(milliseconds: 2200),
       ),
     );
   }
@@ -260,28 +268,26 @@ class _HomeHubPageState extends State<HomeHubPage> {
         }
       } else if (error.type == DioExceptionType.connectionTimeout ||
           error.type == DioExceptionType.receiveTimeout) {
-        return '连接同步中转服超时，请检查服务器地址或网络（单人播放不受影响）';
+        return '连接同步服务器超时，请检查地址或网络';
       } else if (error.type == DioExceptionType.connectionError) {
-        return '无法连接同步中转服，请检查地址是否正确（单人播放不受影响）';
+        return '无法连接同步服务器，请检查地址配置';
       }
     }
 
     final lower = detail.toLowerCase();
     if (statusCode == 423 || lower.contains('lock') || lower.contains('423')) {
-      return isDuo
-          ? '该私密双人空间已绑定满 2 人并永久锁房，无法再加入第 3 台设备'
-          : '该放映厅已由房主锁房，暂不允许新成员加入';
+      return isDuo ? '该私密空间已绑定满员并锁房' : '该放映厅已由房主锁房，暂不允许加入';
     }
     if (statusCode == 409 || lower.contains('full') || lower.contains('max')) {
-      return isDuo ? '私密双人空间人数已满（2/2）' : '该放映厅人数已达上限';
+      return isDuo ? '私密双人空间人数已满' : '该放映厅人数已达上限';
     }
     if (statusCode == 404 ||
         lower.contains('404') ||
         lower.contains('invalid') ||
         lower.contains('expired')) {
-      return isDuo ? '配对码无效或已失效，请核对 6 位码后重试' : '房间码无效或已过期，请核对后重试';
+      return isDuo ? '邀请码无效或已失效，请核对后重试' : '房间码无效或已过期，请核对后重试';
     }
-    return '同步服务请求失败（单人本地播放不受影响）：$detail';
+    return '连接失败：$detail';
   }
 
   bool _ensureServerConfigured({required bool isDuo}) {
@@ -291,7 +297,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
         uri == null ||
         !['http', 'https'].contains(uri.scheme) ||
         uri.host.isEmpty) {
-      const msg = '尚未配置有效的同步中转服地址，请先点击「配置」填写服务器地址';
+      const msg = '尚未配置同步服务器，请点击右上角状态胶囊配置地址';
       setState(() {
         if (isDuo) {
           _duoError = msg;
@@ -304,7 +310,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
     return true;
   }
 
-  Future<void> _createDuoSpace() async {
+  Future<void> _createDuoSpace(DuoCreateConfig config) async {
+    await _persistNicknameIfChanged(config.nickname);
     if (!_ensureServerConfigured(isDuo: true)) return;
     setState(() {
       _busy = true;
@@ -317,15 +324,15 @@ class _HomeHubPageState extends State<HomeHubPage> {
             mode: SessionMode.duoPrivate,
             deviceId: widget.deviceId,
             nickname: _nickname.isEmpty ? '我' : _nickname,
-            spaceName: '我们的二人影院',
+            spaceName: config.spaceName,
           )
           .onError<SpaceSaveException>((error, _) => error.credentials);
       if (!mounted) return;
       _lastDuoCreds = creds;
       _boundDuo = DuoSpaceSummary(
         spaceId: creds.spaceId,
-        spaceName: creds.spaceName.isEmpty ? '我们的二人影院' : creds.spaceName,
-        partnerNickname: '等待伴侣配对',
+        spaceName: creds.spaceName.isEmpty ? config.spaceName : creds.spaceName,
+        partnerNickname: '等待伴侣加入',
         isLocked: false,
         inviteCode: creds.inviteCode,
       );
@@ -333,7 +340,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
       if (!mounted) return;
       if (creds.inviteCode != null && creds.inviteCode!.isNotEmpty) {
         _showSnack(
-          '已创建私密双人空间 · 配对码 ${CadenceTypography.formatRoomCode(creds.inviteCode!)}',
+          '空间已创建 · 邀请码 ${CadenceTypography.formatRoomCode(creds.inviteCode!)}',
         );
       }
       await _pushWatchPage();
@@ -371,13 +378,17 @@ class _HomeHubPageState extends State<HomeHubPage> {
     } on FormatException {
       if (mounted) setState(() => _duoError = '本机双人空间记录损坏，无法恢复');
     } on PlatformException {
-      if (mounted) setState(() => _duoError = '无法恢复双人空间，请检查本机记录后重试');
+      if (mounted) setState(() => _duoError = '无法恢复双人空间，请稍后重试');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _joinSpaceByCode(String code, {required bool isDuo}) async {
+  Future<void> _joinSpaceByCode(
+    SpaceJoinConfig config, {
+    required bool isDuo,
+  }) async {
+    await _persistNicknameIfChanged(config.nickname);
     if (!_ensureServerConfigured(isDuo: isDuo)) return;
     setState(() {
       _busy = true;
@@ -391,7 +402,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
       final creds = await _api
           .joinSpaceByCode(
             serverBaseUrl: _serverUrl.trim(),
-            code: code,
+            code: config.code,
             deviceId: widget.deviceId,
             nickname: _nickname.isEmpty ? '伙伴' : _nickname,
           )
@@ -429,6 +440,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   Future<void> _createPartyRoom(PartyCreateConfig config) async {
+    await _persistNicknameIfChanged(config.nickname);
     if (!_ensureServerConfigured(isDuo: false)) return;
     setState(() {
       _busy = true;
@@ -474,7 +486,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   Future<void> _openSyncSettings() async {
-    final result = await showDialog<({String serverUrl, String nickname})>(
+    final result =
+        await showCadenceFormModal<({String serverUrl, String nickname})>(
       context: context,
       builder: (_) => SyncConnectionDialog(
         initialServerUrl: _serverUrl,
@@ -502,17 +515,6 @@ class _HomeHubPageState extends State<HomeHubPage> {
     }
   }
 
-  Future<void> _openPluginHubModal() async {
-    await showPluginHubSheet(
-      context,
-      pluginHub: _pluginHub,
-      initialQuery: _searchCtrl.text,
-      onPlayEpisode: (descriptor, lines) {
-        unawaited(_openSolo(descriptor, lines: lines));
-      },
-    );
-  }
-
   @override
   void dispose() {
     widget.themeController?.removeListener(_onDependencyChanged);
@@ -528,140 +530,83 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final isCompact = width < 600;
-        final isExpanded = width >= 880;
-        final isWide = width >= 1120;
+        final isDesktop = constraints.maxWidth >= 900;
 
         return Scaffold(
-          appBar: _buildAppBar(
-            context: context,
-            isCompact: isCompact,
-            hasServerUrl: hasServerUrl,
-          ),
-          bottomNavigationBar: isCompact ? _buildBottomNav() : null,
-          body: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (!isCompact) ...[
-                NavigationRail(
-                  extended: isWide,
-                  labelType: isWide
-                      ? NavigationRailLabelType.none
-                      : NavigationRailLabelType.all,
-                  selectedIndex: _activeTab.index,
-                  onDestinationSelected: (index) =>
-                      setState(() => _activeTab = _HomeTab.values[index]),
-                  destinations: [
-                    const NavigationRailDestination(
-                      icon: Icon(Icons.home_outlined),
-                      selectedIcon: Icon(Icons.home_rounded),
-                      label: Text('首页'),
-                    ),
-                    NavigationRailDestination(
-                      icon: const Icon(Icons.extension_outlined),
-                      selectedIcon: const Icon(Icons.extension_rounded),
-                      label: Text('插件源 (${_pluginHub.allPlugins.length})'),
-                    ),
-                    const NavigationRailDestination(
-                      icon: Icon(Icons.settings_outlined),
-                      selectedIcon: Icon(Icons.settings_rounded),
-                      label: Text('设置'),
-                    ),
-                  ],
+          bottomNavigationBar: isDesktop ? null : _buildBottomNav(),
+          body: SafeArea(
+            bottom: false,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (isDesktop) ...[
+                  _buildNavigationRail(context),
+                  const VerticalDivider(width: 1, thickness: 1),
+                ],
+                Expanded(
+                  child: _buildActiveView(
+                    context: context,
+                    isDesktop: isDesktop,
+                    hasServerUrl: hasServerUrl,
+                  ),
                 ),
-                const VerticalDivider(width: 1, thickness: 1),
               ],
-              Expanded(
-                child: _buildMainWorkspace(
-                  context: context,
-                  isExpanded: isExpanded,
-                  isWide: isWide,
-                  hasServerUrl: hasServerUrl,
-                ),
-              ),
-            ],
+            ),
           ),
         );
       },
     );
   }
 
-  PreferredSizeWidget _buildAppBar({
-    required BuildContext context,
-    required bool isCompact,
-    required bool hasServerUrl,
-  }) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final tokens = context.cadence;
-    final themeCtrl = widget.themeController;
-
-    final themeIcon = themeCtrl?.icon ??
-        (theme.brightness == Brightness.dark
-            ? Icons.dark_mode_outlined
-            : Icons.light_mode_outlined);
-    final themeTooltip = themeCtrl?.toggleTooltip ?? '切换明亮 / 暗黑主题';
-
-    return AppBar(
-      titleSpacing: isCompact ? 12 : null,
-      title: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            Icons.play_circle_filled_rounded,
-            color: colorScheme.primary,
-            size: 24,
-          ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              'Cadence',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleLarge?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
+  Widget _buildNavigationRail(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return NavigationRail(
+      minWidth: 84,
+      groupAlignment: -0.88,
+      labelType: NavigationRailLabelType.all,
+      selectedIndex: _activeTab.index,
+      onDestinationSelected: (index) =>
+          setState(() => _activeTab = _HomeTab.values[index]),
+      leading: Padding(
+        padding: const EdgeInsets.only(top: 12, bottom: 20),
+        child: Tooltip(
+          message: 'Cadence',
+          child: Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: colorScheme.primary,
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Icon(
+              Icons.play_arrow_rounded,
+              color: colorScheme.onPrimary,
+              size: 22,
             ),
           ),
-        ],
+        ),
       ),
-      actions: [
-        if (!isCompact)
-          TextButton.icon(
-            key: const ValueKey('home_open_plugin_hub_btn'),
-            onPressed: _openPluginHubModal,
-            icon: const Icon(Icons.extension_outlined, size: 18),
-            label: Text('插件源 (${_pluginHub.allPlugins.length})'),
-          ),
-        if (!isCompact) const SizedBox(width: 4),
-        ActionChip(
-          key: const ValueKey('home_sync_status_capsule'),
-          onPressed: _openSyncSettings,
-          visualDensity: VisualDensity.compact,
-          padding: isCompact
-              ? const EdgeInsets.symmetric(horizontal: 4)
-              : null,
-          avatar: Icon(
-            Icons.circle,
-            size: 9,
-            color: hasServerUrl ? tokens.semanticSuccess : colorScheme.outline,
-          ),
-          label: Text(
-            isCompact
-                ? (hasServerUrl ? '同步' : '单机')
-                : (hasServerUrl ? '同步就绪 · $_nickname' : '纯单机模式'),
-          ),
+      destinations: const [
+        NavigationRailDestination(
+          icon: Icon(Icons.movie_outlined),
+          selectedIcon: Icon(Icons.movie_rounded),
+          label: Text('观影'),
         ),
-        IconButton(
-          key: const ValueKey('home_theme_toggle_btn'),
-          tooltip: themeTooltip,
-          onPressed: themeCtrl == null
-              ? null
-              : () => unawaited(themeCtrl.cycleThemeMode()),
-          icon: Icon(themeIcon),
+        NavigationRailDestination(
+          icon: Icon(Icons.people_outline_rounded),
+          selectedIcon: Icon(Icons.people_rounded),
+          label: Text('同看'),
         ),
-        const SizedBox(width: 4),
+        NavigationRailDestination(
+          icon: Icon(Icons.layers_outlined),
+          selectedIcon: Icon(Icons.layers_rounded),
+          label: Text('片源'),
+        ),
+        NavigationRailDestination(
+          icon: Icon(Icons.tune_outlined),
+          selectedIcon: Icon(Icons.tune_rounded),
+          label: Text('设置'),
+        ),
       ],
     );
   }
@@ -673,171 +618,184 @@ class _HomeHubPageState extends State<HomeHubPage> {
           setState(() => _activeTab = _HomeTab.values[i]),
       destinations: const [
         NavigationDestination(
-          icon: Icon(Icons.home_outlined),
-          selectedIcon: Icon(Icons.home_rounded),
-          label: '首页',
+          icon: Icon(Icons.movie_outlined),
+          selectedIcon: Icon(Icons.movie_rounded),
+          label: '观影',
         ),
         NavigationDestination(
-          icon: Icon(Icons.extension_outlined),
-          selectedIcon: Icon(Icons.extension_rounded),
-          label: '插件源',
+          icon: Icon(Icons.people_outline_rounded),
+          selectedIcon: Icon(Icons.people_rounded),
+          label: '同看',
         ),
         NavigationDestination(
-          icon: Icon(Icons.settings_outlined),
-          selectedIcon: Icon(Icons.settings_rounded),
+          icon: Icon(Icons.layers_outlined),
+          selectedIcon: Icon(Icons.layers_rounded),
+          label: '片源',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.tune_outlined),
+          selectedIcon: Icon(Icons.tune_rounded),
           label: '设置',
         ),
       ],
     );
   }
 
-  Widget _buildSearchBar(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return TextField(
-      key: const ValueKey('home_search_input'),
-      controller: _searchCtrl,
-      onChanged: (_) => setState(() {}),
-      onSubmitted: (_) => _openPluginHubModal(),
-      decoration: InputDecoration(
-        hintText: '搜索本地片库或插件片源（离线纯本地可用）...',
-        filled: true,
-        fillColor: colorScheme.surfaceContainerHigh,
-        prefixIcon: const Icon(Icons.search_rounded),
-        suffixIcon: _searchCtrl.text.isNotEmpty
-            ? IconButton(
-                tooltip: '清除搜索',
-                icon: const Icon(Icons.close_rounded),
-                onPressed: () {
-                  _searchCtrl.clear();
-                  setState(() {});
-                },
-              )
-            : IconButton(
-                tooltip: '在插件中心搜索',
-                icon: const Icon(Icons.manage_search_rounded),
-                onPressed: _openPluginHubModal,
-              ),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(28),
-          borderSide: BorderSide.none,
+  Widget _buildThemeToggleButton(BuildContext context) {
+    final theme = Theme.of(context);
+    final themeCtrl = widget.themeController;
+    final themeIcon = themeCtrl?.icon ??
+        (theme.brightness == Brightness.dark
+            ? Icons.dark_mode_outlined
+            : Icons.light_mode_outlined);
+    final themeTooltip = themeCtrl?.toggleTooltip ?? '切换明暗主题';
+
+    return IconButton(
+      key: const ValueKey('home_theme_toggle_btn'),
+      tooltip: themeTooltip,
+      onPressed: themeCtrl == null
+          ? null
+          : () => unawaited(themeCtrl.cycleThemeMode()),
+      icon: Icon(themeIcon, size: 21),
+    );
+  }
+
+  Widget _buildServerStatusCapsule(
+    BuildContext context, {
+    required bool hasServerUrl,
+  }) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final tokens = context.cadence;
+
+    return Tooltip(
+      message: hasServerUrl ? '同步服务器：$_serverUrl' : '点击配置同步服务器',
+      child: Material(
+        color: colorScheme.surfaceContainerLow,
+        shape: StadiumBorder(
+          side: BorderSide(color: colorScheme.outlineVariant),
         ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(28),
-          borderSide: BorderSide.none,
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(28),
-          borderSide: BorderSide(color: colorScheme.primary, width: 1.5),
-        ),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 12,
+        child: InkWell(
+          key: const ValueKey('home_sync_status_capsule'),
+          onTap: _openSyncSettings,
+          customBorder: const StadiumBorder(),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: hasServerUrl
+                        ? tokens.semanticSuccess
+                        : colorScheme.outline,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 7),
+                Text(
+                  hasServerUrl ? '服务就绪' : '未配置服务',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildMainWorkspace({
+  Widget _buildActiveView({
     required BuildContext context,
-    required bool isExpanded,
-    required bool isWide,
+    required bool isDesktop,
     required bool hasServerUrl,
   }) {
-    if (_activeTab == _HomeTab.plugins) {
-      return PluginHubPanel(
-        pluginHub: _pluginHub,
-        initialQuery: _searchCtrl.text,
-        onPlayEpisode: (descriptor, lines) {
-          unawaited(_openSolo(descriptor, lines: lines));
-        },
-      );
-    }
-    if (_activeTab == _HomeTab.settings) {
-      return _buildSettingsView(context);
-    }
-
-    final soloColumn = SoloHeroSection(
-      savedSoloMedia: _savedSoloMedia,
-      recentHistory: _recentHistory,
-      searchQuery: _searchCtrl.text,
-      onPlaySolo: (desc) => _openSolo(desc),
-      onClearSearch: () {
-        _searchCtrl.clear();
-        setState(() {});
-      },
-      onOpenPluginTab: () => setState(() => _activeTab = _HomeTab.plugins),
-    );
-
-    final spacesColumn = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        PrivateDuoCard(
-          boundSpace: _boundDuo,
-          busy: _busy,
+    return switch (_activeTab) {
+      _HomeTab.watch => _buildWatchTab(context, isDesktop: isDesktop),
+      _HomeTab.together => _buildTogetherTab(
+          context,
+          isDesktop: isDesktop,
           hasServerUrl: hasServerUrl,
-          errorText: _duoError,
-          onCreateDuo: _createDuoSpace,
-          onJoinDuoByCode: (code) => _joinSpaceByCode(code, isDuo: true),
-          onResumeBoundDuo: _resumeBoundDuo,
-          onCopyInviteCode: _boundDuo?.inviteCode != null
-              ? () => _copyCode(_boundDuo!.inviteCode!, label: '配对码')
-              : null,
-          onOpenSyncSettings: _openSyncSettings,
-          onResetBoundDuo: _boundDuo == null
-              ? null
-              : () => setState(() {
-                    _boundDuo = null;
-                    _lastDuoCreds = null;
-                  }),
         ),
-        const SizedBox(height: 16),
-        PartyRoomCard(
-          busy: _busy,
-          hasServerUrl: hasServerUrl,
-          errorText: _partyError,
-          activePartyCode: _lastPartyCreds?.inviteCode,
-          activePartyName: _lastPartyCreds?.spaceName,
-          onJoinByCode: (code) => _joinSpaceByCode(code, isDuo: false),
-          onCreateParty: _createPartyRoom,
-          onCopyActivePartyCode: _lastPartyCreds?.inviteCode != null
-              ? () => _copyCode(_lastPartyCreds!.inviteCode!, label: '房间码')
-              : null,
-          onReenterParty: _lastPartyCreds != null ? _reenterLastParty : null,
-          onOpenSyncSettings: _openSyncSettings,
+      _HomeTab.sources => PluginHubPanel(
+          pluginHub: _pluginHub,
+          initialQuery: _searchCtrl.text,
+          trailingHeaderAction: _buildThemeToggleButton(context),
+          onPlayEpisode: (descriptor, lines) {
+            unawaited(_openSolo(descriptor, lines: lines));
+          },
         ),
-      ],
-    );
+      _HomeTab.settings => _buildSettingsView(context, isDesktop: isDesktop),
+    };
+  }
 
-    final horizontalPad = isWide ? 28.0 : 16.0;
+  Widget _buildWatchTab(BuildContext context, {required bool isDesktop}) {
+    final theme = Theme.of(context);
+    final horizontalPad = isDesktop ? 36.0 : 20.0;
 
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(horizontalPad, 16, horizontalPad, 28),
+      padding: EdgeInsets.fromLTRB(horizontalPad, 28, horizontalPad, 36),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1120),
+          constraints: const BoxConstraints(maxWidth: 1080),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildSearchBar(context),
-              const SizedBox(height: 20),
-              if (isExpanded)
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(flex: 62, child: soloColumn),
-                    const SizedBox(width: 24),
-                    Expanded(flex: 38, child: spacesColumn),
-                  ],
-                )
-              else
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    soloColumn,
-                    const SizedBox(height: 24),
-                    spacesColumn,
-                  ],
-                ),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final wideHeader = constraints.maxWidth >= 620;
+                  if (wideHeader) {
+                    return Row(
+                      children: [
+                        Text('观影', style: theme.textTheme.headlineSmall),
+                        const SizedBox(width: 24),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.center,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 420),
+                              child: _buildSearchPill(context),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        _buildThemeToggleButton(context),
+                      ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Text('观影', style: theme.textTheme.headlineSmall),
+                          const Spacer(),
+                          _buildThemeToggleButton(context),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      _buildSearchPill(context),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 32),
+              SoloHeroSection(
+                savedSoloMedia: _savedSoloMedia,
+                recentHistory: _recentHistory,
+                searchQuery: _searchCtrl.text,
+                onPlaySolo: (desc) => _openSolo(desc),
+                onClearSearch: () {
+                  _searchCtrl.clear();
+                  setState(() {});
+                },
+                onOpenPluginTab: () =>
+                    setState(() => _activeTab = _HomeTab.sources),
+              ),
             ],
           ),
         ),
@@ -845,63 +803,207 @@ class _HomeHubPageState extends State<HomeHubPage> {
     );
   }
 
-  Widget _buildSettingsView(BuildContext context) {
+  Widget _buildSearchPill(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return TextField(
+      key: const ValueKey('home_search_input'),
+      controller: _searchCtrl,
+      onChanged: (_) => setState(() {}),
+      onSubmitted: (_) {
+        if (_searchCtrl.text.trim().isNotEmpty) {
+          setState(() {});
+        }
+      },
+      decoration: InputDecoration(
+        hintText: '搜索影片…',
+        filled: true,
+        fillColor: colorScheme.surfaceContainer,
+        prefixIcon: Icon(
+          Icons.search_rounded,
+          size: 19,
+          color: colorScheme.onSurfaceVariant,
+        ),
+        suffixIcon: _searchCtrl.text.isNotEmpty
+            ? IconButton(
+                tooltip: '清除搜索',
+                icon: const Icon(Icons.close_rounded, size: 18),
+                onPressed: () {
+                  _searchCtrl.clear();
+                  setState(() {});
+                },
+              )
+            : null,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(999),
+          borderSide: BorderSide(color: colorScheme.outlineVariant),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(999),
+          borderSide: BorderSide(color: colorScheme.outlineVariant),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(999),
+          borderSide: BorderSide(color: colorScheme.primary, width: 1.4),
+        ),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 10,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTogetherTab(
+    BuildContext context, {
+    required bool isDesktop,
+    required bool hasServerUrl,
+  }) {
     final theme = Theme.of(context);
+    final horizontalPad = isDesktop ? 36.0 : 20.0;
+
+    final duoCard = PrivateDuoCard(
+      boundSpace: _boundDuo,
+      busy: _busy,
+      defaultNickname: _nickname,
+      errorText: _duoError,
+      onCreateDuo: _createDuoSpace,
+      onJoinDuoByCode: (config) => _joinSpaceByCode(config, isDuo: true),
+      onResumeBoundDuo: _resumeBoundDuo,
+      onCopyInviteCode: _boundDuo?.inviteCode != null
+          ? () => _copyCode(_boundDuo!.inviteCode!, label: '邀请码')
+          : null,
+      onResetBoundDuo: _boundDuo == null
+          ? null
+          : () => setState(() {
+                _boundDuo = null;
+                _lastDuoCreds = null;
+              }),
+    );
+
+    final partyCard = PartyRoomCard(
+      busy: _busy,
+      defaultNickname: _nickname,
+      errorText: _partyError,
+      activePartyCode: _lastPartyCreds?.inviteCode,
+      activePartyName: _lastPartyCreds?.spaceName,
+      onJoinByCode: (config) => _joinSpaceByCode(config, isDuo: false),
+      onCreateParty: _createPartyRoom,
+      onCopyActivePartyCode: _lastPartyCreds?.inviteCode != null
+          ? () => _copyCode(_lastPartyCreds!.inviteCode!, label: '房间码')
+          : null,
+      onReenterParty: _lastPartyCreds != null ? _reenterLastParty : null,
+    );
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(horizontalPad, 28, horizontalPad, 36),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1080),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Text('同看', style: theme.textTheme.headlineSmall),
+                  const Spacer(),
+                  _buildServerStatusCapsule(
+                    context,
+                    hasServerUrl: hasServerUrl,
+                  ),
+                  const SizedBox(width: 8),
+                  _buildThemeToggleButton(context),
+                ],
+              ),
+              const SizedBox(height: 32),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  if (constraints.maxWidth >= 720) {
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(child: duoCard),
+                        const SizedBox(width: 24),
+                        Expanded(child: partyCard),
+                      ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      duoCard,
+                      const SizedBox(height: 20),
+                      partyCard,
+                    ],
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSettingsView(BuildContext context, {required bool isDesktop}) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     final tokens = context.cadence;
     final themeCtrl = widget.themeController;
     final selectedMode = themeCtrl?.themeMode ??
         (theme.brightness == Brightness.dark
             ? ThemeMode.dark
             : ThemeMode.light);
+    final horizontalPad = isDesktop ? 36.0 : 20.0;
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.fromLTRB(horizontalPad, 28, horizontalPad, 36),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 680),
+          constraints: const BoxConstraints(maxWidth: 640),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('外观与同步设置', style: theme.textTheme.headlineSmall),
-              const SizedBox(height: 6),
-              Text(
-                '支持明亮 / 暗黑 / 跟随系统主题一键切换；同步中转服仅用于双人及多人房间，不影响单人本地观影。',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
+              Row(
+                children: [
+                  Text('设置', style: theme.textTheme.headlineSmall),
+                  const Spacer(),
+                  _buildThemeToggleButton(context),
+                ],
               ),
-              const SizedBox(height: 20),
-              Card.outlined(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('外观主题', style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 4),
-                      Text(
-                        '当前模式：${themeCtrl?.label ?? (theme.brightness == Brightness.dark ? '暗黑模式' : '明亮模式')}',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      SegmentedButton<ThemeMode>(
+              const SizedBox(height: 28),
+              Text('外观', style: theme.textTheme.titleSmall),
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  color: colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: colorScheme.outlineVariant),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('主题模式', style: theme.textTheme.bodyMedium),
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<ThemeMode>(
                         key: const ValueKey('settings_theme_mode_segmented'),
                         segments: const [
                           ButtonSegment<ThemeMode>(
                             value: ThemeMode.system,
-                            icon: Icon(Icons.brightness_auto_outlined),
+                            icon: Icon(Icons.brightness_auto_outlined, size: 17),
                             label: Text('跟随系统'),
                           ),
                           ButtonSegment<ThemeMode>(
                             value: ThemeMode.light,
-                            icon: Icon(Icons.light_mode_outlined),
+                            icon: Icon(Icons.light_mode_outlined, size: 17),
                             label: Text('明亮'),
                           ),
                           ButtonSegment<ThemeMode>(
                             value: ThemeMode.dark,
-                            icon: Icon(Icons.dark_mode_outlined),
+                            icon: Icon(Icons.dark_mode_outlined, size: 17),
                             label: Text('暗黑'),
                           ),
                         ],
@@ -914,49 +1016,103 @@ class _HomeHubPageState extends State<HomeHubPage> {
                                 );
                               },
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 16),
-              Card.outlined(
+              const SizedBox(height: 28),
+              Text('同看服务', style: theme.textTheme.titleSmall),
+              const SizedBox(height: 10),
+              Material(
+                color: colorScheme.surfaceContainerLow,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(color: colorScheme.outlineVariant),
+                ),
+                clipBehavior: Clip.antiAlias,
                 child: Column(
                   children: [
                     ListTile(
-                      leading: const Icon(Icons.dns_outlined),
-                      title: const Text('同步中转服地址'),
-                      subtitle: Text(
-                        _serverUrl.trim().isEmpty
-                            ? '未配置（纯单机模式）'
-                            : _serverUrl,
+                      onTap: _openSyncSettings,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 4,
                       ),
-                    ),
-                    const Divider(height: 1),
-                    ListTile(
                       leading: const Icon(Icons.person_outline_rounded),
-                      title: const Text('当前同看昵称'),
+                      title: const Text('默认昵称'),
                       subtitle: Text(_nickname),
+                      trailing: const Icon(Icons.chevron_right_rounded),
                     ),
                     const Divider(height: 1),
                     ListTile(
-                      leading: const Icon(Icons.devices_outlined),
-                      title: const Text('本机设备标识'),
+                      onTap: _openSyncSettings,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 4,
+                      ),
+                      leading: const Icon(Icons.dns_outlined),
+                      title: const Text('同步服务器地址'),
                       subtitle: Text(
-                        widget.deviceId,
+                        _serverUrl.trim().isEmpty ? '未配置' : _serverUrl,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 28),
+              Text('关于', style: theme.textTheme.titleSmall),
+              const SizedBox(height: 10),
+              Material(
+                color: colorScheme.surfaceContainerLow,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(color: colorScheme.outlineVariant),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: [
+                    ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 6,
+                      ),
+                      leading: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: colorScheme.primary,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Icon(
+                          Icons.play_arrow_rounded,
+                          color: colorScheme.onPrimary,
+                          size: 20,
+                        ),
+                      ),
+                      title: const Text('Cadence'),
+                      subtitle: const Text('跨端同步观影播放器'),
+                      trailing: Text(
+                        'v0.3',
                         style: CadenceTypography.tabular(
-                          theme.textTheme.bodyMedium ??
-                              CadenceTypography.bodyPrimary(tokens),
+                          theme.textTheme.labelMedium ?? const TextStyle(),
                         ),
                       ),
                     ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: FilledButton.tonalIcon(
-                          onPressed: _openSyncSettings,
-                          icon: const Icon(Icons.edit_outlined, size: 18),
-                          label: const Text('修改同步服务器与昵称'),
+                    const Divider(height: 1),
+                    ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 2,
+                      ),
+                      title: const Text('设备标识'),
+                      trailing: Text(
+                        widget.deviceId,
+                        style: CadenceTypography.tabular(
+                          theme.textTheme.bodySmall ??
+                              CadenceTypography.labelCaption(tokens),
                         ),
                       ),
                     ),

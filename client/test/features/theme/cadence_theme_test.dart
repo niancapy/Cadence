@@ -9,9 +9,8 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  group('Classic Material 3 Theme & CadenceTokens', () {
-    test('derives Light and Dark tokens directly from Material 3 ColorScheme.fromSeed',
-        () {
+  group('Refined Material 3 Theme & CadenceTokens', () {
+    test('builds restrained neutral Light and Dark Material 3 hierarchies', () {
       final lightTheme = buildCadenceLightTheme(SessionMode.solo);
       final darkTheme = buildCadenceDarkTheme(SessionMode.solo);
 
@@ -19,6 +18,13 @@ void main() {
       expect(darkTheme.useMaterial3, isTrue);
       expect(lightTheme.brightness, Brightness.light);
       expect(darkTheme.brightness, Brightness.dark);
+
+      // Exact refined neutral surfaces (Light: #F8F9FB / #FFFFFF; Dark: #0F1115 / #171A21 / #1E222B)
+      expect(lightTheme.colorScheme.surface, const Color(0xFFF8F9FB));
+      expect(lightTheme.colorScheme.surfaceContainerLow, const Color(0xFFFFFFFF));
+      expect(darkTheme.colorScheme.surface, const Color(0xFF0F1115));
+      expect(darkTheme.colorScheme.surfaceContainerLow, const Color(0xFF171A21));
+      expect(darkTheme.colorScheme.surfaceContainer, const Color(0xFF1E222B));
 
       final lightSolo = lightTheme.extension<CadenceTokens>()!;
       final darkSolo = darkTheme.extension<CadenceTokens>()!;
@@ -29,11 +35,17 @@ void main() {
       expect(lightSolo.surfaceCinema, const Color(0xFF000000));
       expect(darkSolo.surfaceCinema, const Color(0xFF000000));
 
+      // Unified radius ladder: 10 / 16 / 20 / 999
+      expect(lightSolo.radiusControl, 10);
+      expect(lightSolo.radiusCard, 16);
+      expect(lightSolo.radiusSheet, 20);
+      expect(lightSolo.radiusPill, 999);
+
       // Surfaces derive directly from ColorScheme and separate Light vs Dark clearly
       expect(lightSolo.surfaceCanvas, lightTheme.colorScheme.surface);
       expect(darkSolo.surfaceCanvas, darkTheme.colorScheme.surface);
-      expect(lightSolo.surfaceCanvas.computeLuminance(), greaterThan(0.8));
-      expect(darkSolo.surfaceCanvas.computeLuminance(), lessThan(0.2));
+      expect(lightSolo.surfaceCanvas.computeLuminance(), greaterThan(0.9));
+      expect(darkSolo.surfaceCanvas.computeLuminance(), lessThan(0.05));
       expect(lightSolo.textPrimary, lightTheme.colorScheme.onSurface);
       expect(darkSolo.textPrimary, darkTheme.colorScheme.onSurface);
 
@@ -57,7 +69,8 @@ void main() {
       expect(updated.radiusCard, 20);
       expect(updated.surfaceCanvas, base.surfaceCanvas);
       expect(updated.surfaceCard, base.surfaceCard);
-      expect(updated.radiusControl, 12);
+      expect(updated.radiusControl, 10);
+      expect(updated.radiusSheet, 20);
     });
 
     test('lerp interpolates mode palettes and radii accurately across t', () {
@@ -115,11 +128,14 @@ void main() {
       final expectedDarkParty = CadenceTokens.dark(SessionMode.partyRoom);
 
       expect(observedTokens?.brightness, Brightness.light);
-      expect(observedTokens?.modePalette.accent, expectedLightSolo.modePalette.accent);
+      expect(
+        observedTokens?.modePalette.accent,
+        expectedLightSolo.modePalette.accent,
+      );
 
       setHostState(() => activeMode = SessionMode.duoPrivate);
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 140));
+      await tester.pump(const Duration(milliseconds: 110));
       expect(
         observedTokens?.modePalette.accent,
         isNot(expectedLightSolo.modePalette.accent),
@@ -130,7 +146,10 @@ void main() {
       );
 
       await tester.pumpAndSettle();
-      expect(observedTokens?.modePalette.accent, expectedLightDuo.modePalette.accent);
+      expect(
+        observedTokens?.modePalette.accent,
+        expectedLightDuo.modePalette.accent,
+      );
 
       // Switching app themeMode to Dark propagates Dark brightness into CadenceModeTheme
       setHostState(() {

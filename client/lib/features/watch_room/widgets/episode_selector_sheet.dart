@@ -4,8 +4,8 @@ import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../home/widgets/solo_hero_section.dart';
 
-/// Adaptive episode & play-line selector panel built with native Material 3
-/// components so Light and Dark themes stay clean, high-contrast, and native.
+/// Refined adaptive episode & play-line selector drawer (right slide panel on
+/// desktop, rounded bottom sheet on mobile) blending cleanly with Light & Dark.
 class EpisodeSelectorPanel extends StatefulWidget {
   final List<PlayLine> lines;
   final SharedMediaDescriptor? currentMedia;
@@ -81,31 +81,26 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 14, 10, 10),
+              padding: const EdgeInsets.fromLTRB(20, 16, 12, 12),
               child: Row(
                 children: [
-                  Icon(
-                    Icons.playlist_play_rounded,
-                    size: 22,
-                    color: colorScheme.primary,
-                  ),
-                  const SizedBox(width: 8),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          isEmptyRoomMode ? '选择影片 / 片源' : '选集与线路',
+                          isEmptyRoomMode ? '选择影片' : '选集',
                           style: theme.textTheme.titleMedium,
                         ),
-                        Text(
-                          hasMedia ? widget.currentMedia!.title : '尚未选片',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colorScheme.onSurfaceVariant,
+                        if (hasMedia) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            widget.currentMedia!.title,
+                            style: theme.textTheme.bodySmall,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                        ],
                       ],
                     ),
                   ),
@@ -113,12 +108,12 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
                       widget.canControl &&
                       !isEmptyRoomMode)
                     IconButton(
-                      tooltip: '搜索更换片源',
+                      tooltip: '搜索片源',
                       onPressed: widget.onOpenPluginSearch,
                       icon: const Icon(Icons.search_rounded, size: 20),
                     ),
                   IconButton(
-                    tooltip: '关闭面板',
+                    tooltip: '关闭',
                     onPressed: widget.onClose,
                     icon: const Icon(Icons.close_rounded, size: 20),
                   ),
@@ -127,7 +122,7 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
             ),
             if (!widget.canControl)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
                 child: Container(
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(
@@ -139,7 +134,7 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
-                    '当前为房主控场模式，仅房主可切换房间剧集与线路',
+                    '当前为房主控场，仅房主可切换选集',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: colorScheme.onSecondaryContainer,
                     ),
@@ -152,7 +147,7 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
             ] else ...[
               if (widget.lines.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
                   child: Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -168,20 +163,19 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
                     ],
                   ),
                 ),
-              const SizedBox(height: 12),
               const Divider(height: 1),
               Expanded(
                 child: activeLine.episodes.isEmpty
                     ? Center(
                         child: Text(
-                          '当前线路暂无可选剧集',
+                          '暂无可选剧集',
                           style: theme.textTheme.bodyMedium?.copyWith(
                             color: colorScheme.onSurfaceVariant,
                           ),
                         ),
                       )
                     : ListView.separated(
-                        padding: const EdgeInsets.all(14),
+                        padding: const EdgeInsets.all(16),
                         itemCount: activeLine.episodes.length,
                         separatorBuilder: (_, __) => const SizedBox(height: 8),
                         itemBuilder: (context, idx) {
@@ -190,8 +184,7 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
                               ep.epId == currentEpId &&
                               safeLineIndex == widget.currentMedia!.lineIndex;
 
-                          return Card(
-                            elevation: 0,
+                          return Material(
                             color: isCurrent
                                 ? colorScheme.primaryContainer
                                 : colorScheme.surfaceContainerLow,
@@ -199,10 +192,11 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
                               borderRadius: BorderRadius.circular(12),
                               side: BorderSide(
                                 color: isCurrent
-                                    ? colorScheme.primary
+                                    ? colorScheme.primary.withValues(alpha: 0.5)
                                     : colorScheme.outlineVariant,
                               ),
                             ),
+                            clipBehavior: Clip.antiAlias,
                             child: InkWell(
                               key: ValueKey('episode_item_${ep.epId}'),
                               onTap: widget.canControl
@@ -213,20 +207,19 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
                                   : null,
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 11,
+                                  horizontal: 14,
+                                  vertical: 12,
                                 ),
                                 child: Row(
                                   children: [
                                     Container(
-                                      width: 28,
-                                      height: 28,
+                                      width: 26,
+                                      height: 26,
                                       alignment: Alignment.center,
                                       decoration: BoxDecoration(
                                         color: isCurrent
                                             ? colorScheme.primary
-                                            : colorScheme
-                                                .surfaceContainerHighest,
+                                            : colorScheme.surfaceContainer,
                                         borderRadius: BorderRadius.circular(8),
                                       ),
                                       child: Text(
@@ -287,64 +280,55 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
 
     return ListView(
       key: const ValueKey('episode_empty_room_guide'),
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(20),
       children: [
-        Card.filled(
-          color: colorScheme.surfaceContainerLow,
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('当前房间尚未选片', style: theme.textTheme.titleSmall),
-                const SizedBox(height: 4),
-                Text(
-                  widget.canControl
-                      ? '可搜索已订阅插件片源，或直接从下方内置演示片库挑选影片开始同看。'
-                      : '等待房主选片后，此处将自动展示当前剧集的线路与选集列表。',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                if (widget.onOpenPluginSearch != null && widget.canControl) ...[
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      key: const ValueKey('episode_empty_search_plugin_btn'),
-                      onPressed: widget.onOpenPluginSearch,
-                      icon: const Icon(Icons.search_rounded, size: 17),
-                      label: const Text('打开插件中心搜索片源'),
-                    ),
-                  ),
-                ],
-              ],
+        if (widget.onOpenPluginSearch != null && widget.canControl) ...[
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.tonalIcon(
+              key: const ValueKey('episode_empty_search_plugin_btn'),
+              onPressed: widget.onOpenPluginSearch,
+              icon: const Icon(Icons.search_rounded, size: 17),
+              label: const Text('搜索片源'),
             ),
           ),
-        ),
-        const SizedBox(height: 16),
+          const SizedBox(height: 20),
+        ],
         Text(
-          '内置演示片库（点击直接选片）',
-          style: theme.textTheme.labelMedium?.copyWith(
-            color: colorScheme.onSurfaceVariant,
-          ),
+          '精选片库',
+          style: theme.textTheme.labelMedium,
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         for (final item in widget.quickCatalog) ...[
-          Card.outlined(
+          Material(
+            color: colorScheme.surfaceContainerLow,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: colorScheme.outlineVariant),
+            ),
+            clipBehavior: Clip.antiAlias,
             child: ListTile(
               key: ValueKey('episode_catalog_item_${item.descriptor.mediaId}'),
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
               onTap: widget.canControl && widget.onSelectCatalogMedia != null
                   ? () => widget.onSelectCatalogMedia!(
                         item.descriptor,
                         item.lines,
                       )
                   : null,
-              leading: CircleAvatar(
-                radius: 17,
-                backgroundColor: colorScheme.primaryContainer,
-                foregroundColor: colorScheme.onPrimaryContainer,
-                child: const Icon(Icons.play_arrow_rounded, size: 18),
+              leading: Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: colorScheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  Icons.play_arrow_rounded,
+                  size: 19,
+                  color: colorScheme.onPrimaryContainer,
+                ),
               ),
               title: Text(
                 item.descriptor.title,
@@ -352,14 +336,17 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
                 overflow: TextOverflow.ellipsis,
               ),
               subtitle: Text(
-                '${item.lines.length} 条线路 · ${item.descriptor.episodeTitle}',
+                '${item.totalEpisodeCount} 集 · ${item.lines.length} 条线路',
+                style: CadenceTypography.tabular(
+                  theme.textTheme.bodySmall ?? const TextStyle(),
+                ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
               trailing: const Icon(Icons.chevron_right_rounded, size: 18),
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
         ],
       ],
     );

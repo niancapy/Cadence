@@ -3,9 +3,9 @@ import '../../../core/sync/sync_session_controller.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
-/// Mode-adaptive top HUD bar layered directly over the black video canvas.
-/// Uses crisp white controls on restrained translucent dark pills so legibility
-/// stays high in both Light and Dark app themes.
+/// Distraction-free cinema top HUD bar layered over the pure-black video canvas.
+/// Keeps chrome whisper-quiet: back button, single-line title, minimal mode
+/// capsule (co-watch only), and clean icon actions on the right.
 class WatchTopHud extends StatelessWidget {
   final SyncSessionController session;
   final SharedMediaDescriptor? currentMedia;
@@ -40,8 +40,8 @@ class WatchTopHud extends StatelessWidget {
     this.onToggleControlMode,
   });
 
-  static const Color _hudDuoAccent = Color(0xFFF4B4C6);
-  static const Color _hudPartyAccent = Color(0xFF90CAF9);
+  static const Color _hudDuoAccent = Color(0xFFEBA8B7);
+  static const Color _hudPartyAccent = Color(0xFF9ACBE0);
   static const Color _hudSuccess = Color(0xFF6DD58C);
   static const Color _hudWarning = Color(0xFFFFC145);
 
@@ -54,62 +54,42 @@ class WatchTopHud extends StatelessWidget {
 
   Widget _buildSoloTopBar(BuildContext context) {
     final tokens = context.cadence;
-    final title = currentMedia?.title ?? '单人本地影院';
+    final title = currentMedia?.title ?? '播放';
     final ep = currentMedia?.episodeTitle ?? '';
+    final fullTitle = ep.isNotEmpty ? '$title · $ep' : title;
 
     return Row(
       children: [
-        _HudCircleButton(
+        _HudIconButton(
           icon: Icons.arrow_back_rounded,
-          tooltip: '返回首页',
+          tooltip: '返回',
           onTap: onBack,
         ),
-        const SizedBox(width: 10),
+        const SizedBox(width: 8),
         Expanded(
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-            decoration: BoxDecoration(
-              color: tokens.overlayHud,
-              borderRadius: BorderRadius.circular(tokens.radiusPill),
-              border: Border.all(color: tokens.videoHudBorder),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.person_outline_rounded,
-                  size: 15,
-                  color: tokens.videoHudSecondary,
-                ),
-                const SizedBox(width: 7),
-                Flexible(
-                  child: Text(
-                    ep.isNotEmpty ? '$title · $ep' : title,
-                    style: CadenceTypography.bodyCompact(
-                      tokens,
-                      color: tokens.videoHudForeground,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
-            ),
+          child: Text(
+            fullTitle,
+            style: CadenceTypography.bodyCompact(
+              tokens,
+              color: tokens.videoHudForeground,
+            ).copyWith(fontSize: 15, fontWeight: FontWeight.w600),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
         ),
-        const SizedBox(width: 10),
-        _HudCapsuleButton(
-          key: const ValueKey('watch_episodes_btn'),
-          icon: Icons.playlist_play_rounded,
-          label: '选集',
-          onTap: onOpenEpisodes,
-        ),
-        const SizedBox(width: 8),
-        _HudCapsuleButton(
+        const SizedBox(width: 12),
+        _HudIconButton(
           key: const ValueKey('watch_hot_promote_btn'),
           icon: Icons.group_add_outlined,
-          label: '拉人同看',
+          tooltip: '邀请一起看',
           onTap: onOpenHotPromote,
+        ),
+        const SizedBox(width: 6),
+        _HudIconButton(
+          key: const ValueKey('watch_episodes_btn'),
+          icon: Icons.playlist_play_rounded,
+          tooltip: '选集',
+          onTap: onOpenEpisodes,
         ),
       ],
     );
@@ -119,97 +99,58 @@ class WatchTopHud extends StatelessWidget {
     final tokens = context.cadence;
     final partner = session.duoPartner;
     final code = session.activeCredentials?.inviteCode;
-    final spaceTitle =
-        session.spaceName.isNotEmpty ? session.spaceName : '私密双人空间';
+    final title = currentMedia?.title ??
+        (session.spaceName.isNotEmpty ? session.spaceName : '私密双人空间');
+    final ep = currentMedia?.episodeTitle ?? '';
+    final fullTitle = ep.isNotEmpty ? '$title · $ep' : title;
 
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    return Row(
       children: [
-        _HudCircleButton(
+        _HudIconButton(
           icon: Icons.arrow_back_rounded,
-          tooltip: '返回首页',
+          tooltip: '返回',
           onTap: onBack,
         ),
-        Container(
-          key: const ValueKey('watch_duo_status_capsule'),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          decoration: BoxDecoration(
-            color: tokens.overlayHud,
-            borderRadius: BorderRadius.circular(tokens.radiusPill),
-            border: Border.all(color: _hudDuoAccent.withValues(alpha: 0.55)),
-          ),
+        const SizedBox(width: 8),
+        Expanded(
           child: Row(
-            mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.favorite_rounded,
-                  size: 14, color: _hudDuoAccent),
-              const SizedBox(width: 6),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 160),
+              Flexible(
                 child: Text(
-                  spaceTitle,
+                  fullTitle,
                   style: CadenceTypography.bodyCompact(
                     tokens,
                     color: tokens.videoHudForeground,
-                  ),
+                  ).copyWith(fontSize: 14.5, fontWeight: FontWeight.w600),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              if (partner != null) ...[
-                const SizedBox(width: 8),
-                Container(
-                  key: const ValueKey('watch_duo_lock_badge'),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: _hudDuoAccent.withValues(alpha: 0.2),
-                    borderRadius: BorderRadius.circular(tokens.radiusPill),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.lock_rounded,
-                        size: 11,
-                        color: _hudDuoAccent,
-                      ),
-                      const SizedBox(width: 3),
-                      Text(
-                        '2/2',
-                        style: CadenceTypography.tabular(
-                          CadenceTypography.labelMicro(
-                            tokens,
-                            color: _hudDuoAccent,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+              const SizedBox(width: 10),
+              if (partner != null)
+                _DuoCompactPill(partner: partner)
+              else if (code != null && code.isNotEmpty)
+                _HudPill(
+                  key: const ValueKey('watch_duo_copy_code_btn'),
+                  icon: Icons.copy_rounded,
+                  iconColor: _hudDuoAccent,
+                  label: CadenceTypography.formatRoomCode(code),
+                  tabularLabel: true,
+                  borderColor: _hudDuoAccent.withValues(alpha: 0.45),
+                  onTap: onCopyCode,
+                )
+              else
+                const _HudPill(
+                  icon: Icons.favorite_rounded,
+                  iconColor: _hudDuoAccent,
+                  label: '等待伴侣',
+                  onTap: null,
                 ),
-              ],
             ],
           ),
         ),
-        if (partner != null)
-          _PartnerPresencePill(partner: partner)
-        else if (code != null && code.isNotEmpty)
-          _HudCapsuleButton(
-            key: const ValueKey('watch_duo_copy_code_btn'),
-            icon: Icons.copy_rounded,
-            iconColor: _hudDuoAccent,
-            label: '配对码 ${CadenceTypography.formatRoomCode(code)}',
-            tabularLabel: true,
-            borderColor: _hudDuoAccent.withValues(alpha: 0.55),
-            onTap: onCopyCode,
-          )
-        else
-          const _HudStaticChip(label: '等待伴侣进房…'),
-        _HudCapsuleButton(
+        const SizedBox(width: 8),
+        _HudPill(
           key: const ValueKey('watch_duo_poke_btn'),
           icon: Icons.touch_app_rounded,
           iconColor: _hudDuoAccent,
@@ -217,20 +158,21 @@ class WatchTopHud extends StatelessWidget {
               ? '戳一戳 (${pokeCooldownSeconds}s)'
               : '戳一戳',
           tabularLabel: pokeCooldownSeconds > 0,
-          borderColor: _hudDuoAccent.withValues(alpha: 0.55),
-          backgroundColor: _hudDuoAccent.withValues(alpha: 0.16),
+          borderColor: _hudDuoAccent.withValues(alpha: 0.4),
           onTap: pokeCooldownSeconds > 0 ? null : onTriggerPoke,
         ),
-        _HudCapsuleButton(
+        const SizedBox(width: 6),
+        _HudIconButton(
           key: const ValueKey('watch_episodes_btn'),
           icon: Icons.playlist_play_rounded,
-          label: '选集',
+          tooltip: '选集',
           onTap: onOpenEpisodes,
         ),
-        _HudCapsuleButton(
+        const SizedBox(width: 6),
+        _HudIconButton(
           key: const ValueKey('watch_detach_solo_btn'),
           icon: Icons.logout_rounded,
-          label: '退回独看',
+          tooltip: '退出同看',
           onTap: onDetachToSolo,
         ),
       ],
@@ -244,16 +186,18 @@ class WatchTopHud extends StatelessWidget {
     final overflowCount = onlineMembers.length - visibleAvatars.length;
     final code = session.activeCredentials?.inviteCode;
     final roomTitle =
-        session.spaceName.isNotEmpty ? session.spaceName : '好友多人放映厅';
+        session.spaceName.isNotEmpty ? session.spaceName : '好友放映厅';
+    final effectiveMode = displayControlMode ?? session.controlMode;
+    final isHostOnly = effectiveMode == 'HOST_ONLY';
 
     return Wrap(
       spacing: 8,
       runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        _HudCircleButton(
+        _HudIconButton(
           icon: Icons.arrow_back_rounded,
-          tooltip: '返回首页',
+          tooltip: '返回',
           onTap: onBack,
         ),
         InkWell(
@@ -261,13 +205,11 @@ class WatchTopHud extends StatelessWidget {
           onTap: onOpenMembers,
           borderRadius: BorderRadius.circular(tokens.radiusPill),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
             decoration: BoxDecoration(
               color: tokens.overlayHud,
               borderRadius: BorderRadius.circular(tokens.radiusPill),
-              border: Border.all(
-                color: _hudPartyAccent.withValues(alpha: 0.5),
-              ),
+              border: Border.all(color: tokens.videoHudBorder),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -294,7 +236,7 @@ class WatchTopHud extends StatelessWidget {
                 ),
                 const SizedBox(width: 6),
                 Text(
-                  '(${onlineMembers.length}人)',
+                  '${onlineMembers.length}人',
                   style: CadenceTypography.tabular(
                     CadenceTypography.labelCaption(
                       tokens,
@@ -314,32 +256,25 @@ class WatchTopHud extends StatelessWidget {
           ),
         ),
         if (code != null && code.isNotEmpty && !session.isRoomLocked)
-          _HudCapsuleButton(
+          _HudPill(
             key: const ValueKey('watch_party_copy_code_btn'),
             icon: Icons.copy_rounded,
             iconColor: _hudPartyAccent,
-            label: '码 ${CadenceTypography.formatRoomCode(code)}',
+            label: CadenceTypography.formatRoomCode(code),
             tabularLabel: true,
-            borderColor: _hudPartyAccent.withValues(alpha: 0.5),
             onTap: onCopyCode,
           ),
-        Builder(
-          builder: (context) {
-            final effectiveMode = displayControlMode ?? session.controlMode;
-            final isHostOnly = effectiveMode == 'HOST_ONLY';
-            return _HudCapsuleButton(
-              key: const ValueKey('watch_party_control_mode_btn'),
-              icon: isHostOnly ? Icons.shield_rounded : Icons.sync_alt_rounded,
-              iconColor: isHostOnly ? _hudWarning : _hudPartyAccent,
-              label: isHostOnly ? '房主控场' : '自由协同',
-              onTap: session.isHost
-                  ? (onToggleControlMode ?? session.toggleControlMode)
-                  : null,
-            );
-          },
+        _HudPill(
+          key: const ValueKey('watch_party_control_mode_btn'),
+          icon: isHostOnly ? Icons.shield_outlined : Icons.sync_alt_rounded,
+          iconColor: isHostOnly ? _hudWarning : _hudPartyAccent,
+          label: isHostOnly ? '房主控场' : '自由协同',
+          onTap: session.isHost
+              ? (onToggleControlMode ?? session.toggleControlMode)
+              : null,
         ),
         if (session.isHost)
-          _HudCapsuleButton(
+          _HudPill(
             key: const ValueKey('watch_party_lock_btn'),
             icon: session.isRoomLocked
                 ? Icons.lock_rounded
@@ -348,28 +283,28 @@ class WatchTopHud extends StatelessWidget {
                 session.isRoomLocked ? _hudWarning : tokens.videoHudSecondary,
             label: session.isRoomLocked ? '已锁房' : '锁房',
             borderColor: session.isRoomLocked
-                ? _hudWarning.withValues(alpha: 0.6)
+                ? _hudWarning.withValues(alpha: 0.5)
                 : tokens.videoHudBorder,
             onTap: session.toggleRoomLock,
           ),
-        _HudCapsuleButton(
+        _HudIconButton(
           key: const ValueKey('watch_toggle_bubbles_btn'),
           icon: bubblesHidden
-              ? Icons.comments_disabled_rounded
+              ? Icons.comments_disabled_outlined
               : Icons.chat_bubble_outline_rounded,
-          label: bubblesHidden ? '弹幕已关' : '弹幕',
+          tooltip: bubblesHidden ? '开启弹幕' : '关闭弹幕',
           onTap: onToggleBubbles,
         ),
-        _HudCapsuleButton(
+        _HudIconButton(
           key: const ValueKey('watch_episodes_btn'),
           icon: Icons.playlist_play_rounded,
-          label: '选集',
+          tooltip: '选集',
           onTap: onOpenEpisodes,
         ),
-        _HudCapsuleButton(
+        _HudIconButton(
           key: const ValueKey('watch_detach_solo_btn'),
           icon: Icons.logout_rounded,
-          label: '退回独看',
+          tooltip: '退出同看',
           onTap: onDetachToSolo,
         ),
       ],
@@ -377,10 +312,10 @@ class WatchTopHud extends StatelessWidget {
   }
 }
 
-class _PartnerPresencePill extends StatelessWidget {
+class _DuoCompactPill extends StatelessWidget {
   final RoomMemberPresence partner;
 
-  const _PartnerPresencePill({required this.partner});
+  const _DuoCompactPill({required this.partner});
 
   @override
   Widget build(BuildContext context) {
@@ -388,31 +323,63 @@ class _PartnerPresencePill extends StatelessWidget {
     final (dotColor, label, hollow) = _presenceVisual();
 
     return Container(
-      key: const ValueKey('watch_duo_partner_presence'),
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+      key: const ValueKey('watch_duo_status_capsule'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
         color: tokens.overlayHud,
         borderRadius: BorderRadius.circular(tokens.radiusPill),
-        border: Border.all(color: tokens.videoHudBorder),
+        border: Border.all(
+          color: WatchTopHud._hudDuoAccent.withValues(alpha: 0.42),
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 8,
-            height: 8,
+            width: 7,
+            height: 7,
             decoration: BoxDecoration(
               color: hollow ? Colors.transparent : dotColor,
               shape: BoxShape.circle,
               border: hollow ? Border.all(color: dotColor, width: 1.5) : null,
             ),
           ),
-          const SizedBox(width: 7),
+          const SizedBox(width: 6),
           Text(
             '${partner.nickname} · $label',
+            key: const ValueKey('watch_duo_partner_presence'),
             style: CadenceTypography.labelCaption(
               tokens,
               color: tokens.videoHudForeground,
+            ),
+          ),
+          const SizedBox(width: 7),
+          Container(
+            key: const ValueKey('watch_duo_lock_badge'),
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+            decoration: BoxDecoration(
+              color: WatchTopHud._hudDuoAccent.withValues(alpha: 0.18),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.lock_rounded,
+                  size: 10,
+                  color: WatchTopHud._hudDuoAccent,
+                ),
+                const SizedBox(width: 2),
+                Text(
+                  '2/2',
+                  style: CadenceTypography.tabular(
+                    CadenceTypography.labelMicro(
+                      tokens,
+                      color: WatchTopHud._hudDuoAccent,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -426,7 +393,7 @@ class _PartnerPresencePill extends StatelessWidget {
     }
     return switch (partner.state) {
       'BUFFERING' => (WatchTopHud._hudWarning, '缓冲中…', false),
-      'BACKGROUND' => (Colors.white54, '已切后台', true),
+      'BACKGROUND' => (Colors.white54, '后台', true),
       'DETACHED' => (WatchTopHud._hudWarning, '暂离', false),
       _ => (WatchTopHud._hudSuccess, '同步中', false),
     };
@@ -445,8 +412,8 @@ class _AvatarCluster extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.cadence;
-    const double avatarSize = 24;
-    const double step = 19;
+    const double avatarSize = 22;
+    const double step = 17;
     final totalWidth = avatarSize + (members.length - 1) * step;
 
     return Row(
@@ -470,11 +437,10 @@ class _AvatarCluster extends StatelessWidget {
           const SizedBox(width: 5),
           Container(
             key: const ValueKey('watch_party_avatar_overflow'),
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
             decoration: BoxDecoration(
               color: Colors.white12,
               borderRadius: BorderRadius.circular(tokens.radiusPill),
-              border: Border.all(color: tokens.videoHudBorder),
             ),
             child: Text(
               '+$overflowCount',
@@ -510,14 +476,14 @@ class _MemberAvatarDot extends StatelessWidget {
           };
 
     return SizedBox(
-      width: 24,
-      height: 24,
+      width: 22,
+      height: 22,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
           Container(
-            width: 24,
-            height: 24,
+            width: 22,
+            height: 22,
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color: bg,
@@ -530,7 +496,7 @@ class _MemberAvatarDot extends StatelessWidget {
                   : '友',
               style: TextStyle(
                 color: fg,
-                fontSize: 10.5,
+                fontSize: 10,
                 fontWeight: FontWeight.w700,
               ),
             ),
@@ -539,8 +505,8 @@ class _MemberAvatarDot extends StatelessWidget {
             right: -1,
             bottom: -1,
             child: Container(
-              width: 7,
-              height: 7,
+              width: 6.5,
+              height: 6.5,
               decoration: BoxDecoration(
                 color: statusColor,
                 shape: BoxShape.circle,
@@ -554,12 +520,13 @@ class _MemberAvatarDot extends StatelessWidget {
   }
 }
 
-class _HudCircleButton extends StatelessWidget {
+class _HudIconButton extends StatelessWidget {
   final IconData icon;
   final String tooltip;
   final VoidCallback onTap;
 
-  const _HudCircleButton({
+  const _HudIconButton({
+    super.key,
     required this.icon,
     required this.tooltip,
     required this.onTap,
@@ -577,9 +544,9 @@ class _HudCircleButton extends StatelessWidget {
           onTap: onTap,
           customBorder: const CircleBorder(),
           child: SizedBox(
-            width: 34,
-            height: 34,
-            child: Icon(icon, size: 18, color: tokens.videoHudForeground),
+            width: 36,
+            height: 36,
+            child: Icon(icon, size: 19, color: tokens.videoHudForeground),
           ),
         ),
       ),
@@ -587,16 +554,15 @@ class _HudCircleButton extends StatelessWidget {
   }
 }
 
-class _HudCapsuleButton extends StatelessWidget {
+class _HudPill extends StatelessWidget {
   final IconData icon;
   final Color? iconColor;
   final String label;
   final bool tabularLabel;
   final Color? borderColor;
-  final Color? backgroundColor;
   final VoidCallback? onTap;
 
-  const _HudCapsuleButton({
+  const _HudPill({
     super.key,
     required this.icon,
     required this.label,
@@ -604,7 +570,6 @@ class _HudCapsuleButton extends StatelessWidget {
     this.iconColor,
     this.tabularLabel = false,
     this.borderColor,
-    this.backgroundColor,
   });
 
   @override
@@ -615,7 +580,7 @@ class _HudCapsuleButton extends StatelessWidget {
     final baseStyle = CadenceTypography.labelCaption(tokens, color: fg);
 
     return Material(
-      color: backgroundColor ?? tokens.overlayHud,
+      color: tokens.overlayHud,
       shape: StadiumBorder(
         side: BorderSide(color: borderColor ?? tokens.videoHudBorder),
       ),
@@ -623,11 +588,11 @@ class _HudCapsuleButton extends StatelessWidget {
         onTap: onTap,
         customBorder: const StadiumBorder(),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 15, color: iconColor ?? fg),
+              Icon(icon, size: 14, color: iconColor ?? fg),
               const SizedBox(width: 5),
               Text(
                 label,
@@ -637,32 +602,6 @@ class _HudCapsuleButton extends StatelessWidget {
               ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-}
-
-class _HudStaticChip extends StatelessWidget {
-  final String label;
-
-  const _HudStaticChip({required this.label});
-
-  @override
-  Widget build(BuildContext context) {
-    final tokens = context.cadence;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-      decoration: BoxDecoration(
-        color: tokens.overlayHud,
-        borderRadius: BorderRadius.circular(tokens.radiusPill),
-        border: Border.all(color: tokens.videoHudBorder),
-      ),
-      child: Text(
-        label,
-        style: CadenceTypography.labelCaption(
-          tokens,
-          color: tokens.videoHudSecondary,
         ),
       ),
     );

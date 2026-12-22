@@ -381,7 +381,7 @@ class PluginHubController extends ChangeNotifier {
       resolveState.value = MediaResolveState(
         phase: MediaResolvePhase.resolvingStream,
         descriptor: targetDescriptor,
-        message: '正在由本地 QuickJS 沙箱解析播放地址…',
+        message: '正在本地解析播放地址…',
         isMissingPluginAlignment: needsAlign,
       );
 

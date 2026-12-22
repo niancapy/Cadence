@@ -2,9 +2,9 @@ import '../../../core/protocol/ws_models.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
-/// Bottom video playback control bar layered over the pure-black video scrim.
-/// Uses standard Material icons, standard `Slider`, and crisp white foregrounds
-/// so controls stay cleanly legible in both Light and Dark app themes.
+/// Cinema-grade minimal bottom controls layered over the dark video scrim.
+/// Features a slim progress bar that subtly thickens on pointer hover, crisp
+/// tabular timestamps, speed pill, mute, and immersive/fullscreen toggle.
 class WatchBottomControls extends StatefulWidget {
   final SessionMode mode;
   final bool isPlaying;
@@ -18,7 +18,7 @@ class WatchBottomControls extends StatefulWidget {
   final ValueChanged<Duration> onSeek;
   final ValueChanged<double> onSpeedSelected;
   final VoidCallback onToggleMute;
-  final VoidCallback onOpenEpisodes;
+  final VoidCallback onToggleFullscreen;
   final ValueChanged<String> onSendBubble;
   final VoidCallback onUserInteraction;
 
@@ -36,7 +36,7 @@ class WatchBottomControls extends StatefulWidget {
     required this.onSeek,
     required this.onSpeedSelected,
     required this.onToggleMute,
-    required this.onOpenEpisodes,
+    required this.onToggleFullscreen,
     required this.onSendBubble,
     required this.onUserInteraction,
   });
@@ -47,14 +47,9 @@ class WatchBottomControls extends StatefulWidget {
 
 class _WatchBottomControlsState extends State<WatchBottomControls> {
   double? _draggingMs;
+  bool _sliderHovered = false;
 
   static const _speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
-  static const _duoQuickReactions = [
-    (Icons.favorite_border_rounded, '心动了'),
-    (Icons.sentiment_very_satisfied_rounded, '笑死我了'),
-    (Icons.auto_awesome_rounded, '名场面'),
-    (Icons.local_fire_department_rounded, '燃起来了'),
-  ];
 
   @override
   Widget build(BuildContext context) {
@@ -64,89 +59,100 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
     final currentMs = (_draggingMs ?? widget.position.inMilliseconds.toDouble())
         .clamp(0.0, maxMs);
     final displayPos = Duration(milliseconds: currentMs.round());
+    final activeSlider = _sliderHovered || _draggingMs != null;
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isCompact = constraints.maxWidth < 620;
+        final isCompact = constraints.maxWidth < 680;
+        final showSeekButtons = constraints.maxWidth >= 430;
         return Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Standard Material 3 Slider over translucent scrim
-            Row(
-              children: [
-                Text(
-                  CadenceTypography.formatDuration(displayPos),
-                  style: CadenceTypography.tabular(
-                    CadenceTypography.labelCaption(
-                      tokens,
-                      color: tokens.videoHudForeground,
-                    ),
+            // Slim progress bar that expands subtly on hover/drag
+            MouseRegion(
+              onEnter: (_) => setState(() => _sliderHovered = true),
+              onExit: (_) => setState(() => _sliderHovered = false),
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: activeSlider ? 4.8 : 3.0,
+                  activeTrackColor: Colors.white,
+                  inactiveTrackColor: Colors.white.withValues(alpha: 0.26),
+                  thumbColor: Colors.white,
+                  overlayColor: Colors.white.withValues(alpha: 0.16),
+                  thumbShape: RoundSliderThumbShape(
+                    enabledThumbRadius: activeSlider ? 6.5 : 5.0,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 14,
                   ),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: SliderTheme(
-                    data: SliderTheme.of(context).copyWith(
-                      trackHeight: 3.5,
-                      activeTrackColor: Colors.white,
-                      inactiveTrackColor: Colors.white30,
-                      thumbColor: Colors.white,
-                      overlayColor: Colors.white24,
-                      thumbShape:
-                          const RoundSliderThumbShape(enabledThumbRadius: 6.5),
-                    ),
-                    child: Slider(
-                      value: currentMs,
-                      min: 0,
-                      max: maxMs,
-                      onChangeStart: (v) {
-                        widget.onUserInteraction();
-                        setState(() => _draggingMs = v);
-                      },
-                      onChanged: (v) {
-                        widget.onUserInteraction();
-                        setState(() => _draggingMs = v);
-                      },
-                      onChangeEnd: (v) {
-                        setState(() => _draggingMs = null);
-                        widget.onSeek(Duration(milliseconds: v.round()));
-                      },
-                    ),
+                child: SizedBox(
+                  height: 24,
+                  child: Slider(
+                    value: currentMs,
+                    min: 0,
+                    max: maxMs,
+                    onChangeStart: (v) {
+                      widget.onUserInteraction();
+                      setState(() => _draggingMs = v);
+                    },
+                    onChanged: (v) {
+                      widget.onUserInteraction();
+                      setState(() => _draggingMs = v);
+                    },
+                    onChangeEnd: (v) {
+                      setState(() => _draggingMs = null);
+                      widget.onSeek(Duration(milliseconds: v.round()));
+                    },
                   ),
                 ),
-                const SizedBox(width: 8),
-                Text(
-                  CadenceTypography.formatDuration(widget.duration),
-                  style: CadenceTypography.tabular(
-                    CadenceTypography.labelCaption(
-                      tokens,
-                      color: tokens.videoHudSecondary,
-                    ),
-                  ),
-                ),
-              ],
+              ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
             if (isCompact)
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _buildControlStrip(context, tokens),
+                  Row(
+                    children: [
+                      _buildLeftControls(
+                        tokens,
+                        displayPos,
+                        showSeekButtons: showSeekButtons,
+                      ),
+                      const Spacer(),
+                      _buildRightControls(context, tokens),
+                    ],
+                  ),
                   if (widget.mode != SessionMode.solo) ...[
                     const SizedBox(height: 8),
-                    _buildBubbleInputRow(tokens, compact: true),
+                    _buildBubbleInput(tokens),
                   ],
                 ],
               )
             else
               Row(
                 children: [
-                  _buildControlStrip(context, tokens),
-                  const SizedBox(width: 14),
+                  _buildLeftControls(
+                    tokens,
+                    displayPos,
+                    showSeekButtons: true,
+                  ),
+                  const SizedBox(width: 16),
                   if (widget.mode != SessionMode.solo)
-                    Expanded(child: _buildBubbleInputRow(tokens, compact: false))
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.center,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 420),
+                          child: _buildBubbleInput(tokens),
+                        ),
+                      ),
+                    )
                   else
                     const Spacer(),
+                  const SizedBox(width: 16),
+                  _buildRightControls(context, tokens),
                 ],
               ),
           ],
@@ -155,16 +161,26 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
     );
   }
 
-  Widget _buildControlStrip(BuildContext context, CadenceTokens tokens) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Wrap(
-      spacing: 4,
-      runSpacing: 4,
-      crossAxisAlignment: WrapCrossAlignment.center,
+  Widget _buildLeftControls(
+    CadenceTokens tokens,
+    Duration displayPos, {
+    required bool showSeekButtons,
+  }) {
+    final timeText =
+        '${CadenceTypography.formatDuration(displayPos)} / ${CadenceTypography.formatDuration(widget.duration)}';
+    final iconStyle = IconButton.styleFrom(
+      padding: EdgeInsets.zero,
+      minimumSize: const Size(34, 34),
+      fixedSize: const Size(34, 34),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
         IconButton(
           key: const ValueKey('watch_play_pause_btn'),
           tooltip: widget.isPlaying ? '暂停 (Space)' : '播放 (Space)',
+          style: iconStyle,
           onPressed: () {
             widget.onUserInteraction();
             widget.onTogglePlay();
@@ -172,48 +188,65 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
           icon: Icon(
             widget.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
             color: tokens.videoHudForeground,
-            size: 26,
+            size: 24,
           ),
         ),
-        IconButton(
-          tooltip: '后退 10 秒',
-          onPressed: () {
-            widget.onUserInteraction();
-            final target = widget.position - const Duration(seconds: 10);
-            widget.onSeek(target.isNegative ? Duration.zero : target);
-          },
-          icon: Icon(
-            Icons.replay_10_rounded,
-            color: tokens.videoHudSecondary,
-            size: 20,
+        if (showSeekButtons) ...[
+          IconButton(
+            tooltip: '后退 10 秒',
+            style: iconStyle,
+            onPressed: () {
+              widget.onUserInteraction();
+              final target = widget.position - const Duration(seconds: 10);
+              widget.onSeek(target.isNegative ? Duration.zero : target);
+            },
+            icon: Icon(
+              Icons.replay_10_rounded,
+              color: tokens.videoHudSecondary,
+              size: 19,
+            ),
+          ),
+          IconButton(
+            tooltip: '快进 10 秒',
+            style: iconStyle,
+            onPressed: () {
+              widget.onUserInteraction();
+              widget.onSeek(widget.position + const Duration(seconds: 10));
+            },
+            icon: Icon(
+              Icons.forward_10_rounded,
+              color: tokens.videoHudSecondary,
+              size: 19,
+            ),
+          ),
+        ],
+        const SizedBox(width: 6),
+        Text(
+          timeText,
+          style: CadenceTypography.tabular(
+            CadenceTypography.labelCaption(
+              tokens,
+              color: tokens.videoHudForeground,
+            ),
           ),
         ),
-        IconButton(
-          tooltip: '快进 10 秒',
-          onPressed: () {
-            widget.onUserInteraction();
-            widget.onSeek(widget.position + const Duration(seconds: 10));
-          },
-          icon: Icon(
-            Icons.forward_10_rounded,
-            color: tokens.videoHudSecondary,
-            size: 20,
-          ),
-        ),
-        IconButton(
-          tooltip: widget.isMuted ? '取消静音 (M)' : '本地静音 (M)',
-          onPressed: () {
-            widget.onUserInteraction();
-            widget.onToggleMute();
-          },
-          icon: Icon(
-            widget.isMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-            color: tokens.videoHudSecondary,
-            size: 20,
-          ),
-        ),
+      ],
+    );
+  }
+
+  Widget _buildRightControls(BuildContext context, CadenceTokens tokens) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final iconStyle = IconButton.styleFrom(
+      padding: EdgeInsets.zero,
+      minimumSize: const Size(34, 34),
+      fixedSize: const Size(34, 34),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    );
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
         PopupMenuButton<double>(
-          tooltip: '倍速选择',
+          tooltip: '播放倍速',
           onSelected: (rate) {
             widget.onUserInteraction();
             widget.onSpeedSelected(rate);
@@ -235,10 +268,10 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
             );
           }).toList(),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
             decoration: BoxDecoration(
               color: tokens.overlayHud,
-              borderRadius: BorderRadius.circular(tokens.radiusSm),
+              borderRadius: BorderRadius.circular(tokens.radiusPill),
               border: Border.all(color: tokens.videoHudBorder),
             ),
             child: Text(
@@ -253,106 +286,86 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
           ),
         ),
         const SizedBox(width: 4),
-        TextButton.icon(
+        IconButton(
+          tooltip: widget.isMuted ? '取消静音 (M)' : '静音 (M)',
+          style: iconStyle,
           onPressed: () {
             widget.onUserInteraction();
-            widget.onOpenEpisodes();
+            widget.onToggleMute();
           },
-          style: TextButton.styleFrom(
-            foregroundColor: tokens.videoHudForeground,
-          ),
           icon: Icon(
-            Icons.view_list_rounded,
-            size: 16,
+            widget.isMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
             color: tokens.videoHudSecondary,
+            size: 19,
           ),
-          label: Text(
-            '选集/线路',
-            style: CadenceTypography.labelCaption(
-              tokens,
-              color: tokens.videoHudForeground,
-            ),
+        ),
+        IconButton(
+          key: const ValueKey('watch_fullscreen_btn'),
+          tooltip: '沉浸全屏 (F)',
+          style: iconStyle,
+          onPressed: widget.onToggleFullscreen,
+          icon: Icon(
+            Icons.fullscreen_rounded,
+            color: tokens.videoHudSecondary,
+            size: 21,
           ),
         ),
       ],
     );
   }
 
-  Widget _buildBubbleInputRow(CadenceTokens tokens, {required bool compact}) {
+  Widget _buildBubbleInput(CadenceTokens tokens) {
     final isDuo = widget.mode == SessionMode.duoPrivate;
 
-    return Row(
-      children: [
-        Expanded(
-          child: SizedBox(
-            height: 38,
-            child: TextField(
-              key: const ValueKey('watch_bubble_input'),
-              controller: widget.bubbleController,
-              focusNode: widget.bubbleFocusNode,
-              maxLength: 48,
-              style: CadenceTypography.bodyCompact(
-                tokens,
-                color: tokens.videoHudForeground,
-              ),
-              cursorColor: Colors.white,
-              decoration: InputDecoration(
-                counterText: '',
-                hintText: isDuo ? '给对方发句悄悄话（回车发送）...' : '发条右上角轻弹幕（回车发送）...',
-                hintStyle: TextStyle(
-                  color: tokens.videoHudSecondary,
-                  fontSize: 13,
-                ),
-                filled: true,
-                fillColor: tokens.overlayHud,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(tokens.radiusPill),
-                  borderSide: BorderSide(color: tokens.videoHudBorder),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(tokens.radiusPill),
-                  borderSide: BorderSide(color: tokens.videoHudBorder),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(tokens.radiusPill),
-                  borderSide: const BorderSide(color: Colors.white, width: 1.3),
-                ),
-                suffixIcon: IconButton(
-                  tooltip: '发送',
-                  onPressed: () =>
-                      widget.onSendBubble(widget.bubbleController.text),
-                  icon: Icon(
-                    Icons.send_rounded,
-                    size: 16,
-                    color: tokens.videoHudForeground,
-                  ),
-                ),
-              ),
-              onSubmitted: widget.onSendBubble,
+    return SizedBox(
+      height: 36,
+      child: TextField(
+        key: const ValueKey('watch_bubble_input'),
+        controller: widget.bubbleController,
+        focusNode: widget.bubbleFocusNode,
+        maxLength: 48,
+        style: CadenceTypography.bodyCompact(
+          tokens,
+          color: tokens.videoHudForeground,
+        ),
+        cursorColor: Colors.white,
+        decoration: InputDecoration(
+          counterText: '',
+          hintText: isDuo ? '发句悄悄话…' : '发条轻弹幕…',
+          hintStyle: TextStyle(
+            color: tokens.videoHudSecondary,
+            fontSize: 13,
+          ),
+          filled: true,
+          fillColor: tokens.overlayHud,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 14,
+            vertical: 8,
+          ),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(tokens.radiusPill),
+            borderSide: BorderSide(color: tokens.videoHudBorder),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(tokens.radiusPill),
+            borderSide: BorderSide(color: tokens.videoHudBorder),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(tokens.radiusPill),
+            borderSide: const BorderSide(color: Colors.white, width: 1.2),
+          ),
+          suffixIcon: IconButton(
+            tooltip: '发送',
+            onPressed: () => widget.onSendBubble(widget.bubbleController.text),
+            icon: Icon(
+              Icons.send_rounded,
+              size: 16,
+              color: tokens.videoHudForeground,
             ),
           ),
         ),
-        if (isDuo && !compact) ...[
-          const SizedBox(width: 6),
-          for (final reaction in _duoQuickReactions)
-            Tooltip(
-              message: reaction.$2,
-              child: IconButton(
-                visualDensity: VisualDensity.compact,
-                onPressed: () => widget.onSendBubble(reaction.$2),
-                icon: Icon(
-                  reaction.$1,
-                  size: 17,
-                  color: const Color(0xFFF4B4C6),
-                ),
-              ),
-            ),
-        ],
-      ],
+        onSubmitted: widget.onSendBubble,
+      ),
     );
   }
 }

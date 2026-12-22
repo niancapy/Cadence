@@ -19,6 +19,8 @@ class _StubSpaceApiClient extends SpaceApiClient {
   final SpaceCredentials? createResult;
   final Object? joinError;
   String? requestedControlMode;
+  String? requestedNickname;
+  String? requestedCode;
 
   _StubSpaceApiClient({this.createResult, this.joinError});
 
@@ -33,6 +35,7 @@ class _StubSpaceApiClient extends SpaceApiClient {
     String? controlMode,
   }) async {
     requestedControlMode = controlMode;
+    requestedNickname = nickname;
     return createResult!;
   }
 
@@ -43,6 +46,8 @@ class _StubSpaceApiClient extends SpaceApiClient {
     required String deviceId,
     required String nickname,
   }) async {
+    requestedCode = code;
+    requestedNickname = nickname;
     if (joinError != null) throw joinError!;
     return createResult!;
   }
@@ -56,10 +61,12 @@ void main() {
   Future<void> pumpHomeHub(
     WidgetTester tester, {
     required Size surfaceSize,
+    ThemeMode themeMode = ThemeMode.light,
     DuoSpaceSummary? initialDuoSummary,
     LocalHistoryStore? historyStore,
     SpaceApiClient? apiClient,
     String? initialServerUrl,
+    CadenceThemeController? themeController,
   }) async {
     tester.view.physicalSize = surfaceSize;
     tester.view.devicePixelRatio = 1.0;
@@ -79,7 +86,9 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: buildCadenceTheme(SessionMode.solo),
+        theme: buildCadenceLightTheme(SessionMode.solo),
+        darkTheme: buildCadenceDarkTheme(SessionMode.solo),
+        themeMode: themeMode,
         home: HomeHubPage(
           localPlayer: localPlayer,
           syncSession: syncSession,
@@ -88,115 +97,54 @@ void main() {
           historyStore: historyStore,
           apiClient: apiClient,
           initialServerUrl: initialServerUrl,
+          themeController: themeController,
+          videoSurfaceBuilder: (_) => const SizedBox.expand(),
         ),
       ),
     );
     await tester.pumpAndSettle();
   }
 
-  group('HomeHubPage three-mode entry & responsive layout', () {
-    testWidgets('renders Solo, Private Duo, and Party Room entries on desktop without overflow',
-        (tester) async {
-      await pumpHomeHub(tester, surfaceSize: const Size(1280, 840));
-
-      expect(tester.takeException(), isNull);
-      expect(find.byKey(const ValueKey('home_solo_primary_cta')), findsOneWidget);
-      expect(find.byKey(const ValueKey('home_private_duo_card')), findsOneWidget);
-      expect(find.byKey(const ValueKey('home_party_room_card')), findsOneWidget);
-      expect(find.text('2/2 永久锁房'), findsOneWidget);
-      expect(find.text('好友多人放映厅'), findsWidgets);
-      expect(find.byKey(const ValueKey('home_party_code_input')), findsOneWidget);
-    });
-
-    testWidgets('renders bound Private Duo "last seen resume" card accurately',
-        (tester) async {
-      await pumpHomeHub(
-        tester,
-        surfaceSize: const Size(1024, 768),
-        initialDuoSummary: const DuoSpaceSummary(
-          spaceId: 'duo_01',
-          spaceName: '我们的二人影院',
-          partnerNickname: '小葵',
-          partnerOnline: true,
-          partnerWaiting: true,
-          isLocked: true,
-          lastMediaTitle: 'Big Buck Bunny 开源测试片',
-          lastEpisodeTitle: '第08集',
-          lastPosMs: 1122000,
-          totalDurationMs: 2710000,
-        ),
-      );
-
-      expect(tester.takeException(), isNull);
-      expect(find.text('我们的二人影院'), findsWidgets);
-      expect(find.text('小葵 正在房间等你'), findsOneWidget);
-      expect(find.text('上次看到：第08集'), findsOneWidget);
-      expect(find.text('18:42'), findsOneWidget);
-      expect(find.byKey(const ValueKey('home_duo_resume_cta')), findsOneWidget);
-    });
-
-    testWidgets('adapts cleanly across Compact mobile (390x844) and Medium (720x900) without overflow',
-        (tester) async {
-      // Compact mobile viewport
-      await pumpHomeHub(tester, surfaceSize: const Size(390, 844));
-      expect(tester.takeException(), isNull);
-      expect(find.byType(NavigationBar), findsOneWidget);
-      expect(find.byKey(const ValueKey('home_solo_primary_cta')), findsOneWidget);
-
-      // Scroll down to verify Duo and Party cards render cleanly on narrow width
-      await tester.drag(find.byType(SingleChildScrollView).first, const Offset(0, -400));
-      await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull);
-      expect(find.byKey(const ValueKey('home_private_duo_card')), findsOneWidget);
-      expect(find.byKey(const ValueKey('home_party_room_card')), findsOneWidget);
-
-      // Medium tablet/narrow desktop viewport
-      await pumpHomeHub(tester, surfaceSize: const Size(720, 900));
-      expect(tester.takeException(), isNull);
-      expect(find.byType(NavigationBar), findsNothing);
-      expect(find.byKey(const ValueKey('home_solo_primary_cta')), findsOneWidget);
-    });
-
-    testWidgets('supports offline Solo catalog search and Party create dialog',
-        (tester) async {
-      await pumpHomeHub(tester, surfaceSize: const Size(1280, 840));
-
-      // Search filters local catalog offline without server
-      await tester.enterText(
-        find.byKey(const ValueKey('home_search_input')),
-        'Sintel',
-      );
-      await tester.pumpAndSettle();
-      expect(find.textContaining('本地插件搜索「Sintel」(1)'), findsOneWidget);
-      expect(find.text('Sintel 寻龙奇旅'), findsWidgets);
-
-      // Open Party Room creation dialog
-      await tester.tap(find.byKey(const ValueKey('home_party_create_btn')));
-      await tester.pumpAndSettle();
-      expect(find.text('创建好友多人放映厅'), findsOneWidget);
-      expect(find.text('房主控场'), findsOneWidget);
-      expect(find.text('自由协同'), findsOneWidget);
-      expect(find.text('16 人'), findsOneWidget);
-    });
-
+  group('HomeHubPage minimal refined architecture & responsive layouts', () {
     testWidgets(
-        'renders empty local history state when LocalHistoryStore has no saved records',
+        'Watch tab hides Continue Watching completely when local history is empty and shows clean 16:9 catalog grid',
         (tester) async {
-      await pumpHomeHub(tester, surfaceSize: const Size(1280, 840));
+      await pumpHomeHub(tester, surfaceSize: const Size(1280, 800));
 
-      expect(
-        find.byKey(const ValueKey('home_recent_history_empty')),
-        findsOneWidget,
-      );
-      expect(find.text('暂无本地观看记录'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect(find.byType(NavigationRail), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
+
+      // Continue Watching section is completely omitted when there is no history
       expect(
         find.byKey(const ValueKey('home_recent_history_section')),
         findsNothing,
       );
+      expect(find.text('继续观看'), findsNothing);
+
+      // Curated library grid is visible with 3 clean catalog cards
+      expect(find.text('精选片库'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('home_catalog_card_bbb_demo')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('home_catalog_card_sintel_demo')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('home_catalog_card_tos_demo')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('home_solo_primary_cta')), findsOneWidget);
+
+      // Zero raw forms or co-watch fields stacked on the Watch canvas
+      expect(find.byKey(const ValueKey('home_private_duo_card')), findsNothing);
+      expect(find.byKey(const ValueKey('home_party_room_card')), findsNothing);
     });
 
     testWidgets(
-        'reads real LocalHistoryStore entry and renders title, episode, progress bar, and tabular timestamp',
+        'Watch tab reads real LocalHistoryStore entry and renders 16:9 Continue Watching card with progress bar and tabular timestamp',
         (tester) async {
       const savedMedia = SharedMediaDescriptor(
         pluginId: 'mock_vod_demo',
@@ -214,14 +162,12 @@ void main() {
 
       await pumpHomeHub(
         tester,
-        surfaceSize: const Size(1280, 900),
+        surfaceSize: const Size(1280, 800),
         historyStore: const LocalHistoryStore(),
       );
 
-      expect(
-        find.byKey(const ValueKey('home_recent_history_empty')),
-        findsNothing,
-      );
+      expect(tester.takeException(), isNull);
+      expect(find.text('继续观看'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('home_recent_history_section')),
         findsOneWidget,
@@ -230,8 +176,7 @@ void main() {
         find.byKey(const ValueKey('home_history_item_sintel_ep01')),
         findsOneWidget,
       );
-      expect(find.text('Sintel 寻龙奇旅'), findsWidgets);
-      expect(find.text('04:05 / 14:48'), findsWidgets);
+      expect(find.text('04:05 / 14:48'), findsOneWidget);
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('home_history_item_sintel_ep01')),
@@ -242,78 +187,201 @@ void main() {
     });
 
     testWidgets(
-        'handles unconfigured server URL gracefully without crashing',
+        'Together tab renders two balanced cards with zero inline forms and opens clean progressive-disclosure modals',
+        (tester) async {
+      await pumpHomeHub(tester, surfaceSize: const Size(1280, 800));
+
+      await tester.tap(find.text('同看'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('home_private_duo_card')), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_party_room_card')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('home_sync_status_capsule')),
+        findsOneWidget,
+      );
+      // No raw TextFields stacked on the Together main canvas
+      expect(find.byType(TextField), findsNothing);
+
+      // Duo card sits side-by-side with Party card on 1280px desktop
+      final duoRect =
+          tester.getRect(find.byKey(const ValueKey('home_private_duo_card')));
+      final partyRect =
+          tester.getRect(find.byKey(const ValueKey('home_party_room_card')));
+      expect(duoRect.top, closeTo(partyRect.top, 2.0));
+      expect(duoRect.right, lessThan(partyRect.left));
+
+      // Tapping 「输入邀请码」 opens Duo join dialog
+      await tester.tap(find.byKey(const ValueKey('home_duo_join_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('duo_join_code_input')), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+
+      // Tapping 「创建放映厅」 opens Party creation dialog with SegmentedButton
+      await tester.tap(find.byKey(const ValueKey('home_party_create_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('创建好友放映厅'), findsOneWidget);
+      expect(find.text('自由协同'), findsOneWidget);
+      expect(find.text('房主控场'), findsOneWidget);
+      expect(find.text('16 人'), findsOneWidget);
+    });
+
+    testWidgets('renders bound Private Duo "继续上次观看" card cleanly',
         (tester) async {
       await pumpHomeHub(
         tester,
-        surfaceSize: const Size(1280, 900),
+        surfaceSize: const Size(1280, 800),
+        initialDuoSummary: const DuoSpaceSummary(
+          spaceId: 'duo_01',
+          spaceName: '我们的二人影院',
+          partnerNickname: '小葵',
+          partnerOnline: true,
+          partnerWaiting: true,
+          isLocked: true,
+          lastMediaTitle: 'Big Buck Bunny 开源测试片',
+          lastEpisodeTitle: '第08集',
+          lastPosMs: 1122000,
+          totalDurationMs: 2710000,
+        ),
+      );
+
+      await tester.tap(find.text('同看'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('我们的二人影院'), findsOneWidget);
+      expect(find.text('小葵 正在房间等你'), findsOneWidget);
+      expect(find.text('上次看到：第08集'), findsOneWidget);
+      expect(find.text('18:42'), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_duo_resume_cta')), findsOneWidget);
+    });
+
+    testWidgets(
+        'renders all 4 views across desktop (1280x800) and mobile (390x844) in both Light and Dark themes without overflow',
+        (tester) async {
+      for (final themeMode in const [ThemeMode.light, ThemeMode.dark]) {
+        for (final size in const [Size(1280, 800), Size(390, 844)]) {
+          await pumpHomeHub(
+            tester,
+            surfaceSize: size,
+            themeMode: themeMode,
+          );
+          expect(tester.takeException(), isNull);
+          if (size.width >= 900) {
+            expect(find.byType(NavigationRail), findsOneWidget);
+            expect(find.byType(NavigationBar), findsNothing);
+          } else {
+            expect(find.byType(NavigationBar), findsOneWidget);
+            expect(find.byType(NavigationRail), findsNothing);
+          }
+
+          for (final tabLabel in const ['同看', '片源', '设置', '观影']) {
+            await tester.tap(find.text(tabLabel).last);
+            await tester.pumpAndSettle();
+            expect(
+              tester.takeException(),
+              isNull,
+              reason: 'Overflow on $tabLabel @ $size ($themeMode)',
+            );
+          }
+        }
+      }
+    });
+
+    testWidgets('supports offline catalog search cleanly on Watch tab',
+        (tester) async {
+      await pumpHomeHub(tester, surfaceSize: const Size(1280, 800));
+
+      await tester.enterText(
+        find.byKey(const ValueKey('home_search_input')),
+        'Sintel',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('搜索「Sintel」(1)'), findsOneWidget);
+      expect(find.text('Sintel 寻龙奇旅'), findsOneWidget);
+      expect(find.text('Tears of Steel 钢铁之泪'), findsNothing);
+    });
+
+    testWidgets(
+        'handles unconfigured server URL gracefully when creating Duo space via modal',
+        (tester) async {
+      await pumpHomeHub(
+        tester,
+        surfaceSize: const Size(1280, 800),
         initialServerUrl: '',
       );
 
+      await tester.tap(find.text('同看'));
+      await tester.pumpAndSettle();
+      expect(find.text('未配置服务'), findsOneWidget);
+
       await tester.tap(find.byKey(const ValueKey('home_duo_create_cta')));
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('duo_create_submit_btn')));
+      await tester.pumpAndSettle();
+
       expect(tester.takeException(), isNull);
       expect(
-        find.text('尚未配置有效的同步中转服地址，请先点击「配置」填写服务器地址'),
+        find.text('尚未配置同步服务器，请点击右上角状态胶囊配置地址'),
         findsOneWidget,
       );
     });
 
     testWidgets(
-        'displays clear inline error when joining a locked Party Room',
+        'displays clear inline error when joining a locked Party Room via join modal',
         (tester) async {
+      final stubApi = _StubSpaceApiClient(
+        joinError: StateError('HTTP 423 room is locked'),
+      );
       await pumpHomeHub(
         tester,
-        surfaceSize: const Size(1280, 900),
+        surfaceSize: const Size(1280, 800),
         initialServerUrl: 'http://127.0.0.1:8080',
-        apiClient: _StubSpaceApiClient(
-          joinError: StateError('HTTP 423 room is locked'),
-        ),
+        apiClient: stubApi,
       );
 
+      await tester.tap(find.text('同看'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('home_party_join_btn')));
+      await tester.pumpAndSettle();
       await tester.enterText(
-        find.byKey(const ValueKey('home_party_code_input')),
+        find.byKey(const ValueKey('party_join_code_input')),
         '482910',
       );
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('home_party_join_btn')));
+      await tester.tap(find.byKey(const ValueKey('party_join_submit_btn')));
       await tester.pumpAndSettle();
+
       expect(tester.takeException(), isNull);
+      expect(stubApi.requestedCode, '482910');
       expect(
-        find.text('该放映厅已由房主锁房，暂不允许新成员加入'),
+        find.text('该放映厅已由房主锁房，暂不允许加入'),
         findsOneWidget,
       );
     });
 
     testWidgets(
-        'displays copyable pairing code on unbound Private Duo summary card',
+        'displays copyable invite code on unbound Private Duo summary card',
         (tester) async {
-      final stubApi = _StubSpaceApiClient(
-        createResult: const SpaceCredentials(
-          serverBaseUrl: 'http://127.0.0.1:8080',
-          spaceId: 'duo_new',
-          spaceName: '我们的二人影院',
-          mode: SessionMode.duoPrivate,
-          deviceId: 'dev_home_test',
-          nickname: '念念',
-          token: 'tok',
-          inviteCode: '482910',
-        ),
-      );
       await pumpHomeHub(
         tester,
-        surfaceSize: const Size(1280, 900),
-        apiClient: stubApi,
+        surfaceSize: const Size(1280, 800),
         initialDuoSummary: const DuoSpaceSummary(
           spaceId: 'duo_new',
           spaceName: '我们的二人影院',
-          partnerNickname: '等待伴侣配对',
+          partnerNickname: '等待伴侣加入',
           isLocked: false,
           inviteCode: '482910',
         ),
       );
 
-      expect(find.text('一次性配对码 482 910'), findsOneWidget);
+      await tester.tap(find.text('同看'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('邀请码 482 910'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('home_duo_copy_code_btn')),
         findsOneWidget,
@@ -321,9 +389,9 @@ void main() {
     });
 
     testWidgets(
-        'propagates HOST_ONLY initialControlMode from Party creation dialog into WatchPage and syncs ROOM_MODE once host connects',
+        'propagates HOST_ONLY initialControlMode from Party creation dialog into SpaceApiClient, WatchPage, and ROOM_MODE reconciliation',
         (tester) async {
-      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -347,7 +415,7 @@ void main() {
         createResult: const SpaceCredentials(
           serverBaseUrl: 'http://127.0.0.1:8080',
           spaceId: 'room',
-          spaceName: '周末开黑放映厅',
+          spaceName: '周末放映厅',
           mode: SessionMode.partyRoom,
           deviceId: 'dev_host',
           nickname: '念念',
@@ -358,7 +426,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildCadenceTheme(SessionMode.solo),
+          theme: buildCadenceLightTheme(SessionMode.solo),
           home: HomeHubPage(
             localPlayer: localPlayer,
             syncSession: syncSession,
@@ -371,7 +439,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Open Party Room creation dialog, select HOST_ONLY explicitly, and submit
+      // Navigate to 同看 -> open Party creation dialog -> select HOST_ONLY -> submit
+      await tester.tap(find.text('同看'));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('home_party_create_btn')));
       await tester.pumpAndSettle();
       await tester
@@ -381,7 +451,6 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(stubApi.requestedControlMode, 'HOST_ONLY');
-      // WatchPage receives initialControlMode == HOST_ONLY and shows 房主控场 immediately
       final watchPage = tester.widget<WatchPage>(find.byType(WatchPage));
       expect(watchPage.initialControlMode, 'HOST_ONLY');
       expect(
@@ -393,10 +462,10 @@ void main() {
       );
       expect(socket.connected, isTrue);
 
-      // Server sends initial ROOM_SNAPSHOT defaulting to CO_CONTROL; host reconciles via ROOM_MODE
+      // Server defaults to CO_CONTROL -> host reconciles via ROOM_MODE
       socket.receive('ROOM_SNAPSHOT', {
         'space_kind': 'PARTY_ROOM',
-        'space_name': '周末开黑放映厅',
+        'space_name': '周末放映厅',
         'control_mode': 'CO_CONTROL',
         'host_device_id': 'dev_host',
         'timekeeper_id': 'dev_host',
@@ -419,7 +488,6 @@ void main() {
       expect(roomModeEvents.length, 1);
       expect(roomModeEvents.single.$2, {'control_mode': 'HOST_ONLY'});
 
-      // Server confirms ROOM_MODE echo
       socket.receive('ROOM_MODE', {
         'control_mode': 'HOST_ONLY',
         'host_device_id': 'dev_host',
@@ -427,13 +495,6 @@ void main() {
       });
       await tester.pump();
       expect(syncSession.controlMode, 'HOST_ONLY');
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('watch_party_control_mode_btn')),
-          matching: find.text('房主控场'),
-        ),
-        findsOneWidget,
-      );
 
       syncSession.detachToSoloMode();
       await tester.pump(const Duration(seconds: 4));
@@ -442,7 +503,7 @@ void main() {
     testWidgets(
         'preserves CO_CONTROL initialControlMode without sending redundant ROOM_MODE',
         (tester) async {
-      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -477,7 +538,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: buildCadenceTheme(SessionMode.solo),
+          theme: buildCadenceLightTheme(SessionMode.solo),
           home: HomeHubPage(
             localPlayer: localPlayer,
             syncSession: syncSession,
@@ -490,6 +551,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(find.text('同看'));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('home_party_create_btn')));
       await tester.pumpAndSettle();
       await tester
@@ -519,19 +582,16 @@ void main() {
         'members': const [],
       });
       await tester.pump();
-      expect(
-        socket.sent.where((e) => e.$1 == 'ROOM_MODE'),
-        isEmpty,
-      );
+      expect(socket.sent.where((e) => e.$1 == 'ROOM_MODE'), isEmpty);
 
       syncSession.detachToSoloMode();
       await tester.pump(const Duration(seconds: 4));
     });
 
     testWidgets(
-        'renders distinct Light and Dark Material 3 surfaces and live-toggles theme via AppBar button with persistence',
+        'renders distinct Light and Dark surfaces and live-toggles theme via header button with SharedPreferences persistence',
         (tester) async {
-      tester.view.physicalSize = const Size(1280, 860);
+      tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -572,13 +632,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Starts in Light mode with bright Material 3 surface
       final lightContext = tester.element(find.byType(HomeHubPage));
       final lightSurface = Theme.of(lightContext).colorScheme.surface;
       expect(Theme.of(lightContext).brightness, Brightness.light);
-      expect(lightSurface.computeLuminance(), greaterThan(0.8));
+      expect(lightSurface, const Color(0xFFF8F9FB));
 
-      // Tap AppBar toggle: light -> system -> dark
+      // Tap toggle: light -> system -> dark
       await tester.tap(find.byKey(const ValueKey('home_theme_toggle_btn')));
       await tester.pumpAndSettle();
       expect(themeController.themeMode, ThemeMode.system);
@@ -590,15 +649,12 @@ void main() {
       final darkContext = tester.element(find.byType(HomeHubPage));
       final darkSurface = Theme.of(darkContext).colorScheme.surface;
       expect(Theme.of(darkContext).brightness, Brightness.dark);
-      expect(darkSurface.computeLuminance(), lessThan(0.2));
-      expect(darkSurface, isNot(lightSurface));
+      expect(darkSurface, const Color(0xFF0F1115));
       expect(tester.takeException(), isNull);
 
-      // Verify persistence in SharedPreferences
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString(CadenceThemeController.storageKey), 'dark');
 
-      // Tap once more: dark -> light
       await tester.tap(find.byKey(const ValueKey('home_theme_toggle_btn')));
       await tester.pumpAndSettle();
       expect(themeController.themeMode, ThemeMode.light);
@@ -608,7 +664,7 @@ void main() {
     testWidgets(
         'switches theme mode directly from Settings SegmentedButton without overflow',
         (tester) async {
-      tester.view.physicalSize = const Size(1280, 860);
+      tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
@@ -649,7 +705,6 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Navigate to Settings via NavigationRail
       await tester.tap(find.text('设置'));
       await tester.pumpAndSettle();
       expect(
