@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 
+import '../config/app_config.dart';
 import '../protocol/ws_models.dart';
 import 'space_credentials_store.dart';
 
@@ -32,8 +33,9 @@ class SpaceApiClient {
     int maxMembers = 8,
     String? controlMode,
   }) async {
+    final base = AppConfig.normalizeServerBaseUrl(serverBaseUrl);
     final resp = await _dio.post<Map<String, dynamic>>(
-      '$serverBaseUrl/api/v1/space/create',
+      '$base/api/v1/space/create',
       data: {
         'kind': mode.toSpaceKindString(),
         'device_id': deviceId,
@@ -45,7 +47,7 @@ class SpaceApiClient {
     );
     final data = resp.data!;
     return _save(SpaceCredentials(
-      serverBaseUrl: serverBaseUrl,
+      serverBaseUrl: base,
       spaceId: data['space_id'] as String,
       spaceName: data['space_name'] as String? ?? spaceName,
       mode: SessionMode.fromSpaceKind(data['kind'] as String?),
@@ -63,8 +65,9 @@ class SpaceApiClient {
     required String deviceId,
     required String nickname,
   }) async {
+    final base = AppConfig.normalizeServerBaseUrl(serverBaseUrl);
     final resp = await _dio.post<Map<String, dynamic>>(
-      '$serverBaseUrl/api/v1/space/join',
+      '$base/api/v1/space/join',
       data: {
         'code': code.trim(),
         'device_id': deviceId,
@@ -73,7 +76,7 @@ class SpaceApiClient {
     );
     final data = resp.data!;
     final credentials = SpaceCredentials(
-      serverBaseUrl: serverBaseUrl,
+      serverBaseUrl: base,
       spaceId: data['space_id'] as String,
       spaceName: data['space_name'] as String? ?? '同步空间',
       mode: SessionMode.fromSpaceKind(data['kind'] as String?),

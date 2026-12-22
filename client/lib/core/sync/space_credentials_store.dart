@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../config/app_config.dart';
 import '../protocol/ws_models.dart';
 
 class SavedSpace {
@@ -25,12 +26,16 @@ class SavedSpace {
     }
   }
 
+  bool _matchesServer(String serverBaseUrl) =>
+      credentials.serverBaseUrl ==
+      AppConfig.normalizeServerBaseUrl(serverBaseUrl);
+
   bool _matches(String serverBaseUrl, String spaceId) =>
-      credentials.serverBaseUrl == serverBaseUrl &&
-      credentials.spaceId == spaceId;
+      credentials.spaceId == spaceId && _matchesServer(serverBaseUrl);
 
   Map<String, dynamic> toJson() => {
-        'serverBaseUrl': credentials.serverBaseUrl,
+        'serverBaseUrl':
+            AppConfig.normalizeServerBaseUrl(credentials.serverBaseUrl),
         'spaceId': credentials.spaceId,
         'spaceName': credentials.spaceName,
         'deviceId': credentials.deviceId,
@@ -51,7 +56,8 @@ class SavedSpace {
     final media = data['lastMedia'];
     return SavedSpace(
       SpaceCredentials(
-        serverBaseUrl: data['serverBaseUrl'] as String,
+        serverBaseUrl:
+            AppConfig.normalizeServerBaseUrl(data['serverBaseUrl'] as String),
         spaceId: data['spaceId'] as String,
         spaceName: data['spaceName'] as String,
         deviceId: data['deviceId'] as String,
@@ -81,10 +87,14 @@ class SpaceCredentialsStore {
     try {
       final raw = prefs.getString(_key);
       if (raw == null) return [];
-      return [
-        for (final entry in jsonDecode(raw) as List)
-          SavedSpace.fromJson(entry as Map<String, dynamic>),
-      ];
+      // Older records can differ only by trailing slashes. Keep the newest.
+      final seen = <(String, String)>{};
+      return (jsonDecode(raw) as List)
+          .cast<Map<String, dynamic>>()
+          .map(SavedSpace.fromJson)
+          .where((s) =>
+              seen.add((s.credentials.serverBaseUrl, s.credentials.spaceId)))
+          .toList();
     } on FormatException {
       throw const FormatException('Invalid saved space data');
     } on TypeError {
@@ -126,8 +136,7 @@ class SpaceCredentialsStore {
       _read(await _prefs)
           .where((s) =>
               s.credentials.mode == SessionMode.duoPrivate &&
-              (serverBaseUrl == null ||
-                  s.credentials.serverBaseUrl == serverBaseUrl))
+              (serverBaseUrl == null || s._matchesServer(serverBaseUrl)))
           .firstOrNull;
 
   Future<void> delete(
