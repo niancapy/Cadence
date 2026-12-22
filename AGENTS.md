@@ -3,10 +3,11 @@
 > Cadence 用 Flutter（Dart ≥3.5、<4）、QuickJS 和 Go 1.23 构建支持本地独看、私密双人和好友多人的跨端播放器。
 
 ## 环境与验证（改动后必须实跑，红灯不得宣称完成）
-- 运行环境：Go 1.23、Flutter stable、Node.js（CI 用 24），验证用隔离数据，严禁连生产库。
-- 全量检查：在 `server/` 依次执行 `go mod verify`、`go vet ./...`、`go build ./...`、`go test ./...`，Linux CI 增跑 `go test -race ./...`。
-- 在 `client/` 执行 `flutter pub get`、`flutter analyze --no-pub --no-fatal-infos`，有测试目录时执行 `flutter test --no-pub`。
-- 根目录按 [README](README.md) 校验两份 JSON 和所有插件 JS。规则变更后依次执行 `node scripts/rule-index.mjs write`、`node scripts/rule-index.mjs check`。
+- 运行环境：Go 1.23、Flutter stable、Node.js（CI 插件测试用 24，服务端 E2E 用 26），验证用隔离数据，严禁连生产库。
+- 统一入口：在根目录执行 `make verify`。验收须覆盖 Go 模块校验、vet、构建与 `-race` 测试，JSON/JS 校验与插件契约测试，真实服务端 Duo/Party E2E，严格 `flutter analyze`、`flutter test` 和 `node scripts/rule-index.mjs check`。
+- 若当前分支的 `Makefile` 尚未覆盖竞态检测或严格分析，分别在 `server/` 补跑 `go test -race ./...`、在 `client/` 补跑 `flutter analyze --no-pub`。
+- 本机 Windows 跨盘构建 Android 时，使用含 `javac` 的 JDK 21，设置 `GRADLE_OPTS=-Dorg.gradle.project.kotlin.incremental=false`（见 `LESSONS.md`）。
+- 规则变更后依次执行 `node scripts/rule-index.mjs write`、`node scripts/rule-index.mjs check`。
 - 增量/定向：在 `server/` 执行 `go test ./internal/hub`，在根目录执行 `node --check plugins-repo/examples/mock_vod_demo.js`。
 
 ## 工程克制
@@ -26,12 +27,15 @@
 1. 动手前扫 `LESSONS.md`；跨模块大改动先看 `docs/architecture/invariants.md`。
 2. 简单方案直接在对话对齐；需落盘或跨窗口交接的方案写到 `docs/plans/YYYY-MM-DD-<topic>.md`（模板见 `docs/plans/TEMPLATE.md`，完成后删除或归档，不误提交临时草稿）。
 3. 保持改动聚焦，实跑上方验证命令，交付时给出 Before/After 与实跑输出。
-4. 高风险或大改动提交前，另起干净上下文按 `REVIEW.md` 独立审阅；反复踩坑记入 `LESSONS.md`，满 3 次晋升为规范或自动门禁。
+4. 并行实现分支只在交付汇报中附系统性踩坑证据，不直接改 `LESSONS.md`。
+   - 高风险或跨模块大改动合入 `main` 前，另起干净上下文按 `REVIEW.md` 独立审阅。
+   - 每轮修复或阶段合入收口时，统一执行 `.agents/skills/compound-lessons/SKILL.md`，更新 `LESSONS.md`。不同日期累计 `Seen ≥ 3×` 或发生 P0 事故时，晋升为自动门禁或架构不变量。
 
 ## 按需查阅（命中再读，勿全量加载）
 - 路径路由：`node scripts/rule-index.mjs for <路径…>`，见 [规则索引](docs/rules/rule-index.md)
 - 子系统分工与契约：[设计索引](docs/architecture/subsystems/README.md)
 - 近期错题：`LESSONS.md`
+- 错题复盘：.agents/skills/compound-lessons/SKILL.md
 - 架构不变量：`docs/architecture/invariants.md`
 - 测试规范：`docs/rules/test-standards.md`
 - 方案/交接模板：`docs/plans/TEMPLATE.md`
