@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/player/local_history_store.dart';
 import '../../core/protocol/ws_models.dart';
+import 'recent_activity_store.dart';
 import 'widgets/solo_hero_section.dart';
 
 /// Enriched recent local watch entry rendered in HomeHub's Solo Resume list.
@@ -58,13 +59,16 @@ class SoloHistoryController {
   static const int _maxEntries = 10;
 
   final LocalHistoryStore historyStore;
+  final RecentActivityStore activityStore;
 
   const SoloHistoryController({
     required this.historyStore,
+    this.activityStore = const RecentActivityStore(),
   });
 
-  /// Loads recent entries, always merging the latest entry from [LocalHistoryStore]
-  /// at index 0 so single-item and multi-item histories stay completely in sync.
+  /// Loads recent entries, merging the latest entry from [LocalHistoryStore]
+  /// at index 0 while preserving its real persisted watch timestamp across
+  /// reloads and cold restarts.
   Future<List<SoloHistoryEntry>> loadEntries() async {
     final latest = await historyStore.load();
     final stored = await _readStoredList();
@@ -76,20 +80,41 @@ class SoloHistoryController {
     final existingIdx = stored.indexWhere(
       (entry) => entry.descriptor.sameEpisode(latest),
     );
-    final durationMs = existingIdx >= 0 && stored[existingIdx].estimatedDurationMs > 0
-        ? stored[existingIdx].estimatedDurationMs
-        : LocalCatalogItem.estimatedDurationFor(latest.mediaId)?.inMilliseconds ?? 0;
+    final existing = existingIdx >= 0 ? stored[existingIdx] : null;
+    final durationMs = existing != null && existing.estimatedDurationMs > 0
+        ? existing.estimatedDurationMs
+        : LocalCatalogItem.estimatedDurationFor(latest.mediaId)
+                ?.inMilliseconds ??
+            0;
+
+    final persistedTs = await activityStore.syncSingle(
+      RecentActivityStore.videoKey(latest),
+      RecentActivityStore.videoSignature(latest),
+      fallbackTimestampMs: existing != null && existing.updatedAtMs > 0
+          ? existing.updatedAtMs
+          : 0,
+    );
 
     final mergedTop = SoloHistoryEntry(
       descriptor: latest,
       estimatedDurationMs: durationMs,
-      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+      updatedAtMs: persistedTs,
     );
 
-    return [
+    final mergedList = [
       mergedTop,
       ...stored.where((entry) => !entry.descriptor.sameEpisode(latest)),
     ].take(_maxEntries).toList();
+
+    final changed = existing == null ||
+        existing.descriptor.startPositionMs != latest.startPositionMs ||
+        existing.updatedAtMs != persistedTs ||
+        existingIdx != 0;
+    if (changed) {
+      await _writeStoredList(mergedList);
+    }
+
+    return mergedList;
   }
 
   Future<void> recordWatch(
@@ -104,12 +129,16 @@ class SoloHistoryController {
         (existingIdx >= 0 ? stored[existingIdx].estimatedDurationMs : null) ??
         LocalCatalogItem.estimatedDurationFor(media.mediaId)?.inMilliseconds ??
         0;
+    final recordedTs = await activityStore.record(
+      RecentActivityStore.videoKey(media),
+      RecentActivityStore.videoSignature(media),
+    );
 
     final updated = [
       SoloHistoryEntry(
         descriptor: media,
         estimatedDurationMs: resolvedDuration,
-        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        updatedAtMs: recordedTs,
       ),
       ...stored.where((entry) => !entry.descriptor.sameEpisode(media)),
     ].take(_maxEntries).toList();

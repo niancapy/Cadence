@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../theme/material_compat.dart';
+import '../home/recent_activity_store.dart';
 import 'comic_ui_models.dart';
 
 typedef ComicSearchCallback = Future<List<ComicShelfEntry>> Function(
@@ -93,7 +94,23 @@ class ComicHubController extends ChangeNotifier {
   /// emits a fresh bookshelf snapshot).
   void replaceComics(List<ComicShelfEntry> comics) {
     libraryError = null;
+    for (final c in comics) {
+      if (c.lastReadAtMs > _lastRecencyMs) {
+        _lastRecencyMs = c.lastReadAtMs;
+      }
+    }
     _comics = List<ComicShelfEntry>.unmodifiable(comics);
+    notifyListeners();
+  }
+
+  /// Synchronously invalidates any in-flight remote comic search and clears
+  /// pending loading/result state (e.g. when switching into local-only Favorites).
+  void cancelSearch() {
+    _searchGeneration++;
+    _lastRemoteQuery = '';
+    _searching = false;
+    _searchError = null;
+    _remoteSearchResults = const [];
     notifyListeners();
   }
 
@@ -206,15 +223,32 @@ class ComicHubController extends ChangeNotifier {
     if (markChapterRead) {
       nextReadIds.add(chapterId);
     }
+    final ts = _nextRecencyMs();
     final updated = current.copyWith(
       lastChapterId: chapterId,
       lastPageIndex: pageIndex,
       lastPageTotal: pageTotal,
       lastViewportRatio: viewportRatio,
-      lastReadAtMs: _nextRecencyMs(),
+      lastReadAtMs: ts,
       readChapterIds: Set<String>.unmodifiable(nextReadIds),
     );
     _upsertComic(updated);
+    unawaited(
+      const RecentActivityStore().record(
+        RecentActivityStore.comicKey((
+          pluginId: updated.pluginId,
+          repoUrl: updated.repoUrl,
+          mediaId: updated.mediaId,
+        )),
+        RecentActivityStore.comicSignature(
+          chapterId: chapterId,
+          pageIndex: pageIndex,
+          viewportRatio: viewportRatio,
+          readCount: nextReadIds.length,
+        ),
+        minTimestampMs: ts,
+      ),
+    );
   }
 
   VoidCallback? onDispose;
@@ -227,13 +261,33 @@ class ComicHubController extends ChangeNotifier {
 
   void applySavedProgress(ComicShelfEntry saved, int pageTotal) {
     final current = findBook(saved) ?? saved;
-    _upsertComic(current.copyWith(
+    final ts = saved.hasProgress ? _nextRecencyMs() : current.lastReadAtMs;
+    final updated = current.copyWith(
         lastChapterId: saved.lastChapterId,
         lastPageIndex: saved.lastPageIndex,
         lastPageTotal: pageTotal,
         lastViewportRatio: saved.lastViewportRatio,
-        lastReadAtMs: saved.hasProgress ? _nextRecencyMs() : current.lastReadAtMs,
-        readChapterIds: saved.readChapterIds));
+        lastReadAtMs: ts,
+        readChapterIds: saved.readChapterIds);
+    _upsertComic(updated);
+    if (saved.hasProgress && saved.lastChapterId != null) {
+      unawaited(
+        const RecentActivityStore().record(
+          RecentActivityStore.comicKey((
+          pluginId: updated.pluginId,
+          repoUrl: updated.repoUrl,
+          mediaId: updated.mediaId,
+        )),
+          RecentActivityStore.comicSignature(
+            chapterId: saved.lastChapterId!,
+            pageIndex: saved.lastPageIndex,
+            viewportRatio: saved.lastViewportRatio,
+            readCount: saved.readChapterIds.length,
+          ),
+          minTimestampMs: ts,
+        ),
+      );
+    }
   }
 
   void _upsertComic(ComicShelfEntry updated) {

@@ -209,6 +209,7 @@ class _WatchPageState extends State<WatchPage>
   final List<Timer> _bubbleExpireTimers = [];
 
   List<PlayLine> _episodeLines = const [];
+  SharedMediaDescriptor? _expectedSoloMedia;
   String? _desiredInitialControlMode;
   bool _initialControlModeRequested = false;
   bool _awaitingHotPromoteSnapshot = false;
@@ -280,12 +281,52 @@ class _WatchPageState extends State<WatchPage>
     _syncOverlayTimers();
     final pending = widget.pendingMedia;
     if (pending != null && widget.syncSession.isSolo) {
+      _expectedSoloMedia = pending;
+      _localResolve = MediaResolveState(
+        phase: MediaResolvePhase.resolvingStream,
+        descriptor: pending,
+      );
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && widget.syncSession.isSolo) {
           unawaited(_loadMedia(pending));
         }
       });
     }
+  }
+
+  static bool _sameLogicalMediaAndLine(
+    SharedMediaDescriptor a,
+    SharedMediaDescriptor b,
+  ) =>
+      a.pluginId == b.pluginId &&
+      a.repoUrl == b.repoUrl &&
+      a.mediaId == b.mediaId &&
+      a.lineIndex == b.lineIndex &&
+      a.epId == b.epId;
+
+  bool get _isTargetSoloMediaResolving {
+    if (!widget.syncSession.isSolo || _expectedSoloMedia == null) {
+      return false;
+    }
+    if (_localResolve.phase == MediaResolvePhase.resolvingStream) {
+      return true;
+    }
+    if (_localResolve.phase == MediaResolvePhase.error) {
+      return false;
+    }
+    final current = widget.localPlayer.currentMedia;
+    return current == null ||
+        !_sameLogicalMediaAndLine(current, _expectedSoloMedia!);
+  }
+
+  String? get _targetSoloMediaError {
+    if (!widget.syncSession.isSolo || _expectedSoloMedia == null) {
+      return null;
+    }
+    if (_localResolve.phase == MediaResolvePhase.error) {
+      return _localResolve.message ?? '剧集解析失败，请重试';
+    }
+    return null;
   }
 
   bool _isTextInputFocused() {
@@ -633,6 +674,7 @@ class _WatchPageState extends State<WatchPage>
       _activeBubbles.clear();
       _activeDrawer = _ActiveDrawer.none;
       _localResolve = MediaResolveState.idle;
+      _expectedSoloMedia = widget.localPlayer.currentMedia;
     });
     _showLocalToast('已退出同看 · 当前进度已保留');
   }
@@ -705,6 +747,9 @@ class _WatchPageState extends State<WatchPage>
     if (!session.isSolo && customRetry == null) {
       return session.loadMedia(descriptor);
     }
+    if (session.isSolo) {
+      _expectedSoloMedia = descriptor;
+    }
     final loading = MediaResolveState(
       phase: MediaResolvePhase.resolvingStream,
       descriptor: descriptor,
@@ -713,6 +758,20 @@ class _WatchPageState extends State<WatchPage>
     try {
       await (customRetry ?? session.loadMedia)(descriptor);
       if (mounted && _localResolve == loading) {
+        if (customRetry == null && session.isSolo) {
+          final current = widget.localPlayer.currentMedia;
+          if (current == null ||
+              !_sameLogicalMediaAndLine(current, descriptor)) {
+            setState(() {
+              _localResolve = MediaResolveState(
+                phase: MediaResolvePhase.error,
+                descriptor: descriptor,
+                message: '未能加载所选剧集，请重试',
+              );
+            });
+            return;
+          }
+        }
         setState(() => _localResolve = MediaResolveState.idle);
       }
     } catch (e) {
@@ -736,6 +795,15 @@ class _WatchPageState extends State<WatchPage>
     required int maxMembers,
     String? controlMode,
   }) async {
+    if (_isTargetSoloMediaResolving || _targetSoloMediaError != null) {
+      return;
+    }
+    final expected = _expectedSoloMedia;
+    final loaded = widget.localPlayer.currentMedia;
+    if (expected != null &&
+        (loaded == null || !_sameLogicalMediaAndLine(loaded, expected))) {
+      return;
+    }
     setState(() {
       _promoteBusy = true;
       _promoteError = null;
@@ -1711,12 +1779,25 @@ class _WatchPageState extends State<WatchPage>
                                                   widget.serverBaseUrl,
                                               initialNickname: widget.nickname,
                                               currentPosition: _position,
-                                              mediaTitle:
-                                                  lp.currentMedia?.title ??
-                                                      widget.pendingMedia
-                                                          ?.title ??
-                                                      '当前播放内容',
+                                              mediaTitle: (_expectedSoloMedia ??
+                                                      lp.currentMedia ??
+                                                      widget.pendingMedia)
+                                                  ?.title ??
+                                                  '当前播放内容',
                                               busy: _promoteBusy,
+                                              mediaLoading:
+                                                  _isTargetSoloMediaResolving,
+                                              mediaErrorText:
+                                                  _targetSoloMediaError,
+                                              onRetryMedia: _expectedSoloMedia ==
+                                                      null
+                                                  ? null
+                                                  : () => unawaited(
+                                                        _loadMedia(
+                                                          _expectedSoloMedia!,
+                                                          retry: true,
+                                                        ),
+                                                      ),
                                               errorText: _promoteError,
                                               isSidePanel: isWideOverlay,
                                               onClose: () => setState(() =>

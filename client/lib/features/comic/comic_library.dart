@@ -5,6 +5,7 @@ import '../../core/comic/local_comic_controller.dart';
 import '../../core/plugin/comic_demo.dart';
 import '../../core/plugin/plugin_repository_service.dart';
 import '../../core/storage/local_comic_store.dart';
+import '../home/recent_activity_store.dart';
 import '../plugins/plugin_hub_controller.dart';
 import 'comic_hub_controller.dart';
 import 'comic_ui_models.dart';
@@ -171,18 +172,29 @@ ComicHubController createComicHub(
 Future<void> restoreComicLibrary(ComicHubController hub, LocalComicStore store,
     PluginRepositoryService repository) async {
   await store.load();
+  const activityStore = RecentActivityStore();
   final historyList = store.history.toList();
-  final historyRecency = <ComicBookKey, int>{
-    for (var i = 0; i < historyList.length; i++)
-      historyList[i].media.book: historyList.length - i,
-  };
+  final activityTimestamps = await activityStore.syncBatchOrdered([
+    for (final entry in historyList)
+      (
+        key: RecentActivityStore.comicKey(entry.media.book),
+        signature: RecentActivityStore.comicSignature(
+          chapterId: entry.media.position.chapterId,
+          pageIndex: entry.media.position.pageIndex,
+          viewportRatio: entry.media.position.viewportRatio,
+          readCount: entry.readChapterIds.length,
+        ),
+      ),
+  ]);
   final entries = {...historyList, ...store.favorites};
   final books = [
     for (final entry in entries)
       comicFromMedia(
         entry.media,
         entry,
-        lastReadAtMs: historyRecency[entry.media.book] ?? 0,
+        lastReadAtMs:
+            activityTimestamps[RecentActivityStore.comicKey(entry.media.book)] ??
+                0,
       ),
   ];
   hub.replaceComics(books);

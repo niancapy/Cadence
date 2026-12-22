@@ -129,7 +129,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
   late DiscoveryMediaFilter _discoveryFilter;
   DiscoverySortOrder _sortOrder = DiscoverySortOrder.recent;
   bool _searchExpanded = false;
+  String _externalSearchQuery = '';
   ComicReadingMode _preferredReadingMode = ComicReadingMode.webtoon;
+  bool _savingReadingMode = false;
   bool _preferredCornerBadge = true;
 
   // Multi-source Home search state (external/local plugins + partial/all failures)
@@ -175,6 +177,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     _lastObservedCatalogRevision = _pluginHub.catalogRevision;
     _pluginHub.addListener(_onDependencyChanged);
     widget.themeController?.addListener(_onDependencyChanged);
+    widget.syncSession.localComic?.addListener(_onLocalComicChanged);
 
     unawaited(_loadPreferences());
     unawaited(_refreshSoloHistory());
@@ -186,6 +189,37 @@ class _HomeHubPageState extends State<HomeHubPage> {
     if (oldWidget.themeController != widget.themeController) {
       oldWidget.themeController?.removeListener(_onDependencyChanged);
       widget.themeController?.addListener(_onDependencyChanged);
+    }
+    if (oldWidget.syncSession.localComic != widget.syncSession.localComic) {
+      oldWidget.syncSession.localComic?.removeListener(_onLocalComicChanged);
+      widget.syncSession.localComic?.addListener(_onLocalComicChanged);
+    }
+  }
+
+  static ComicReadingMode _readingModeFromLayout(ComicLayout layout) =>
+      switch (layout) {
+        ComicLayout.strip => ComicReadingMode.webtoon,
+        ComicLayout.spread => ComicReadingMode.doublePage,
+        ComicLayout.leftToRight ||
+        ComicLayout.rightToLeft =>
+          ComicReadingMode.singlePage,
+      };
+
+  ComicReadingMode get _effectiveReadingMode {
+    final localComic = widget.syncSession.localComic;
+    if (!_savingReadingMode && localComic != null) {
+      return _readingModeFromLayout(localComic.settings.layout);
+    }
+    return _preferredReadingMode;
+  }
+
+  void _onLocalComicChanged() {
+    if (!mounted || _savingReadingMode) return;
+    final localComic = widget.syncSession.localComic;
+    if (localComic == null) return;
+    final synced = _readingModeFromLayout(localComic.settings.layout);
+    if (_preferredReadingMode != synced) {
+      setState(() => _preferredReadingMode = synced);
     }
   }
 
@@ -205,19 +239,29 @@ class _HomeHubPageState extends State<HomeHubPage> {
   void _invalidateExternalSearch() {
     _homeSearchGeneration++;
     _homeExternalSearching = false;
+    _homeExternalHits = const [];
+    _homePartialFailures = const [];
+    _homePartialBannerDismissed = false;
+    _homeSearchError = null;
+    _externalSearchQuery = '';
+    _comicHub.cancelSearch();
   }
 
   void _triggerSearchForActiveFilter(String query) {
     switch (_discoveryFilter) {
       case DiscoveryMediaFilter.comic:
+        _externalSearchQuery = query.trim();
         unawaited(_comicHub.search(query));
       case DiscoveryMediaFilter.video:
+        _externalSearchQuery = query.trim();
         unawaited(_runHomeAggregatedSearch(query));
       case DiscoveryMediaFilter.all:
+        _externalSearchQuery = query.trim();
         unawaited(_runHomeAggregatedSearch(query));
         unawaited(_comicHub.search(query));
       case DiscoveryMediaFilter.favorites:
-        // Favorites search is strictly local-only; never dispatch to external plugins.
+        // Favorites search is strictly local-only; never dispatch to external plugins
+        // and never expose the local filter term to the Sources tab.
         _invalidateExternalSearch();
     }
   }
@@ -232,11 +276,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
   void _collapseSearch({bool clear = true}) {
     if (clear && _searchCtrl.text.isNotEmpty) {
       _searchCtrl.clear();
-      if (_discoveryFilter == DiscoveryMediaFilter.favorites) {
-        _invalidateExternalSearch();
-      } else {
+      _invalidateExternalSearch();
+      if (_discoveryFilter != DiscoveryMediaFilter.favorites) {
         unawaited(_runHomeAggregatedSearch(''));
-        unawaited(_comicHub.search(''));
       }
     }
     _searchFocusNode.unfocus();
@@ -403,7 +445,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   Future<void> _setPreferredReadingMode(ComicReadingMode mode) async {
-    setState(() => _preferredReadingMode = mode);
+    setState(() {
+      _preferredReadingMode = mode;
+      _savingReadingMode = true;
+    });
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_defaultReadingModePrefKey, mode.name);
     final localComic = widget.syncSession.localComic;
@@ -426,7 +471,17 @@ class _HomeHubPageState extends State<HomeHubPage> {
         );
       } on Object catch (error) {
         _showSnack('阅读偏好保存失败（${error.runtimeType}）');
+      } finally {
+        _savingReadingMode = false;
+        if (mounted) {
+          setState(
+            () => _preferredReadingMode =
+                _readingModeFromLayout(localComic.settings.layout),
+          );
+        }
       }
+    } else {
+      _savingReadingMode = false;
     }
   }
 
@@ -589,15 +644,14 @@ class _HomeHubPageState extends State<HomeHubPage> {
     _pluginHub.clearResolveState();
     final session = widget.syncSession;
     var reading = soloComic;
-    // RED LINE 1 (P1-1): Only show the neutral cold-enter loading Scaffold when
-    // entering a room directly from the Home/Together tab with unknown media
-    // type (`soloComic == null && pendingMedia == null && !session.isSolo`).
-    // Once WatchPage is mounted (e.g. Solo -> Duo/Party hot-promote), NEVER
-    // swap WatchPage out for a loading Scaffold while awaiting ROOM_SNAPSHOT.
-    var watchSurfaceMounted = soloComic == null &&
-        (pendingMedia != null ||
-            session.isSolo ||
-            widget.localPlayer.currentMedia != null);
+    // RED LINE 1 (P1-1 / R2 P1-2): Determine video persistence strictly by
+    // whether THIS route itself has already returned the WatchPage child.
+    // Cold-entering an unknown-type room from Home/Together MUST show the
+    // neutral loading page until the first ROOM_SNAPSHOT arrives, never
+    // flashing stale `localPlayer.currentMedia` from an earlier Solo session.
+    // Once this route mounts WatchPage (e.g. Solo -> Duo/Party hot-promote),
+    // `watchSurfaceMounted` becomes true and WatchPage + Video stay mounted.
+    var watchSurfaceMounted = false;
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => AnimatedBuilder(
@@ -668,6 +722,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
       if (current != null) {
         final saved = comicFromMedia(current, reader.store[current.book]);
         _comicHub.applySavedProgress(saved, reader.pages.length);
+      }
+      final latestMode = _readingModeFromLayout(reader.settings.layout);
+      if (_preferredReadingMode != latestMode) {
+        setState(() => _preferredReadingMode = latestMode);
       }
       if (session.isPartyRoom) _lastPartyCreds = session.activeCredentials;
     }
@@ -960,6 +1018,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   @override
   void dispose() {
+    widget.syncSession.localComic?.removeListener(_onLocalComicChanged);
     widget.themeController?.removeListener(_onDependencyChanged);
     _pluginHub.removeListener(_onDependencyChanged);
     _ownedPluginHub?.dispose();
@@ -1072,7 +1131,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
         ),
       ),
     );
+    final updatedMode = adapter.readingMode;
     adapter.dispose();
+    if (mounted && _preferredReadingMode != updatedMode) {
+      unawaited(_setPreferredReadingMode(updatedMode));
+    }
   }
 
   @override
@@ -1324,7 +1387,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
         ),
       _HomeTab.sources => PluginHubPanel(
           pluginHub: _pluginHub,
-          initialQuery: _searchCtrl.text,
+          initialQuery: _externalSearchQuery,
           trailingHeaderAction: _buildThemeToggleButton(context),
           onPlayEpisode: (descriptor, lines) {
             unawaited(_openSolo(descriptor, lines: lines));
@@ -1385,9 +1448,16 @@ class _HomeHubPageState extends State<HomeHubPage> {
                     key: item.key,
                     onTap: () {
                       if (selected) return;
+                      final leavingFavorites =
+                          _discoveryFilter == DiscoveryMediaFilter.favorites;
                       setState(() => _discoveryFilter = item.filter);
                       if (item.filter == DiscoveryMediaFilter.favorites) {
                         _invalidateExternalSearch();
+                      } else if (leavingFavorites) {
+                        if (_searchCtrl.text.isNotEmpty) {
+                          _searchCtrl.clear();
+                        }
+                        _externalSearchQuery = '';
                       } else if (_searchCtrl.text.trim().isNotEmpty) {
                         _triggerSearchForActiveFilter(_searchCtrl.text);
                       }
@@ -1926,12 +1996,13 @@ class _HomeHubPageState extends State<HomeHubPage> {
     required List<SoloHistoryEntry> videoHistory,
   }) {
     final videoRecency = <String, int>{};
-    for (var i = 0; i < videoHistory.length; i++) {
-      final entry = videoHistory[i];
-      videoRecency.putIfAbsent(
-        entry.descriptor.mediaId,
-        () => entry.updatedAtMs > 0 ? entry.updatedAtMs : (1000000 - i),
-      );
+    for (final entry in videoHistory) {
+      final d = entry.descriptor;
+      final key = '${d.pluginId}|${d.repoUrl}|${d.mediaId}';
+      final prev = videoRecency[key] ?? 0;
+      if (entry.updatedAtMs > prev) {
+        videoRecency[key] = entry.updatedAtMs;
+      }
     }
 
     int latestComicMs(ComicShelfEntry c) {
@@ -1955,7 +2026,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
         (
           title: videos[i].descriptor.title,
           updatedMs: videos[i].updatedAtMs,
-          recentMs: videoRecency[videos[i].descriptor.mediaId] ?? 0,
+          recentMs: videoRecency[
+                  '${videos[i].descriptor.pluginId}|${videos[i].descriptor.repoUrl}|${videos[i].descriptor.mediaId}'] ??
+              0,
           originalIndex: i,
           video: videos[i],
           comic: null,
@@ -1964,9 +2037,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
         (
           title: comics[i].title,
           updatedMs: latestComicMs(comics[i]),
-          recentMs: comics[i].lastReadAtMs > 0
-              ? comics[i].lastReadAtMs
-              : (comics[i].hasProgress ? (500000 - i) : 0),
+          recentMs: comics[i].lastReadAtMs,
           originalIndex: videos.length + i,
           video: null,
           comic: comics[i],
@@ -2238,8 +2309,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
                 icon: const Icon(Icons.close_rounded, size: 18),
                 onPressed: () {
                   _searchCtrl.clear();
-                  unawaited(_runHomeAggregatedSearch(''));
-                  unawaited(_comicHub.search(''));
+                  _invalidateExternalSearch();
+                  if (_discoveryFilter != DiscoveryMediaFilter.favorites) {
+                    unawaited(_runHomeAggregatedSearch(''));
+                  }
                   setState(() {});
                 },
               )
@@ -2493,7 +2566,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                                   label: Text('双页'),
                                 ),
                               ],
-                              selected: {_preferredReadingMode},
+                              selected: {_effectiveReadingMode},
                               onSelectionChanged: (sel) => unawaited(
                                 _setPreferredReadingMode(sel.first),
                               ),

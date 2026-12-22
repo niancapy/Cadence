@@ -194,6 +194,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   bool _statusIsError = false;
 
   bool _searching = false;
+  bool _hasRunSearch = false;
   String? _searchError;
   List<PluginSearchHit> _hits = const [];
   List<PluginHubSearchFailure> _partialFailures = const [];
@@ -214,7 +215,10 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
         : _PluginHubSection.installed;
     _searchCtrl.text = widget.initialQuery;
     widget.pluginHub.addListener(_onHubChanged);
-    _runSearch(widget.initialQuery);
+    if (_activeSection == _PluginHubSection.search) {
+      _hasRunSearch = true;
+      _runSearch(widget.initialQuery);
+    }
   }
 
   void _onHubChanged() {
@@ -691,8 +695,14 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                     ),
                   ],
                   selected: {_activeSection},
-                  onSelectionChanged: (sel) =>
-                      setState(() => _activeSection = sel.first),
+                  onSelectionChanged: (sel) {
+                    final next = sel.first;
+                    setState(() => _activeSection = next);
+                    if (next == _PluginHubSection.search && !_hasRunSearch) {
+                      _hasRunSearch = true;
+                      _runSearch(_searchCtrl.text);
+                    }
+                  },
                 ),
               ),
               const SizedBox(height: 20),

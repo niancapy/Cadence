@@ -10,6 +10,9 @@ class HotPromotePanel extends StatefulWidget {
   final Duration currentPosition;
   final String mediaTitle;
   final bool busy;
+  final bool mediaLoading;
+  final String? mediaErrorText;
+  final VoidCallback? onRetryMedia;
   final String? errorText;
   final bool isSidePanel;
   final VoidCallback onClose;
@@ -30,6 +33,9 @@ class HotPromotePanel extends StatefulWidget {
     required this.busy,
     required this.onClose,
     required this.onPromote,
+    this.mediaLoading = false,
+    this.mediaErrorText,
+    this.onRetryMedia,
     this.errorText,
     this.isSidePanel = true,
   });
@@ -67,6 +73,8 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
     final posStr = CadenceTypography.formatDuration(widget.currentPosition);
 
     final extraBottom = cadenceExtraBottomClearance(context);
+    final submitDisabled =
+        widget.busy || widget.mediaLoading || widget.mediaErrorText != null;
 
     return Container(
       key: const ValueKey('watch_hot_promote_panel'),
@@ -147,6 +155,71 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                 ),
               ),
               const SizedBox(height: 18),
+              if (widget.mediaLoading) ...[
+                Container(
+                  key: const ValueKey('hot_promote_media_loading'),
+                  width: double.infinity,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: colorScheme.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: colorScheme.primary,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '正在解析所选剧集，就绪后可发起同看…',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ] else if (widget.mediaErrorText != null) ...[
+                Container(
+                  key: const ValueKey('hot_promote_media_error'),
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: colorScheme.errorContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.mediaErrorText!,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onErrorContainer,
+                        ),
+                      ),
+                      if (widget.onRetryMedia != null) ...[
+                        const SizedBox(height: 8),
+                        FilledButton.tonalIcon(
+                          key: const ValueKey('hot_promote_media_retry_btn'),
+                          onPressed: widget.onRetryMedia,
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: const Text('重新解析'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
               _PromoteOptionCard(
                 key: const ValueKey('hot_promote_duo_option'),
                 icon: Icons.favorite_outline_rounded,
@@ -154,8 +227,8 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                 badgeForeground: colorScheme.onTertiaryContainer,
                 title: '私密双人空间',
                 subtitle: '两人专属，配对后永久锁房',
-                actionLabel: '创建并邀请',
-                busy: widget.busy,
+                actionLabel: widget.mediaLoading ? '正在加载所选剧集…' : '创建并邀请',
+                busy: submitDisabled,
                 onTap: () => widget.onPromote(
                   targetMode: SessionMode.duoPrivate,
                   serverUrl: _serverCtrl.text.trim(),
@@ -173,8 +246,10 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                 badgeForeground: colorScheme.onSecondaryContainer,
                 title: '好友放映厅',
                 subtitle: '多人实时同看，灵活控场',
-                actionLabel: '创建 $_partyMaxMembers 人放映厅',
-                busy: widget.busy,
+                actionLabel: widget.mediaLoading
+                    ? '正在加载所选剧集…'
+                    : '创建 $_partyMaxMembers 人放映厅',
+                busy: submitDisabled,
                 extraContent: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
