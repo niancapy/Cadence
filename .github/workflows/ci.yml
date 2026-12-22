@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  server-go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - if: hashFiles('server/go.mod') == ''
+        run: echo "::notice::No server/go.mod yet. Go checks skipped."
+      - uses: actions/setup-go@v6
+        if: hashFiles('server/go.mod') != ''
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: |
+            server/go.mod
+            server/go.sum
+      - name: Vet, build and test with the race detector
+        if: hashFiles('server/go.mod') != ''
+        working-directory: server
+        run: |
+          # The starter ships go.mod alone. Populate checksums before vet.
+          go mod download
+          go vet ./...
+          go build ./...
+          go test -race ./...
+
+  protocol-and-plugins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Parse the message schema and plugin index
+        run: |
+          for file in protocol/ws_messages.schema.json plugins-repo/index.json; do
+            echo "Checking $file"
+            node -e "JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8'))" "$file"
+          done
+      - name: Check every JavaScript plugin
+        shell: bash
+        run: |
+          shopt -s globstar dotglob
+          for file in plugins-repo/**/*.js; do
+            node --check "$file"
+          done
+
+  scaffold-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Limit root AGENTS.md to 60 lines
+        run: awk 'END { print "AGENTS.md lines", NR; exit (NR > 60) }' AGENTS.md
+      - name: Check installed rule indexes
+        run: |
+          if [[ -f scripts/rule-index.mjs ]]; then
+            node scripts/rule-index.mjs check
+          fi
+          if [[ -f scripts/rule-index.py ]]; then
+            python3 scripts/rule-index.py check
+          fi
+
+  client-flutter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v6
+      - if: hashFiles('client/pubspec.yaml') == ''
+        working-directory: .
+        run: echo "::notice::No client/pubspec.yaml yet. Flutter checks skipped."
+      - uses: subosito/flutter-action@v2
+        if: hashFiles('client/pubspec.yaml') != ''
+        with:
+          channel: stable
+          # Enable caching only with a committed dependency lockfile.
+          cache: ${{ hashFiles('client/pubspec.lock') != '' }}
+      - name: Resolve packages and analyze Dart sources
+        if: hashFiles('client/pubspec.yaml') != ''
+        run: |
+          if [[ -f pubspec.lock ]]; then
+            flutter pub get --enforce-lockfile
+          else
+            flutter pub get
+          fi
+          # Analysis and host tests work before native runners are generated.
+          flutter analyze --no-pub --no-fatal-infos
+      - name: Run Flutter tests
+        if: hashFiles('client/pubspec.yaml') != ''
+        run: |
+          if [[ -d test ]]; then
+            flutter test --no-pub
+          else
+            echo "::warning::No client/test directory yet. Only static analysis ran."
+          fi
