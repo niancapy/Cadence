@@ -1,0 +1,14 @@
+{
+	# The WebSocket query carries a member token.
+	log default {
+		format filter {
+			fields {
+				request>uri delete
+			}
+		}
+	}
+}
+
+sync.example.com {
+	reverse_proxy 127.0.0.1:8080
+}

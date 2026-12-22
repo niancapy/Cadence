@@ -20,7 +20,7 @@ Cadence 是本地优先的跨端播放器。Flutter 客户端负责播放，Quic
 | [plugins-repo/](plugins-repo/) | [插件索引](plugins-repo/index.json)、示例与模板 |
 | [docs/](docs/) · [scripts/](scripts/) | 架构、设计、计划、工程规则与索引生成脚本 |
 
-## 开发与验证
+## 本地运行与验证
 
 使用 Go 1.23、Flutter stable（Dart `>=3.5.0 <4.0.0`）和 Node.js（CI 使用 24）。以下各组命令从仓库根目录开始。
 
@@ -35,12 +35,14 @@ go test ./...
 go run ./cmd/cadence-server -addr 127.0.0.1:8080 -data ./data
 ```
 
-**客户端**目前提供 Dart 源码，原生平台工程待补。示例视频依赖网络，共看地址通过 `--dart-define=CADENCE_SERVER_URL=<服务地址>` 指定。
+**客户端**支持 Android、iOS、Windows 和 macOS 工程。示例视频依赖网络。另开终端，用 `flutter devices` 查看设备。下例在同机 Windows 运行，真机共看时改用设备可达的 HTTPS 基址。
 
 ```sh
 cd client
 flutter pub get
 flutter analyze --no-pub --no-fatal-infos
+flutter test --no-pub
+flutter run -d windows --dart-define=CADENCE_SERVER_URL=http://127.0.0.1:8080
 ```
 
 **协议、插件与规则**使用 Node.js 校验。修改规则头后先运行 `node scripts/rule-index.mjs write`。
@@ -52,6 +54,22 @@ node --check plugins-repo/templates/maccms_v10_template.js
 node scripts/rule-index.mjs check
 node scripts/rule-index.mjs for server/internal/hub/room.go
 ```
+
+## 发版与打包
+
+在 GitHub Actions 的 [Release 工作流](.github/workflows/release.yml) 选择 **Run workflow** 预演。下载 `cadence-release` 并解压，用 `sha256sum -c SHA256SUMS.txt` 校验五个包。手动运行即使选中标签也只生成工作流产物。推送 `v*` 标签才会创建 GitHub Release，重跑该标签任务会替换同名附件。
+
+| 产物 | 本地构建入口 |
+| --- | --- |
+| `cadence-server-linux-{amd64,arm64}.tar.gz`、`cadence-server-windows-amd64.zip` | 在 `server/` 运行 `go build ./cmd/cadence-server`，交叉编译参数见工作流 |
+| `cadence-windows-x64.zip` | 在 `client/` 运行 `flutter build windows --release`，打包 `build/windows/x64/runner/Release/` 全部内容 |
+| `cadence-android-universal.apk` | 在 `client/` 运行 `flutter build apk --release`，输出 `build/app/outputs/flutter-apk/app-release.apk` |
+
+Android 正式签名需在仓库 Actions Secrets 同时配置 `ANDROID_KEYSTORE_BASE64`（密钥库文件的 Base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。工作流用 `apksigner` 重新签名并验签。四项全空时保留 [Gradle 的 debug 签名](client/android/app/build.gradle.kts) 并告警，标签构建也适用，此类 APK 仅供测试，跨构建可能无法覆盖安装。部分配置会终止构建。
+
+## 公网部署
+
+按[一页部署指南](server/deploy/README.md)选择 Docker Compose 或 systemd，使用 Caddy 或 Nginx 提供 HTTPS 和 WSS。发版前将仓库 Actions 变量 `CADENCE_SERVER_URL` 设为 `https://sync.example.com` 这样的服务基址，Windows 与 Android 将编入该地址。留空时使用 `http://127.0.0.1:8080`。
 
 ## 核心文档
 

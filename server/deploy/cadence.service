@@ -8,10 +8,14 @@ Type=simple
 User=www-data
 WorkingDirectory=/opt/cadence
 ExecStart=/opt/cadence/cadence-server -addr 127.0.0.1:8080 -data /opt/cadence/data
+ExecStartPost=/usr/bin/curl -fsS --retry 5 --retry-connrefused --max-time 3 http://127.0.0.1:8080/healthz
 Restart=always
 RestartSec=3
 MemoryMax=64M
 NoNewPrivileges=true
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/opt/cadence/data
 
 [Install]
 WantedBy=multi-user.target
