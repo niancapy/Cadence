@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | [架构不变量](../architecture/invariants.md) | 修改模块依赖边界、核心状态真源、高风险模块或跨模块重构前 | `server/**`<br>`client/**`<br>`plugins-repo/**`<br>`protocol/**` |
 | [开源参考与选型](../architecture/oss-references.md) | 评估播放器、插件宿主、空间模型或互动方案时 | 按主题 |
+| [漫画阅读与同步](../architecture/subsystems/comic-reader-sync.md) | 修改漫画插件、书架、阅读定位、共读信令或双人续读前 | `client/lib/core/comic/**`<br>`client/lib/features/comic/**`<br>`client/lib/core/plugin/**`<br>`client/lib/core/sync/**`<br>`client/lib/core/protocol/**`<br>`client/lib/features/home/**`<br>`client/test/core/comic/**`<br>`client/test/features/comic/**`<br>`plugins-repo/**`<br>`protocol/**`<br>`server/internal/hub/**`<br>`server/cmd/cadence-server/**` |
 | [客户端播放与同步](../architecture/subsystems/player-sync-client.md) | 修改播放器生命周期、会话切换、对时或进度校正时 | `client/lib/core/player/**`<br>`client/lib/core/sync/**` |
 | [QuickJS 插件 SDK](../architecture/subsystems/plugin-sdk.md) | 更改插件导出、宿主能力、仓库订阅或媒体坐标时 | `client/lib/core/plugin/**`<br>`plugins-repo/**` |
 | [子系统设计索引](../architecture/subsystems/README.md) | 跨模块协作、变更边界或交接接口时 | `server/**`<br>`client/lib/**`<br>`plugins-repo/**`<br>`protocol/**`<br>`docs/design/**` |
