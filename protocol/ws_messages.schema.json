@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://duosync.dev/protocol/ws_messages.v3.schema.json",
+  "title": "DuoSync All-Modes Signaling Schema (Private Duo + Party Room)",
+  "type": "object",
+  "required": [
+    "type",
+    "space_id",
+    "sender_id",
+    "seq",
+    "server_ts",
+    "payload"
+  ],
+  "properties": {
+    "type": {
+      "type": "string",
+      "enum": [
+        "PING",
+        "PONG",
+        "ROOM_SNAPSHOT",
+        "ROSTER_UPDATE",
+        "ROOM_MODE",
+        "ROOM_LOCK",
+        "LOAD_MEDIA",
+        "CLIENT_READY",
+        "BARRIER_STATUS",
+        "FORCE_START",
+        "PLAY_AT",
+        "PLAY_STATE",
+        "PROGRESS_TICK",
+        "SYNC_TICK",
+        "RESYNC_ME",
+        "PEER_STATUS",
+        "CHAT_BUBBLE",
+        "ERROR"
+      ]
+    },
+    "space_id": {
+      "type": "string"
+    },
+    "sender_id": {
+      "type": "string"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "server_ts": {
+      "type": "integer"
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "$defs": {
+    "SpaceKind": {
+      "type": "string",
+      "enum": [
+        "DUO_PRIVATE",
+        "PARTY_ROOM"
+      ]
+    },
+    "RoomLockPayload": {
+      "type": "object",
+      "required": [
+        "is_locked"
+      ],
+      "properties": {
+        "is_locked": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,29 @@
+class AppConfig {
+  /// Optional compile-time relay server URL.
+  /// Note: Solo mode works completely offline even if this server is unreachable!
+  static const String defaultServerUrl = String.fromEnvironment(
+    'DUOSYNC_SERVER_URL',
+    defaultValue: 'http://127.0.0.1:8080',
+  );
+
+  static String toWebSocketUrl({
+    required String httpBaseUrl,
+    required String spaceId,
+    required String deviceId,
+    required String token,
+  }) {
+    final uri = Uri.parse(httpBaseUrl);
+    final wsScheme = uri.scheme == 'https' ? 'wss' : 'ws';
+    return uri
+        .replace(
+          scheme: wsScheme,
+          path: '/ws',
+          queryParameters: {
+            'space_id': spaceId,
+            'device_id': deviceId,
+            'token': token,
+          },
+        )
+        .toString();
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "repo_name": "DuoSync All-Modes Starter Plugin Repository",
+  "updated_at": "2026-12-22T00:00:00Z",
+  "plugins": [
+    {
+      "id": "mock_vod_demo",
+      "name": "公开测试流联调源 (HLS/MP4)",
+      "version": "1.0.0",
+      "type": "video",
+      "script_url": "./examples/mock_vod_demo.js",
+      "description": "免配置站源，支持单人离线测试、单人播放中热升级双人/多人同步测试"
+    },
+    {
+      "id": "maccms_v10_template",
+      "name": "苹果CMS V10 JSON 通用模板源",
+      "version": "1.0.0",
+      "type": "video",
+      "script_url": "./templates/maccms_v10_template.js",
+      "description": "替换 BASE_API_URL 即可快速接入标准 MacCMS V10 站点接口"
+    }
+  ]
+}
