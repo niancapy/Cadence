@@ -2,11 +2,16 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../comic/comic_models.dart';
+import '../comic/local_comic_controller.dart';
 import '../player/local_player_controller.dart';
 import '../plugin/plugin_repository_service.dart';
 import '../protocol/ws_models.dart';
+import 'comic_protocol.dart';
 import 'space_credentials_store.dart';
 import 'ws_client.dart';
+
+part 'comic_sync_controller.dart';
 
 enum MediaFailure { repositoryNotSubscribed, resolutionFailed, timeout }
 
@@ -16,6 +21,9 @@ enum MediaFailure { repositoryNotSubscribed, resolutionFailed, timeout }
 ///   (even mid-episode!) and hot-detach back to `SessionMode.solo` without stopping the video.
 class SyncSessionController extends ChangeNotifier {
   final LocalPlayerController localPlayer;
+  final LocalComicController? localComic;
+  late final ComicSyncController comic = ComicSyncController._(this);
+  void _comicChanged() => notifyListeners();
   final PluginRepositoryService? pluginRepository;
   final SpaceCredentialsStore? credentialsStore;
 
@@ -75,6 +83,7 @@ class SyncSessionController extends ChangeNotifier {
 
   SyncSessionController({
     required this.localPlayer,
+    this.localComic,
     this.createClient = WsClient.forSpace,
     this.pluginRepository,
     this.credentialsStore,
@@ -84,7 +93,7 @@ class SyncSessionController extends ChangeNotifier {
 
   void _wireLocalPlayerHooks() {
     localPlayer.onUserPlayPause = (playing) {
-      if (isSolo || isWaitingRoomReady) return;
+      if (isSolo || comic._blocksVideo || isWaitingRoomReady) return;
       if (!canControlRoom) {
         if (!playing && !isDetached) {
           isDetached = true;
@@ -97,7 +106,7 @@ class SyncSessionController extends ChangeNotifier {
     };
 
     localPlayer.onUserSeek = (posMs) {
-      if (isSolo || isWaitingRoomReady) return;
+      if (isSolo || comic._blocksVideo || isWaitingRoomReady) return;
       if (!canControlRoom) {
         isDetached = true;
         _wsClient?.send('PEER_STATUS', {'state': 'DETACHED'});
@@ -109,7 +118,7 @@ class SyncSessionController extends ChangeNotifier {
     };
 
     localPlayer.onUserSpeedChange = (speed) {
-      if (isSolo || !canControlRoom) return;
+      if (isSolo || comic._blocksVideo || !canControlRoom) return;
       _isSoftCatchingUp = false;
       _broadcastPlayState('SPEED', isPlaying: localPlayer.isPlaying);
     };
@@ -121,6 +130,7 @@ class SyncSessionController extends ChangeNotifier {
   void attachSpace(
     SpaceCredentials creds, {
     bool promoteCurrentPlayback = false,
+    bool promoteCurrentComic = false,
   }) {
     _teardownWsOnly();
 
@@ -129,11 +139,14 @@ class SyncSessionController extends ChangeNotifier {
     controlMode = creds.controlMode;
     spaceName = creds.spaceName;
     unawaited(_saveSpace());
-    _promoteLocalMediaOnSnapshot =
-        promoteCurrentPlayback && localPlayer.currentMedia != null;
+    _promoteLocalMediaOnSnapshot = !promoteCurrentComic &&
+        promoteCurrentPlayback &&
+        localPlayer.currentMedia != null;
+    comic._invite = promoteCurrentComic;
 
     final client = createClient(creds);
     _wsClient = client;
+    client.onDisconnect = comic._disconnect;
     _wsSub = client.messages.listen(_onWsMessage);
     client.connect();
 
@@ -154,13 +167,17 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   Future<void> _saveSpace(
-      {SharedMediaDescriptor? media, bool clearLastMedia = false}) async {
+      {SharedMediaDescriptor? media,
+      ComicMedia? lastComic,
+      bool clearLastMedia = false}) async {
     final store = credentialsStore;
     if (store == null) return;
     final credentials = activeCredentials!;
     try {
       await store.save(credentials,
-          lastMedia: media, clearLastMedia: clearLastMedia);
+          lastMedia: media,
+          lastComic: lastComic,
+          clearLastMedia: clearLastMedia);
       if (_wsClient != null &&
           activeCredentials == credentials &&
           credentialsSaveError != null) {
@@ -224,11 +241,16 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void forceStartBarrier() {
+    if (comic._blocksVideo) return;
     _wsClient?.send('FORCE_START', {});
   }
 
   void resyncToRoom() {
     if (isSolo) return;
+    if (comic.active) {
+      comic._resync();
+      return;
+    }
     // RESYNC_ME only sends the clock. A failed load needs a fresh media snapshot.
     if (mediaError != null) {
       attachSpace(activeCredentials!);
@@ -255,7 +277,10 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void notifyAppLifecycle({required bool inBackground}) {
+    if (inBackground) unawaited(localComic?.flush());
     if (isSolo) return;
+    comic._background = inBackground;
+    if (inBackground) comic._cancelGesture();
     if (isDetached && !inBackground) return;
     _wsClient?.send('PEER_STATUS', {
       'state': inBackground ? 'BACKGROUND' : 'ONLINE',
@@ -286,6 +311,7 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void _sendProgressTick() {
+    if (comic._blocksVideo) return;
     final clock = _wsClient?.clockSync;
     if (clock == null ||
         timekeeperId != myDeviceId ||
@@ -318,6 +344,35 @@ class SyncSessionController extends ChangeNotifier {
     if (env.type == 'ROOM_SNAPSHOT') {
       _resetPlaybackSync();
       _latestSeq = 0;
+    }
+    if (comic._blocksVideo &&
+        const {'PLAY_AT', 'PLAY_STATE', 'SYNC_TICK', 'BARRIER_STATUS'}
+            .contains(env.type)) {
+      return;
+    }
+    try {
+      if (env.type.startsWith('COMIC_')) {
+        comic._receive(env);
+        return;
+      }
+      if (env.type == 'LOAD_MEDIA') {
+        if (comic._load(env)) return;
+      }
+      if (env.type == 'ROOM_SNAPSHOT') {
+        mode = SessionMode.fromSpaceKind(env.payload['space_kind'] as String?);
+        spaceName = env.payload['space_name'] as String? ?? spaceName;
+        _updateRoster(env.payload);
+        if (comic._snapshot(env)) {
+          _promoteLocalMediaOnSnapshot = false;
+          return;
+        }
+      }
+    } on FormatException {
+      comic._invalidMessage();
+      return;
+    } on TypeError {
+      comic._invalidMessage();
+      return;
     }
     if (env.seq > 0 && env.seq < _latestSeq && env.type == 'PLAY_STATE') {
       return;
@@ -376,6 +431,7 @@ class SyncSessionController extends ChangeNotifier {
         break;
       case 'ERROR':
         final msg = env.payload['message'] as String? ?? '';
+        if (comic._error(msg)) return;
         if (msg.isNotEmpty) _setNotice(msg);
         break;
     }
@@ -391,14 +447,14 @@ class SyncSessionController extends ChangeNotifier {
         .map((e) =>
             RoomMemberPresence.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
+    comic._positions.removeWhere(
+        (id, _) => !members.any((m) => m.deviceId == id && m.isOnline));
+    comic._memberModes
+        .removeWhere((id, _) => !comic._positions.containsKey(id));
     notifyListeners();
   }
 
   Future<void> _handleRoomSnapshot(Map<String, dynamic> payload) async {
-    mode = SessionMode.fromSpaceKind(payload['space_kind'] as String?);
-    spaceName = payload['space_name'] as String? ?? spaceName;
-    _updateRoster(payload);
-
     // Hot-promote solo playback directly into the room!
     final promote = _promoteLocalMediaOnSnapshot;
     _promoteLocalMediaOnSnapshot = false;
@@ -631,6 +687,7 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void _teardownWsOnly() {
+    comic._reset();
     _tickTimer?.cancel();
     _wsSub?.cancel();
     _wsClient?.dispose();

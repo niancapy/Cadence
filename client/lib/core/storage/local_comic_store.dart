@@ -1,0 +1,164 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../comic/comic_models.dart';
+
+class ComicEntry {
+  final ComicMedia media;
+  final bool favorite;
+  final bool started;
+  final Set<String> readChapterIds;
+  final Map<String, String> chapters;
+
+  ComicEntry(this.media,
+      {this.favorite = false,
+      this.started = false,
+      Set<String> readChapterIds = const {},
+      Map<String, String> chapters = const {}})
+      : readChapterIds = Set.unmodifiable(readChapterIds),
+        chapters = Map.unmodifiable(chapters);
+
+  int get unreadCount =>
+      chapters.keys.where((id) => !readChapterIds.contains(id)).length;
+
+  factory ComicEntry.fromJson(Map<String, dynamic> data) => ComicEntry(
+        ComicMedia.fromJson(data['media']),
+        favorite: data['favorite'] as bool,
+        started: data['started'] as bool,
+        readChapterIds:
+            ((data['read_chapter_ids'] as List?) ?? []).map(comicId).toSet(),
+        chapters: (data['chapters'] as Map<String, dynamic>)
+            .map((id, title) => MapEntry(comicId(id), comicText(title))),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'media': media.toJson(),
+        'favorite': favorite,
+        'started': started,
+        'read_chapter_ids': readChapterIds.toList(),
+        'chapters': chapters,
+      };
+}
+
+/// Only logical coordinates and the offline chapter directory survive restart.
+class LocalComicStore {
+  static const _key = 'cadence_comic_library';
+  final SharedPreferences? preferences;
+  LocalComicStore({this.preferences});
+
+  Map<ComicBookKey, ComicEntry> _entries = const {};
+  ComicPreferences _settings = const ComicPreferences();
+  ComicPreferences get settings => _settings;
+  Iterable<ComicEntry> get favorites =>
+      _entries.values.where((e) => e.favorite);
+  Iterable<ComicEntry> get history =>
+      _entries.values.toList().reversed.where((e) => e.started);
+  ComicEntry? operator [](ComicBookKey book) => _entries[book];
+
+  bool _loaded = false;
+  Future<void> _tail = Future.value();
+
+  Future<void> load() => _commit();
+  Future<void> reset() => _commit(reset: true);
+  Future<void> setPreferences(ComicPreferences settings) =>
+      _commit(settings: settings);
+  Future<void> setFavorite(ComicMedia media, bool favorite) =>
+      _commit(media: media, favorite: favorite);
+  Future<void> cacheBook(
+          ComicMedia media, Map<String, String> chapters) =>
+      _commit(
+          media: media,
+          chapters: chapters
+              .map((id, title) => MapEntry(comicId(id), comicText(title))));
+  Future<void> markRead(ComicMedia media) => _commit(media: media, read: true);
+  Future<void> saveProgress(ComicMedia media, {bool reachedEnd = false}) =>
+      _commit(media: media, progress: true, read: reachedEnd);
+
+  void _restore(String? raw) {
+    if (raw == null) return;
+    try {
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      final entries = (data['books'] as List)
+          .cast<Map<String, dynamic>>()
+          .map(ComicEntry.fromJson);
+      final books = {for (final entry in entries) entry.media.book: entry};
+      final settings = ComicPreferences(
+        layout: ComicLayout.values.byName(data['layout']),
+        fit: ComicFit.values.byName(data['fit']),
+        singleCover: data['single_cover'] as bool,
+      );
+      _entries = books;
+      _settings = settings;
+    } on TypeError {
+      throw const FormatException('漫画书架数据损坏');
+    } on ArgumentError {
+      throw const FormatException('漫画偏好数据损坏');
+    } on FormatException {
+      throw const FormatException('漫画书架数据损坏');
+    }
+  }
+
+  Future<void> _commit(
+      {ComicMedia? media,
+      bool progress = false,
+      bool read = false,
+      bool? favorite,
+      Map<String, String>? chapters,
+      ComicPreferences? settings,
+      bool reset = false}) async {
+    final previous = _tail;
+    final done = Completer<void>();
+    _tail = done.future;
+    try {
+      await previous;
+      final prefs = preferences ?? await SharedPreferences.getInstance();
+      if (reset) {
+        if (!await prefs.remove(_key)) throw StateError('漫画书架重置失败');
+        _entries = const {};
+        _settings = const ComicPreferences();
+        _loaded = true;
+        return;
+      }
+      if (!_loaded) {
+        _restore(prefs.getString(_key));
+        _loaded = true;
+      }
+      if (media == null && settings == null) return;
+      final books = {..._entries};
+      if (media != null) {
+        final old = books[media.book] ?? ComicEntry(media);
+        final updated = ComicEntry(progress || !old.started ? media : old.media,
+            favorite: favorite ?? old.favorite,
+            started: progress || old.started,
+            readChapterIds: {
+              ...old.readChapterIds,
+              if (read) media.position.chapterId
+            },
+            chapters: chapters ?? old.chapters);
+        if (progress) books.remove(media.book);
+        books[media.book] = updated;
+      }
+      final next = settings ?? _settings;
+      final data = jsonEncode({
+        'books': books.values.map((e) => e.toJson()).toList(),
+        'layout': next.layout.name,
+        'fit': next.fit.name,
+        'single_cover': next.singleCover
+      });
+      // SharedPreferences updates its own cache before the platform write completes.
+      var saved = false;
+      try {
+        saved = await prefs.setString(_key, data);
+        if (!saved) throw StateError('漫画书架保存失败，请重试');
+      } finally {
+        if (!saved) await prefs.reload();
+      }
+      _entries = books;
+      _settings = next;
+    } finally {
+      done.complete();
+    }
+  }
+}

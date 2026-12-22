@@ -1,0 +1,217 @@
+import 'dart:ui';
+
+typedef ComicBookKey = ({String repoUrl, String pluginId, String mediaId});
+typedef ComicChapterPagesLoader = Future<List<ComicPageSource>> Function(
+    ComicMedia media);
+
+enum ComicLayout { strip, rightToLeft, leftToRight, spread }
+
+enum ComicFit { width, height, contain, original }
+
+class ComicPreferences {
+  final ComicLayout layout;
+  final ComicFit fit;
+  final bool singleCover;
+
+  const ComicPreferences(
+      {this.layout = ComicLayout.strip,
+      this.fit = ComicFit.width,
+      this.singleCover = false});
+
+  int spreadIndex(int page) =>
+      layout != ComicLayout.spread ? page : (page + (singleCover ? 1 : 0)) ~/ 2;
+
+  List<int> visiblePages(int page, int count) {
+    RangeError.checkValueInInterval(page, 0, count - 1);
+    if (layout != ComicLayout.spread || (singleCover && page == 0)) {
+      return [page];
+    }
+    final first = spreadIndex(page) * 2 - (singleCover ? 1 : 0);
+    return [first, if (first + 1 < count) first + 1];
+  }
+}
+
+class ComicPageSource {
+  final int index;
+  final String url;
+  final Map<String, String> httpHeaders;
+  final int? width;
+  final int? height;
+
+  ComicPageSource(
+      {required this.index,
+      required this.url,
+      Map<String, String> httpHeaders = const {},
+      this.width,
+      this.height})
+      : httpHeaders = Map.unmodifiable(httpHeaders);
+}
+
+String comicId(Object? value) {
+  if (value is! String ||
+      !RegExp(r'^[\p{L}\p{N}_][\p{L}\p{N}_.:-]*$', unicode: true)
+          .hasMatch(value)) {
+    throw const FormatException('漫画标识无效');
+  }
+  return comicText(value);
+}
+
+final _mediaFile = RegExp(
+    r'\.(jpe?g|png|gif|webp|avif|bmp|svg|mp4|m3u8|webm|html?)\b',
+    caseSensitive: false);
+
+String comicText(Object? value) {
+  if (value is! String ||
+      _mediaFile.hasMatch(value) ||
+      RegExp(r'//|\\|(?:data|javascript|file|blob|https?):|www\.|<script|[?&](?:sig|token|signature)=',
+              caseSensitive: false)
+          .hasMatch(value)) {
+    throw const FormatException('漫画文本中不能包含链接');
+  }
+  return value;
+}
+
+double comicRatio(Object? value) {
+  if (value is! num || !value.isFinite || value < 0 || value > 1) {
+    throw const FormatException('漫画坐标超出范围');
+  }
+  return value.toDouble();
+}
+
+int comicIndex(Object? value) {
+  if (value is! int || value < 0) throw const FormatException('漫画序号无效');
+  return value;
+}
+
+class ComicPosition {
+  final String chapterId;
+  final int pageIndex;
+  final double viewportRatio;
+
+  ComicPosition(this.chapterId, this.pageIndex, [this.viewportRatio = 0]) {
+    comicId(chapterId);
+    comicIndex(pageIndex);
+    comicRatio(viewportRatio);
+  }
+
+  factory ComicPosition.fromJson(Map<String, dynamic> json) => ComicPosition(
+      comicId(json['chapter_id']),
+      comicIndex(json['page_index']),
+      comicRatio(json['viewport_ratio']));
+
+  Map<String, dynamic> toJson() => {
+        'chapter_id': chapterId,
+        'page_index': pageIndex,
+        'viewport_ratio': viewportRatio,
+      };
+
+  /// Image bounds and scroll offset use the same content coordinate system.
+  factory ComicPosition.strip(String chapterId, List<Rect> images,
+      {required double scrollOffset, double hudHeight = 0}) {
+    final top = scrollOffset + hudHeight;
+    final index = images.indexWhere((r) => r.bottom > top);
+    if (index < 0) return ComicPosition(chapterId, images.length - 1, 1);
+    final image = images[index];
+    return ComicPosition(
+        chapterId, index, ((top - image.top) / image.height).clamp(0.0, 1.0));
+  }
+
+  double scrollOffset(Rect image,
+          {required double maxScrollExtent, double hudHeight = 0}) =>
+      (image.top + viewportRatio * image.height - hudHeight)
+          .clamp(0.0, maxScrollExtent);
+
+  @override
+  bool operator ==(Object other) =>
+      other is ComicPosition &&
+      chapterId == other.chapterId &&
+      pageIndex == other.pageIndex &&
+      viewportRatio == other.viewportRatio;
+  @override
+  int get hashCode => Object.hash(chapterId, pageIndex, viewportRatio);
+}
+
+class ComicMedia {
+  final ComicBookKey book;
+  final ComicPosition position;
+  final String title;
+  final String chapterTitle;
+
+  ComicMedia(
+      {required this.book,
+      required this.position,
+      this.title = '',
+      this.chapterTitle = ''}) {
+    comicId(book.pluginId);
+    comicId(book.mediaId);
+    final uri = Uri.tryParse(book.repoUrl);
+    if (book.repoUrl != 'local://custom' &&
+        (uri == null ||
+            uri.scheme != 'https' ||
+            uri.host.isEmpty ||
+            uri.userInfo.isNotEmpty ||
+            !uri.path.endsWith('.json') ||
+            _mediaFile.hasMatch(uri.path) ||
+            book.repoUrl.contains('\\') ||
+            uri.hasQuery ||
+            uri.hasFragment)) {
+      throw const FormatException('漫画仓库地址无效');
+    }
+    comicText(title);
+    comicText(chapterTitle);
+  }
+
+  bool sameChapter(ComicMedia other) =>
+      other.book == book && other.position.chapterId == position.chapterId;
+
+  ComicMedia at(ComicPosition next) {
+    if (next.chapterId != position.chapterId) {
+      throw const FormatException('漫画话号不匹配');
+    }
+    return ComicMedia(
+        book: book, position: next, title: title, chapterTitle: chapterTitle);
+  }
+
+  factory ComicMedia.fromJson(Map<String, dynamic> json) {
+    const fields = {
+      'media_type',
+      'plugin_id',
+      'repo_url',
+      'media_id',
+      'comic_id',
+      'chapter_id',
+      'page_index',
+      'viewport_ratio',
+      'title',
+      'chapter_title'
+    };
+    if (json['media_type'] != 'comic' ||
+        json.containsKey('media_id') == json.containsKey('comic_id') ||
+        json['repo_url'] is! String ||
+        json.keys.any((key) => !fields.contains(key) || json[key] == null)) {
+      throw const FormatException('漫画媒体字段无效');
+    }
+    return ComicMedia(
+        book: (
+          repoUrl: json['repo_url'] as String,
+          pluginId: comicId(json['plugin_id']),
+          mediaId: comicId(json['media_id'] ?? json['comic_id'])
+        ),
+        position: ComicPosition(
+            comicId(json['chapter_id']),
+            comicIndex(json['page_index'] ?? 0),
+            comicRatio(json['viewport_ratio'] ?? 0)),
+        title: comicText(json['title'] ?? ''),
+        chapterTitle: comicText(json['chapter_title'] ?? ''));
+  }
+
+  Map<String, dynamic> toJson() => {
+        'media_type': 'comic',
+        'plugin_id': book.pluginId,
+        'repo_url': book.repoUrl,
+        'media_id': book.mediaId,
+        ...position.toJson(),
+        if (title.isNotEmpty) 'title': title,
+        if (chapterTitle.isNotEmpty) 'chapter_title': chapterTitle,
+      };
+}
