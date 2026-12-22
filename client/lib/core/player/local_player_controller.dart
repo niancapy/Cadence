@@ -39,7 +39,7 @@ class LocalPlayerController extends ChangeNotifier {
   StreamSubscription? _playingSub;
   StreamSubscription<PlayerLog>? _gpuErrors;
   NativePlayer? _fallbackPlayer;
-  bool _waitingForOutput = false;
+  Duration? Function()? _outputSeek;
   Timer? _historySaveTimer;
 
   LocalPlayerController({
@@ -89,18 +89,21 @@ class LocalPlayerController extends ChangeNotifier {
       await native.setProperty('vid', '1');
       if (_disposed || openId != _openId || resumeMs == 0) return;
       // EGL failure resets a pending seek. Seeking before the new output is ready can skip to the next keyframe.
-      final position = currentPositionMs == 0 ? resumeMs : currentPositionMs;
+      final position = currentPositionMs == 0
+          ? Duration(milliseconds: resumeMs)
+          : player.state.position;
       resumeMs = 0;
-      _waitingForOutput = true;
+      _outputSeek = () => position;
       await native.observeProperty('vo-configured', (configured) async {
         if (_disposed || configured != 'yes') return;
-        _waitingForOutput = false;
+        final target = _outputSeek?.call();
+        _outputSeek = null;
+        if (openId == _openId && target != null) {
+          // The seek reply is delivered by the same mpv event loop.
+          unawaited(runRemoteAction(() => player.seek(target)));
+        }
         await native.unobserveProperty('vo-configured',
             waitForInitialization: false);
-        if (!_disposed && openId == _openId) {
-          // The seek reply is delivered by the same mpv event loop.
-          unawaited(player.seek(Duration(milliseconds: position)));
-        }
       }, waitForInitialization: false);
     }, waitForInitialization: false);
   }
@@ -112,6 +115,37 @@ class LocalPlayerController extends ChangeNotifier {
 
   /// Executes an operation driven by remote WebSocket signaling without firing local user callbacks.
   Future<void> runRemoteAction(Future<void> Function() action) async {
+    final previous = _outputSeek;
+    if (previous == null) return _runGuarded(action);
+
+    // NativePlayer.seek emits completed=false even when time-pos lags.
+    // A pause or rate change alone must retain the previous target.
+    var sought = false;
+    final subscription = player.stream.completed.listen((completed) {
+      if (!completed) sought = true;
+    });
+    final before = player.state.position;
+    Duration? target;
+    _outputSeek = () {
+      if (target != null) return target;
+      final current = player.state.position;
+      return _remoteActions > 0 || current == before ? null : current;
+    };
+    try {
+      await _runGuarded(action);
+      // Let the asynchronous completed stream deliver the seek notification.
+      await Future<void>.value();
+      if (player.state.position != before) {
+        target = player.state.position;
+      } else if (!sought) {
+        target = previous();
+      }
+    } finally {
+      await subscription.cancel();
+    }
+  }
+
+  Future<void> _runGuarded(Future<void> Function() action) async {
     _remoteActions++;
     try {
       await action();
@@ -209,7 +243,8 @@ class LocalPlayerController extends ChangeNotifier {
   }
 
   Future<void> seekByUser(Duration target) async {
-    await runRemoteAction(() => player.seek(target));
+    if (_outputSeek != null) _outputSeek = () => target;
+    await _runGuarded(() => player.seek(target));
     onUserSeek?.call(target.inMilliseconds);
     await _persistLocalProgress(positionMs: target.inMilliseconds);
   }
@@ -218,7 +253,7 @@ class LocalPlayerController extends ChangeNotifier {
     if (!speed.isFinite || speed <= 0) {
       throw ArgumentError.value(speed, 'speed');
     }
-    await runRemoteAction(() => player.setRate(speed));
+    await _runGuarded(() => player.setRate(speed));
     baseSpeed = speed;
     notifyListeners();
     onUserSpeedChange?.call(speed);
@@ -244,7 +279,7 @@ class LocalPlayerController extends ChangeNotifier {
     _historySaveTimer?.cancel();
     _playingSub?.cancel();
     _gpuErrors?.cancel();
-    if (_waitingForOutput) {
+    if (_outputSeek != null) {
       unawaited(_fallbackPlayer!
           .unobserveProperty('vo-configured', waitForInitialization: false));
     }

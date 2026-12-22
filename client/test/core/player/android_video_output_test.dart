@@ -4,17 +4,23 @@ import 'package:cadence_client/core/player/local_player_controller.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'test_player.dart';
 
 class _Streams extends Fake implements PlayerStream {
   final logs = StreamController<PlayerLog>.broadcast();
+  final playback = StreamController<bool>.broadcast();
+  final completions = StreamController<bool>.broadcast();
+
+  @override
+  Stream<bool> get completed => completions.stream.distinct();
 
   @override
   Stream<PlayerLog> get log => logs.stream;
 
   @override
-  Stream<bool> get playing => const Stream.empty();
+  Stream<bool> get playing => playback.stream;
 }
 
 class _AndroidPlayer extends Fake implements NativePlayer {
@@ -26,6 +32,8 @@ class _AndroidPlayer extends Fake implements NativePlayer {
   final properties = {'vo': 'gpu', 'hwdec': 'no', 'vid': 'no'};
   Future<void> Function(String)? onOutput;
   Future<void> Function(String)? onConfigured;
+  Completer<void>? seekReply;
+  bool reportPosition = true;
 
   void log(String text, {String prefix = 'vo/gpu'}) {
     stream.logs.add(PlayerLog(prefix: prefix, level: 'error', text: text));
@@ -34,6 +42,21 @@ class _AndroidPlayer extends Fake implements NativePlayer {
   @override
   Future<void> seek(Duration duration, {bool synchronized = true}) async {
     writes.add('seek=${duration.inMilliseconds}');
+    await seekReply?.future;
+    if (reportPosition) state = state.copyWith(position: duration);
+    stream.completions.add(false);
+  }
+
+  @override
+  Future<void> play({bool synchronized = true}) async {
+    state = state.copyWith(playing: true);
+    stream.playback.add(true);
+  }
+
+  @override
+  Future<void> pause({bool synchronized = true}) async {
+    state = state.copyWith(playing: false);
+    stream.playback.add(false);
   }
 
   @override
@@ -45,8 +68,8 @@ class _AndroidPlayer extends Fake implements NativePlayer {
       await fn('no');
       return;
     }
-    expect(property, 'vo');
-    expect(onOutput, isNull);
+    expectSync(property, 'vo');
+    expectSync(onOutput, isNull);
     onOutput = fn;
     // libmpv sends the current value when observation starts.
     await fn(properties[property]!);
@@ -80,14 +103,17 @@ void main() {
   late LocalPlayerController local;
 
   void start(TargetPlatform platform) {
+    SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = platform;
     native = _AndroidPlayer();
     player = Player(platformPlayer: native);
     local = LocalPlayerController(
         player: player, resolveStream: (_) async => source);
+    debugDefaultTargetPlatformOverride = null;
     addTearDown(() async {
-      debugDefaultTargetPlatformOverride = null;
       await native.stream.logs.close();
+      await native.stream.playback.close();
+      await native.stream.completions.close();
     });
   }
 
@@ -155,6 +181,127 @@ void main() {
     await native.onConfigured!('yes');
     expect(native.writes, [...recovery, 'seek=20000']);
     native.state = const PlayerState();
+    local.dispose();
+  });
+
+  test('same-episode user seeks replace the lost seek, including zero',
+      () async {
+    start(TargetPlatform.android);
+    final seeks = <int>[];
+    local.onUserSeek = seeks.add;
+    local.currentMedia = episode.copyWith(startPositionMs: 10000);
+    native.log(gpuFailure);
+    await pumpEventQueue();
+    await local.seekByUser(const Duration(seconds: 25));
+    await local.seekByUser(Duration.zero);
+    await player.play();
+    await native.onConfigured!('yes');
+    await pumpEventQueue();
+    expect(native.writes, [...recovery, 'seek=25000', 'seek=0', 'seek=0']);
+    expect(local.currentPositionMs, 0);
+    expect(local.isPlaying, isTrue);
+    expect(seeks, [25000, 0]);
+    local.dispose();
+  });
+
+  test('a remote seek and pause supersede the pending user position', () async {
+    start(TargetPlatform.android);
+    local.currentMedia = episode.copyWith(startPositionMs: 10000);
+    native.log(gpuFailure);
+    await pumpEventQueue();
+    await player.play();
+    await local.seekByUser(const Duration(seconds: 25));
+    await local.runRemoteAction(() async {
+      await local.player.seek(const Duration(seconds: 42));
+      await local.player.pause();
+    });
+    // Losing the video track resets time-pos before the output is ready.
+    native.state = native.state.copyWith(position: Duration.zero);
+    await native.onConfigured!('yes');
+    await pumpEventQueue();
+    expect(
+        native.writes, [...recovery, 'seek=25000', 'seek=42000', 'seek=42000']);
+    expect(local.currentPositionMs, 42000);
+    expect(local.isPlaying, isFalse);
+    local.dispose();
+  });
+
+  test('output readiness cannot queue an old seek behind a pending remote seek',
+      () async {
+    start(TargetPlatform.android);
+    local.currentMedia = episode.copyWith(startPositionMs: 10000);
+    native.log(gpuFailure);
+    await pumpEventQueue();
+    native.seekReply = Completer<void>();
+    final remote = local
+        .runRemoteAction(() => local.player.seek(const Duration(seconds: 42)));
+    await native.onConfigured!('yes');
+    native.seekReply!.complete();
+    await remote;
+    expect(native.writes, [...recovery, 'seek=42000']);
+    expect(local.currentPositionMs, 42000);
+    local.dispose();
+  });
+
+  test('a remote pause alone keeps the pending seek and stays paused',
+      () async {
+    start(TargetPlatform.android);
+    local.currentMedia = episode.copyWith(startPositionMs: 10000);
+    await player.play();
+    native.log(gpuFailure);
+    await pumpEventQueue();
+    await local.runRemoteAction(player.pause);
+    await native.onConfigured!('yes');
+    await pumpEventQueue();
+    expect(local.currentPositionMs, 10000);
+    expect(local.isPlaying, isFalse);
+    local.dispose();
+  });
+
+  test('a remote seek reply can precede the position notification', () async {
+    start(TargetPlatform.android);
+    local.currentMedia = episode.copyWith(startPositionMs: 10000);
+    native.log(gpuFailure);
+    await pumpEventQueue();
+    native.reportPosition = false;
+    await local
+        .runRemoteAction(() => local.player.seek(const Duration(seconds: 42)));
+    native.state = const PlayerState(position: Duration(seconds: 42));
+    await native.onConfigured!('yes');
+    expect(native.writes, [...recovery, 'seek=42000', 'seek=42000']);
+    local.dispose();
+  });
+
+  testWidgets('recovery suppresses callbacks through seek reply and 350 ms',
+      (tester) async {
+    start(TargetPlatform.android);
+    final seeks = <int>[];
+    final playback = <bool>[];
+    local.onUserSeek = seeks.add;
+    local.onUserPlayPause = playback.add;
+    local.currentMedia = episode.copyWith(startPositionMs: 10000);
+    native.log(gpuFailure);
+    await tester.pump();
+    native.seekReply = Completer<void>();
+    await native.onConfigured!('yes');
+    expect(native.writes, [...recovery, 'seek=10000']);
+    await tester.pump(const Duration(seconds: 1));
+    expect(local.inRemoteGuard, isTrue);
+    native.stream.playback.add(true);
+    await tester.pump();
+    native.seekReply!.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 349));
+    native.stream.playback.add(false);
+    await tester.pump();
+    expect(local.inRemoteGuard, isTrue);
+    expect(playback, isEmpty);
+    expect(seeks, isEmpty);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(local.inRemoteGuard, isFalse);
+    await player.play();
+    await tester.pump();
+    expect(playback, [true]);
     local.dispose();
   });
 

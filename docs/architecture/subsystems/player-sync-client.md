@@ -14,7 +14,9 @@
 
 仅在 Android 原生播放器上，`LocalPlayerController` 从 `stream.log` 捕获首条 `vo/gpu` 或其子模块的 `EGL_BAD_ATTRIBUTE`、`Could not create EGL context` 或 `Failed initializing any suitable GPU context`。此时开始观察 mpv 的 `vo`。首次通知和 Surface 重挂后插件写回 `gpu` 时，依次设置 `vo=mediacodec_embed`、`hwdec=mediacodec`、`vid=1`，在原 `Player` 上重新启用视频轨。Surface 分离时的 `null` 和降级自身产生的通知均跳过。控制器释放时注销监听。
 
-若首次降级前已完成续播或同步定位，视频轨失效可能让进度归零。收到 `vo-configured=yes` 后，按降级时的进度发起一次定位，进度归零时使用本集起点。换片或后续 Surface 重挂时跳过旧起点。模拟器上首次定位可能落在目标之后的关键帧。
+若首次降级前已完成续播或同步定位，视频轨失效可能让进度归零。降级时先记下当前进度，进度已归零时使用本集起点。等待 `vo-configured=yes` 期间，同集新定位优先。用户拖动直接更新目标，包括显式跳回零点。远端操作直接调用 `Player.seek`，控制器利用 `media_kit` 1.2.6 每次定位发出的 `completed=false` 区分定位与单纯暂停或调速，优先记录操作完成时的新进度。若位置通知晚到，输出就绪时再读一次。远端命令仍在执行或新进度尚未上报时，交由该命令完成定位，跳过旧目标。
+
+输出就绪后，恢复定位最多执行一次，沿用播放器当前的播放或暂停状态。内部定位经过 `runRemoteAction`，在执行期间及最后一个重叠操作结束后 350 ms 内抑制回发，只有用户主动定位才调用 `onUserSeek`。换片或后续 Surface 重挂时跳过旧起点。模拟器上首次定位可能落在目标之后的关键帧。
 
 此策略依赖 Android MediaCodec 能解码当前片源。API 36 x86_64 模拟器上，Sintel MP4 和 Big Buck Bunny 720p HLS 可出帧，Big Buck Bunny 1080p HLS 冷启动仍可能阻塞在模拟器 H.264 解码器等待输出缓冲区的调用中。
 
