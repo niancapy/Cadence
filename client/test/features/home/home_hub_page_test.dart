@@ -280,7 +280,7 @@ void main() {
             expect(find.byType(NavigationRail), findsNothing);
           }
 
-          for (final tabLabel in const ['同看', '片源', '设置', '观影']) {
+          for (final tabLabel in const ['同看', '片源', '设置', '发现']) {
             await tester.tap(find.text(tabLabel).last);
             await tester.pumpAndSettle();
             expect(
@@ -891,7 +891,7 @@ void main() {
           expect(themeBtnSize.width, greaterThanOrEqualTo(48));
           expect(themeBtnSize.height, greaterThanOrEqualTo(48));
 
-          for (final tabLabel in const ['同看', '片源', '设置', '观影']) {
+          for (final tabLabel in const ['同看', '片源', '设置', '发现']) {
             await tester.tap(find.text(tabLabel).last);
             await tester.pumpAndSettle();
             expect(
@@ -1126,6 +1126,58 @@ void main() {
       );
       expect(find.text('全部片源服务维护中'), findsOneWidget);
       expect(find.byKey(const ValueKey('home_search_retry_btn')), findsOneWidget);
+    });
+
+    testWidgets(
+        'Discovery primary tab uses「发现」label, switches seamlessly between 影视 and 漫画 bookshelf, and supports comic search',
+        (tester) async {
+      await pumpHomeHub(tester, surfaceSize: const Size(1280, 800));
+
+      expect(find.text('发现'), findsWidgets);
+      expect(find.text('观影'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('home_discovery_filter_segmented')),
+        findsOneWidget,
+      );
+      expect(find.text('精选片库'), findsOneWidget);
+
+      // Switch to 漫画 segment -> renders continue reading + 2:3 bookshelf grid
+      await tester.tap(find.byKey(const ValueKey('home_discovery_comic_segment')));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('comic_shelf_section')), findsOneWidget);
+      expect(find.text('继续阅读'), findsOneWidget);
+      expect(find.text('我的书架'), findsOneWidget);
+      expect(find.byKey(const ValueKey('comic_shelf_card_clocktower')), findsOneWidget);
+      // clocktower has 5 chapters and 2 read -> unread badge == 3
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('comic_unread_badge_clocktower')),
+          matching: find.text('3'),
+        ),
+        findsOneWidget,
+      );
+      // moss_store has all 2 chapters read -> unread badge completely omitted
+      expect(
+        find.byKey(const ValueKey('comic_unread_badge_moss_store')),
+        findsNothing,
+      );
+
+      // Search comic inside unified Discovery search pill
+      await tester.enterText(
+        find.byKey(const ValueKey('home_search_input')),
+        '沿河',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('搜索漫画「沿河」(1)'), findsOneWidget);
+      expect(find.byKey(const ValueKey('comic_shelf_card_river')), findsOneWidget);
+      expect(find.byKey(const ValueKey('comic_shelf_card_clocktower')), findsNothing);
+
+      // Switch back to 影视 cleanly
+      await tester.tap(find.byKey(const ValueKey('home_discovery_video_segment')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('comic_shelf_section')), findsNothing);
     });
   });
 }

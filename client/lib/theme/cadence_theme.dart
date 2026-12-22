@@ -1141,6 +1141,37 @@ double cadenceExtraBottomClearance(
   return extra > 0 ? extra : 0;
 }
 
+/// Restrained paper backdrop choices for the comic reader canvas.
+enum ComicPaperTheme {
+  followTheme,
+  pureWhite,
+  warmSepia,
+  pureBlack;
+
+  String get label => switch (this) {
+        ComicPaperTheme.followTheme => '跟随主题',
+        ComicPaperTheme.pureWhite => '纯白',
+        ComicPaperTheme.warmSepia => '护眼米黄',
+        ComicPaperTheme.pureBlack => '纯黑',
+      };
+
+  Color resolveBackgroundColor(ColorScheme scheme) => switch (this) {
+        ComicPaperTheme.followTheme => scheme.brightness == Brightness.dark
+            ? const Color(0xFF12141A)
+            : const Color(0xFFF3F5F8),
+        ComicPaperTheme.pureWhite => const Color(0xFFFFFFFF),
+        ComicPaperTheme.warmSepia => const Color(0xFFF5EFE0),
+        ComicPaperTheme.pureBlack => const Color(0xFF0B0C0F),
+      };
+
+  bool isDarkSurface(ColorScheme scheme) => switch (this) {
+        ComicPaperTheme.followTheme => scheme.brightness == Brightness.dark,
+        ComicPaperTheme.pureWhite => false,
+        ComicPaperTheme.warmSepia => false,
+        ComicPaperTheme.pureBlack => true,
+      };
+}
+
 /// Shorthand accessor for `CadenceTokens` from `BuildContext`.
 extension CadenceThemeContext on BuildContext {
   CadenceTokens get cadence {
