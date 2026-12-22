@@ -110,3 +110,44 @@ func TestMemberCredentials(t *testing.T) {
 	}
 	post(s.handleSpaceInvite, map[string]string{"space_id": id, "device_id": "host", "token": room["token"].(string)}, 200)
 }
+
+func TestComicCapabilityBeforeJoinAndUpgrade(t *testing.T) {
+	store, err := hub.NewSpaceStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, host, code, _, err := store.CreateSpace(hub.SpaceKindDuoPrivate, hub.ControlCoControl, "host", "host", "book", 2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	media := hub.MediaDescriptor{MediaType: "comic", PluginID: "demo", RepoURL: "local://custom", ComicID: "river", ComicPosition: hub.ComicPosition{ChapterID: "river:1"}}
+	if err := store.SaveWatchProgress(sp.SpaceID, &media, 0); err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(store)
+	q := url.Values{"space_id": {sp.SpaceID}, "device_id": {"host"}, "token": {host.Token}}
+	body := `{"code":"` + code + `","device_id":"partner"}`
+	for _, suffix := range []string{"", "comic=0", "comic=true"} {
+		join := httptest.NewRecorder()
+		s.handleSpaceJoin(join, httptest.NewRequest(http.MethodPost, "/api/v1/space/join?"+suffix, strings.NewReader(body)))
+		ws := httptest.NewRecorder()
+		s.handleWS(ws, httptest.NewRequest(http.MethodGet, "/ws?"+q.Encode()+"&"+suffix, nil))
+		for _, w := range []*httptest.ResponseRecorder{join, ws} {
+			if w.Code != 400 || !strings.Contains(w.Body.String(), "COMIC_CAPABILITY_REQUIRED") {
+				t.Fatalf("legacy admission: HTTP %d", w.Code)
+			}
+		}
+	}
+	w := httptest.NewRecorder()
+	s.handleSpaceJoin(w, httptest.NewRequest(http.MethodPost, "/api/v1/space/join?comic=1", strings.NewReader(body)))
+	var result struct {
+		Locked bool                `json:"is_locked"`
+		Media  hub.MediaDescriptor `json:"last_media"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 200 || !result.Locked || result.Media != media {
+		t.Fatalf("capable admission: HTTP %d, result %+v", w.Code, result)
+	}
+}

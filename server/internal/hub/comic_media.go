@@ -1,0 +1,114 @@
+package hub
+
+import (
+	"encoding/json"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+type ComicPosition struct {
+	ChapterID     string  `json:"chapter_id"`
+	PageIndex     int     `json:"page_index"`
+	ViewportRatio float64 `json:"viewport_ratio"`
+}
+
+// Keep the V1 video wire shape, including zero values, on disk and on both transports.
+func (m MediaDescriptor) MarshalJSON() ([]byte, error) {
+	if m.MediaType == "comic" {
+		return json.Marshal(struct {
+			MediaType    string `json:"media_type"`
+			PluginID     string `json:"plugin_id"`
+			RepoURL      string `json:"repo_url"`
+			MediaID      string `json:"media_id,omitempty"`
+			ComicID      string `json:"comic_id,omitempty"`
+			Title        string `json:"title,omitempty"`
+			ChapterTitle string `json:"chapter_title,omitempty"`
+			ComicPosition
+		}{m.MediaType, m.PluginID, m.RepoURL, m.MediaID, m.ComicID, m.Title, m.ChapterTitle, m.ComicPosition})
+	}
+	return json.Marshal(struct {
+		PluginID        string `json:"plugin_id"`
+		RepoURL         string `json:"repo_url"`
+		MediaID         string `json:"media_id"`
+		LineIndex       int    `json:"line_index"`
+		EpID            string `json:"ep_id"`
+		Title           string `json:"title"`
+		EpisodeTitle    string `json:"episode_title,omitempty"`
+		StartPositionMs int64  `json:"start_position_ms"`
+	}{m.PluginID, m.RepoURL, m.MediaID, m.LineIndex, m.EpID, m.Title, m.EpisodeTitle, m.StartPositionMs})
+}
+
+// Go accepts null for scalar fields and matches struct keys case-insensitively.
+// Check exact keys and presence before decoding coordinates where zero is valid.
+func validFields(fields map[string]json.RawMessage, required, optional string) bool {
+	for _, name := range strings.Fields(required) {
+		if fields[name] == nil {
+			return false
+		}
+	}
+	allowed := strings.Fields(required + " " + optional)
+	for name, value := range fields {
+		if string(value) == "null" || !slices.Contains(allowed, name) {
+			return false
+		}
+	}
+	return true
+}
+
+func parseMedia(raw json.RawMessage) (MediaDescriptor, bool) {
+	var m MediaDescriptor
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || json.Unmarshal(raw, &m) != nil {
+		return m, false
+	}
+	if m.MediaType == "comic" {
+		if !validFields(fields, "media_type plugin_id repo_url chapter_id", "media_id comic_id title chapter_title page_index viewport_ratio") ||
+			(fields["comic_id"] == nil) == (fields["media_id"] == nil) {
+			return m, false
+		}
+	} else {
+		// V1 clients may include extra transport fields. Discard them as before.
+		for name, value := range fields {
+			switch strings.ToLower(name) {
+			case "comic_id", "chapter_id", "chapter_title", "page_index", "viewport_ratio":
+				return m, false
+			case "media_type":
+				if name != "media_type" || string(value) != `"video"` {
+					return m, false
+				}
+			}
+		}
+		m.MediaType = ""
+	}
+	return m, m.hasLogicalIDs()
+}
+
+var comicKey = regexp.MustCompile(`^[\pL\pN_][\pL\pN_.:-]*$`)
+var mediaFile = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|webp|avif|bmp|svg|mp4|m3u8|webm|html?)(\b|$)`)
+var linkText = regexp.MustCompile(`(?i)://|//|\\|(?:data|javascript|file|blob|https?):|www\.|<script|[?&](?:sig|token|signature)=`)
+
+func plainComicText(s string) bool {
+	return !linkText.MatchString(s) && !mediaFile.MatchString(s)
+}
+
+func (m MediaDescriptor) validComic() bool {
+	if (m.MediaID == "") == (m.ComicID == "") || m.PageIndex < 0 || m.ViewportRatio < 0 || m.ViewportRatio > 1 {
+		return false
+	}
+	for _, id := range []string{m.PluginID, m.MediaID + m.ComicID, m.ChapterID} {
+		if !comicKey.MatchString(id) || !plainComicText(id) {
+			return false
+		}
+	}
+	if !plainComicText(m.Title) || !plainComicText(m.ChapterTitle) {
+		return false
+	}
+	if m.RepoURL == "local://custom" {
+		return true
+	}
+	u, err := url.Parse(m.RepoURL)
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
+		!strings.ContainsAny(m.RepoURL, "?#\\") && strings.HasSuffix(u.Path, ".json") && !mediaFile.MatchString(u.Path)
+}

@@ -8,24 +8,28 @@ import (
 type MsgType string
 
 const (
-	MsgPing          MsgType = "PING"
-	MsgPong          MsgType = "PONG"
-	MsgRoomSnapshot  MsgType = "ROOM_SNAPSHOT"
-	MsgRosterUpdate  MsgType = "ROSTER_UPDATE"
-	MsgRoomMode      MsgType = "ROOM_MODE"
-	MsgRoomLock      MsgType = "ROOM_LOCK"
-	MsgLoadMedia     MsgType = "LOAD_MEDIA"
-	MsgClientReady   MsgType = "CLIENT_READY"
-	MsgBarrierStatus MsgType = "BARRIER_STATUS"
-	MsgForceStart    MsgType = "FORCE_START"
-	MsgPlayAt        MsgType = "PLAY_AT"
-	MsgPlayState     MsgType = "PLAY_STATE"
-	MsgProgressTick  MsgType = "PROGRESS_TICK"
-	MsgSyncTick      MsgType = "SYNC_TICK"
-	MsgResyncMe      MsgType = "RESYNC_ME"
-	MsgPeerStatus    MsgType = "PEER_STATUS"
-	MsgChatBubble    MsgType = "CHAT_BUBBLE"
-	MsgError         MsgType = "ERROR"
+	MsgPing            MsgType = "PING"
+	MsgPong            MsgType = "PONG"
+	MsgRoomSnapshot    MsgType = "ROOM_SNAPSHOT"
+	MsgRosterUpdate    MsgType = "ROSTER_UPDATE"
+	MsgRoomMode        MsgType = "ROOM_MODE"
+	MsgRoomLock        MsgType = "ROOM_LOCK"
+	MsgLoadMedia       MsgType = "LOAD_MEDIA"
+	MsgComicProgress   MsgType = "COMIC_PROGRESS"
+	MsgComicSyncState  MsgType = "COMIC_SYNC_STATE"
+	MsgComicFollowMode MsgType = "COMIC_FOLLOW_MODE"
+	MsgComicPinBubble  MsgType = "COMIC_PIN_BUBBLE"
+	MsgClientReady     MsgType = "CLIENT_READY"
+	MsgBarrierStatus   MsgType = "BARRIER_STATUS"
+	MsgForceStart      MsgType = "FORCE_START"
+	MsgPlayAt          MsgType = "PLAY_AT"
+	MsgPlayState       MsgType = "PLAY_STATE"
+	MsgProgressTick    MsgType = "PROGRESS_TICK"
+	MsgSyncTick        MsgType = "SYNC_TICK"
+	MsgResyncMe        MsgType = "RESYNC_ME"
+	MsgPeerStatus      MsgType = "PEER_STATUS"
+	MsgChatBubble      MsgType = "CHAT_BUBBLE"
+	MsgError           MsgType = "ERROR"
 )
 
 type SpaceKind string
@@ -52,6 +56,10 @@ type Envelope struct {
 }
 
 type MediaDescriptor struct {
+	MediaType    string `json:"media_type,omitempty"`
+	ComicID      string `json:"comic_id,omitempty"`
+	ChapterTitle string `json:"chapter_title,omitempty"`
+	ComicPosition
 	PluginID        string `json:"plugin_id"`
 	RepoURL         string `json:"repo_url"`
 	MediaID         string `json:"media_id"`
@@ -63,6 +71,12 @@ type MediaDescriptor struct {
 }
 
 func (m MediaDescriptor) hasLogicalIDs() bool {
+	if m.MediaType == "comic" {
+		return m.validComic()
+	}
+	if m.MediaType != "" && m.MediaType != "video" {
+		return false
+	}
 	for _, id := range []string{m.PluginID, m.MediaID, m.EpID} {
 		id = strings.TrimSpace(id)
 		if id == "" || strings.Contains(id, "://") || strings.HasPrefix(id, "//") {
@@ -155,6 +169,8 @@ type MemberPresence struct {
 }
 
 type RoomSnapshotPayload struct {
+	Comic        bool             `json:"comic,omitempty"`
+	ComicState   *ComicState      `json:"comic_state,omitempty"`
 	SpaceKind    SpaceKind        `json:"space_kind"`
 	SpaceName    string           `json:"space_name"`
 	IsLocked     bool             `json:"is_locked"`

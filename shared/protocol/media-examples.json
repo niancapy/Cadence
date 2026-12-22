@@ -1,0 +1,17 @@
+{
+  "video": {"plugin_id":"demo","media_id":"film","ep_id":"ep1"},
+  "explicitVideo": {"media_type":"video","plugin_id":"demo","media_id":"film","ep_id":"ep1"},
+  "comic": {
+    "media_type":"comic","plugin_id":"mock_comic_demo","repo_url":"local://custom",
+    "media_id":"river","chapter_id":"river:2","page_index":3,"viewport_ratio":0.42,
+    "title":"沿河","chapter_title":"渡口"
+  },
+  "comicByID": {"media_type":"comic","plugin_id":"mock_comic_demo","repo_url":"local://custom","comic_id":"river","chapter_id":"river:1"},
+  "invalid": [
+    {"media_type":null,"plugin_id":"demo","media_id":"film","ep_id":"ep1"},
+    {"media_type":"audio","plugin_id":"demo","media_id":"film","ep_id":"ep1"},
+    {"media_type":"comic","plugin_id":"demo","media_id":"river","repo_url":"local://custom","chapter_id":"river:2","ep_id":"ep1"},
+    {"media_type":"comic","plugin_id":"demo","media_id":"river","repo_url":"local://custom","chapter_id":"https://example.invalid/page.jpg"},
+    {"media_type":"comic","plugin_id":"demo","comic_id":"river","repo_url":"local://custom","chapter_id":"river:2","viewport_ratio":1.01}
+  ]
+}

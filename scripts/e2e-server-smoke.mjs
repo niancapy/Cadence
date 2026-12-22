@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import examples from "../shared/protocol/media-examples.json" with { type: "json" };
 
 const media = {
   plugin_id: "mock_vod_demo",
@@ -59,9 +60,9 @@ async function withServer(run) {
   }
 }
 
-async function register(device_id, options, rejection) {
+async function register(device_id, options, rejection, comic = false) {
   const action = options.kind ? "create" : "join";
-  const response = await fetch(`http://${address}/api/v1/space/${action}`, {
+  const response = await fetch(`http://${address}/api/v1/space/${action}${comic ? "?comic=1" : ""}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ device_id, nickname: device_id, ...options }),
@@ -77,16 +78,18 @@ async function register(device_id, options, rejection) {
   return { ...result, device_id };
 }
 
-async function connect({ space_id, device_id, token, kind }) {
+async function connect({ space_id, device_id, token, kind }, comic = false) {
   const query = new URLSearchParams({ space_id, device_id, token });
+  if (comic) query.set("comic", "1");
   const socket = new WebSocket(`ws://${address}/ws?${query}`);
   const messages = on(socket, "message", {
     close: ["error", "close"],
     signal: AbortSignal.timeout(8000),
   });
   let seq = 0;
-  function send(type, payload = {}) {
-    socket.send(JSON.stringify({ type, space_id, sender_id: device_id, seq: ++seq, server_ts: 0, payload }));
+  let applied = 0;
+  function send(type, payload = {}, gestureSeq = ++seq) {
+    socket.send(JSON.stringify({ type, space_id, sender_id: device_id, seq: gestureSeq, server_ts: 0, payload }));
   }
   async function expect(type) {
     while (true) {
@@ -96,12 +99,14 @@ async function connect({ space_id, device_id, token, kind }) {
       assert.equal(message.space_id, space_id);
       if (message.type === "ROSTER_UPDATE") continue;
       assert.equal(message.type, type, `${device_id} expected ${type}, got ${message.type}`);
+      applied = message.seq;
       return message.payload;
     }
   }
   const snapshot = await expect("ROOM_SNAPSHOT");
   assert.equal(snapshot.space_kind, kind);
-  return { send, expect, snapshot };
+  assert.equal(snapshot.comic, comic || undefined);
+  return { send, expect, snapshot, get seq() { return applied; } };
 }
 
 async function pairDuo() {
@@ -208,15 +213,145 @@ async function party() {
   console.log("PASS PARTY_ROOM: host + 3, HOST_ONLY, POKE, lock, DETACHED/BACKGROUND, 2/2 ready, targeted RESYNC_ME");
 }
 
+async function comicDuo() {
+  const owner = await register("reader", { kind: "DUO_PRIVATE" });
+  const host = await connect(owner, true);
+  const invite = { code: owner.code };
+  const book = { ...examples.comic, page_index: 0, viewport_ratio: 0 };
+  host.send("LOAD_MEDIA", book);
+  assert.deepEqual(await host.expect("LOAD_MEDIA"), book);
+  const media_seq = host.seq;
+  const initial = await host.expect("COMIC_SYNC_STATE");
+  assert.equal(initial.media_seq, media_seq);
+  assert.equal(initial.leader_id, "reader");
+  await register("legacy", invite, /COMIC_CAPABILITY_REQUIRED/);
+  const partner = await register("partner", invite, undefined, true);
+  assert.deepEqual(partner.last_media, book);
+  assert.equal(partner.is_locked, true);
+  await register("third", invite, /邀请码无效或已过期/);
+  const guest = await connect(partner, true);
+  assert.deepEqual(guest.snapshot.media, book);
+  await host.expect("COMIC_SYNC_STATE");
+  const previous = host.seq;
+  const anchor = { chapter_id: "river:2", page_index: 3, viewport_ratio: 0.42 };
+  guest.send("COMIC_PROGRESS", { media_seq, ...anchor }, guest.seq);
+  for (const peer of [guest, host]) {
+    const state = await peer.expect("COMIC_SYNC_STATE");
+    assert.equal(state.leader_id, "partner");
+    assert.deepEqual(state.anchor, anchor);
+  }
+  host.send("COMIC_PROGRESS", { media_seq, ...anchor, page_index: 1 }, previous);
+  assert.match((await host.expect("ERROR")).message, /领读/);
+  assert.deepEqual((await host.expect("COMIC_SYNC_STATE")).anchor, anchor);
+  const pin = { media_seq, chapter_id: "river:2", page_index: 3, norm_x: 0, norm_y: 1, text: "渡口" };
+  guest.send("COMIC_PIN_BUBBLE", { ...pin, norm_y: 1.1 });
+  assert.match((await guest.expect("ERROR")).message, /气泡/);
+  guest.send("COMIC_PIN_BUBBLE", pin);
+  const confirmed = { ...pin, sender_id: "partner", sender_name: "partner" };
+  for (const peer of [guest, host]) assert.deepEqual(await peer.expect("COMIC_PIN_BUBBLE"), confirmed);
+  guest.send("RESYNC_ME");
+  assert.deepEqual((await guest.expect("ROOM_SNAPSHOT")).comic_state.pins, [confirmed]);
+  return [owner, partner];
+}
+
+async function resumeComic(members) {
+  for (const member of members) {
+    const { snapshot } = await connect(member, true);
+    assert.equal(snapshot.is_locked, true);
+    assert.deepEqual(snapshot.media, examples.comic);
+    assert.equal(snapshot.position_ms, 0);
+    assert.equal(snapshot.is_buffering, false);
+    assert.deepEqual(snapshot.comic_state.anchor, { chapter_id: "river:2", page_index: 3, viewport_ratio: 0.42 });
+    assert.deepEqual(snapshot.comic_state.pins ?? [], []);
+  }
+  console.log("PASS comic DUO_PRIVATE: legacy ticket protected, takeover, stale gesture, pins, restart at river:2 page 3 ratio 0.42");
+}
+
+async function comicParty() {
+  const owner = await register("host", { kind: "PARTY_ROOM", control_mode: "HOST_ONLY" });
+  const invite = { code: owner.code };
+  const host = await connect(owner, true);
+  const guest = await connect(await register("guest", invite), true);
+  const member = await register("reader", invite);
+  const legacy = await connect(member);
+  host.send("LOAD_MEDIA", media);
+  for (const peer of [host, guest, legacy]) {
+    assert.deepEqual(await peer.expect("LOAD_MEDIA"), media);
+    assert.equal((await peer.expect("BARRIER_STATUS")).target_count, 3);
+  }
+  host.send("LOAD_MEDIA", examples.comic);
+  assert.equal((await host.expect("ERROR")).code, "COMIC_CAPABILITY_REQUIRED");
+  host.send("CLIENT_READY", { ep_id: media.ep_id });
+  for (const peer of [host, guest, legacy]) assert.equal((await peer.expect("BARRIER_STATUS")).ready_count, 1);
+  const reader = await connect(member, true);
+  const peers = [host, guest, reader];
+  host.send("LOAD_MEDIA", examples.comic);
+  for (const peer of peers) {
+    assert.deepEqual(await peer.expect("LOAD_MEDIA"), examples.comic);
+  }
+  const media_seq = host.seq;
+  for (const peer of peers) {
+    const state = await peer.expect("COMIC_SYNC_STATE");
+    assert.equal(state.media_seq, media_seq);
+    assert.equal(state.mode, "FREE_READ");
+  }
+  const position = { media_seq, chapter_id: "river:2", page_index: 1, viewport_ratio: 0.25 };
+  reader.send("COMIC_PROGRESS", position, reader.seq);
+  for (const peer of peers) {
+    const state = await peer.expect("COMIC_SYNC_STATE");
+    assert.equal(state.anchor.page_index, 3);
+    assert.equal(state.members.find(m => m.device_id === "reader").page_index, 1);
+  }
+  const mode = { media_seq, mode: "VIEWPORT_FOLLOW", leader_id: "guest" };
+  host.send("COMIC_FOLLOW_MODE", mode);
+  for (const peer of peers) {
+    assert.deepEqual(await peer.expect("COMIC_FOLLOW_MODE"), mode);
+    assert.equal((await peer.expect("COMIC_SYNC_STATE")).leader_id, "guest");
+  }
+  guest.send("LOAD_MEDIA", examples.comicByID);
+  assert.match((await guest.expect("ERROR")).message, /房主/);
+  reader.send("PEER_STATUS", { state: "DETACHED" });
+  for (const peer of peers) await peer.expect("COMIC_SYNC_STATE");
+  guest.send("COMIC_PROGRESS", position, guest.seq);
+  for (const peer of peers) assert.equal((await peer.expect("COMIC_SYNC_STATE")).anchor.page_index, 1);
+  reader.send("RESYNC_ME");
+  const { comic_state } = await reader.expect("ROOM_SNAPSHOT");
+  assert.equal(comic_state.leader_id, "guest");
+  assert.equal(comic_state.anchor.page_index, 1);
+  host.send("ROOM_MODE", { control_mode: "CO_CONTROL" });
+  for (const peer of peers) assert.equal((await peer.expect("ROOM_MODE")).control_mode, "CO_CONTROL");
+  guest.send("LOAD_MEDIA", examples.comicByID);
+  for (const peer of peers) {
+    assert.equal((await peer.expect("LOAD_MEDIA")).chapter_id, "river:1");
+    const state = await peer.expect("COMIC_SYNC_STATE");
+    assert.ok(state.media_seq > media_seq);
+    assert.equal(state.mode, "VIEWPORT_FOLLOW");
+    assert.equal(state.leader_id, "guest");
+  }
+  reader.send("COMIC_PROGRESS", position, reader.seq);
+  assert.match((await reader.expect("ERROR")).message, /代次/);
+  guest.send("LOAD_MEDIA", media);
+  for (const peer of peers) {
+    assert.deepEqual(await peer.expect("LOAD_MEDIA"), media);
+    assert.equal((await peer.expect("BARRIER_STATUS")).target_count, 3);
+  }
+  console.log("PASS comic PARTY_ROOM: mixed version barrier, FREE_READ, HOST_ONLY, designated leader, targeted resync, CO_CONTROL, chapter change, video barrier");
+}
+
 try {
   execFileSync("go", ["build", "-o", binary, "./cmd/cadence-server"], {
     cwd: new URL("../server/", import.meta.url),
     stdio: "inherit",
   });
   const members = await withServer(pairDuo);
-  await withServer(async () => {
+  const readers = await withServer(async () => {
     await resumeDuo(members);
     await party();
+    return comicDuo();
+  });
+  await withServer(async () => {
+    await resumeComic(readers);
+    await comicParty();
   });
 } finally {
   rmSync(temp, { recursive: true, force: true, maxRetries: 3 });

@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/niancapy/Cadence/blob/main/shared/protocol/protocol.v1.json",
+  "title": "Cadence V1 WebSocket signaling",
+  "description": "Declare comic=1 on both REST join and WS connect. A capable snapshot echoes comic:true. COMIC_CAPABILITY_REQUIRED rejects legacy admission before ticket consumption or peer replacement, and rejects a comic load while legacy peers are online.",
+  "type": "object",
+  "required": ["type", "space_id", "sender_id", "seq", "server_ts", "payload"],
+  "properties": {
+    "type": {
+      "enum": [
+        "PING", "PONG", "ROOM_SNAPSHOT", "ROSTER_UPDATE", "ROOM_MODE", "ROOM_LOCK",
+        "LOAD_MEDIA", "CLIENT_READY", "BARRIER_STATUS", "FORCE_START", "PLAY_AT",
+        "PLAY_STATE", "PROGRESS_TICK", "SYNC_TICK", "RESYNC_ME", "PEER_STATUS", "CHAT_BUBBLE",
+        "COMIC_PROGRESS", "COMIC_SYNC_STATE", "COMIC_FOLLOW_MODE", "COMIC_PIN_BUBBLE", "ERROR"
+      ]
+    },
+    "space_id": { "type": "string" },
+    "sender_id": { "type": "string" },
+    "seq": { "type": "integer", "minimum": 0 },
+    "server_ts": { "type": "integer" },
+    "payload": { "type": "object" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "LOAD_MEDIA" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/MediaDescriptor" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "ROOM_SNAPSHOT" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/Snapshot" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "COMIC_PROGRESS" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/Progress" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "COMIC_SYNC_STATE" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/ComicState" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "COMIC_FOLLOW_MODE" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/FollowMode" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "COMIC_PIN_BUBBLE" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/Pin" } } }
+    }
+  ],
+  "$defs": {
+    "SpaceKind": { "enum": ["DUO_PRIVATE", "PARTY_ROOM"] },
+    "RoomLockPayload": {
+      "type": "object", "required": ["is_locked"],
+      "properties": { "is_locked": { "type": "boolean" } }
+    },
+    "LogicalID": { "type": "string", "pattern": "\\S", "not": { "pattern": "://|^\\s*//" } },
+    "MediaDescriptor": {
+      "oneOf": [{ "$ref": "#/$defs/Video" }, { "$ref": "#/$defs/Comic" }]
+    },
+    "Video": {
+      "type": "object",
+      "description": "Omitted media_type means video. The server always emits untyped V1 video.",
+      "required": ["plugin_id", "media_id", "ep_id"],
+      "additionalProperties": false,
+      "properties": {
+        "media_type": { "const": "video" },
+        "plugin_id": { "$ref": "#/$defs/LogicalID" },
+        "repo_url": { "type": "string" },
+        "media_id": { "$ref": "#/$defs/LogicalID" },
+        "line_index": { "type": "integer" },
+        "ep_id": { "$ref": "#/$defs/LogicalID" },
+        "title": { "type": "string" },
+        "episode_title": { "type": "string" },
+        "start_position_ms": { "type": "integer" }
+      }
+    },
+    "PlainText": {
+      "type": "string",
+      "not": { "pattern": "://|//|\\\\|[Dd][Aa][Tt][Aa]:|[Ww][Ww][Ww]\\.|\\.(?:[Jj][Pp][Ee]?[Gg]|[Pp][Nn][Gg]|[Gg][Ii][Ff]|[Ww][Ee][Bb][Pp]|[Aa][Vv][Ii][Ff]|[Ss][Vv][Gg])\\b" }
+    },
+    "ComicKey": {
+      "$ref": "#/$defs/PlainText",
+      "pattern": "^[\\p{L}\\p{N}_][\\p{L}\\p{N}_.:-]*$"
+    },
+    "Page": { "type": "integer", "minimum": 0 },
+    "Ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+    "MediaSeq": { "type": "integer", "minimum": 1, "description": "Server LOAD_MEDIA.seq or the generation assigned on restoration." },
+    "Comic": {
+      "type": "object",
+      "description": "Logical coordinates only. Use exactly one book key. The server preserves the spelling supplied. Omitted page and ratio start at zero. last_media stores the committed bookmark with last_pos_ms zero.",
+      "required": ["media_type", "plugin_id", "repo_url", "chapter_id"],
+      "oneOf": [{ "required": ["media_id"] }, { "required": ["comic_id"] }],
+      "additionalProperties": false,
+      "properties": {
+        "media_type": { "const": "comic" },
+        "plugin_id": { "$ref": "#/$defs/ComicKey" },
+        "repo_url": { "type": "string", "pattern": "^(?:local://custom|https://[^/@?#\\s]+/[^?#\\s]*\\.json)$" },
+        "media_id": { "$ref": "#/$defs/ComicKey" },
+        "comic_id": { "$ref": "#/$defs/ComicKey" },
+        "chapter_id": { "$ref": "#/$defs/ComicKey" },
+        "title": { "$ref": "#/$defs/PlainText" },
+        "chapter_title": { "$ref": "#/$defs/PlainText" },
+        "page_index": { "$ref": "#/$defs/Page", "default": 0 },
+        "viewport_ratio": { "$ref": "#/$defs/Ratio", "default": 0 }
+      }
+    },
+    "Position": {
+      "type": "object",
+      "required": ["chapter_id", "page_index", "viewport_ratio"],
+      "properties": {
+        "chapter_id": { "$ref": "#/$defs/ComicKey" },
+        "page_index": { "$ref": "#/$defs/Page" },
+        "viewport_ratio": { "$ref": "#/$defs/Ratio" }
+      }
+    },
+    "Progress": {
+      "description": "Client to server. In Duo follow mode send the last applied server seq at gesture start. Progress is coalesced at 150 ms per connection.",
+      "$ref": "#/$defs/Position",
+      "required": ["media_seq"],
+      "properties": { "media_seq": { "$ref": "#/$defs/MediaSeq" } },
+      "unevaluatedProperties": false
+    },
+    "FollowMode": {
+      "description": "FOLLOWING, DETACHED or FREE_READ without a leader changes personal participation. VIEWPORT_FOLLOW or FREE_READ with a leader sets room mode and designates an active reader. Only the party host may designate. The server confirms with the actual leader.",
+      "type": "object",
+      "required": ["media_seq", "mode"],
+      "properties": {
+        "media_seq": { "$ref": "#/$defs/MediaSeq" },
+        "mode": { "enum": ["FOLLOWING", "FREE_READ", "DETACHED", "VIEWPORT_FOLLOW"] },
+        "leader_id": { "type": "string" }
+      },
+      "if": { "properties": { "mode": { "const": "VIEWPORT_FOLLOW" } } },
+      "then": { "required": ["leader_id"] },
+      "additionalProperties": false
+    },
+    "Member": {
+      "$ref": "#/$defs/Position",
+      "required": ["device_id", "mode"],
+      "properties": {
+        "device_id": { "type": "string" },
+        "mode": { "enum": ["FOLLOWING", "FREE_READ", "DETACHED"] }
+      },
+      "unevaluatedProperties": false
+    },
+    "Pin": {
+      "description": "Client sends coordinates and plain text. Server adds both identity fields. At most three per second per connection. Pins expire after ten seconds or on reload.",
+      "type": "object",
+      "required": ["media_seq", "chapter_id", "page_index", "norm_x", "norm_y", "text"],
+      "properties": {
+        "media_seq": { "$ref": "#/$defs/MediaSeq" },
+        "chapter_id": { "$ref": "#/$defs/ComicKey" },
+        "page_index": { "$ref": "#/$defs/Page" },
+        "norm_x": { "$ref": "#/$defs/Ratio" },
+        "norm_y": { "$ref": "#/$defs/Ratio" },
+        "text": { "$ref": "#/$defs/PlainText", "pattern": "\\S", "maxLength": 120 },
+        "sender_id": { "type": "string" },
+        "sender_name": { "type": "string" }
+      },
+      "dependentRequired": { "sender_id": ["sender_name"], "sender_name": ["sender_id"] },
+      "additionalProperties": false
+    },
+    "ComicState": {
+      "description": "Server only. The anchor belongs to leader_id. An empty leader freezes the bookmark. RESYNC_ME returns a targeted snapshot including current pins.",
+      "type": "object",
+      "required": ["media_seq", "mode", "leader_id", "anchor", "members"],
+      "properties": {
+        "media_seq": { "$ref": "#/$defs/MediaSeq" },
+        "mode": { "enum": ["VIEWPORT_FOLLOW", "FREE_READ"] },
+        "leader_id": { "type": "string" },
+        "anchor": { "$ref": "#/$defs/Position", "unevaluatedProperties": false },
+        "members": { "type": "array", "items": { "$ref": "#/$defs/Member" } },
+        "pins": { "type": "array", "items": { "$ref": "#/$defs/Pin", "required": ["sender_id", "sender_name"] } }
+      },
+      "additionalProperties": false
+    },
+    "Snapshot": {
+      "type": "object",
+      "properties": {
+        "comic": { "const": true },
+        "media": { "$ref": "#/$defs/MediaDescriptor" },
+        "comic_state": { "$ref": "#/$defs/ComicState" }
+      },
+      "if": { "required": ["media"], "properties": { "media": { "$ref": "#/$defs/Comic" } } },
+      "then": { "required": ["comic", "comic_state"] },
+      "else": { "not": { "required": ["comic_state"] } }
+    }
+  }
+}

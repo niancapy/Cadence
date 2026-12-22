@@ -17,6 +17,7 @@ import (
 )
 
 var ErrInvalidControlMode = errors.New("invalid control_mode for space kind")
+var ErrComicRequired = errors.New("COMIC_CAPABILITY_REQUIRED: 漫画共读需要升级客户端")
 
 var memberPalette = []string{
 	"#60A5FA", // Sky Blue
@@ -167,6 +168,10 @@ func (s *SpaceStore) CreateInviteForSpace(spaceID, deviceID, token string, ttlMi
 }
 
 func (s *SpaceStore) JoinByCode(code, deviceID, nickname string) (*Space, *Member, error) {
+	return s.JoinWithCapability(code, deviceID, nickname, false)
+}
+
+func (s *SpaceStore) JoinWithCapability(code, deviceID, nickname string, comic bool) (*Space, *Member, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -180,6 +185,9 @@ func (s *SpaceStore) JoinByCode(code, deviceID, nickname string) (*Space, *Membe
 	sp, ok := s.spaces[ticket.SpaceID]
 	if !ok {
 		return nil, nil, errors.New("目标房间不存在")
+	}
+	if !comic && sp.LastMedia != nil && sp.LastMedia.MediaType == "comic" {
+		return nil, nil, ErrComicRequired
 	}
 
 	// An invite admits a new device. Only the original token authenticates a reconnect.
@@ -253,7 +261,7 @@ func (s *SpaceStore) UpdateControlMode(spaceID string, mode ControlMode) error {
 	return s.saveLocked(&next)
 }
 
-// SaveWatchProgress persists the latest episode & position so Private Duo / persistent groups can resume days later.
+// Comic bookmarks live in the descriptor itself.
 func (s *SpaceStore) SaveWatchProgress(spaceID string, media *MediaDescriptor, posMs int64) error {
 	if media == nil {
 		return nil
@@ -265,6 +273,9 @@ func (s *SpaceStore) SaveWatchProgress(spaceID string, media *MediaDescriptor, p
 		return errors.New("space not found")
 	}
 	cp := *media
+	if cp.MediaType == "comic" {
+		posMs = 0
+	}
 	cp.StartPositionMs = posMs
 	next := *sp
 	next.LastMedia = &cp
@@ -308,6 +319,9 @@ func (sp *Space) snapshot() *Space {
 			return &cp
 		}
 		media := *sp.LastMedia
+		if media.MediaType == "comic" {
+			cp.LastPosMs = 0
+		}
 		cp.LastMedia = &media
 	}
 	return &cp

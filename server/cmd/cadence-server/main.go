@@ -146,7 +146,7 @@ func (s *Server) handleSpaceJoin(w http.ResponseWriter, r *http.Request) {
 	if req.Nickname == "" {
 		req.Nickname = "伙伴"
 	}
-	sp, member, err := s.store.JoinByCode(req.Code, req.DeviceID, req.Nickname)
+	sp, member, err := s.store.JoinWithCapability(req.Code, req.DeviceID, req.Nickname, r.URL.Query().Get("comic") == "1")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -180,6 +180,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	comic := q.Get("comic") == "1"
+	if !comic && sp.LastMedia != nil && sp.LastMedia.MediaType == "comic" {
+		http.Error(w, hub.ErrComicRequired.Error(), http.StatusBadRequest)
+		return
+	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		InsecureSkipVerify: true,
 	})
@@ -194,6 +199,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	peer := &hub.PeerConn{
+		Comic:    comic,
 		DeviceID: member.DeviceID,
 		Nickname: member.Nickname,
 		ColorHex: member.ColorHex,
@@ -204,7 +210,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	room := s.getOrCreateRoom(sp)
-	room.AddPeer(peer)
+	// LOAD_MEDIA can race the HTTP upgrade. Recheck before replacing any live peer.
+	if err := room.AddPeer(peer); err != nil {
+		conn.Close(websocket.StatusPolicyViolation, err.Error())
+		return
+	}
 	defer room.RemovePeer(deviceID, conn)
 
 	go peer.WritePump(ctx)

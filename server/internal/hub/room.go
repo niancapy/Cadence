@@ -12,6 +12,9 @@ import (
 )
 
 type PeerConn struct {
+	Comic    bool
+	reader   comicReader
+	pinTimes []time.Time
 	DeviceID string
 	Nickname string
 	ColorHex string
@@ -36,6 +39,7 @@ type Room struct {
 	peerOrder      []string
 	seq            uint64
 	media          *MediaDescriptor
+	comic          *comicSession
 	anchorPosMs    int64
 	anchorServerTS int64
 	isPlaying      bool
@@ -54,7 +58,7 @@ func NewRoom(sp *Space, store *SpaceStore) *Room {
 	if kind == "" {
 		kind = SpaceKindPartyRoom
 	}
-	return &Room{
+	r := &Room{
 		SpaceID:        sp.SpaceID,
 		store:          store,
 		spaceKind:      kind,
@@ -69,6 +73,11 @@ func NewRoom(sp *Space, store *SpaceStore) *Room {
 		speed:          1.0,
 		readyPeers:     make(map[string]bool),
 	}
+	if r.media != nil && r.media.MediaType == "comic" {
+		r.seq++
+		r.startComic("")
+	}
+	return r
 }
 
 func (r *Room) currentPositionLocked(nowMs int64) int64 {
@@ -83,6 +92,10 @@ func (r *Room) currentPositionLocked(nowMs int64) int64 {
 }
 
 func (r *Room) electTimekeeperLocked() string {
+	if r.comic != nil {
+		r.timekeeperID = ""
+		return ""
+	}
 	isEligible := func(p *PeerConn) bool {
 		return p != nil && (p.State == "ONLINE" || p.State == "READY")
 	}
@@ -148,10 +161,14 @@ func (r *Room) canControlTimelineLocked(deviceID string) bool {
 }
 
 // Serialize each transition and its nonblocking sends with peer replacement and removal.
-func (r *Room) AddPeer(peer *PeerConn) {
+func (r *Room) AddPeer(peer *PeerConn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.comic != nil && !peer.Comic {
+		return ErrComicRequired
+	}
 	if old, exists := r.peers[peer.DeviceID]; exists {
+		old.reader.cancelProgress()
 		close(old.SendCh)
 		delete(r.readyPeers, peer.DeviceID)
 	} else {
@@ -160,10 +177,21 @@ func (r *Room) AddPeer(peer *PeerConn) {
 	peer.State = "ONLINE"
 	r.peers[peer.DeviceID] = peer
 	r.electTimekeeperLocked()
+	if r.comic != nil {
+		r.initReader(peer)
+		r.electLeader()
+		r.broadcastComicState(peer.DeviceID)
+	}
+	r.sendSnapshot(peer)
+	r.broadcastRoster()
+	return nil
+}
 
+func (r *Room) sendSnapshot(peer *PeerConn) {
 	now := time.Now().UnixMilli()
 	roster := r.buildRosterLocked()
 	snap := RoomSnapshotPayload{
+		Comic:        peer.Comic,
 		SpaceKind:    r.spaceKind,
 		SpaceName:    r.spaceName,
 		IsLocked:     r.isLocked,
@@ -177,9 +205,10 @@ func (r *Room) AddPeer(peer *PeerConn) {
 		IsBuffering:  r.isBuffering,
 		Members:      roster,
 	}
-
+	if r.comic != nil {
+		snap.ComicState = r.comicState(true)
+	}
 	r.sendDirect(peer, MsgRoomSnapshot, "server", r.seq, snap)
-	r.broadcastRoster()
 }
 
 func (r *Room) RemovePeer(deviceID string, conn *websocket.Conn) {
@@ -190,11 +219,24 @@ func (r *Room) RemovePeer(deviceID string, conn *websocket.Conn) {
 		return
 	}
 	delete(r.peers, deviceID)
+	cur.reader.cancelProgress()
 	delete(r.readyPeers, deviceID)
 	i := slices.Index(r.peerOrder, deviceID)
 	r.peerOrder = slices.Delete(r.peerOrder, i, i+1)
 	close(cur.SendCh)
 	r.electTimekeeperLocked()
+	if r.comic != nil {
+		if len(r.peers) == 0 {
+			r.seq++
+			r.comic = nil
+			r.startComic("")
+			return
+		}
+		r.electLeader()
+		r.broadcastComicState("")
+		r.broadcastRoster()
+		return
+	}
 	if len(r.peers) == 0 {
 		now := time.Now().UnixMilli()
 		r.anchorPosMs = r.currentPositionLocked(now)
@@ -224,6 +266,16 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		return
 	}
 	now := time.Now().UnixMilli()
+
+	switch env.Type {
+	case MsgComicProgress, MsgComicFollowMode, MsgComicPinBubble, MsgComicSyncState:
+		r.handleComic(sender, env)
+		return
+	case MsgClientReady, MsgForceStart, MsgPlayState, MsgProgressTick:
+		if r.comic != nil {
+			return
+		}
+	}
 
 	switch env.Type {
 	case MsgPing:
@@ -284,38 +336,70 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		r.broadcast(MsgRoomMode, sender.DeviceID, r.seq, out, "")
 
 	case MsgLoadMedia:
-		var media MediaDescriptor
-		if err := json.Unmarshal(env.Payload, &media); err != nil {
-			return
-		}
 		if !r.canControlTimelineLocked(sender.DeviceID) {
 			r.sendError(sender, "当前为房主控场模式，仅房主可切集换片")
 			return
 		}
-		if !media.hasLogicalIDs() {
+		media, valid := parseMedia(env.Payload)
+		if !valid {
 			r.sendError(sender, "请使用有效的媒体逻辑标识")
 			return
 		}
+		if media.MediaType == "comic" {
+			if sender.State == "BACKGROUND" || sender.State == "DETACHED" {
+				r.sendError(sender, "请先归队再切话")
+				return
+			}
+			for _, p := range r.peers {
+				if !p.Comic {
+					r.sendDirect(sender, MsgError, "server", r.seq, map[string]string{
+						"code": "COMIC_CAPABILITY_REQUIRED", "message": "房间内有旧版客户端，请全员升级后再共读",
+					})
+					return
+				}
+			}
+		}
 		if err := r.store.SaveWatchProgress(r.SpaceID, &media, media.StartPositionMs); err != nil {
 			r.storageError(sender, err)
+			if media.MediaType == "comic" || r.comic != nil {
+				r.sendSnapshot(sender)
+			}
 			return
+		}
+		if r.barrierTimer != nil {
+			r.barrierTimer.Stop()
+			r.barrierTimer = nil
+		}
+		if r.comic != nil {
+			for _, p := range r.peers {
+				p.reader.cancelProgress()
+				p.reader = comicReader{}
+			}
 		}
 		r.seq++
 		r.media = &media
 		r.anchorPosMs = media.StartPositionMs
 		r.anchorServerTS = now
 		r.isPlaying = false
-		r.isBuffering = true
 		r.readyPeers = make(map[string]bool)
+		if media.MediaType == "comic" {
+			r.isBuffering = false
+			r.timekeeperID = ""
+			r.speed = 1
+			r.startComic(sender.DeviceID)
+			r.broadcast(MsgLoadMedia, sender.DeviceID, r.seq, media, "")
+			r.broadcastComicState("")
+			r.broadcastRoster()
+			return
+		}
+		r.comic = nil
+		r.isBuffering = true
 		for _, p := range r.peers {
 			if p.State != "BACKGROUND" && p.State != "DETACHED" {
 				p.State = "BUFFERING"
 			}
 		}
 		r.electTimekeeperLocked()
-		if r.barrierTimer != nil {
-			r.barrierTimer.Stop()
-		}
 		r.barrierTimer = time.AfterFunc(10*time.Second, func() {
 			r.mu.Lock()
 			defer r.mu.Unlock()
@@ -356,6 +440,17 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 			return
 		}
 		sender.State = "ONLINE"
+		if r.comic != nil {
+			sender.reader.cancelProgress()
+			sender.reader.mode = "FOLLOWING"
+			sender.reader.position = r.media.ComicPosition
+			if r.electLeader() {
+				r.broadcastComicState(sender.DeviceID)
+			}
+			r.sendSnapshot(sender)
+			r.broadcastRoster()
+			return
+		}
 		r.electTimekeeperLocked()
 		if r.isPlaying && !r.isBuffering {
 			r.sendCatchUp(sender, now)
@@ -427,6 +522,17 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		if err := json.Unmarshal(env.Payload, &ps); err != nil {
 			return
 		}
+		if r.comic != nil {
+			switch ps.State {
+			case "ONLINE", "BACKGROUND", "DETACHED":
+				sender.State = ps.State
+				sender.reader.cancelProgress()
+				r.electLeader()
+				r.broadcastComicState("")
+				r.broadcastRoster()
+			}
+			return
+		}
 		switch ps.State {
 		case "ONLINE", "BUFFERING", "READY", "BACKGROUND", "DETACHED":
 			sender.State = ps.State
@@ -444,6 +550,10 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 	case MsgChatBubble:
 		var bubble ChatBubblePayload
 		if err := json.Unmarshal(env.Payload, &bubble); err != nil {
+			return
+		}
+		if r.comic != nil && (!plainComicText(bubble.Content) || !plainComicText(bubble.Kind)) {
+			r.sendError(sender, "共读消息仅支持纯文本")
 			return
 		}
 		bubble.SenderNickname = sender.Nickname
