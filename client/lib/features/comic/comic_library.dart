@@ -70,7 +70,11 @@ extension ComicSelection on ComicShelfEntry {
           position: ComicPosition(chapter.chapterId, page, ratio));
 }
 
-ComicShelfEntry comicFromMedia(ComicMedia media, ComicEntry? entry) {
+ComicShelfEntry comicFromMedia(
+  ComicMedia media,
+  ComicEntry? entry, {
+  int lastReadAtMs = 0,
+}) {
   final chapters = {...?entry?.chapters};
   chapters.putIfAbsent(media.position.chapterId, () => media.chapterTitle);
   return ComicShelfEntry(
@@ -90,6 +94,7 @@ ComicShelfEntry comicFromMedia(ComicMedia media, ComicEntry? entry) {
         entry?.started == true ? entry!.media.position.chapterId : null,
     lastPageIndex: entry?.media.position.pageIndex ?? 0,
     lastViewportRatio: entry?.media.position.viewportRatio ?? 0,
+    lastReadAtMs: lastReadAtMs,
   );
 }
 
@@ -166,9 +171,19 @@ ComicHubController createComicHub(
 Future<void> restoreComicLibrary(ComicHubController hub, LocalComicStore store,
     PluginRepositoryService repository) async {
   await store.load();
-  final entries = {...store.history, ...store.favorites};
+  final historyList = store.history.toList();
+  final historyRecency = <ComicBookKey, int>{
+    for (var i = 0; i < historyList.length; i++)
+      historyList[i].media.book: historyList.length - i,
+  };
+  final entries = {...historyList, ...store.favorites};
   final books = [
-    for (final entry in entries) comicFromMedia(entry.media, entry)
+    for (final entry in entries)
+      comicFromMedia(
+        entry.media,
+        entry,
+        lastReadAtMs: historyRecency[entry.media.book] ?? 0,
+      ),
   ];
   hub.replaceComics(books);
   final plugins = await repository.listPlugins();

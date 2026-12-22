@@ -315,16 +315,23 @@ class SoloHeroSection extends StatelessWidget {
 
   List<LocalCatalogItem> _sortCatalog(List<LocalCatalogItem> source) {
     final list = List<LocalCatalogItem>.from(source);
-    final historyOrder = <String, int>{
-      for (var i = 0; i < recentHistory.length; i++)
-        recentHistory[i].descriptor.mediaId: i,
-    };
+    final historyTime = <String, int>{};
+    for (var i = 0; i < recentHistory.length; i++) {
+      final entry = recentHistory[i];
+      historyTime.putIfAbsent(
+        entry.descriptor.mediaId,
+        () => entry.updatedAtMs > 0
+            ? entry.updatedAtMs
+            : (1000000 - i),
+      );
+    }
     switch (sortOrder) {
       case DiscoverySortOrder.recent:
         list.sort((a, b) {
-          final ra = historyOrder[a.descriptor.mediaId] ?? 9999;
-          final rb = historyOrder[b.descriptor.mediaId] ?? 9999;
-          return ra.compareTo(rb);
+          final ta = historyTime[a.descriptor.mediaId] ?? 0;
+          final tb = historyTime[b.descriptor.mediaId] ?? 0;
+          if (ta != tb) return tb.compareTo(ta);
+          return 0;
         });
       case DiscoverySortOrder.title:
         list.sort((a, b) => a.descriptor.title.compareTo(b.descriptor.title));
@@ -332,6 +339,18 @@ class SoloHeroSection extends StatelessWidget {
         list.sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
     }
     return list;
+  }
+
+  SharedMediaDescriptor _resumeDescriptorFor(LocalCatalogItem item) {
+    for (final entry in recentHistory) {
+      final d = entry.descriptor;
+      if (d.mediaId == item.descriptor.mediaId &&
+          d.pluginId == item.descriptor.pluginId &&
+          d.repoUrl == item.descriptor.repoUrl) {
+        return d;
+      }
+    }
+    return item.descriptor;
   }
 
   List<LocalCatalogItem> get _filteredCatalog {
@@ -357,7 +376,10 @@ class SoloHeroSection extends StatelessWidget {
     }
 
     final hasHistory = recentHistory.isNotEmpty;
-    final catalog = _sortCatalog(LocalCatalogItem.builtInCatalog);
+    final catalog = builtInEnabled
+        ? _sortCatalog(LocalCatalogItem.builtInCatalog)
+        : const <LocalCatalogItem>[];
+    final colorScheme = theme.colorScheme;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -379,11 +401,46 @@ class SoloHeroSection extends StatelessWidget {
           _buildContinueWatchingStrip(context),
           const SizedBox(height: 22),
         ],
-        _buildCatalogGrid(
-          context,
-          items: catalog,
-          attachPrimaryKey: !hasHistory,
-        ),
+        if (catalog.isEmpty)
+          Container(
+            key: const ValueKey('home_disabled_video_sources_card'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Column(
+              children: [
+                Icon(
+                  Icons.layers_clear_outlined,
+                  size: 30,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(height: 10),
+                Text('内置示例片库已停用', style: theme.textTheme.titleSmall),
+                const SizedBox(height: 4),
+                Text(
+                  '前往片源重新开启，或添加新的影视订阅',
+                  style: theme.textTheme.bodySmall,
+                ),
+                if (onOpenPluginTab != null) ...[
+                  const SizedBox(height: 14),
+                  FilledButton.tonal(
+                    key: const ValueKey('home_disabled_source_manage_btn'),
+                    onPressed: onOpenPluginTab,
+                    child: const Text('前往片源开启'),
+                  ),
+                ],
+              ],
+            ),
+          )
+        else
+          _buildCatalogGrid(
+            context,
+            items: catalog,
+            attachPrimaryKey: !hasHistory,
+          ),
       ],
     );
   }
@@ -660,6 +717,8 @@ class SoloHeroSection extends StatelessWidget {
               entry: visible[i],
               paletteIndex: i,
               isPrimaryCta: i == 0,
+              builtInEnabled: builtInEnabled,
+              onOpenPluginTab: onOpenPluginTab,
               onTap: () => onPlaySolo(visible[i].descriptor),
             ),
           );
@@ -704,7 +763,7 @@ class SoloHeroSection extends StatelessWidget {
                       onPlaySolo(items[i].descriptor);
                     }
                   },
-                  onQuickPlay: () => onPlaySolo(items[i].descriptor),
+                  onQuickPlay: () => onPlaySolo(_resumeDescriptorFor(items[i])),
                   onCoWatch: onCoWatchVideo == null
                       ? null
                       : () => onCoWatchVideo!(items[i]),
@@ -721,18 +780,25 @@ class _ContinueWatchingCard extends StatelessWidget {
   final SoloHistoryEntry entry;
   final int paletteIndex;
   final bool isPrimaryCta;
+  final bool builtInEnabled;
+  final VoidCallback? onOpenPluginTab;
   final VoidCallback onTap;
 
   const _ContinueWatchingCard({
     required this.entry,
     required this.paletteIndex,
     required this.isPrimaryCta,
+    required this.builtInEnabled,
+    this.onOpenPluginTab,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final media = entry.descriptor;
+    final isDisabled = !builtInEnabled &&
+        media.pluginId == PluginHubController.builtInDemoManifest.id &&
+        media.repoUrl.isEmpty;
     final posStr = CadenceTypography.formatDuration(
       Duration(milliseconds: media.startPositionMs),
     );
@@ -751,9 +817,10 @@ class _ContinueWatchingCard extends StatelessWidget {
         showMonogram: false,
       ),
       title: media.title.isNotEmpty ? media.title : media.mediaId,
-      subtitle: timeBadge,
+      subtitle: isDisabled ? '片源已停用 · 点击恢复' : timeBadge,
+      badgeLabel: isDisabled ? '已停用' : null,
       progress: entry.progressFraction,
-      onTap: onTap,
+      onTap: isDisabled && onOpenPluginTab != null ? onOpenPluginTab! : onTap,
     );
 
     if (!isPrimaryCta) return card;
@@ -809,6 +876,7 @@ class _CatalogPosterCard extends StatelessWidget {
       mediaTypeBadge: showTypeBadge ? '影视' : null,
       enableDesktopHoverActions: isDesktop,
       onQuickAction: onQuickPlay,
+      quickActionKey: ValueKey('home_video_quick_play_${item.descriptor.mediaId}'),
       quickActionTooltip: hasHistory ? '继续观看' : '开始播放',
       onCoWatch: onCoWatch,
       coWatchTooltip: '一起看',

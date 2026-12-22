@@ -115,6 +115,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
   String _nickname = '念念';
   SharedMediaDescriptor? _savedSoloMedia;
   List<SoloHistoryEntry> _recentHistory = const [];
+  final ValueNotifier<List<SoloHistoryEntry>> _historyNotifier =
+      ValueNotifier<List<SoloHistoryEntry>>(const []);
   Set<String> _favoriteVideoIds = <String>{};
   DuoSpaceSummary? _boundDuo;
   SpaceCredentials? _lastDuoCreds;
@@ -192,11 +194,17 @@ class _HomeHubPageState extends State<HomeHubPage> {
     final currentRevision = _pluginHub.catalogRevision;
     if (currentRevision != _lastObservedCatalogRevision) {
       _lastObservedCatalogRevision = currentRevision;
-      if (_searchCtrl.text.trim().isNotEmpty) {
+      if (_searchCtrl.text.trim().isNotEmpty &&
+          _discoveryFilter != DiscoveryMediaFilter.favorites) {
         _triggerSearchForActiveFilter(_searchCtrl.text);
       }
     }
     setState(() {});
+  }
+
+  void _invalidateExternalSearch() {
+    _homeSearchGeneration++;
+    _homeExternalSearching = false;
   }
 
   void _triggerSearchForActiveFilter(String query) {
@@ -206,9 +214,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
       case DiscoveryMediaFilter.video:
         unawaited(_runHomeAggregatedSearch(query));
       case DiscoveryMediaFilter.all:
-      case DiscoveryMediaFilter.favorites:
         unawaited(_runHomeAggregatedSearch(query));
         unawaited(_comicHub.search(query));
+      case DiscoveryMediaFilter.favorites:
+        // Favorites search is strictly local-only; never dispatch to external plugins.
+        _invalidateExternalSearch();
     }
   }
 
@@ -222,8 +232,12 @@ class _HomeHubPageState extends State<HomeHubPage> {
   void _collapseSearch({bool clear = true}) {
     if (clear && _searchCtrl.text.isNotEmpty) {
       _searchCtrl.clear();
-      unawaited(_runHomeAggregatedSearch(''));
-      unawaited(_comicHub.search(''));
+      if (_discoveryFilter == DiscoveryMediaFilter.favorites) {
+        _invalidateExternalSearch();
+      } else {
+        unawaited(_runHomeAggregatedSearch(''));
+        unawaited(_comicHub.search(''));
+      }
     }
     _searchFocusNode.unfocus();
     setState(() => _searchExpanded = false);
@@ -329,12 +343,37 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   Future<void> _loadPreferences() async {
     final prefs = await SharedPreferences.getInstance();
+    final localComic = widget.syncSession.localComic;
+    if (localComic != null) {
+      try {
+        await localComic.store.load();
+      } on Object {
+        // Ignore corrupted comic store here; reader surfaces recovery cleanly.
+      }
+    }
     if (!mounted) return;
     final storedServer = prefs.getString(_serverUrlPrefKey);
     final storedNick = prefs.getString(_nicknamePrefKey);
     final storedFavVideos = prefs.getStringList(_favoriteVideosPrefKey);
     final storedReadingMode = prefs.getString(_defaultReadingModePrefKey);
     final storedCornerBadge = prefs.getBool(_defaultCornerBadgePrefKey);
+    final ComicReadingMode resolvedReadingMode;
+    if (localComic != null) {
+      resolvedReadingMode = switch (localComic.settings.layout) {
+        ComicLayout.strip => ComicReadingMode.webtoon,
+        ComicLayout.spread => ComicReadingMode.doublePage,
+        ComicLayout.leftToRight ||
+        ComicLayout.rightToLeft =>
+          ComicReadingMode.singlePage,
+      };
+    } else if (storedReadingMode != null) {
+      resolvedReadingMode = ComicReadingMode.values
+              .where((m) => m.name == storedReadingMode)
+              .firstOrNull ??
+          ComicReadingMode.webtoon;
+    } else {
+      resolvedReadingMode = _preferredReadingMode;
+    }
     setState(() {
       if (storedServer != null && widget.initialServerUrl == null) {
         _serverUrl = storedServer;
@@ -345,12 +384,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
       if (storedFavVideos != null) {
         _favoriteVideoIds = storedFavVideos.toSet();
       }
-      if (storedReadingMode != null) {
-        _preferredReadingMode = ComicReadingMode.values
-                .where((m) => m.name == storedReadingMode)
-                .firstOrNull ??
-            ComicReadingMode.webtoon;
-      }
+      _preferredReadingMode = resolvedReadingMode;
       if (storedCornerBadge != null) {
         _preferredCornerBadge = storedCornerBadge;
       }
@@ -372,6 +406,28 @@ class _HomeHubPageState extends State<HomeHubPage> {
     setState(() => _preferredReadingMode = mode);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_defaultReadingModePrefKey, mode.name);
+    final localComic = widget.syncSession.localComic;
+    if (localComic != null) {
+      final current = localComic.settings;
+      final nextLayout = switch (mode) {
+        ComicReadingMode.webtoon => ComicLayout.strip,
+        ComicReadingMode.doublePage => ComicLayout.spread,
+        ComicReadingMode.singlePage => current.layout == ComicLayout.rightToLeft
+            ? ComicLayout.rightToLeft
+            : ComicLayout.leftToRight,
+      };
+      try {
+        await localComic.setPreferences(
+          ComicPreferences(
+            layout: nextLayout,
+            fit: current.fit,
+            singleCover: current.singleCover,
+          ),
+        );
+      } on Object catch (error) {
+        _showSnack('阅读偏好保存失败（${error.runtimeType}）');
+      }
+    }
   }
 
   Future<void> _setPreferredCornerBadge(bool show) async {
@@ -380,14 +436,45 @@ class _HomeHubPageState extends State<HomeHubPage> {
     await prefs.setBool(_defaultCornerBadgePrefKey, show);
   }
 
-  Future<void> _openVideoDetail(LocalCatalogItem item) async {
-    final lastEntry = _recentHistory
-        .where((e) => e.descriptor.mediaId == item.descriptor.mediaId)
+  SharedMediaDescriptor _resumeDescriptorForVideo(LocalCatalogItem item) {
+    for (final entry in _recentHistory) {
+      final d = entry.descriptor;
+      if (d.mediaId == item.descriptor.mediaId &&
+          d.pluginId == item.descriptor.pluginId &&
+          d.repoUrl == item.descriptor.repoUrl) {
+        return d;
+      }
+    }
+    return item.descriptor;
+  }
+
+  bool _isVideoSourceEnabled(SharedMediaDescriptor descriptor) {
+    if (descriptor.pluginId == PluginHubController.builtInDemoManifest.id &&
+        descriptor.repoUrl.isEmpty) {
+      return _pluginHub
+          .isPluginEnabled(PluginHubController.builtInDemoManifest);
+    }
+    final match = _pluginHub.allPlugins
+        .where(
+          (p) =>
+              p.id == descriptor.pluginId && p.repoUrl == descriptor.repoUrl,
+        )
         .firstOrNull;
-    final watchedEpIds = _recentHistory
-        .where((e) => e.descriptor.mediaId == item.descriptor.mediaId)
-        .map((e) => e.descriptor.epId)
-        .toSet();
+    if (match == null) return true;
+    return _pluginHub.isPluginEnabled(match);
+  }
+
+  Future<void> _openVideoDetail(LocalCatalogItem item) async {
+    final matching = _recentHistory
+        .where(
+          (e) =>
+              e.descriptor.mediaId == item.descriptor.mediaId &&
+              e.descriptor.pluginId == item.descriptor.pluginId &&
+              e.descriptor.repoUrl == item.descriptor.repoUrl,
+        )
+        .toList();
+    final lastEntry = matching.firstOrNull;
+    final watchedEpIds = matching.map((e) => e.descriptor.epId).toSet();
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => VideoDetailPage(
@@ -395,13 +482,14 @@ class _HomeHubPageState extends State<HomeHubPage> {
           initialFavorited: _favoriteVideoIds.contains(item.descriptor.mediaId),
           lastWatchedEpId: lastEntry?.descriptor.epId,
           watchedEpIds: watchedEpIds,
+          historyListenable: _historyNotifier,
           onToggleFavorite: () =>
               unawaited(_toggleVideoFavorite(item.descriptor.mediaId)),
           onPlayEpisode: (desc, lines) {
             unawaited(_openSolo(desc, lines: lines));
           },
           onCoWatch: (desc, lines) {
-            unawaited(_openSolo(desc, lines: lines));
+            unawaited(_openSolo(desc, lines: lines, autoOpenHotPromote: true));
           },
         ),
       ),
@@ -469,16 +557,24 @@ class _HomeHubPageState extends State<HomeHubPage> {
         _recentHistory = entries;
         _savedSoloMedia = entries.isNotEmpty ? entries.first.descriptor : null;
       });
+      _historyNotifier.value = List<SoloHistoryEntry>.unmodifiable(entries);
     }
   }
 
   Future<void> _openSolo(
     SharedMediaDescriptor item, {
     List<PlayLine>? lines,
+    bool autoOpenHotPromote = false,
   }) async {
     widget.syncSession.detachToSoloMode();
-    unawaited(_historyController.recordWatch(item));
-    await _pushWatchPage(lines: lines, pendingMedia: item);
+    await _historyController.recordWatch(item);
+    await _refreshSoloHistory();
+    if (!mounted) return;
+    await _pushWatchPage(
+      lines: lines,
+      pendingMedia: item,
+      autoOpenHotPromote: autoOpenHotPromote,
+    );
     if (mounted) await _refreshSoloHistory();
   }
 
@@ -488,10 +584,20 @@ class _HomeHubPageState extends State<HomeHubPage> {
     String? initialControlMode,
     ComicMedia? soloComic,
     SessionMode initialMode = SessionMode.solo,
+    bool autoOpenHotPromote = false,
   }) async {
     _pluginHub.clearResolveState();
     final session = widget.syncSession;
     var reading = soloComic;
+    // RED LINE 1 (P1-1): Only show the neutral cold-enter loading Scaffold when
+    // entering a room directly from the Home/Together tab with unknown media
+    // type (`soloComic == null && pendingMedia == null && !session.isSolo`).
+    // Once WatchPage is mounted (e.g. Solo -> Duo/Party hot-promote), NEVER
+    // swap WatchPage out for a loading Scaffold while awaiting ROOM_SNAPSHOT.
+    var watchSurfaceMounted = soloComic == null &&
+        (pendingMedia != null ||
+            session.isSolo ||
+            widget.localPlayer.currentMedia != null);
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => AnimatedBuilder(
@@ -504,7 +610,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   session.hasRoomSnapshot &&
                   !session.comic.promoting) {
                 reading = null;
-              } else if (!session.isSolo && reading == null) {
+              } else if (!session.isSolo &&
+                  reading == null &&
+                  !watchSurfaceMounted) {
                 return Scaffold(
                     appBar: AppBar(title: Text(session.spaceName)),
                     body: const Center(child: CircularProgressIndicator()));
@@ -520,12 +628,16 @@ class _HomeHubPageState extends State<HomeHubPage> {
                         session.activeCredentials?.serverBaseUrl ?? _serverUrl,
                     nickname: _nickname,
                     initialMode: initialMode,
+                    showCornerPageBadge: _preferredCornerBadge,
+                    onShowCornerPageBadgeChanged: (v) =>
+                        unawaited(_setPreferredCornerBadge(v)),
                     onOpenSources: () {
                       Navigator.of(context).popUntil((route) => route.isFirst);
                       setState(() => _activeTab = _HomeTab.sources);
                     });
               }
             }
+            watchSurfaceMounted = true;
             return child!;
           },
           child: WatchPage(
@@ -542,6 +654,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
             pendingMedia: pendingMedia,
             initialControlMode: initialControlMode,
             videoSurfaceBuilder: widget.videoSurfaceBuilder,
+            autoOpenHotPromote: autoOpenHotPromote,
           ),
         ),
       ),
@@ -625,12 +738,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   bool _ensureServerConfigured({required bool isDuo}) {
-    final trimmed = _serverUrl.trim();
-    final uri = Uri.tryParse(trimmed);
-    if (trimmed.isEmpty ||
-        uri == null ||
-        !['http', 'https'].contains(uri.scheme) ||
-        uri.host.isEmpty) {
+    if (!isValidConfiguredServerUrl(_serverUrl)) {
       const msg = '尚未配置同步服务器，请点击右上角状态胶囊配置地址';
       setState(() {
         if (isDuo) {
@@ -856,6 +964,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     _pluginHub.removeListener(_onDependencyChanged);
     _ownedPluginHub?.dispose();
     _ownedComicHub?.dispose();
+    _historyNotifier.dispose();
     _searchFocusNode.dispose();
     _searchCtrl.dispose();
     super.dispose();
@@ -934,6 +1043,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
       comic: comic,
       initialChapter: targetChapter,
       initialPageIndex: pageIndex ?? comic.lastPageIndex,
+      initialReadingMode: _preferredReadingMode,
+      showCornerPageBadge: _preferredCornerBadge,
+      onShowCornerPageBadgeChanged: (v) =>
+          unawaited(_setPreferredCornerBadge(v)),
       onUserViewportChanged: (chId, pageIdx, ratio) {
         _comicHub.recordReadingProgress(
           comic: comic,
@@ -964,43 +1077,53 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   @override
   Widget build(BuildContext context) {
-    final hasServerUrl = _serverUrl.trim().isNotEmpty;
+    final hasServerUrl = isValidConfiguredServerUrl(_serverUrl);
+    final interceptBackForSearch =
+        _activeTab == _HomeTab.discover && _searchExpanded;
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final isDesktop = constraints.maxWidth >= 900;
-        final isCompactLandscape = !isDesktop &&
-            constraints.maxWidth >= 600 &&
-            constraints.maxHeight < 500;
-        final useSideRail = isDesktop || isCompactLandscape;
-
-        return Scaffold(
-          bottomNavigationBar: useSideRail ? null : _buildBottomNav(),
-          body: SafeArea(
-            bottom: useSideRail,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (useSideRail) ...[
-                  _buildNavigationRail(
-                    context,
-                    compact: isCompactLandscape,
-                  ),
-                  const VerticalDivider(width: 1, thickness: 1),
-                ],
-                Expanded(
-                  child: _buildActiveView(
-                    context: context,
-                    isDesktop: isDesktop,
-                    isCompactLandscape: isCompactLandscape,
-                    hasServerUrl: hasServerUrl,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
+    return PopScope(
+      canPop: !interceptBackForSearch,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && interceptBackForSearch) {
+          _collapseSearch(clear: true);
+        }
       },
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isDesktop = constraints.maxWidth >= 900;
+          final isCompactLandscape = !isDesktop &&
+              constraints.maxWidth >= 600 &&
+              constraints.maxHeight < 500;
+          final useSideRail = isDesktop || isCompactLandscape;
+
+          return Scaffold(
+            bottomNavigationBar: useSideRail ? null : _buildBottomNav(),
+            body: SafeArea(
+              bottom: useSideRail,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (useSideRail) ...[
+                    _buildNavigationRail(
+                      context,
+                      compact: isCompactLandscape,
+                    ),
+                    const VerticalDivider(width: 1, thickness: 1),
+                  ],
+                  Expanded(
+                    child: _buildActiveView(
+                      context: context,
+                      isDesktop: isDesktop,
+                      isCompactLandscape: isCompactLandscape,
+                      hasServerUrl: hasServerUrl,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -1263,7 +1386,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
                     onTap: () {
                       if (selected) return;
                       setState(() => _discoveryFilter = item.filter);
-                      if (_searchCtrl.text.trim().isNotEmpty) {
+                      if (item.filter == DiscoveryMediaFilter.favorites) {
+                        _invalidateExternalSearch();
+                      } else if (_searchCtrl.text.trim().isNotEmpty) {
                         _triggerSearchForActiveFilter(_searchCtrl.text);
                       }
                     },
@@ -1445,7 +1570,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   onPlaySolo: (desc) => _openSolo(desc),
                   onOpenVideoDetail: (item) =>
                       unawaited(_openVideoDetail(item)),
-                  onCoWatchVideo: (item) => _openSolo(item.descriptor),
+                  onCoWatchVideo: (item) => _openSolo(
+                    _resumeDescriptorForVideo(item),
+                    lines: item.lines,
+                    autoOpenHotPromote: true,
+                  ),
                   onOpenExternalHit: (hit) =>
                       unawaited(_openExternalHitFromHome(hit)),
                   onClearSearch: () => _collapseSearch(clear: true),
@@ -1508,7 +1637,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
             showTypeBadge: true,
             onPlaySolo: (desc) => _openSolo(desc),
             onOpenVideoDetail: (item) => unawaited(_openVideoDetail(item)),
-            onCoWatchVideo: (item) => _openSolo(item.descriptor),
+            onCoWatchVideo: (item) => _openSolo(
+              _resumeDescriptorForVideo(item),
+              lines: item.lines,
+              autoOpenHotPromote: true,
+            ),
             onOpenExternalHit: (hit) =>
                 unawaited(_openExternalHitFromHome(hit)),
             onClearSearch: () => _collapseSearch(clear: true),
@@ -1556,58 +1689,22 @@ class _HomeHubPageState extends State<HomeHubPage> {
         final hasVideoHistory = videoHistory.isNotEmpty;
         final hasComicHistory = comicHistory.isNotEmpty;
 
-        final videos = List<LocalCatalogItem>.from(
-          LocalCatalogItem.builtInCatalog,
-        );
+        // P1-8: Respect plugin enabled state on empty-query poster wall.
+        // Disabled built-in catalog items are omitted unless present in user's
+        // favorites or history (where they render a disabled badge + recovery).
+        final videos = LocalCatalogItem.builtInCatalog.where((item) {
+          if (builtInEnabled) return true;
+          final id = item.descriptor.mediaId;
+          return _favoriteVideoIds.contains(id) ||
+              videoHistory.any((h) => h.descriptor.mediaId == id);
+        }).toList();
         final comics = List<ComicShelfEntry>.from(_comicHub.allComics);
 
-        // Sort videos & comics according to active sortOrder
-        final historyOrder = <String, int>{
-          for (var i = 0; i < videoHistory.length; i++)
-            videoHistory[i].descriptor.mediaId: i,
-        };
-        int latestComicMs(ComicShelfEntry c) {
-          var maxMs = 0;
-          for (final ch in c.chapters) {
-            final ms = ch.updatedAtMs ?? 0;
-            if (ms > maxMs) maxMs = ms;
-          }
-          return maxMs;
-        }
-
-        final entries = <({
-          String title,
-          int updatedMs,
-          int recentRank,
-          LocalCatalogItem? video,
-          ComicShelfEntry? comic,
-        })>[
-          for (var i = 0; i < videos.length; i++)
-            (
-              title: videos[i].descriptor.title,
-              updatedMs: videos[i].updatedAtMs,
-              recentRank: historyOrder[videos[i].descriptor.mediaId] ?? (100 + i),
-              video: videos[i],
-              comic: null,
-            ),
-          for (var i = 0; i < comics.length; i++)
-            (
-              title: comics[i].title,
-              updatedMs: latestComicMs(comics[i]),
-              recentRank: comics[i].hasProgress ? (50 + i) : (200 + i),
-              video: null,
-              comic: comics[i],
-            ),
-        ];
-
-        switch (_sortOrder) {
-          case DiscoverySortOrder.recent:
-            entries.sort((a, b) => a.recentRank.compareTo(b.recentRank));
-          case DiscoverySortOrder.title:
-            entries.sort((a, b) => a.title.compareTo(b.title));
-          case DiscoverySortOrder.updated:
-            entries.sort((a, b) => b.updatedMs.compareTo(a.updatedMs));
-        }
+        final entries = _buildSortedMixedEntries(
+          videos: videos,
+          comics: comics,
+          videoHistory: videoHistory,
+        );
 
         var attachedPrimaryCta = hasVideoHistory;
 
@@ -1664,96 +1761,236 @@ class _HomeHubPageState extends State<HomeHubPage> {
               ),
               const SizedBox(height: 20),
             ],
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final width = constraints.maxWidth;
-                final isDesktop = width >= 820;
-                final columns = mihonGridColumnCount(width);
-                final gap = isDesktop ? 16.0 : 10.0;
-                final cardWidth = (width - gap * (columns - 1)) / columns;
-
-                return Wrap(
-                  spacing: gap,
-                  runSpacing: gap,
+            if (entries.isEmpty)
+              Container(
+                key: const ValueKey('home_disabled_video_sources_card'),
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Column(
                   children: [
-                    for (var i = 0; i < entries.length; i++)
-                      SizedBox(
-                        width: cardWidth,
-                        child: entries[i].video != null
-                            ? Builder(
-                                builder: (context) {
-                                  final item = entries[i].video!;
-                                  final hasHist = videoHistory.any(
-                                    (h) =>
-                                        h.descriptor.mediaId ==
-                                        item.descriptor.mediaId,
-                                  );
-                                  final epCount = item.totalEpisodeCount;
-                                  final card = MihonPosterCard(
-                                    key: ValueKey(
-                                      'home_catalog_card_${item.descriptor.mediaId}',
-                                    ),
-                                    artwork: VideoPosterArtwork(
-                                      mediaId: item.descriptor.mediaId,
-                                      paletteIndex: i,
-                                    ),
-                                    title: item.descriptor.title,
-                                    onTap: () =>
-                                        unawaited(_openVideoDetail(item)),
-                                    topLeftBadge: hasHist
-                                        ? '续播'
-                                        : epCount > 1
-                                            ? '$epCount 集'
-                                            : null,
-                                    topLeftBadgeTonal: !hasHist,
-                                    mediaTypeBadge: '影视',
-                                    enableDesktopHoverActions: isDesktop,
-                                    onQuickAction: () =>
-                                        _openSolo(item.descriptor),
-                                    quickActionTooltip:
-                                        hasHist ? '继续观看' : '开始播放',
-                                    onCoWatch: () =>
-                                        _openSolo(item.descriptor),
-                                    coWatchTooltip: '一起看',
-                                  );
-                                  if (!attachedPrimaryCta) {
-                                    attachedPrimaryCta = true;
-                                    return KeyedSubtree(
-                                      key: const ValueKey(
-                                        'home_solo_primary_cta',
-                                      ),
-                                      child: card,
+                    Icon(
+                      Icons.layers_clear_outlined,
+                      size: 30,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(height: 10),
+                    Text('当前没有已启用的片源', style: theme.textTheme.titleSmall),
+                    const SizedBox(height: 14),
+                    FilledButton.tonal(
+                      key: const ValueKey('home_disabled_source_manage_btn'),
+                      onPressed: () =>
+                          setState(() => _activeTab = _HomeTab.sources),
+                      child: const Text('前往片源开启'),
+                    ),
+                  ],
+                ),
+              )
+            else
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final width = constraints.maxWidth;
+                  final isDesktop = width >= 820;
+                  final columns = mihonGridColumnCount(width);
+                  final gap = isDesktop ? 16.0 : 10.0;
+                  final cardWidth = (width - gap * (columns - 1)) / columns;
+
+                  return Wrap(
+                    spacing: gap,
+                    runSpacing: gap,
+                    children: [
+                      for (var i = 0; i < entries.length; i++)
+                        SizedBox(
+                          width: cardWidth,
+                          child: entries[i].video != null
+                              ? Builder(
+                                  builder: (context) {
+                                    final item = entries[i].video!;
+                                    final sourceEnabled =
+                                        _isVideoSourceEnabled(item.descriptor);
+                                    final resumeDesc =
+                                        _resumeDescriptorForVideo(item);
+                                    final hasHist = videoHistory.any(
+                                      (h) =>
+                                          h.descriptor.mediaId ==
+                                          item.descriptor.mediaId,
                                     );
-                                  }
-                                  return card;
-                                },
-                              )
-                            : ComicCoverCard(
-                                comic: entries[i].comic!,
-                                showDesktopQuickResume: isDesktop,
-                                showTypeBadge: true,
-                                onOpenDetail: () => unawaited(
-                                  _openComicDetail(entries[i].comic!),
-                                ),
-                                onQuickResume: () => unawaited(
-                                  _openComicReader(entries[i].comic!),
-                                ),
-                                onCoRead: () => unawaited(
-                                  _openComicReader(
-                                    entries[i].comic!,
-                                    initialMode: SessionMode.duoPrivate,
+                                    final epCount = item.totalEpisodeCount;
+                                    final card = MihonPosterCard(
+                                      key: ValueKey(
+                                        'home_catalog_card_${item.descriptor.mediaId}',
+                                      ),
+                                      artwork: VideoPosterArtwork(
+                                        mediaId: item.descriptor.mediaId,
+                                        paletteIndex: i,
+                                      ),
+                                      title: item.descriptor.title,
+                                      onTap: sourceEnabled
+                                          ? () =>
+                                              unawaited(_openVideoDetail(item))
+                                          : () => _handleDisabledSourceTap(
+                                                item.descriptor.title,
+                                              ),
+                                      topLeftBadge: !sourceEnabled
+                                          ? '已停用'
+                                          : hasHist
+                                              ? '续播'
+                                              : epCount > 1
+                                                  ? '$epCount 集'
+                                                  : null,
+                                      topLeftBadgeTonal:
+                                          !sourceEnabled || !hasHist,
+                                      mediaTypeBadge: '影视',
+                                      enableDesktopHoverActions:
+                                          isDesktop && sourceEnabled,
+                                      onQuickAction: sourceEnabled
+                                          ? () => _openSolo(
+                                                resumeDesc,
+                                                lines: item.lines,
+                                              )
+                                          : null,
+                                      quickActionKey: ValueKey(
+                                        'home_video_quick_play_${item.descriptor.mediaId}',
+                                      ),
+                                      quickActionTooltip:
+                                          hasHist ? '继续观看' : '开始播放',
+                                      onCoWatch: sourceEnabled
+                                          ? () => _openSolo(
+                                                resumeDesc,
+                                                lines: item.lines,
+                                                autoOpenHotPromote: true,
+                                              )
+                                          : null,
+                                      coWatchTooltip: '一起看',
+                                    );
+                                    if (!attachedPrimaryCta && sourceEnabled) {
+                                      attachedPrimaryCta = true;
+                                      return KeyedSubtree(
+                                        key: const ValueKey(
+                                          'home_solo_primary_cta',
+                                        ),
+                                        child: card,
+                                      );
+                                    }
+                                    return card;
+                                  },
+                                )
+                              : ComicCoverCard(
+                                  comic: entries[i].comic!,
+                                  showDesktopQuickResume: isDesktop,
+                                  showTypeBadge: true,
+                                  onOpenDetail: () => unawaited(
+                                    _openComicDetail(entries[i].comic!),
+                                  ),
+                                  onQuickResume: () => unawaited(
+                                    _openComicReader(entries[i].comic!),
+                                  ),
+                                  onCoRead: () => unawaited(
+                                    _openComicReader(
+                                      entries[i].comic!,
+                                      initialMode: SessionMode.duoPrivate,
+                                    ),
                                   ),
                                 ),
-                              ),
-                      ),
-                  ],
-                );
-              },
-            ),
+                        ),
+                    ],
+                  );
+                },
+              ),
           ],
         );
       },
     );
+  }
+
+  void _handleDisabledSourceTap(String mediaTitle) {
+    _showSnack('「$mediaTitle」所属片源已停用，正在前往片源管理');
+    setState(() => _activeTab = _HomeTab.sources);
+  }
+
+  List<
+      ({
+        String title,
+        int updatedMs,
+        int recentMs,
+        int originalIndex,
+        LocalCatalogItem? video,
+        ComicShelfEntry? comic,
+      })> _buildSortedMixedEntries({
+    required List<LocalCatalogItem> videos,
+    required List<ComicShelfEntry> comics,
+    required List<SoloHistoryEntry> videoHistory,
+  }) {
+    final videoRecency = <String, int>{};
+    for (var i = 0; i < videoHistory.length; i++) {
+      final entry = videoHistory[i];
+      videoRecency.putIfAbsent(
+        entry.descriptor.mediaId,
+        () => entry.updatedAtMs > 0 ? entry.updatedAtMs : (1000000 - i),
+      );
+    }
+
+    int latestComicMs(ComicShelfEntry c) {
+      var maxMs = 0;
+      for (final ch in c.chapters) {
+        final ms = ch.updatedAtMs ?? 0;
+        if (ms > maxMs) maxMs = ms;
+      }
+      return maxMs;
+    }
+
+    final entries = <({
+      String title,
+      int updatedMs,
+      int recentMs,
+      int originalIndex,
+      LocalCatalogItem? video,
+      ComicShelfEntry? comic,
+    })>[
+      for (var i = 0; i < videos.length; i++)
+        (
+          title: videos[i].descriptor.title,
+          updatedMs: videos[i].updatedAtMs,
+          recentMs: videoRecency[videos[i].descriptor.mediaId] ?? 0,
+          originalIndex: i,
+          video: videos[i],
+          comic: null,
+        ),
+      for (var i = 0; i < comics.length; i++)
+        (
+          title: comics[i].title,
+          updatedMs: latestComicMs(comics[i]),
+          recentMs: comics[i].lastReadAtMs > 0
+              ? comics[i].lastReadAtMs
+              : (comics[i].hasProgress ? (500000 - i) : 0),
+          originalIndex: videos.length + i,
+          video: null,
+          comic: comics[i],
+        ),
+    ];
+
+    switch (_sortOrder) {
+      case DiscoverySortOrder.recent:
+        entries.sort((a, b) {
+          if (a.recentMs != b.recentMs) {
+            return b.recentMs.compareTo(a.recentMs);
+          }
+          return a.originalIndex.compareTo(b.originalIndex);
+        });
+      case DiscoverySortOrder.title:
+        entries.sort((a, b) => a.title.compareTo(b.title));
+      case DiscoverySortOrder.updated:
+        entries.sort((a, b) {
+          final cmp = b.updatedMs.compareTo(a.updatedMs);
+          if (cmp != 0) return cmp;
+          return a.title.compareTo(b.title);
+        });
+    }
+    return entries;
   }
 
   Widget _buildVideoContinueTile(
@@ -1763,6 +2000,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     bool showTypeBadge = false,
   }) {
     final media = entry.descriptor;
+    final sourceEnabled = _isVideoSourceEnabled(media);
     final posStr = CadenceTypography.formatDuration(
       Duration(milliseconds: media.startPositionMs),
     );
@@ -1780,10 +2018,16 @@ class _HomeHubPageState extends State<HomeHubPage> {
         showMonogram: false,
       ),
       title: media.title.isNotEmpty ? media.title : media.mediaId,
-      subtitle: timeBadge,
-      badgeLabel: showTypeBadge ? '影视' : null,
+      subtitle: sourceEnabled ? timeBadge : '片源已停用 · 点击恢复',
+      badgeLabel: !sourceEnabled
+          ? '已停用'
+          : (showTypeBadge ? '影视' : null),
       progress: entry.progressFraction,
-      onTap: () => _openSolo(media),
+      onTap: sourceEnabled
+          ? () => _openSolo(media)
+          : () => _handleDisabledSourceTap(
+                media.title.isNotEmpty ? media.title : media.mediaId,
+              ),
     );
     if (!isPrimaryCta) return card;
     return KeyedSubtree(
@@ -1862,6 +2106,13 @@ class _HomeHubPageState extends State<HomeHubPage> {
           );
         }
 
+        // P1-7: Share unified sorting across Favorites just like All / Video / Comic.
+        final sortedEntries = _buildSortedMixedEntries(
+          videos: favVideos,
+          comics: favComics,
+          videoHistory: _recentHistory,
+        );
+
         return LayoutBuilder(
           key: const ValueKey('home_favorites_wall'),
           builder: (context, constraints) {
@@ -1875,45 +2126,71 @@ class _HomeHubPageState extends State<HomeHubPage> {
               spacing: gap,
               runSpacing: gap,
               children: [
-                for (var i = 0; i < favVideos.length; i++)
+                for (var i = 0; i < sortedEntries.length; i++)
                   SizedBox(
                     width: cardWidth,
-                    child: MihonPosterCard(
-                      key: ValueKey(
-                        'home_fav_video_${favVideos[i].descriptor.mediaId}',
-                      ),
-                      artwork: VideoPosterArtwork(
-                        mediaId: favVideos[i].descriptor.mediaId,
-                        paletteIndex: i,
-                      ),
-                      title: favVideos[i].descriptor.title,
-                      topLeftBadge: favVideos[i].totalEpisodeCount > 1
-                          ? '${favVideos[i].totalEpisodeCount} 集'
-                          : null,
-                      topLeftBadgeTonal: true,
-                      mediaTypeBadge: '影视',
-                      enableDesktopHoverActions: isDesktop,
-                      onTap: () => unawaited(_openVideoDetail(favVideos[i])),
-                      onQuickAction: () => _openSolo(favVideos[i].descriptor),
-                      onCoWatch: () => _openSolo(favVideos[i].descriptor),
-                    ),
-                  ),
-                for (final comic in favComics)
-                  SizedBox(
-                    width: cardWidth,
-                    child: ComicCoverCard(
-                      comic: comic,
-                      showDesktopQuickResume: isDesktop,
-                      showTypeBadge: true,
-                      onOpenDetail: () => unawaited(_openComicDetail(comic)),
-                      onQuickResume: () => unawaited(_openComicReader(comic)),
-                      onCoRead: () => unawaited(
-                        _openComicReader(
-                          comic,
-                          initialMode: SessionMode.duoPrivate,
-                        ),
-                      ),
-                    ),
+                    child: sortedEntries[i].video != null
+                        ? Builder(
+                            builder: (context) {
+                              final video = sortedEntries[i].video!;
+                              final sourceEnabled =
+                                  _isVideoSourceEnabled(video.descriptor);
+                              final resumeDesc =
+                                  _resumeDescriptorForVideo(video);
+                              return MihonPosterCard(
+                                key: ValueKey(
+                                  'home_fav_video_${video.descriptor.mediaId}',
+                                ),
+                                artwork: VideoPosterArtwork(
+                                  mediaId: video.descriptor.mediaId,
+                                  paletteIndex: i,
+                                ),
+                                title: video.descriptor.title,
+                                topLeftBadge: !sourceEnabled
+                                    ? '已停用'
+                                    : video.totalEpisodeCount > 1
+                                        ? '${video.totalEpisodeCount} 集'
+                                        : null,
+                                topLeftBadgeTonal: true,
+                                mediaTypeBadge: '影视',
+                                enableDesktopHoverActions:
+                                    isDesktop && sourceEnabled,
+                                onTap: sourceEnabled
+                                    ? () => unawaited(_openVideoDetail(video))
+                                    : () => _handleDisabledSourceTap(
+                                          video.descriptor.title,
+                                        ),
+                                onQuickAction: sourceEnabled
+                                    ? () => _openSolo(
+                                          resumeDesc,
+                                          lines: video.lines,
+                                        )
+                                    : null,
+                                onCoWatch: sourceEnabled
+                                    ? () => _openSolo(
+                                          resumeDesc,
+                                          lines: video.lines,
+                                          autoOpenHotPromote: true,
+                                        )
+                                    : null,
+                              );
+                            },
+                          )
+                        : ComicCoverCard(
+                            comic: sortedEntries[i].comic!,
+                            showDesktopQuickResume: isDesktop,
+                            showTypeBadge: true,
+                            onOpenDetail: () =>
+                                unawaited(_openComicDetail(sortedEntries[i].comic!)),
+                            onQuickResume: () =>
+                                unawaited(_openComicReader(sortedEntries[i].comic!)),
+                            onCoRead: () => unawaited(
+                              _openComicReader(
+                                sortedEntries[i].comic!,
+                                initialMode: SessionMode.duoPrivate,
+                              ),
+                            ),
+                          ),
                   ),
               ],
             );

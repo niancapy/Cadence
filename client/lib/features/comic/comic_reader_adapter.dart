@@ -79,6 +79,7 @@ class ComicReaderAdapter extends ChangeNotifier {
   final VoidCallback? onRelayout;
   final void Function(int page, double ratio)? onPositionRequested;
   final VoidCallback? onOpenPluginSources;
+  final ValueChanged<bool>? onShowCornerPageBadgeChanged;
 
   ComicShelfEntry _comic;
   ComicChapterItem _currentChapter;
@@ -142,7 +143,8 @@ class ComicReaderAdapter extends ChangeNotifier {
     this.onRelayout,
     this.onPositionRequested,
     this.onOpenPluginSources,
-  })  : _comic = comic,
+    this.onShowCornerPageBadgeChanged,
+  }) : _comic = comic,
         _currentChapter = initialChapter ??
             comic.resumeChapter ??
             const ComicChapterItem(
@@ -265,6 +267,7 @@ class ComicReaderAdapter extends ChangeNotifier {
   void setShowCornerPageBadge(bool show) {
     if (_showCornerPageBadge == show) return;
     _showCornerPageBadge = show;
+    onShowCornerPageBadgeChanged?.call(show);
     notifyListeners();
   }
 

@@ -18,6 +18,7 @@ class HotPromotePanel extends StatefulWidget {
     required String serverUrl,
     required String nickname,
     required int maxMembers,
+    String? controlMode,
   }) onPromote;
 
   const HotPromotePanel({
@@ -41,6 +42,7 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
   late final TextEditingController _serverCtrl;
   late final TextEditingController _nicknameCtrl;
   int _partyMaxMembers = 8;
+  String _partyControlMode = 'CO_CONTROL';
   bool _showServerFields = false;
 
   @override
@@ -173,17 +175,53 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                 subtitle: '多人实时同看，灵活控场',
                 actionLabel: '创建 $_partyMaxMembers 人放映厅',
                 busy: widget.busy,
-                extraContent: Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [4, 8, 12, 16].map((n) {
-                    return ChoiceChip(
-                      selected: _partyMaxMembers == n,
-                      visualDensity: VisualDensity.compact,
-                      label: Text('$n 人'),
-                      onSelected: (_) => setState(() => _partyMaxMembers = n),
-                    );
-                  }).toList(),
+                extraContent: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [4, 8, 12, 16].map((n) {
+                        return ChoiceChip(
+                          selected: _partyMaxMembers == n,
+                          visualDensity: VisualDensity.compact,
+                          label: Text('$n 人'),
+                          onSelected: (_) =>
+                              setState(() => _partyMaxMembers = n),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<String>(
+                        key: const ValueKey('hot_promote_control_mode_segment'),
+                        showSelectedIcon: false,
+                        style: const ButtonStyle(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        segments: const [
+                          ButtonSegment<String>(
+                            value: 'CO_CONTROL',
+                            label: Text(
+                              '自由协同',
+                              key: ValueKey('hot_promote_mode_co_control'),
+                            ),
+                          ),
+                          ButtonSegment<String>(
+                            value: 'HOST_ONLY',
+                            label: Text(
+                              '房主控场',
+                              key: ValueKey('hot_promote_mode_host_only'),
+                            ),
+                          ),
+                        ],
+                        selected: {_partyControlMode},
+                        onSelectionChanged: (sel) =>
+                            setState(() => _partyControlMode = sel.first),
+                      ),
+                    ),
+                  ],
                 ),
                 onTap: () => widget.onPromote(
                   targetMode: SessionMode.partyRoom,
@@ -192,6 +230,7 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                       ? '房主'
                       : _nicknameCtrl.text.trim(),
                   maxMembers: _partyMaxMembers,
+                  controlMode: _partyControlMode,
                 ),
               ),
               if (widget.errorText != null) ...[

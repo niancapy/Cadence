@@ -48,6 +48,9 @@ class ComicShelfSection extends StatelessWidget {
     switch (sortOrder) {
       case DiscoverySortOrder.recent:
         list.sort((a, b) {
+          if (a.lastReadAtMs != b.lastReadAtMs) {
+            return b.lastReadAtMs.compareTo(a.lastReadAtMs);
+          }
           if (a.hasProgress != b.hasProgress) {
             return a.hasProgress ? -1 : 1;
           }
@@ -56,7 +59,11 @@ class ComicShelfSection extends StatelessWidget {
       case DiscoverySortOrder.title:
         list.sort((a, b) => a.title.compareTo(b.title));
       case DiscoverySortOrder.updated:
-        list.sort((a, b) => latestUpdate(b).compareTo(latestUpdate(a)));
+        list.sort((a, b) {
+          final cmp = latestUpdate(b).compareTo(latestUpdate(a));
+          if (cmp != 0) return cmp;
+          return a.title.compareTo(b.title);
+        });
     }
     return list;
   }

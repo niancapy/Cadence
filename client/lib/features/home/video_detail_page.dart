@@ -1,7 +1,10 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
+
 import '../../core/plugin/plugin_models.dart';
 import '../../core/protocol/ws_models.dart';
 import '../../theme/cadence_theme.dart';
 import '../../theme/material_compat.dart';
+import 'solo_history_controller.dart';
 import 'widgets/mihon_detail_components.dart';
 import 'widgets/mihon_poster_card.dart';
 import 'widgets/solo_hero_section.dart';
@@ -16,6 +19,7 @@ class VideoDetailPage extends StatefulWidget {
   final bool initialFavorited;
   final String? lastWatchedEpId;
   final Set<String> watchedEpIds;
+  final ValueListenable<List<SoloHistoryEntry>>? historyListenable;
   final VoidCallback? onToggleFavorite;
   final void Function(SharedMediaDescriptor descriptor, List<PlayLine> lines)
       onPlayEpisode;
@@ -28,6 +32,7 @@ class VideoDetailPage extends StatefulWidget {
     this.initialFavorited = false,
     this.lastWatchedEpId,
     this.watchedEpIds = const {},
+    this.historyListenable,
     this.onToggleFavorite,
     required this.onPlayEpisode,
     this.onCoWatch,
@@ -40,19 +45,96 @@ class VideoDetailPage extends StatefulWidget {
 class _VideoDetailPageState extends State<VideoDetailPage> {
   late bool _isFavorited;
   int _selectedLineIndex = 0;
+  bool _userManuallySelectedLine = false;
   bool _descending = false;
   bool _unwatchedOnly = false;
   bool _synopsisExpanded = false;
+
+  String? _lastWatchedEpId;
+  int? _lastWatchedLineIndex;
+  int _lastWatchedPositionMs = 0;
+  Set<String> _watchedEpIds = const {};
 
   @override
   void initState() {
     super.initState();
     _isFavorited = widget.initialFavorited;
+    _lastWatchedEpId = widget.lastWatchedEpId;
+    _watchedEpIds = Set<String>.from(widget.watchedEpIds);
+    _syncHistoryFromListenable(initial: true);
+    widget.historyListenable?.addListener(_onHistoryChanged);
+    _selectInitialLineFromHistory();
+  }
+
+  @override
+  void dispose() {
+    widget.historyListenable?.removeListener(_onHistoryChanged);
+    super.dispose();
+  }
+
+  void _onHistoryChanged() {
+    if (!mounted) return;
+    setState(() {
+      _syncHistoryFromListenable(initial: false);
+      if (!_userManuallySelectedLine) {
+        _selectInitialLineFromHistory();
+      }
+    });
+  }
+
+  void _syncHistoryFromListenable({required bool initial}) {
+    final entries = widget.historyListenable?.value;
+    if (entries == null) return;
+    final matching = entries
+        .where(
+          (e) =>
+              e.descriptor.mediaId == widget.item.descriptor.mediaId &&
+              e.descriptor.pluginId == widget.item.descriptor.pluginId &&
+              e.descriptor.repoUrl == widget.item.descriptor.repoUrl,
+        )
+        .toList();
+    if (matching.isNotEmpty) {
+      final latest = matching.first.descriptor;
+      _lastWatchedEpId = latest.epId;
+      _lastWatchedLineIndex = latest.lineIndex;
+      _lastWatchedPositionMs = latest.startPositionMs;
+      _watchedEpIds = matching.map((e) => e.descriptor.epId).toSet();
+    } else if (initial) {
+      _lastWatchedEpId = widget.lastWatchedEpId;
+      _watchedEpIds = Set<String>.from(widget.watchedEpIds);
+    }
+  }
+
+  void _selectInitialLineFromHistory() {
+    final epId = _lastWatchedEpId;
+    if (epId == null || widget.item.lines.isEmpty) return;
+    final preferredLine = _lastWatchedLineIndex;
+    if (preferredLine != null &&
+        preferredLine >= 0 &&
+        preferredLine < widget.item.lines.length &&
+        widget.item.lines[preferredLine].episodes.any((e) => e.epId == epId)) {
+      _selectedLineIndex = preferredLine;
+      return;
+    }
+    for (var li = 0; li < widget.item.lines.length; li++) {
+      if (widget.item.lines[li].episodes.any((e) => e.epId == epId)) {
+        _selectedLineIndex = li;
+        return;
+      }
+    }
+  }
+
+  void _selectLine(int index) {
+    setState(() {
+      _selectedLineIndex = index;
+      _userManuallySelectedLine = true;
+    });
   }
 
   PlayLine get _activeLine => widget.item.lines.isEmpty
       ? const PlayLine(name: '默认线路', episodes: [])
-      : widget.item.lines[_selectedLineIndex.clamp(0, widget.item.lines.length - 1)];
+      : widget.item.lines[
+          _selectedLineIndex.clamp(0, widget.item.lines.length - 1)];
 
   List<(int, EpisodeItem)> get _visibleEpisodes {
     final eps = _activeLine.episodes;
@@ -60,7 +142,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       for (var i = 0; i < eps.length; i++) (i, eps[i]),
     ];
     final filtered = _unwatchedOnly
-        ? indexed.where((e) => !widget.watchedEpIds.contains(e.$2.epId)).toList()
+        ? indexed.where((e) => !_watchedEpIds.contains(e.$2.epId)).toList()
         : indexed;
     if (_descending) {
       return filtered.reversed.toList();
@@ -68,7 +150,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     return filtered;
   }
 
-  SharedMediaDescriptor _descriptorFor(EpisodeItem ep) {
+  SharedMediaDescriptor _descriptorFor(EpisodeItem ep, {int startPositionMs = 0}) {
     final base = widget.item.descriptor;
     return SharedMediaDescriptor(
       pluginId: base.pluginId,
@@ -78,30 +160,35 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       epId: ep.epId,
       title: base.title,
       episodeTitle: ep.title,
+      startPositionMs: startPositionMs,
     );
   }
 
+  /// Strictly honors the currently selected play line: resumes the last watched
+  /// episode on `_activeLine` if present, otherwise starts `_activeLine`'s first
+  /// playable episode.
   SharedMediaDescriptor get _primaryDescriptor {
-    final lastId = widget.lastWatchedEpId;
+    final activeEpisodes = _activeLine.episodes;
+    final lastId = _lastWatchedEpId;
     if (lastId != null) {
-      for (var li = 0; li < widget.item.lines.length; li++) {
-        for (final ep in widget.item.lines[li].episodes) {
-          if (ep.epId == lastId) {
-            return SharedMediaDescriptor(
-              pluginId: widget.item.descriptor.pluginId,
-              repoUrl: widget.item.descriptor.repoUrl,
-              mediaId: widget.item.descriptor.mediaId,
-              lineIndex: li,
-              epId: ep.epId,
-              title: widget.item.descriptor.title,
-              episodeTitle: ep.title,
-            );
-          }
+      for (final ep in activeEpisodes) {
+        if (ep.epId == lastId) {
+          return _descriptorFor(
+            ep,
+            startPositionMs: _lastWatchedPositionMs,
+          );
         }
       }
     }
+    if (activeEpisodes.isNotEmpty) {
+      return _descriptorFor(activeEpisodes.first);
+    }
     return widget.item.descriptor;
   }
+
+  bool get _hasProgressOnActiveLine =>
+      _lastWatchedEpId != null &&
+      _activeLine.episodes.any((e) => e.epId == _lastWatchedEpId);
 
   void _toggleFavorite() {
     setState(() => _isFavorited = !_isFavorited);
@@ -111,47 +198,54 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   void _showSourceSheet() {
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       useSafeArea: true,
       builder: (sheetCtx) {
         final theme = Theme.of(sheetCtx);
         final extraBottom = cadenceExtraBottomClearance(sheetCtx);
-        return SafeArea(
-          top: false,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + extraBottom),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('影片来源与线路', style: theme.textTheme.titleMedium),
-                const SizedBox(height: 12),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.layers_outlined),
-                  title: Text(widget.item.sourceLabel),
-                  subtitle: Text(
-                    '插件标识：${widget.item.descriptor.pluginId} · 共 ${widget.item.lines.length} 条线路',
+        final maxHeight = MediaQuery.sizeOf(sheetCtx).height * 0.85;
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              key: const ValueKey('video_source_sheet_scroll'),
+              padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + extraBottom),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('影片来源与线路', style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 12),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.layers_outlined),
+                    title: Text(widget.item.sourceLabel),
+                    subtitle: Text(
+                      '插件标识：${widget.item.descriptor.pluginId} · 共 ${widget.item.lines.length} 条线路',
+                    ),
                   ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (var i = 0; i < widget.item.lines.length; i++)
-                      ChoiceChip(
-                        selected: _selectedLineIndex == i,
-                        label: Text(
-                          '${widget.item.lines[i].name} (${widget.item.lines[i].episodes.length} 集)',
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (var i = 0; i < widget.item.lines.length; i++)
+                        ChoiceChip(
+                          key: ValueKey('video_source_line_chip_$i'),
+                          selected: _selectedLineIndex == i,
+                          label: Text(
+                            '${widget.item.lines[i].name} (${widget.item.lines[i].episodes.length} 集)',
+                          ),
+                          onSelected: (_) {
+                            _selectLine(i);
+                            Navigator.of(sheetCtx).pop();
+                          },
                         ),
-                        onSelected: (_) {
-                          setState(() => _selectedLineIndex = i);
-                          Navigator.of(sheetCtx).pop();
-                        },
-                      ),
-                  ],
-                ),
-              ],
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         );
@@ -173,7 +267,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
 
   List<MihonDetailAction> _buildActions(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final hasProgress = widget.lastWatchedEpId != null;
+    final hasProgress = _hasProgressOnActiveLine;
     return [
       MihonDetailAction(
         buttonKey: const ValueKey('video_detail_fav_btn'),
@@ -213,7 +307,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     final (ambientStart, ambientEnd, _, _) =
         videoPosterPaletteFor(widget.item.descriptor.mediaId);
     final episodes = _visibleEpisodes;
-    final hasProgress = widget.lastWatchedEpId != null;
+    final hasProgress = _hasProgressOnActiveLine;
 
     return Scaffold(
       key: const ValueKey('video_detail_desktop_layout'),
@@ -391,12 +485,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                                         i < widget.item.lines.length;
                                         i++) ...[
                                       ChoiceChip(
+                                        key: ValueKey('video_detail_line_chip_$i'),
                                         selected: _selectedLineIndex == i,
                                         label: Text(widget.item.lines[i].name),
                                         visualDensity: VisualDensity.compact,
-                                        onSelected: (_) => setState(
-                                          () => _selectedLineIndex = i,
-                                        ),
+                                        onSelected: (_) => _selectLine(i),
                                       ),
                                       const SizedBox(width: 6),
                                     ],
@@ -432,10 +525,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                             ),
                             itemBuilder: (context, index) {
                               final (epIdx, ep) = episodes[index];
-                              final isWatched =
-                                  widget.watchedEpIds.contains(ep.epId);
-                              final isCurrent =
-                                  widget.lastWatchedEpId == ep.epId;
+                              final isWatched = _watchedEpIds.contains(ep.epId);
+                              final isCurrent = _lastWatchedEpId == ep.epId;
                               return MihonListRow(
                                 rowKey: ValueKey('video_episode_row_${ep.epId}'),
                                 title: ep.title,
@@ -471,10 +562,13 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   Widget _buildMobileVerticalLayout(BuildContext context) {
     final theme = Theme.of(context);
     final extraBottom = cadenceExtraBottomClearance(context);
+    final compactHeight = MediaQuery.sizeOf(context).height < 500;
+    final coverWidth = compactHeight ? 72.0 : 100.0;
+    final coverHeight = compactHeight ? 108.0 : 150.0;
     final (ambientStart, ambientEnd, _, _) =
         videoPosterPaletteFor(widget.item.descriptor.mediaId);
     final episodes = _visibleEpisodes;
-    final hasProgress = widget.lastWatchedEpId != null;
+    final hasProgress = _hasProgressOnActiveLine;
 
     return Scaffold(
       key: const ValueKey('video_detail_mobile_layout'),
@@ -518,15 +612,15 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                                 const Spacer(),
                               ],
                             ),
-                            const SizedBox(height: 6),
+                            SizedBox(height: compactHeight ? 2 : 6),
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 ClipRRect(
                                   borderRadius: BorderRadius.circular(12),
                                   child: SizedBox(
-                                    width: 100,
-                                    height: 150,
+                                    width: coverWidth,
+                                    height: coverHeight,
                                     child: VideoPosterArtwork(
                                       mediaId: widget.item.descriptor.mediaId,
                                     ),
@@ -538,7 +632,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
-                                      const SizedBox(height: 6),
+                                      SizedBox(height: compactHeight ? 2 : 6),
                                       Text(
                                         widget.item.descriptor.title,
                                         style: theme.textTheme.titleLarge,
@@ -561,7 +655,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 14),
+                            SizedBox(height: compactHeight ? 6 : 14),
                             MihonDetailActionBar(
                               actions: _buildActions(context),
                             ),
@@ -599,11 +693,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                           children: [
                             for (var i = 0; i < widget.item.lines.length; i++)
                               ChoiceChip(
+                                key: ValueKey('video_detail_line_chip_$i'),
                                 selected: _selectedLineIndex == i,
                                 label: Text(widget.item.lines[i].name),
                                 visualDensity: VisualDensity.compact,
-                                onSelected: (_) =>
-                                    setState(() => _selectedLineIndex = i),
+                                onSelected: (_) => _selectLine(i),
                               ),
                           ],
                         ),
@@ -649,8 +743,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                   ),
                   itemBuilder: (context, index) {
                     final (epIdx, ep) = episodes[index];
-                    final isWatched = widget.watchedEpIds.contains(ep.epId);
-                    final isCurrent = widget.lastWatchedEpId == ep.epId;
+                    final isWatched = _watchedEpIds.contains(ep.epId);
+                    final isCurrent = _lastWatchedEpId == ep.epId;
                     return MihonListRow(
                       rowKey: ValueKey('video_episode_row_${ep.epId}'),
                       title: ep.title,

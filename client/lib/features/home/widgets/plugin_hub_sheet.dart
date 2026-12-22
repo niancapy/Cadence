@@ -898,33 +898,40 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Wrap(
-              spacing: 6,
-              children: [
-                for (final item in const [
-                  (_SourceTypeFilter.all, '全部'),
-                  (_SourceTypeFilter.video, '影视'),
-                  (_SourceTypeFilter.comic, '漫画'),
-                ])
-                  ChoiceChip(
-                    selected: _typeFilter == item.$1,
-                    showCheckmark: false,
-                    visualDensity: VisualDensity.compact,
-                    label: Text(item.$2),
-                    onSelected: (_) => setState(() => _typeFilter = item.$1),
-                  ),
-              ],
-            ),
-            const Spacer(),
-            Text(
-              '已启用 $enabledCount / $totalCount',
-              style: CadenceTypography.tabular(
-                theme.textTheme.bodySmall ?? const TextStyle(),
+        SizedBox(
+          width: double.infinity,
+          child: Wrap(
+            spacing: 12,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final item in const [
+                    (_SourceTypeFilter.all, '全部'),
+                    (_SourceTypeFilter.video, '影视'),
+                    (_SourceTypeFilter.comic, '漫画'),
+                  ])
+                    ChoiceChip(
+                      selected: _typeFilter == item.$1,
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      label: Text(item.$2),
+                      onSelected: (_) => setState(() => _typeFilter = item.$1),
+                    ),
+                ],
               ),
-            ),
-          ],
+              Text(
+                '已启用 $enabledCount / $totalCount',
+                style: CadenceTypography.tabular(
+                  theme.textTheme.bodySmall ?? const TextStyle(),
+                ),
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 12),
         Material(

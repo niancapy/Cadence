@@ -1158,9 +1158,37 @@ class SyncConnectionDialog extends StatefulWidget {
   State<SyncConnectionDialog> createState() => _SyncConnectionDialogState();
 }
 
+/// Validates a Cadence sync server URL before saving or connecting.
+/// Empty input is allowed (clears configuration); non-empty values must use
+/// `http` or `https` with a valid non-empty host (preserving reverse-proxy
+/// subpaths such as `/cadence`).
+String? validateCadenceServerUrl(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  if (RegExp(r'\s').hasMatch(trimmed)) {
+    return '服务器地址不能包含空格，请输入以 http:// 或 https:// 开头的有效地址';
+  }
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null ||
+      !uri.hasScheme ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.host.isEmpty) {
+    return '请输入以 http:// 或 https:// 开头的有效服务器地址';
+  }
+  return null;
+}
+
+/// Shared readiness predicate used by both Together status capsule and
+/// room creation/join guards.
+bool isValidConfiguredServerUrl(String raw) {
+  final trimmed = raw.trim();
+  return trimmed.isNotEmpty && validateCadenceServerUrl(trimmed) == null;
+}
+
 class _SyncConnectionDialogState extends State<SyncConnectionDialog> {
   late final TextEditingController _serverCtrl;
   late final TextEditingController _nicknameCtrl;
+  String? _serverError;
 
   @override
   void initState() {
@@ -1177,8 +1205,14 @@ class _SyncConnectionDialogState extends State<SyncConnectionDialog> {
   }
 
   void _submit() {
+    final trimmedUrl = _serverCtrl.text.trim();
+    final err = validateCadenceServerUrl(trimmedUrl);
+    if (err != null) {
+      setState(() => _serverError = err);
+      return;
+    }
     Navigator.of(context).pop((
-      serverUrl: _serverCtrl.text.trim(),
+      serverUrl: trimmedUrl,
       nickname: _nicknameCtrl.text.trim(),
     ));
   }
@@ -1197,9 +1231,16 @@ class _SyncConnectionDialogState extends State<SyncConnectionDialog> {
         TextField(
           key: const ValueKey('sync_server_url_input'),
           controller: _serverCtrl,
-          decoration: const InputDecoration(
+          onChanged: (_) {
+            if (_serverError != null) {
+              setState(() => _serverError = null);
+            }
+          },
+          onSubmitted: (_) => _submit(),
+          decoration: InputDecoration(
             labelText: '同步服务器地址',
             hintText: 'http://127.0.0.1:8080',
+            errorText: _serverError,
           ),
         ),
         const SizedBox(height: 14),

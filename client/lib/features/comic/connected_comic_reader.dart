@@ -22,6 +22,8 @@ class ConnectedComicReader extends StatefulWidget {
   final String nickname;
   final ComicMedia media;
   final SessionMode initialMode;
+  final bool showCornerPageBadge;
+  final ValueChanged<bool>? onShowCornerPageBadgeChanged;
   final VoidCallback onOpenSources;
 
   const ConnectedComicReader(
@@ -34,7 +36,9 @@ class ConnectedComicReader extends StatefulWidget {
       required this.nickname,
       required this.media,
       required this.onOpenSources,
-      this.initialMode = SessionMode.solo});
+      this.initialMode = SessionMode.solo,
+      this.showCornerPageBadge = true,
+      this.onShowCornerPageBadgeChanged});
 
   @override
   State<ConnectedComicReader> createState() => _ConnectedComicReaderState();
@@ -71,6 +75,8 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
           ? ComicReadingDirection.rtl
           : ComicReadingDirection.ltr,
       coverSinglePage: settings.singleCover,
+      showCornerPageBadge: widget.showCornerPageBadge,
+      onShowCornerPageBadgeChanged: widget.onShowCornerPageBadgeChanged,
       onLayoutChanged: _saveLayout,
       onSpreadLayout: (spread) => reader.spreadVisible = spread,
       onRelayout: reader.relayout,

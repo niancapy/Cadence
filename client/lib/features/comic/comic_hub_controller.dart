@@ -41,6 +41,13 @@ class ComicHubController extends ChangeNotifier {
   List<ComicShelfEntry> _remoteSearchResults = const [];
   String _lastRemoteQuery = '';
   int _searchGeneration = 0;
+  int _lastRecencyMs = 0;
+
+  int _nextRecencyMs() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _lastRecencyMs = now > _lastRecencyMs ? now : _lastRecencyMs + 1;
+    return _lastRecencyMs;
+  }
 
   ComicHubController({
     List<ComicShelfEntry>? initialComics,
@@ -57,8 +64,11 @@ class ComicHubController extends ChangeNotifier {
   List<ComicShelfEntry> get shelfComics =>
       _comics.where((c) => c.isFavorited).toList(growable: false);
 
-  List<ComicShelfEntry> get continueReadingComics =>
-      _comics.where((c) => c.hasProgress).toList(growable: false);
+  List<ComicShelfEntry> get continueReadingComics {
+    final list = _comics.where((c) => c.hasProgress).toList();
+    list.sort((a, b) => b.lastReadAtMs.compareTo(a.lastReadAtMs));
+    return List<ComicShelfEntry>.unmodifiable(list);
+  }
 
   bool get isSearching => _searching;
   String? get searchError => _searchError;
@@ -201,6 +211,7 @@ class ComicHubController extends ChangeNotifier {
       lastPageIndex: pageIndex,
       lastPageTotal: pageTotal,
       lastViewportRatio: viewportRatio,
+      lastReadAtMs: _nextRecencyMs(),
       readChapterIds: Set<String>.unmodifiable(nextReadIds),
     );
     _upsertComic(updated);
@@ -221,6 +232,7 @@ class ComicHubController extends ChangeNotifier {
         lastPageIndex: saved.lastPageIndex,
         lastPageTotal: pageTotal,
         lastViewportRatio: saved.lastViewportRatio,
+        lastReadAtMs: saved.hasProgress ? _nextRecencyMs() : current.lastReadAtMs,
         readChapterIds: saved.readChapterIds));
   }
 
@@ -255,6 +267,7 @@ class ComicHubController extends ChangeNotifier {
       lastPageIndex: 1,
       lastPageTotal: 4,
       lastViewportRatio: 0.35,
+      lastReadAtMs: 1766275200000,
       readChapterIds: const {'clocktower:1', 'clocktower:2'},
       chapters: [
         ComicChapterItem(
@@ -309,6 +322,7 @@ class ComicHubController extends ChangeNotifier {
       lastChapterId: 'river:2',
       lastPageIndex: 0,
       lastPageTotal: 4,
+      lastReadAtMs: 1766188800000,
       readChapterIds: const {'river:1'},
       chapters: [
         ComicChapterItem(

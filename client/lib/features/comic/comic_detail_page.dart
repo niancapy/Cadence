@@ -283,37 +283,44 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
   void _openSourceInfoSheet() {
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       useSafeArea: true,
       builder: (sheetCtx) {
         final theme = Theme.of(sheetCtx);
         final extraBottom = cadenceExtraBottomClearance(sheetCtx);
-        return SafeArea(
-          top: false,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + extraBottom),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('漫画来源与信息', style: theme.textTheme.titleMedium),
-                const SizedBox(height: 10),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.layers_outlined),
-                  title: Text(_comic.sourceLabel),
-                  subtitle: Text('插件标识：${_comic.pluginId}'),
-                ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.chrome_reader_mode_outlined),
-                  title: Text('推荐阅读方式：${_comic.defaultMode.fullLabel}'),
-                  subtitle: Text(
-                    _comic.unreadCount > 0
-                        ? '未读 ${_comic.unreadCount} 话 · 共 ${_comic.chapters.length} 话'
-                        : '全部已读 · 共 ${_comic.chapters.length} 话',
+        final maxHeight = MediaQuery.sizeOf(sheetCtx).height * 0.85;
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              key: const ValueKey('comic_source_sheet_scroll'),
+              padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + extraBottom),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('漫画来源与信息', style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 10),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.layers_outlined),
+                    title: Text(_comic.sourceLabel),
+                    subtitle: Text('插件标识：${_comic.pluginId}'),
                   ),
-                ),
-              ],
+                  ListTile(
+                    key: const ValueKey('comic_source_mode_tile'),
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.chrome_reader_mode_outlined),
+                    title: Text('推荐阅读方式：${_comic.defaultMode.fullLabel}'),
+                    subtitle: Text(
+                      _comic.unreadCount > 0
+                          ? '未读 ${_comic.unreadCount} 话 · 共 ${_comic.chapters.length} 话'
+                          : '全部已读 · 共 ${_comic.chapters.length} 话',
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         );
@@ -643,6 +650,9 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
     final primaryChapter = _primaryChapter;
     final chapters = _visibleChapters;
     final extraBottom = cadenceExtraBottomClearance(context);
+    final compactHeight = MediaQuery.sizeOf(context).height < 500;
+    final coverWidth = compactHeight ? 72.0 : 100.0;
+    final coverHeight = compactHeight ? 108.0 : 150.0;
     final (ambientStart, ambientEnd, _, _) =
         comicCoverPaletteFor(_comic.coverSeed);
 
@@ -688,15 +698,15 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                                 const Spacer(),
                               ],
                             ),
-                            const SizedBox(height: 6),
+                            SizedBox(height: compactHeight ? 2 : 6),
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 ClipRRect(
                                   borderRadius: BorderRadius.circular(12),
                                   child: SizedBox(
-                                    width: 100,
-                                    height: 150,
+                                    width: coverWidth,
+                                    height: coverHeight,
                                     child: ComicCoverArtwork(comic: _comic),
                                   ),
                                 ),
@@ -706,7 +716,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
-                                      const SizedBox(height: 6),
+                                      SizedBox(height: compactHeight ? 2 : 6),
                                       Text(
                                         _comic.title,
                                         style: theme.textTheme.titleLarge,
@@ -731,7 +741,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 14),
+                            SizedBox(height: compactHeight ? 6 : 14),
                             MihonDetailActionBar(
                               actions: _buildFourActions(context),
                             ),

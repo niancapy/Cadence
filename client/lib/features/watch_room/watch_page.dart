@@ -121,6 +121,10 @@ class WatchPage extends StatefulWidget {
   /// `Video` widget once and preserves it across Solo / Duo / Party switches.
   final WidgetBuilder? videoSurfaceBuilder;
 
+  /// When true and starting in Solo mode, automatically opens the Hot-Promote
+  /// ("邀请一起看") drawer so co-watch CTAs land directly on room creation.
+  final bool autoOpenHotPromote;
+
   const WatchPage({
     super.key,
     required this.localPlayer,
@@ -137,6 +141,7 @@ class WatchPage extends StatefulWidget {
     this.reconnectStatus,
     this.onRetryMedia,
     this.videoSurfaceBuilder,
+    this.autoOpenHotPromote = false,
   });
 
   @override
@@ -206,6 +211,7 @@ class _WatchPageState extends State<WatchPage>
   List<PlayLine> _episodeLines = const [];
   String? _desiredInitialControlMode;
   bool _initialControlModeRequested = false;
+  bool _awaitingHotPromoteSnapshot = false;
 
   @override
   void initState() {
@@ -266,11 +272,19 @@ class _WatchPageState extends State<WatchPage>
         (requestedMode == 'HOST_ONLY' || requestedMode == 'CO_CONTROL')) {
       _desiredInitialControlMode = requestedMode;
     }
+    if (widget.autoOpenHotPromote && widget.syncSession.isSolo) {
+      _activeDrawer = _ActiveDrawer.hotPromote;
+      _hudVisible = true;
+    }
     _reconcileInitialControlMode();
     _syncOverlayTimers();
     final pending = widget.pendingMedia;
     if (pending != null && widget.syncSession.isSolo) {
-      unawaited(_loadMedia(pending));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.syncSession.isSolo) {
+          unawaited(_loadMedia(pending));
+        }
+      });
     }
   }
 
@@ -293,6 +307,10 @@ class _WatchPageState extends State<WatchPage>
   }
 
   void _onSessionChanged() {
+    if (_awaitingHotPromoteSnapshot &&
+        (widget.syncSession.hasRoomSnapshot || widget.syncSession.isSolo)) {
+      _awaitingHotPromoteSnapshot = false;
+    }
     if (widget.syncSession.isWaitingRoomReady &&
         _activeDrawer == _ActiveDrawer.episodes) {
       _activeDrawer = _ActiveDrawer.none;
@@ -716,12 +734,18 @@ class _WatchPageState extends State<WatchPage>
     required String serverUrl,
     required String nickname,
     required int maxMembers,
+    String? controlMode,
   }) async {
     setState(() {
       _promoteBusy = true;
       _promoteError = null;
     });
     try {
+      final partyControlMode = targetMode == SessionMode.partyRoom
+          ? (controlMode == 'HOST_ONLY' || controlMode == 'CO_CONTROL'
+              ? controlMode
+              : 'CO_CONTROL')
+          : null;
       final creds = await _api.createSpace(
         serverBaseUrl: serverUrl.isEmpty ? widget.serverBaseUrl : serverUrl,
         mode: targetMode,
@@ -731,8 +755,12 @@ class _WatchPageState extends State<WatchPage>
             ? '我们的二人影院'
             : '好友多人放映厅',
         maxMembers: maxMembers,
+        controlMode: partyControlMode,
       ).onError<SpaceSaveException>((error, _) => error.credentials);
       if (!mounted) return;
+      _desiredInitialControlMode = partyControlMode;
+      _initialControlModeRequested = false;
+      _awaitingHotPromoteSnapshot = true;
       widget.syncSession.attachSpace(
         creds,
         promoteCurrentPlayback: true,
@@ -1082,6 +1110,11 @@ class _WatchPageState extends State<WatchPage>
                                 isShortLandscape ? 4.0 : 10.0;
                             final sideHudMargin =
                                 isShortLandscape ? 10.0 : 14.0;
+                            final hudRightInset = sideHudMargin +
+                                (isWideOverlay &&
+                                        _activeDrawer != _ActiveDrawer.none
+                                    ? sideDrawerWidth
+                                    : 0.0);
 
                             return Stack(
                               children: [
@@ -1203,7 +1236,7 @@ class _WatchPageState extends State<WatchPage>
                                 Positioned(
                                   top: topHudMargin,
                                   left: sideHudMargin,
-                                  right: sideHudMargin,
+                                  right: hudRightInset,
                                   bottom: subtitleSafeBottom,
                                   child: SafeArea(
                                     bottom: false,
@@ -1274,6 +1307,9 @@ class _WatchPageState extends State<WatchPage>
                                                         session.latestNotice) !=
                                                     null) ||
                                             reconnectMsg != null ||
+                                            (_awaitingHotPromoteSnapshot &&
+                                                !session.isSolo &&
+                                                !session.hasRoomSnapshot) ||
                                             (session.isDuoPrivate &&
                                                 _pokeToastText != null)) ...[
                                           const SizedBox(height: 8),
@@ -1285,6 +1321,60 @@ class _WatchPageState extends State<WatchPage>
                                             crossAxisAlignment:
                                                 WrapCrossAlignment.center,
                                             children: [
+                                              if (_awaitingHotPromoteSnapshot &&
+                                                  !session.isSolo &&
+                                                  !session.hasRoomSnapshot)
+                                                IgnorePointer(
+                                                  child: Container(
+                                                    key: const ValueKey(
+                                                      'watch_hot_promote_syncing_pill',
+                                                    ),
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 12,
+                                                      vertical: 6,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: tokens
+                                                          .overlayHudStrong,
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                        tokens.radiusPill,
+                                                      ),
+                                                      border: Border.all(
+                                                        color: tokens
+                                                            .videoHudBorder,
+                                                      ),
+                                                    ),
+                                                    child: Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        const SizedBox(
+                                                          width: 12,
+                                                          height: 12,
+                                                          child:
+                                                              CircularProgressIndicator(
+                                                            strokeWidth: 1.8,
+                                                            color: Colors.white,
+                                                          ),
+                                                        ),
+                                                        const SizedBox(
+                                                            width: 7),
+                                                        Text(
+                                                          '正在同步房间状态…',
+                                                          style:
+                                                              CadenceTypography
+                                                                  .labelCaption(
+                                                            tokens,
+                                                            color: tokens
+                                                                .videoHudForeground,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
                                               if (failure == null &&
                                                   (_localToast ??
                                                           session
@@ -1426,7 +1516,7 @@ class _WatchPageState extends State<WatchPage>
                                         ? 136
                                         : (isShortLandscape ? 88 : 104),
                                     left: sideHudMargin,
-                                    right: sideHudMargin,
+                                    right: hudRightInset,
                                     child: SafeArea(
                                       top: false,
                                       child: Padding(
@@ -1481,7 +1571,7 @@ class _WatchPageState extends State<WatchPage>
                                 // Z5: Bottom Cinema Controls Bar
                                 Positioned(
                                   left: sideHudMargin,
-                                  right: sideHudMargin,
+                                  right: hudRightInset,
                                   bottom: bottomHudMargin,
                                   child: SafeArea(
                                     top: false,

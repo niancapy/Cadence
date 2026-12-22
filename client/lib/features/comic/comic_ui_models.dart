@@ -117,6 +117,7 @@ class ComicShelfEntry {
   final int lastPageIndex;
   final int lastPageTotal;
   final double lastViewportRatio;
+  final int lastReadAtMs;
   final bool isFavorited;
   final String sourceLabel;
 
@@ -138,6 +139,7 @@ class ComicShelfEntry {
     this.lastPageIndex = 0,
     this.lastPageTotal = 0,
     this.lastViewportRatio = 0.0,
+    this.lastReadAtMs = 0,
     this.isFavorited = true,
     this.sourceLabel = '内置漫画源',
   });
@@ -193,6 +195,7 @@ class ComicShelfEntry {
     int? lastPageIndex,
     int? lastPageTotal,
     double? lastViewportRatio,
+    int? lastReadAtMs,
     bool? isFavorited,
     String? sourceLabel,
   }) {
@@ -215,6 +218,7 @@ class ComicShelfEntry {
       lastPageIndex: lastPageIndex ?? this.lastPageIndex,
       lastPageTotal: lastPageTotal ?? this.lastPageTotal,
       lastViewportRatio: lastViewportRatio ?? this.lastViewportRatio,
+      lastReadAtMs: lastReadAtMs ?? this.lastReadAtMs,
       isFavorited: isFavorited ?? this.isFavorited,
       sourceLabel: sourceLabel ?? this.sourceLabel,
     );
