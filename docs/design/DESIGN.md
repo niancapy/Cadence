@@ -1,7 +1,7 @@
 # Cadence 视觉识别与 Flutter 设计系统规范
 
-> **版本**：v1.0（Wave 1 设计基准）  
-> **适用端**：Android / iOS / Windows / macOS（Flutter 单代码库跨端自适应）  
+> **版本**：v1.0（Wave 1 设计基准）\
+> **适用端**：Android / iOS / Windows / macOS（Flutter 单代码库跨端自适应）\
 > **关联文档**：[核心页面与三模式交互规范](./flows-and-wireframes.md) · [单文件交互原型](./preview.html)
 
 ---
