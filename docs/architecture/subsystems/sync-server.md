@@ -8,10 +8,12 @@
 
 | 接口 | 请求字段 | 结果与边界 |
 | --- | --- | --- |
-| `/api/v1/space/create` | `kind`、`device_id`、`nickname`、`space_name`、`max_members`、`ttl_minutes` | 返回空间、角色、成员 `token`、六位 `code` 和 `expires_at`。默认 `CO_CONTROL`。 |
+| `/api/v1/space/create` | `kind`、`device_id`、`nickname`、`space_name`、`max_members`、`ttl_minutes`、可选 `control_mode` | 返回空间、`control_mode`、角色、成员 `token`、六位 `code` 和 `expires_at`。 |
 | `/api/v1/space/join` | `code`、`device_id`、`nickname` | 新设备首次加入返回成员凭证、锁态、控场模式、`last_media` 和 `last_pos_ms`。失效票据、已绑定设备、锁房或满员返回 HTTP 400。 |
 | `/api/v1/space/invite` | `space_id`、`device_id`、`token`、`ttl_minutes` | 校验成员身份，返回新码与到期时间，默认 60 分钟。已锁房或已配对的双人空间拒绝增发。 |
 
+- 建房省略 `control_mode` 时默认 `CO_CONTROL`。仅 `PARTY_ROOM` 可指定 `HOST_ONLY`，`DUO_PRIVATE` 建房只接受共同控场。非法值（含空串、`null`）或模式与房型不匹配返回 HTTP 400。初始控场模式与空间一起落盘，首个 `ROOM_SNAPSHOT` 和首次操作即按该模式执行。
+- [SpaceApiClient.createSpace](../../../client/lib/core/sync/space_api_client.dart) 仅在提供 `controlMode` 时发送该字段。建房和加入以响应的 `control_mode` 初始化并保存 `SpaceCredentials.controlMode`，旧响应与旧凭证缺字段时取 `CO_CONTROL`。连接后以快照与后续信令为准。
 - `DUO_PRIVATE` 强制两席，初始配对码默认 24 小时。配对前可补码。第二人绑定时，在同一把写锁内将成员与永久锁态一起落盘，成功后销毁该空间的所有邀请码。写入失败保留原席位与有效票据，可重试。暂停、跳转、切集与末人离开时保存 `LastMedia`、`LastPosMs`，重建房间从 `spaces.json` 恢复。
 - `PARTY_ROOM` 默认 8 席，初始码默认 120 分钟，限期内多人复用，可增发。服务端现支持 2～24 席，产品规划上限 16，待统一。
 - 邀请只驻内存。创建和加入要求非空白 `device_id`。邀请码只授予新席位，已有成员使用原凭证重连，重复加入无法修改昵称或取回令牌。成员身份由 `space_id`、`device_id` 和该空间签发的 `token` 共同确定。错配时增发邀请返回 HTTP 403，WebSocket 握手返回 HTTP 401。

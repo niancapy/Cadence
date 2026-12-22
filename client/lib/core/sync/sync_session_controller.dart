@@ -126,6 +126,7 @@ class SyncSessionController extends ChangeNotifier {
 
     activeCredentials = creds;
     mode = creds.mode;
+    controlMode = creds.controlMode;
     spaceName = creds.spaceName;
     unawaited(_saveSpace());
     _promoteLocalMediaOnSnapshot =

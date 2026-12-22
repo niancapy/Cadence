@@ -30,6 +30,7 @@ class SpaceApiClient {
     required String nickname,
     String spaceName = '',
     int maxMembers = 8,
+    String? controlMode,
   }) async {
     final resp = await _dio.post<Map<String, dynamic>>(
       '$serverBaseUrl/api/v1/space/create',
@@ -39,6 +40,7 @@ class SpaceApiClient {
         'nickname': nickname,
         'space_name': spaceName,
         'max_members': mode == SessionMode.duoPrivate ? 2 : maxMembers,
+        if (controlMode != null) 'control_mode': controlMode,
       },
     );
     final data = resp.data!;
@@ -47,6 +49,7 @@ class SpaceApiClient {
       spaceId: data['space_id'] as String,
       spaceName: data['space_name'] as String? ?? spaceName,
       mode: SessionMode.fromSpaceKind(data['kind'] as String?),
+      controlMode: data['control_mode'] as String? ?? 'CO_CONTROL',
       deviceId: deviceId,
       nickname: nickname,
       token: data['token'] as String,
@@ -74,6 +77,7 @@ class SpaceApiClient {
       spaceId: data['space_id'] as String,
       spaceName: data['space_name'] as String? ?? '同步空间',
       mode: SessionMode.fromSpaceKind(data['kind'] as String?),
+      controlMode: data['control_mode'] as String? ?? 'CO_CONTROL',
       deviceId: deviceId,
       nickname: nickname,
       token: data['token'] as String,

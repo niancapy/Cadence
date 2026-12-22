@@ -20,7 +20,7 @@ func newStore(t *testing.T, dir string) *SpaceStore {
 
 func createSpace(t *testing.T, store *SpaceStore, kind SpaceKind) (*Space, string) {
 	t.Helper()
-	sp, _, code, _, err := store.CreateSpace(kind, "host", "host", "movie", 8, 0)
+	sp, _, code, _, err := store.CreateSpace(kind, ControlCoControl, "host", "host", "movie", 8, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

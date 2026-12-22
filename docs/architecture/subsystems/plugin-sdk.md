@@ -29,7 +29,7 @@ SDK 调用失败会拒绝 Promise。加载失败清空当前清单。宿主校�
 - [仓库服务](../../../client/lib/core/plugin/plugin_repository_service.dart)的 `subscribe(repoUrl)` 由本机显式订阅或刷新 HTTPS 索引。脚本须同源，下载禁用重定向。索引包含重复 ID、缺失字段或无效地址时保留上次有效订阅。
 - `ensureInstalled(repoUrl: ..., pluginId: ...)` 按订阅快照、插件 ID、版本与脚本地址复用本机缓存，缺失时下载。每次加载均核对 ID、名称、版本与视频类型，核对通过才缓存。调用方负责对返回的运行时执行 `dispose()`。
 - [播放与同步](player-sync-client.md)通过 `PluginRepositoryService.resolve(SharedMediaDescriptor)` 自动安装已订阅的缺失插件、调用 `getPlayUrl` 并释放上下文。未订阅时抛出 `RepositoryNotSubscribedError`（兼容 `StateError`），订阅须由本机明确发起。安装或解析失败时会话上报暂离，只有成功定位和暂停后才可发送 `CLIENT_READY`。注入方负责释放仓库服务。
-- [演示源](../../../plugins-repo/examples/mock_vod_demo.js) 1.1.0 使用 `bbb_demo_ep1`、`sintel_demo_ep1`，拒绝未知影片与集号。实际播放依赖公网。
+- [演示源](../../../plugins-repo/examples/mock_vod_demo.js) 1.2.0 保留 `bbb_demo_ep1`、`sintel_demo_ep1` 首集坐标。Big Buck Bunny 主线 3 集、备用线 2 集，Sintel 正片与制作花絮共 2 集，Tears of Steel 1 集。8 个逻辑集号各自解析到独立的公网流，播放格式以 `getPlayUrl` 返回的 `format` 为准。未知影片与集号会报错。已订阅的客户端需刷新仓库索引以获取新版本。
 - [MacCMS 模板](../../../plugins-repo/templates/maccms_v10_template.js) 2.0.0 需配置站点与 Referer。集号格式为 `vod_id:原始线路下标:原始集下标`，下标从 0 起，在过滤无效条目前确定。界面的 `line_index` 可能与原始下标不同。每端取流时重新请求详情并查找该集，旧直链集号须重新选集。
 
 ## 离线验证

@@ -22,16 +22,33 @@ function episodeIds(detail) {
 
 test("demo exposes logical episodes and rejects unknown coordinates", async () => {
   const demo = load("mock_vod_demo");
-  const detail = await demo.getDetail("bbb_demo");
-  assert.deepEqual(episodeIds(detail), [["bbb_demo_ep1"]]);
+  const catalog = {
+    bbb_demo: [["bbb_demo_ep1", "bbb_hls_720p", "bbb_hls_bonus"], ["bbb_backup_720p", "bbb_backup_480p"]],
+    sintel_demo: [["sintel_demo_ep1", "sintel_ep02"]],
+    tos_demo: [["tos_ep01"]]
+  };
+  assert.deepEqual(Array.from(await demo.search(""), item => item.mediaId), Object.keys(catalog));
+  const urls = new Set();
+  for (const [mediaId, expected] of Object.entries(catalog)) {
+    const detail = await demo.getDetail(mediaId);
+    assert.deepEqual(episodeIds(detail), expected);
+    assert.doesNotMatch(JSON.stringify(detail.lines), /https?:\/\//i);
+    for (const epId of expected.flat()) {
+      const stream = await demo.getPlayUrl(epId);
+      assert.match(stream.url, /^https:\/\/.+\.(mp4|m3u8)$/);
+      assert.equal(stream.format, stream.url.endsWith(".mp4") ? "mp4" : "hls");
+      assert.ok(!urls.has(stream.url), `duplicate URL for ${epId}`);
+      urls.add(stream.url);
+    }
+  }
   await assert.rejects(demo.getPlayUrl("bbb_demo_ep10"), /Episode not found/);
   await assert.rejects(demo.getDetail("unknown"), /Media not found/);
   const items = await demo.search("sInTeL");
   assert.deepEqual(Array.from(items, item => item.mediaId), ["sintel_demo"]);
   assert.deepEqual(Object.keys(items[0]).sort(), ["cover", "mediaId", "remark", "title"]);
   const stream = await demo.getPlayUrl("sintel_demo_ep1");
-  assert.equal(stream.url, "https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8");
-  assert.equal(stream.format, "hls");
+  assert.equal(stream.url, "https://video.blender.org/object-storage/web_videos/0eb052d0-fd51-43e6-aa33-ecdbf77a5d40-720.mp4");
+  assert.equal(stream.format, "mp4");
   assert.equal(stream.headers["User-Agent"], "Mozilla/5.0 (Cadence Client)");
 });
 

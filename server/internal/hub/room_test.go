@@ -69,6 +69,35 @@ func expectNone(t *testing.T, typ MsgType, peers ...*PeerConn) {
 	}
 }
 
+func TestPartyCreatedHostOnly(t *testing.T) {
+	dir := t.TempDir()
+	store := newStore(t, dir)
+	sp, _, code, _, err := store.CreateSpace(SpaceKindPartyRoom, ControlHostOnly, "host", "host", "movie", 8, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.JoinByCode(code, "guest", "guest"); err != nil {
+		t.Fatal(err)
+	}
+	r := NewRoom(sp, store)
+	host, guest := connect(r, "host"), connect(r, "guest")
+	if receive[RoomSnapshotPayload](t, guest, MsgRoomSnapshot).ControlMode != ControlHostOnly {
+		t.Fatal("initial snapshot lost host-only mode")
+	}
+	send(r, guest, MsgLoadMedia, mediaJSON)
+	send(r, guest, MsgPlayState, `{"action":"PLAY","is_playing":true,"position_ms":555}`)
+	if len(messages(t, guest, MsgError)) != 2 || r.media != nil || r.isPlaying || r.anchorPosMs != 0 {
+		t.Fatal("guest changed the timeline before any ROOM_MODE")
+	}
+	send(r, host, MsgLoadMedia, mediaJSON)
+	if receive[MediaDescriptor](t, guest, MsgLoadMedia).EpID != "ep1" {
+		t.Fatal("host could not load media")
+	}
+	if saved, ok := newStore(t, dir).GetSpaceSnapshot(sp.SpaceID); !ok || saved.ControlMode != ControlHostOnly {
+		t.Fatal("restart lost host-only mode")
+	}
+}
+
 func TestPartyHostControls(t *testing.T) {
 	r, code, host, a, b := party(t)
 	send(r, a, MsgRoomLock, `{"is_locked":true}`)

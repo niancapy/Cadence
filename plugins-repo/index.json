@@ -5,10 +5,10 @@
     {
       "id": "mock_vod_demo",
       "name": "公开测试流联调源",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "type": "video",
       "script_url": "./examples/mock_vod_demo.js",
-      "description": "公开 HLS 测试流，播放需联网，支持独看和共看联调"
+      "description": "公开 HLS 与 MP4 测试流，播放需联网，支持独看和共看联调"
     },
     {
       "id": "maccms_v10_template",

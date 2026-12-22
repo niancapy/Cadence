@@ -11,6 +11,47 @@ import (
 	"cadence-server/internal/hub"
 )
 
+func TestCreateControlMode(t *testing.T) {
+	store, err := hub.NewSpaceStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewServer(store)
+	for _, tc := range []struct {
+		body string
+		want hub.ControlMode
+	}{
+		{`{"device_id":"host","kind":"PARTY_ROOM"}`, hub.ControlCoControl},
+		{`{"device_id":"host","kind":"PARTY_ROOM","control_mode":"CO_CONTROL"}`, hub.ControlCoControl},
+		{`{"device_id":"host","kind":"PARTY_ROOM","control_mode":"HOST_ONLY"}`, hub.ControlHostOnly},
+		{`{"device_id":"host","kind":"DUO_PRIVATE"}`, hub.ControlCoControl},
+		{`{"device_id":"host","kind":"DUO_PRIVATE","control_mode":"CO_CONTROL"}`, hub.ControlCoControl},
+		{`{"device_id":"host","kind":"DUO_PRIVATE","control_mode":"HOST_ONLY"}`, ""},
+		{`{"device_id":"host","max_members":2,"control_mode":"HOST_ONLY"}`, ""},
+		{`{"device_id":"host","control_mode":"other"}`, ""},
+		{`{"device_id":"host","control_mode":""}`, ""},
+		{`{"device_id":"host","control_mode":null}`, ""},
+		{`{"device_id":"host","control_mode":1}`, ""},
+	} {
+		w := httptest.NewRecorder()
+		s.handleSpaceCreate(w, httptest.NewRequest(http.MethodPost, "/api/v1/space/create", strings.NewReader(tc.body)))
+		if tc.want == "" {
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("%s: got HTTP %d, want 400", tc.body, w.Code)
+			}
+			continue
+		}
+		var created hub.Space
+		if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+			t.Fatal(err)
+		}
+		saved, ok := store.GetSpaceSnapshot(created.SpaceID)
+		if w.Code != http.StatusOK || created.ControlMode != tc.want || !ok || saved.ControlMode != tc.want {
+			t.Errorf("%s: got HTTP %d, mode %q, want %q in response and store", tc.body, w.Code, created.ControlMode, tc.want)
+		}
+	}
+}
+
 func TestMemberCredentials(t *testing.T) {
 	store, err := hub.NewSpaceStore(t.TempDir())
 	if err != nil {

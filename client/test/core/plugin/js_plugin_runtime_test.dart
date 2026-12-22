@@ -191,7 +191,7 @@ void main() {
         'LOAD_MEDIA installs a missing demo and reopens the validated version offline',
         () async {
       final available = await service.subscribe(repo);
-      expect(available.map((m) => m.version), ['1.1.0', '2.0.0']);
+      expect(available.map((m) => m.version), ['1.2.0', '2.0.0']);
       expect(available.first.repoUrl, repo);
       final stream = await service.resolve(media);
       expect(stream.toJson(), {
@@ -217,11 +217,11 @@ void main() {
       await expectLater(service.resolve(media), throwsFormatException);
       files[demo] = original;
       await service.resolve(media);
-      files[repo] = files[repo]!.replaceFirst('1.1.0', '1.2.0');
+      files[repo] = files[repo]!.replaceFirst('1.2.0', '1.3.0');
       await service.subscribe(repo);
       await expectLater(service.resolve(media), throwsFormatException);
       files[demo] = original
-          .replaceFirst('1.1.0', '1.2.0')
+          .replaceFirst('1.2.0', '1.3.0')
           .replaceFirst('Cadence Client', 'New Client');
       expect((await service.resolve(media)).headers['User-Agent'],
           'Mozilla/5.0 (New Client)');
@@ -246,7 +246,7 @@ void main() {
           throwsStateError);
       for (final invalid in [
         '{"plugins":{}}',
-        valid.replaceFirst('1.1.0', ''),
+        valid.replaceFirst('1.2.0', ''),
         valid.replaceFirst('maccms_v10_template', 'mock_vod_demo'),
         valid.replaceFirst('./examples/', 'https://other.test/'),
         valid.replaceFirst('./examples/', 'file:///'),

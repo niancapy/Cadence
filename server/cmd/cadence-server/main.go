@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"log"
 	"net/http"
@@ -49,14 +50,18 @@ func (s *Server) handleSpaceCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Kind       hub.SpaceKind `json:"kind"` // "DUO_PRIVATE" | "PARTY_ROOM"
-		DeviceID   string        `json:"device_id"`
-		Nickname   string        `json:"nickname"`
-		SpaceName  string        `json:"space_name"`
-		MaxMembers int           `json:"max_members"`
-		TTLMinutes int           `json:"ttl_minutes"`
+		Kind        hub.SpaceKind    `json:"kind"` // "DUO_PRIVATE" | "PARTY_ROOM"
+		ControlMode *hub.ControlMode `json:"control_mode"`
+		DeviceID    string           `json:"device_id"`
+		Nickname    string           `json:"nickname"`
+		SpaceName   string           `json:"space_name"`
+		MaxMembers  int              `json:"max_members"`
+		TTLMinutes  int              `json:"ttl_minutes"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.DeviceID) == "" {
+	// Omission keeps the default, while explicit null is invalid.
+	defaultMode := hub.ControlCoControl
+	req.ControlMode = &defaultMode
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.DeviceID) == "" || req.ControlMode == nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -65,27 +70,33 @@ func (s *Server) handleSpaceCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	sp, member, code, exp, err := s.store.CreateSpace(
 		req.Kind,
+		*req.ControlMode,
 		req.DeviceID,
 		req.Nickname,
 		req.SpaceName,
 		req.MaxMembers,
 		req.TTLMinutes,
 	)
+	if errors.Is(err, hub.ErrInvalidControlMode) {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, map[string]any{
-		"space_id":    sp.SpaceID,
-		"kind":        sp.Kind,
-		"space_name":  sp.SpaceName,
-		"is_locked":   sp.IsLocked,
-		"token":       member.Token,
-		"role":        member.Role,
-		"color_hex":   member.ColorHex,
-		"max_members": sp.MaxMembers,
-		"code":        code,
-		"expires_at":  exp.UnixMilli(),
+		"space_id":     sp.SpaceID,
+		"kind":         sp.Kind,
+		"control_mode": sp.ControlMode,
+		"space_name":   sp.SpaceName,
+		"is_locked":    sp.IsLocked,
+		"token":        member.Token,
+		"role":         member.Role,
+		"color_hex":    member.ColorHex,
+		"max_members":  sp.MaxMembers,
+		"code":         code,
+		"expires_at":   exp.UnixMilli(),
 	})
 }
 

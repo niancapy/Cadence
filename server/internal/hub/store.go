@@ -16,6 +16,8 @@ import (
 	"time"
 )
 
+var ErrInvalidControlMode = errors.New("invalid control_mode for space kind")
+
 var memberPalette = []string{
 	"#60A5FA", // Sky Blue
 	"#F472B6", // Rose Pink
@@ -55,7 +57,7 @@ func NewSpaceStore(dataDir string) (*SpaceStore, error) {
 	return s, nil
 }
 
-func (s *SpaceStore) CreateSpace(kind SpaceKind, deviceID, nickname, spaceName string, maxMembers, ttlMinutes int) (*Space, *Member, string, time.Time, error) {
+func (s *SpaceStore) CreateSpace(kind SpaceKind, mode ControlMode, deviceID, nickname, spaceName string, maxMembers, ttlMinutes int) (*Space, *Member, string, time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -67,6 +69,10 @@ func (s *SpaceStore) CreateSpace(kind SpaceKind, deviceID, nickname, spaceName s
 		} else {
 			kind = SpaceKindPartyRoom
 		}
+	}
+
+	if mode != ControlCoControl && !(kind == SpaceKindPartyRoom && mode == ControlHostOnly) {
+		return nil, nil, "", time.Time{}, ErrInvalidControlMode
 	}
 
 	if kind == SpaceKindDuoPrivate {
@@ -119,7 +125,7 @@ func (s *SpaceStore) CreateSpace(kind SpaceKind, deviceID, nickname, spaceName s
 		Kind:         kind,
 		SpaceName:    spaceName,
 		HostDeviceID: deviceID,
-		ControlMode:  ControlCoControl,
+		ControlMode:  mode,
 		IsLocked:     false,
 		MaxMembers:   maxMembers,
 		Members:      []Member{host},

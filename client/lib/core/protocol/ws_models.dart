@@ -23,6 +23,7 @@ class SpaceCredentials {
   final String spaceId;
   final String spaceName;
   final SessionMode mode;
+  final String controlMode;
   final String deviceId;
   final String nickname;
   final String token;
@@ -33,6 +34,7 @@ class SpaceCredentials {
     required this.spaceId,
     required this.spaceName,
     required this.mode,
+    this.controlMode = 'CO_CONTROL',
     required this.deviceId,
     required this.nickname,
     required this.token,
