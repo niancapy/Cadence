@@ -52,7 +52,38 @@
       "type": "object"
     }
   },
+  "if": {
+    "properties": {
+      "type": { "const": "LOAD_MEDIA" }
+    }
+  },
+  "then": {
+    "properties": {
+      "payload": { "$ref": "#/$defs/MediaDescriptor" }
+    }
+  },
   "$defs": {
+    "LogicalID": {
+      "type": "string",
+      "pattern": "\\S",
+      "not": { "pattern": "://|^\\s*//" }
+    },
+    "MediaDescriptor": {
+      "type": "object",
+      "description": "Logical media coordinates only. Each peer resolves the stream locally.",
+      "required": ["plugin_id", "media_id", "ep_id"],
+      "additionalProperties": false,
+      "properties": {
+        "plugin_id": { "$ref": "#/$defs/LogicalID" },
+        "repo_url": { "type": "string", "description": "Plugin repository URL" },
+        "media_id": { "$ref": "#/$defs/LogicalID" },
+        "line_index": { "type": "integer" },
+        "ep_id": { "$ref": "#/$defs/LogicalID" },
+        "title": { "type": "string" },
+        "episode_title": { "type": "string", "description": "Optional display title of the episode" },
+        "start_position_ms": { "type": "integer" }
+      }
+    },
     "SpaceKind": {
       "type": "string",
       "enum": [

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -55,7 +56,7 @@ func (s *Server) handleSpaceCreate(w http.ResponseWriter, r *http.Request) {
 		MaxMembers int           `json:"max_members"`
 		TTLMinutes int           `json:"ttl_minutes"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DeviceID == "" {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.DeviceID) == "" {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -127,7 +128,7 @@ func (s *Server) handleSpaceJoin(w http.ResponseWriter, r *http.Request) {
 		DeviceID string `json:"device_id"`
 		Nickname string `json:"nickname"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Code == "" || req.DeviceID == "" {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Code == "" || strings.TrimSpace(req.DeviceID) == "" {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}

@@ -9,23 +9,26 @@
 | 接口 | 请求字段 | 结果与边界 |
 | --- | --- | --- |
 | `/api/v1/space/create` | `kind`、`device_id`、`nickname`、`space_name`、`max_members`、`ttl_minutes` | 返回空间、角色、成员 `token`、六位 `code` 和 `expires_at`。默认 `CO_CONTROL`。 |
-| `/api/v1/space/join` | `code`、`device_id`、`nickname` | 返回成员凭证、锁态、控场模式、`last_media` 和 `last_pos_ms`。拒绝失效票据、锁房或满员后的新设备。 |
+| `/api/v1/space/join` | `code`、`device_id`、`nickname` | 新设备首次加入返回成员凭证、锁态、控场模式、`last_media` 和 `last_pos_ms`。失效票据、已绑定设备、锁房或满员返回 HTTP 400。 |
 | `/api/v1/space/invite` | `space_id`、`device_id`、`token`、`ttl_minutes` | 校验成员身份，返回新码与到期时间，默认 60 分钟。已锁房或已配对的双人空间拒绝增发。 |
 
-- `DUO_PRIVATE` 强制两席，初始配对码默认 24 小时。第二人绑定时原子销票并永久锁房。暂停、切集与末人离开时保存 `LastMedia`、`LastPosMs`，重建房间从 `spaces.json` 恢复。
+- `DUO_PRIVATE` 强制两席，初始配对码默认 24 小时。配对前可补码。第二人绑定时，在同一把写锁内将成员与永久锁态一起落盘，成功后销毁该空间的所有邀请码。写入失败保留原席位与有效票据，可重试。暂停、跳转、切集与末人离开时保存 `LastMedia`、`LastPosMs`，重建房间从 `spaces.json` 恢复。
 - `PARTY_ROOM` 默认 8 席，初始码默认 120 分钟，限期内多人复用，可增发。服务端现支持 2～24 席，产品规划上限 16，待统一。
-- 邀请只驻内存，已绑定设备凭各自令牌重连。当前 `CreateInviteForSpace` 也允许未配对双人空间补码，原定增发仅面向多人房。`JoinByCode` 仅删除用过的码，同设备凭证复用、写盘失败回滚与多票据失效仍需回归。
+- 邀请只驻内存。创建和加入要求非空白 `device_id`。邀请码只授予新席位，已有成员使用原凭证重连，重复加入无法修改昵称或取回令牌。成员身份由 `space_id`、`device_id` 和该空间签发的 `token` 共同确定。错配时增发邀请返回 HTTP 403，WebSocket 握手返回 HTTP 401。
+- `spaces.json` 缺失时初始化空存储，读取或解析失败时终止启动。锁房、控场、切集、暂停或跳转写盘失败时，服务端向操作者返回 `ERROR`，保留上次成功的状态。末人离开时写盘失败会记录服务端错误，重启后恢复上次成功保存的位置。
 
 ## WebSocket 信令
-`/ws` 校验 `space_id`、`device_id`、`token`。[消息结构](../../../protocol/ws_messages.schema.json)规定 `type`、`space_id`、`sender_id`、`seq`、`server_ts` 和 `payload`。当前只约束载荷为对象，字段对照 [Go 类型](../../../server/internal/hub/types.go) 与 [Dart 模型](../../../client/lib/core/protocol/ws_models.dart)。
+`/ws` 校验 `space_id`、`device_id`、`token`。[消息结构](../../../protocol/ws_messages.schema.json)规定 `type`、`space_id`、`sender_id`、`seq`、`server_ts` 和 `payload`。消息的 `space_id` 和 `sender_id` 必须匹配连接认证的空间和设备，否则返回 `ERROR`。同一设备重连会替换旧连接并清除旧就绪状态，旧连接的后续消息失效。字段对照 [Go 类型](../../../server/internal/hub/types.go) 与 [Dart 模型](../../../client/lib/core/protocol/ws_models.dart)。
 
 - `ROOM_SNAPSHOT` 首包包含 `space_kind`、`is_locked`、`control_mode`、成员、时间基准、媒体与位置。`PEER_STATUS` 上报设备状态，`ROSTER_UPDATE` 更新成员表。
 - 仅房主用 `ROOM_LOCK` 切换多人房锁态、用 `ROOM_MODE` 切换控场，越权返回 `ERROR`。`CO_CONTROL` 允许共同操作，`HOST_ONLY` 下普通成员暂停进入本地 `DETACHED`，不改变全房 `PLAY_STATE`。
 - `CHAT_BUBBLE` 支持文字 `TEXT`、表情 `EMOJI` 与双人界面的 `POKE`。服务端补发言人昵称和颜色，排除发送端。
 
 ## 时间基准与智能缓冲屏障
-- [Room.electTimekeeperLocked](../../../server/internal/hub/room.go) 优先活跃房主，其次当前基准端、其他活跃成员。成员离线或暂离时重选。当前全员都不活跃时仍可能选中在线端，目标是此时留空。
+- [Room.electTimekeeperLocked](../../../server/internal/hub/room.go) 从 `ONLINE`、`READY` 成员中优先选房主，其次当前基准端、其他活跃成员。成员离线或暂离时重选。全员不活跃时 `timekeeper_id` 为空字符串。
 - 播放时，服务端仅接受基准端的 `PROGRESS_TICK` 更新位置和服务器时间锚点，向其余成员单向广播 `SYNC_TICK`。跟随端通过 `PING`、`PONG` 对时并[分段校正](player-sync-client.md)。
-- `LOAD_MEDIA` 只广播[逻辑坐标](plugin-sdk.md)。各端解析并定位后回报同集 `CLIENT_READY`。`BARRIER_STATUS` 列出已就绪与等待的昵称及人数，`BACKGROUND`、`DETACHED` 免等。
+- `LOAD_MEDIA` 的 `plugin_id`、`media_id`、`ep_id` 是必填逻辑标识。空白标识、含 `://` 或以 `//` 开头的标识返回 `ERROR`。可附加插件仓库地址 `repo_url`、`line_index`、`title`、`start_position_ms` 和可选字符串 `episode_title`（仅展示，空值省略）。只广播和持久化上述字段，禁止传输解析后的播放直链与请求头。
+- 旧存档中的媒体标识若不符合上述规则，加入响应及重连快照会省略该媒体并将位置归零，原成员仍可重连。
+- 各端本地解析并定位后回报同集 `CLIENT_READY`。`BARRIER_STATUS` 列出已就绪与等待的昵称及人数，`BACKGROUND`、`DETACHED` 免等，迟到的就绪消息不会取消暂离状态。
 - 全部目标就绪后按 `PLAY_AT` 的目标时间开播。房主或共同控场成员可发 `FORCE_START`，10 秒超时也可触发强开，两者均需至少一人就绪。
 - 已开播时，迟到的 `CLIENT_READY` 与主动 `RESYNC_ME` 均只向请求者单播实时 `PLAY_AT`。暂停或缓冲中归队则单播暂停态 `PLAY_STATE` 并定位。

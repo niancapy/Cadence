@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -46,7 +49,9 @@ func NewSpaceStore(dataDir string) (*SpaceStore, error) {
 		spaces:   make(map[string]*Space),
 		invites:  make(map[string]*InviteTicket),
 	}
-	_ = s.load()
+	if err := s.load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -120,16 +125,15 @@ func (s *SpaceStore) CreateSpace(kind SpaceKind, deviceID, nickname, spaceName s
 		Members:      []Member{host},
 		CreatedAt:    time.Now().UnixMilli(),
 	}
-	s.spaces[sp.SpaceID] = sp
-
 	code, exp, err := s.issueInviteLocked(sp.SpaceID, ttlMinutes)
 	if err != nil {
 		return nil, nil, "", time.Time{}, err
 	}
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveLocked(sp); err != nil {
+		delete(s.invites, code)
 		return nil, nil, "", time.Time{}, err
 	}
-	return sp, &host, code, exp, nil
+	return sp.snapshot(), &host, code, exp, nil
 }
 
 func (s *SpaceStore) CreateInviteForSpace(spaceID, deviceID, token string, ttlMinutes int) (string, time.Time, error) {
@@ -141,7 +145,7 @@ func (s *SpaceStore) CreateInviteForSpace(spaceID, deviceID, token string, ttlMi
 	if !ok {
 		return "", time.Time{}, errors.New("空间不存在")
 	}
-	if !hasValidMemberToken(sp, deviceID, token) {
+	if sp.authenticate(deviceID, token) == nil {
 		return "", time.Time{}, errors.New("无权限生成邀请码")
 	}
 	if sp.Kind == SpaceKindDuoPrivate && len(sp.Members) >= 2 {
@@ -172,15 +176,10 @@ func (s *SpaceStore) JoinByCode(code, deviceID, nickname string) (*Space, *Membe
 		return nil, nil, errors.New("目标房间不存在")
 	}
 
-	// Allow existing bound member to rejoin idempotently even if room is locked
-	for i := range sp.Members {
-		if sp.Members[i].DeviceID == deviceID {
-			if nickname != "" {
-				sp.Members[i].Nickname = nickname
-			}
-			_ = s.saveLocked()
-			m := sp.Members[i]
-			return sp, &m, nil
+	// An invite admits a new device. Only the original token authenticates a reconnect.
+	for _, m := range sp.Members {
+		if m.DeviceID == deviceID {
+			return nil, nil, errors.New("设备已绑定，请使用原凭证重连")
 		}
 	}
 
@@ -203,19 +202,22 @@ func (s *SpaceStore) JoinByCode(code, deviceID, nickname string) (*Space, *Membe
 		Token:    tok,
 		Role:     "MEMBER",
 	}
-	sp.Members = append(sp.Members, newMember)
-
-	// CRITICAL PRIVACY GUARANTEE: Once the 2nd person binds a DUO_PRIVATE space,
-	// immediately burn the invite code and permanently lock the space against any 3rd person!
-	if sp.Kind == SpaceKindDuoPrivate && len(sp.Members) >= 2 {
-		sp.IsLocked = true
-		delete(s.invites, code)
+	next := *sp
+	next.Members = append(slices.Clone(sp.Members), newMember)
+	if next.Kind == SpaceKindDuoPrivate {
+		next.IsLocked = true
 	}
-
-	if err := s.saveLocked(); err != nil {
+	if err := s.saveLocked(&next); err != nil {
 		return nil, nil, err
 	}
-	return sp, &newMember, nil
+	if next.Kind == SpaceKindDuoPrivate {
+		for key, t := range s.invites {
+			if t.SpaceID == next.SpaceID {
+				delete(s.invites, key)
+			}
+		}
+	}
+	return next.snapshot(), &newMember, nil
 }
 
 func (s *SpaceStore) SetRoomLocked(spaceID string, locked bool) error {
@@ -228,36 +230,41 @@ func (s *SpaceStore) SetRoomLocked(spaceID string, locked bool) error {
 	if sp.Kind == SpaceKindDuoPrivate && len(sp.Members) >= 2 && !locked {
 		return errors.New("私密双人空间满员后不可解除人数锁定")
 	}
-	sp.IsLocked = locked
-	return s.saveLocked()
+	next := *sp
+	next.IsLocked = locked
+	return s.saveLocked(&next)
 }
 
-func (s *SpaceStore) UpdateControlMode(spaceID string, mode ControlMode) {
+func (s *SpaceStore) UpdateControlMode(spaceID string, mode ControlMode) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if sp, ok := s.spaces[spaceID]; ok {
-		sp.ControlMode = mode
-		_ = s.saveLocked()
+	sp, ok := s.spaces[spaceID]
+	if !ok {
+		return errors.New("space not found")
 	}
+	next := *sp
+	next.ControlMode = mode
+	return s.saveLocked(&next)
 }
 
 // SaveWatchProgress persists the latest episode & position so Private Duo / persistent groups can resume days later.
-func (s *SpaceStore) SaveWatchProgress(spaceID string, media *MediaDescriptor, posMs int64) {
+func (s *SpaceStore) SaveWatchProgress(spaceID string, media *MediaDescriptor, posMs int64) error {
 	if media == nil {
-		return
+		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sp, ok := s.spaces[spaceID]
 	if !ok {
-		return
+		return errors.New("space not found")
 	}
 	cp := *media
 	cp.StartPositionMs = posMs
-	sp.LastMedia = &cp
-	sp.LastPosMs = posMs
-	sp.LastUpdatedTS = time.Now().UnixMilli()
-	_ = s.saveLocked()
+	next := *sp
+	next.LastMedia = &cp
+	next.LastPosMs = posMs
+	next.LastUpdatedTS = time.Now().UnixMilli()
+	return s.saveLocked(&next)
 }
 
 func (s *SpaceStore) ValidateMember(spaceID, deviceID, token string) (*Space, *Member, bool) {
@@ -267,15 +274,11 @@ func (s *SpaceStore) ValidateMember(spaceID, deviceID, token string) (*Space, *M
 	if !ok {
 		return nil, nil, false
 	}
-	for i := range sp.Members {
-		if sp.Members[i].DeviceID == deviceID && sp.Members[i].Token == token {
-			cp := *sp
-			cp.Members = append([]Member(nil), sp.Members...)
-			m := sp.Members[i]
-			return &cp, &m, true
-		}
+	member := sp.authenticate(deviceID, token)
+	if member == nil {
+		return nil, nil, false
 	}
-	return nil, nil, false
+	return sp.snapshot(), member, true
 }
 
 func (s *SpaceStore) GetSpaceSnapshot(spaceID string) (*Space, bool) {
@@ -285,18 +288,35 @@ func (s *SpaceStore) GetSpaceSnapshot(spaceID string) (*Space, bool) {
 	if !ok {
 		return nil, false
 	}
-	cp := *sp
-	cp.Members = append([]Member(nil), sp.Members...)
-	return &cp, true
+	return sp.snapshot(), true
 }
 
-func hasValidMemberToken(sp *Space, deviceID, token string) bool {
+func (sp *Space) snapshot() *Space {
+	cp := *sp
+	cp.Members = slices.Clone(sp.Members)
+	if sp.LastMedia != nil {
+		// Older plugins used stream URLs as episode IDs. Keep them out of REST and WS responses.
+		if !sp.LastMedia.hasLogicalIDs() {
+			cp.LastMedia = nil
+			cp.LastPosMs = 0
+			return &cp
+		}
+		media := *sp.LastMedia
+		cp.LastMedia = &media
+	}
+	return &cp
+}
+
+func (sp *Space) authenticate(deviceID, token string) *Member {
+	if strings.TrimSpace(deviceID) == "" || token == "" {
+		return nil
+	}
 	for _, m := range sp.Members {
 		if m.DeviceID == deviceID && m.Token == token {
-			return true
+			return &m
 		}
 	}
-	return false
+	return nil
 }
 
 func (s *SpaceStore) issueInviteLocked(spaceID string, ttlMinutes int) (string, time.Time, error) {
@@ -332,11 +352,19 @@ func (s *SpaceStore) load() error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(raw, &s.spaces)
+	if err := json.Unmarshal(raw, &s.spaces); err != nil {
+		return err
+	}
+	if s.spaces == nil {
+		return errors.New("invalid spaces.json: expected a space map")
+	}
+	return nil
 }
 
-func (s *SpaceStore) saveLocked() error {
-	raw, err := json.MarshalIndent(s.spaces, "", "  ")
+func (s *SpaceStore) saveLocked(next *Space) error {
+	spaces := maps.Clone(s.spaces)
+	spaces[next.SpaceID] = next
+	raw, err := json.MarshalIndent(spaces, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -344,7 +372,11 @@ func (s *SpaceStore) saveLocked() error {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.filePath)
+	if err := os.Rename(tmp, s.filePath); err != nil {
+		return err
+	}
+	s.spaces = spaces
+	return nil
 }
 
 func randomDigits(length int) (string, error) {

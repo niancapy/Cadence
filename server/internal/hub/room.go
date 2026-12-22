@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -83,7 +84,7 @@ func (r *Room) currentPositionLocked(nowMs int64) int64 {
 
 func (r *Room) electTimekeeperLocked() string {
 	isEligible := func(p *PeerConn) bool {
-		return p != nil && p.State != "BACKGROUND" && p.State != "DETACHED"
+		return p != nil && (p.State == "ONLINE" || p.State == "READY")
 	}
 	if hostPeer, ok := r.peers[r.hostDeviceID]; ok && isEligible(hostPeer) {
 		r.timekeeperID = r.hostDeviceID
@@ -94,12 +95,6 @@ func (r *Room) electTimekeeperLocked() string {
 	}
 	for _, id := range r.peerOrder {
 		if p, ok := r.peers[id]; ok && isEligible(p) {
-			r.timekeeperID = id
-			return r.timekeeperID
-		}
-	}
-	for _, id := range r.peerOrder {
-		if _, ok := r.peers[id]; ok {
 			r.timekeeperID = id
 			return r.timekeeperID
 		}
@@ -152,10 +147,13 @@ func (r *Room) canControlTimelineLocked(deviceID string) bool {
 	return deviceID == r.hostDeviceID
 }
 
+// Serialize each transition and its nonblocking sends with peer replacement and removal.
 func (r *Room) AddPeer(peer *PeerConn) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if old, exists := r.peers[peer.DeviceID]; exists {
 		close(old.SendCh)
+		delete(r.readyPeers, peer.DeviceID)
 	} else {
 		r.peerOrder = append(r.peerOrder, peer.DeviceID)
 	}
@@ -179,48 +177,52 @@ func (r *Room) AddPeer(peer *PeerConn) {
 		IsBuffering:  r.isBuffering,
 		Members:      roster,
 	}
-	seq := r.seq
-	r.mu.Unlock()
 
-	r.sendDirect(peer, MsgRoomSnapshot, "server", seq, snap)
+	r.sendDirect(peer, MsgRoomSnapshot, "server", r.seq, snap)
 	r.broadcastRoster()
 }
 
 func (r *Room) RemovePeer(deviceID string, conn *websocket.Conn) {
-	now := time.Now().UnixMilli()
-	var saveMedia *MediaDescriptor
-	var savePos int64
-
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	cur, ok := r.peers[deviceID]
-	if ok && cur.Conn == conn {
-		delete(r.peers, deviceID)
-		delete(r.readyPeers, deviceID)
-		close(cur.SendCh)
-		r.electTimekeeperLocked()
+	if !ok || cur.Conn != conn {
+		return
 	}
-	// When everyone leaves the room, auto-pause and persist final timestamp for next session
+	delete(r.peers, deviceID)
+	delete(r.readyPeers, deviceID)
+	i := slices.Index(r.peerOrder, deviceID)
+	r.peerOrder = slices.Delete(r.peerOrder, i, i+1)
+	close(cur.SendCh)
+	r.electTimekeeperLocked()
 	if len(r.peers) == 0 {
+		now := time.Now().UnixMilli()
 		r.anchorPosMs = r.currentPositionLocked(now)
 		r.anchorServerTS = now
 		r.isPlaying = false
 		r.isBuffering = false
-		saveMedia = r.media
-		savePos = r.anchorPosMs
-	}
-	shouldCheckBarrier := r.isBuffering
-	r.mu.Unlock()
-
-	if saveMedia != nil {
-		r.store.SaveWatchProgress(r.SpaceID, saveMedia, savePos)
+		if r.barrierTimer != nil {
+			r.barrierTimer.Stop()
+		}
+		if err := r.store.SaveWatchProgress(r.SpaceID, r.media, r.anchorPosMs); err != nil {
+			log.Printf("[room %s] save progress on disconnect: %v", r.SpaceID, err)
+		}
+		return
 	}
 	r.broadcastRoster()
-	if shouldCheckBarrier {
-		r.evaluateBarrier(false)
-	}
+	r.evaluateBarrier(false)
 }
 
 func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.peers[sender.DeviceID] != sender {
+		return
+	}
+	if env.SpaceID != r.SpaceID || env.SenderID != sender.DeviceID {
+		r.sendError(sender, "消息空间或发送者与连接不符")
+		return
+	}
 	now := time.Now().UnixMilli()
 
 	switch env.Type {
@@ -239,31 +241,20 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		if err := json.Unmarshal(env.Payload, &req); err != nil {
 			return
 		}
-		r.mu.Lock()
 		if sender.DeviceID != r.hostDeviceID {
-			seq := r.seq
-			r.mu.Unlock()
-			r.sendDirect(sender, MsgError, "server", seq, map[string]string{
-				"message": "仅房主可锁定或解锁房间",
-			})
+			r.sendError(sender, "仅房主可锁定或解锁房间")
 			return
 		}
-		r.mu.Unlock()
 
 		if err := r.store.SetRoomLocked(r.SpaceID, req.IsLocked); err != nil {
-			r.sendDirect(sender, MsgError, "server", 0, map[string]string{
-				"message": err.Error(),
-			})
+			r.sendError(sender, err.Error())
 			return
 		}
 
-		r.mu.Lock()
 		r.isLocked = req.IsLocked
 		r.seq++
-		seq := r.seq
-		r.mu.Unlock()
 
-		r.broadcast(MsgRoomLock, sender.DeviceID, seq, RoomLockPayload{
+		r.broadcast(MsgRoomLock, sender.DeviceID, r.seq, RoomLockPayload{
 			IsLocked:      req.IsLocked,
 			ActorNickname: sender.Nickname,
 		}, "")
@@ -273,45 +264,43 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		if err := json.Unmarshal(env.Payload, &req); err != nil {
 			return
 		}
-		r.mu.Lock()
 		if sender.DeviceID != r.hostDeviceID {
-			seq := r.seq
-			r.mu.Unlock()
-			r.sendDirect(sender, MsgError, "server", seq, map[string]string{
-				"message": "仅房主可切换房间控场模式",
-			})
+			r.sendError(sender, "仅房主可切换房间控场模式")
 			return
 		}
 		if req.ControlMode == ControlCoControl || req.ControlMode == ControlHostOnly {
+			if err := r.store.UpdateControlMode(r.SpaceID, req.ControlMode); err != nil {
+				r.storageError(sender, err)
+				return
+			}
 			r.controlMode = req.ControlMode
-			r.store.UpdateControlMode(r.SpaceID, req.ControlMode)
 		}
 		r.seq++
-		seq := r.seq
 		out := RoomModePayload{
 			ControlMode:  r.controlMode,
 			HostDeviceID: r.hostDeviceID,
 			TimekeeperID: r.electTimekeeperLocked(),
 		}
-		r.mu.Unlock()
-		r.broadcast(MsgRoomMode, sender.DeviceID, seq, out, "")
+		r.broadcast(MsgRoomMode, sender.DeviceID, r.seq, out, "")
 
 	case MsgLoadMedia:
 		var media MediaDescriptor
 		if err := json.Unmarshal(env.Payload, &media); err != nil {
 			return
 		}
-		r.mu.Lock()
 		if !r.canControlTimelineLocked(sender.DeviceID) {
-			seq := r.seq
-			r.mu.Unlock()
-			r.sendDirect(sender, MsgError, "server", seq, map[string]string{
-				"message": "当前为房主控场模式，仅房主可切集换片",
-			})
+			r.sendError(sender, "当前为房主控场模式，仅房主可切集换片")
+			return
+		}
+		if !media.hasLogicalIDs() {
+			r.sendError(sender, "请使用有效的媒体逻辑标识")
+			return
+		}
+		if err := r.store.SaveWatchProgress(r.SpaceID, &media, media.StartPositionMs); err != nil {
+			r.storageError(sender, err)
 			return
 		}
 		r.seq++
-		seq := r.seq
 		r.media = &media
 		r.anchorPosMs = media.StartPositionMs
 		r.anchorServerTS = now
@@ -323,16 +312,19 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 				p.State = "BUFFERING"
 			}
 		}
+		r.electTimekeeperLocked()
 		if r.barrierTimer != nil {
 			r.barrierTimer.Stop()
 		}
 		r.barrierTimer = time.AfterFunc(10*time.Second, func() {
-			r.evaluateBarrier(true)
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if r.media == &media {
+				r.evaluateBarrier(true)
+			}
 		})
-		r.mu.Unlock()
 
-		r.store.SaveWatchProgress(r.SpaceID, &media, media.StartPositionMs)
-		r.broadcast(MsgLoadMedia, sender.DeviceID, seq, media, "")
+		r.broadcast(MsgLoadMedia, sender.DeviceID, r.seq, media, "")
 		r.broadcastRoster()
 		r.evaluateBarrier(false)
 
@@ -341,79 +333,38 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		if err := json.Unmarshal(env.Payload, &ready); err != nil {
 			return
 		}
-		r.mu.Lock()
-		if r.media == nil || ready.EpID != r.media.EpID {
-			r.mu.Unlock()
+		if r.media == nil || ready.EpID != r.media.EpID || sender.State == "BACKGROUND" || sender.State == "DETACHED" {
 			return
 		}
 		sender.State = "READY"
+		r.electTimekeeperLocked()
 		r.readyPeers[sender.DeviceID] = true
 
-		if !r.isBuffering {
-			targetTS := now + 250
-			catchUpPos := r.anchorPosMs
-			if r.isPlaying {
-				catchUpPos = r.currentPositionLocked(targetTS)
-			}
-			playAt := PlayAtPayload{
-				EpID:           r.media.EpID,
-				PositionMs:     catchUpPos,
-				TargetServerTS: targetTS,
-				Speed:          r.speed,
-			}
-			seq := r.seq
-			isPlaying := r.isPlaying
-			r.mu.Unlock()
-
-			if isPlaying {
-				r.sendDirect(sender, MsgPlayAt, "server", seq, playAt)
-			}
-			r.broadcastRoster()
-			return
+		if !r.isBuffering && r.isPlaying {
+			r.sendCatchUp(sender, now)
 		}
-		r.mu.Unlock()
-
 		r.broadcastRoster()
 		r.evaluateBarrier(false)
 
 	case MsgForceStart:
-		r.mu.Lock()
-		allowed := sender.DeviceID == r.hostDeviceID || r.controlMode == ControlCoControl
-		isBuffering := r.isBuffering
-		r.mu.Unlock()
-		if allowed && isBuffering {
+		if r.canControlTimelineLocked(sender.DeviceID) {
 			r.evaluateBarrier(true)
 		}
 
 	case MsgResyncMe:
-		r.mu.Lock()
 		if r.media == nil {
-			r.mu.Unlock()
 			return
 		}
 		sender.State = "ONLINE"
 		r.electTimekeeperLocked()
-		targetTS := now + 250
-		pos := r.currentPositionLocked(targetTS)
-		isPlaying := r.isPlaying && !r.isBuffering
-		speed := r.speed
-		epID := r.media.EpID
-		seq := r.seq
-		r.mu.Unlock()
-
-		if isPlaying {
-			r.sendDirect(sender, MsgPlayAt, "server", seq, PlayAtPayload{
-				EpID:           epID,
-				PositionMs:     pos,
-				TargetServerTS: targetTS,
-				Speed:          speed,
-			})
+		if r.isPlaying && !r.isBuffering {
+			r.sendCatchUp(sender, now)
 		} else {
-			r.sendDirect(sender, MsgPlayState, "server", seq, PlayStatePayload{
+			r.sendDirect(sender, MsgPlayState, "server", r.seq, PlayStatePayload{
 				Action:     "SEEK",
-				PositionMs: pos,
+				PositionMs: r.anchorPosMs,
 				IsPlaying:  false,
-				Speed:      speed,
+				Speed:      r.speed,
 			})
 		}
 		r.broadcastRoster()
@@ -423,50 +374,41 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		if err := json.Unmarshal(env.Payload, &st); err != nil {
 			return
 		}
-		var saveMedia *MediaDescriptor
-		r.mu.Lock()
 		if !r.canControlTimelineLocked(sender.DeviceID) {
-			seq := r.seq
-			r.mu.Unlock()
-			r.sendDirect(sender, MsgError, "server", seq, map[string]string{
-				"message": "当前为房主控场模式，普通成员暂停仅在本地生效",
-			})
+			r.sendError(sender, "当前为房主控场模式，普通成员暂停仅在本地生效")
 			return
 		}
+		if !st.IsPlaying || st.Action == "SEEK" {
+			if err := r.store.SaveWatchProgress(r.SpaceID, r.media, st.PositionMs); err != nil {
+				r.storageError(sender, err)
+				return
+			}
+		}
 		r.seq++
-		seq := r.seq
 		r.isBuffering = false
+		if r.barrierTimer != nil {
+			r.barrierTimer.Stop()
+		}
 		r.anchorPosMs = st.PositionMs
 		r.anchorServerTS = now
 		r.isPlaying = st.IsPlaying
 		if st.Speed > 0 {
 			r.speed = st.Speed
 		}
-		if sender.State != "BACKGROUND" && sender.State != "DETACHED" {
-			r.timekeeperID = sender.DeviceID
-		}
+		r.electTimekeeperLocked()
 		st.ActorNickname = sender.Nickname
-		saveMedia = r.media
-		r.mu.Unlock()
-
-		if !st.IsPlaying || st.Action == "SEEK" {
-			r.store.SaveWatchProgress(r.SpaceID, saveMedia, st.PositionMs)
-		}
-		r.broadcast(MsgPlayState, sender.DeviceID, seq, st, sender.DeviceID)
+		r.broadcast(MsgPlayState, sender.DeviceID, r.seq, st, sender.DeviceID)
 
 	case MsgProgressTick:
 		var tick ProgressTickPayload
 		if err := json.Unmarshal(env.Payload, &tick); err != nil {
 			return
 		}
-		r.mu.Lock()
 		if !r.isPlaying || r.isBuffering {
-			r.mu.Unlock()
 			return
 		}
 		tk := r.electTimekeeperLocked()
 		if sender.DeviceID != tk {
-			r.mu.Unlock()
 			return
 		}
 		r.anchorPosMs = tick.PositionMs
@@ -477,23 +419,22 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 			TimekeeperID:   tk,
 			AnchorServerTS: now,
 		}
-		seq := r.seq
-		r.mu.Unlock()
 
-		r.broadcast(MsgSyncTick, sender.DeviceID, seq, syncTick, sender.DeviceID)
+		r.broadcast(MsgSyncTick, sender.DeviceID, r.seq, syncTick, sender.DeviceID)
 
 	case MsgPeerStatus:
 		var ps PeerStatusPayload
 		if err := json.Unmarshal(env.Payload, &ps); err != nil {
 			return
 		}
-		r.mu.Lock()
-		if ps.State != "" {
+		switch ps.State {
+		case "ONLINE", "BUFFERING", "READY", "BACKGROUND", "DETACHED":
 			sender.State = ps.State
+		default:
+			return
 		}
 		r.electTimekeeperLocked()
 		shouldEval := r.isBuffering && (ps.State == "BACKGROUND" || ps.State == "DETACHED")
-		r.mu.Unlock()
 
 		r.broadcastRoster()
 		if shouldEval {
@@ -507,17 +448,22 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		}
 		bubble.SenderNickname = sender.Nickname
 		bubble.ColorHex = sender.ColorHex
-		r.mu.Lock()
-		seq := r.seq
-		r.mu.Unlock()
-		r.broadcast(MsgChatBubble, sender.DeviceID, seq, bubble, sender.DeviceID)
+		r.broadcast(MsgChatBubble, sender.DeviceID, r.seq, bubble, sender.DeviceID)
 	}
 }
 
+func (r *Room) sendCatchUp(peer *PeerConn, now int64) {
+	target := max(now+250, r.anchorServerTS)
+	r.sendDirect(peer, MsgPlayAt, "server", r.seq, PlayAtPayload{
+		EpID:           r.media.EpID,
+		PositionMs:     r.currentPositionLocked(target),
+		TargetServerTS: target,
+		Speed:          r.speed,
+	})
+}
+
 func (r *Room) evaluateBarrier(forceStart bool) {
-	r.mu.Lock()
 	if !r.isBuffering || r.media == nil {
-		r.mu.Unlock()
 		return
 	}
 
@@ -552,9 +498,7 @@ func (r *Room) evaluateBarrier(forceStart bool) {
 	shouldStart := quorumMet || (forceStart && len(readyTargets) > 0)
 
 	if !shouldStart {
-		seq := r.seq
-		r.mu.Unlock()
-		r.broadcast(MsgBarrierStatus, "server", seq, statusPayload, "")
+		r.broadcast(MsgBarrierStatus, "server", r.seq, statusPayload, "")
 		return
 	}
 
@@ -564,11 +508,9 @@ func (r *Room) evaluateBarrier(forceStart bool) {
 	now := time.Now().UnixMilli()
 	startAt := now + 350
 	r.seq++
-	seq := r.seq
 	r.isBuffering = false
 	r.isPlaying = true
 	r.anchorServerTS = startAt
-	r.electTimekeeperLocked()
 
 	playAt := PlayAtPayload{
 		EpID:           r.media.EpID,
@@ -579,29 +521,21 @@ func (r *Room) evaluateBarrier(forceStart bool) {
 	for _, p := range readyTargets {
 		p.State = "ONLINE"
 	}
-	r.mu.Unlock()
+	r.electTimekeeperLocked()
 
 	for _, p := range readyTargets {
-		r.sendDirect(p, MsgPlayAt, "server", seq, playAt)
+		r.sendDirect(p, MsgPlayAt, "server", r.seq, playAt)
 	}
 	r.broadcastRoster()
 }
 
 func (r *Room) broadcastRoster() {
-	r.mu.Lock()
 	roster := r.buildRosterLocked()
-	tk := r.timekeeperID
-	mode := r.controlMode
-	host := r.hostDeviceID
-	locked := r.isLocked
-	seq := r.seq
-	r.mu.Unlock()
-
-	r.broadcast(MsgRosterUpdate, "server", seq, map[string]any{
-		"is_locked":      locked,
-		"control_mode":   mode,
-		"host_device_id": host,
-		"timekeeper_id":  tk,
+	r.broadcast(MsgRosterUpdate, "server", r.seq, map[string]any{
+		"is_locked":      r.isLocked,
+		"control_mode":   r.controlMode,
+		"host_device_id": r.hostDeviceID,
+		"timekeeper_id":  r.timekeeperID,
 		"members":        roster,
 	}, "")
 }
@@ -623,8 +557,6 @@ func (r *Room) broadcast(t MsgType, senderID string, seq uint64, payload any, ex
 		return
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	for id, p := range r.peers {
 		if id == excludeDevice {
 			continue
@@ -635,6 +567,15 @@ func (r *Room) broadcast(t MsgType, senderID string, seq uint64, payload any, ex
 			log.Printf("[room %s] dropping slow packet for peer %s", r.SpaceID, id)
 		}
 	}
+}
+
+func (r *Room) storageError(peer *PeerConn, err error) {
+	log.Printf("[room %s] save failed: %v", r.SpaceID, err)
+	r.sendError(peer, "空间保存失败，请重试")
+}
+
+func (r *Room) sendError(peer *PeerConn, message string) {
+	r.sendDirect(peer, MsgError, "server", r.seq, map[string]string{"message": message})
 }
 
 func (r *Room) sendDirect(peer *PeerConn, t MsgType, senderID string, seq uint64, payload any) {
@@ -664,6 +605,7 @@ func (r *Room) sendRaw(peer *PeerConn, env Envelope) {
 }
 
 func (p *PeerConn) WritePump(ctx context.Context) {
+	defer p.Conn.CloseNow()
 	for {
 		select {
 		case <-ctx.Done():

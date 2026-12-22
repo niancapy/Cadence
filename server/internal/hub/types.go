@@ -1,6 +1,9 @@
 package hub
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 type MsgType string
 
@@ -57,6 +60,16 @@ type MediaDescriptor struct {
 	Title           string `json:"title"`
 	EpisodeTitle    string `json:"episode_title,omitempty"`
 	StartPositionMs int64  `json:"start_position_ms"`
+}
+
+func (m MediaDescriptor) hasLogicalIDs() bool {
+	for _, id := range []string{m.PluginID, m.MediaID, m.EpID} {
+		id = strings.TrimSpace(id)
+		if id == "" || strings.Contains(id, "://") || strings.HasPrefix(id, "//") {
+			return false
+		}
+	}
+	return true
 }
 
 type ClientReadyPayload struct {
