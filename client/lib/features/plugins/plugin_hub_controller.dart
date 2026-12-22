@@ -470,20 +470,6 @@ class PluginHubController extends ChangeNotifier {
     if (_reposStorageCorrupted) {
       repositoryService.quarantineSubscriptions();
       _availableUpdates = const [];
-    } else if (_repositories.isNotEmpty) {
-      try {
-        final byRepo = <String, List<PluginManifest>>{};
-        for (final plugin in await repositoryService.listPlugins()) {
-          (byRepo[plugin.repoUrl] ??= []).add(plugin);
-        }
-        if (_syncRepositoryPlugins((repo) => byRepo[repo.repoUrl] ?? const [])) {
-          await _persistRepositories();
-        }
-      } on Exception catch (error) {
-        _reposStorageError = formatPluginError(error);
-      } on StateError catch (error) {
-        _reposStorageError = formatPluginError(error);
-      }
     }
 
     _localPluginsStorageCorrupted = false;
@@ -520,20 +506,100 @@ class PluginHubController extends ChangeNotifier {
     final rawDisabled = prefs.getStringList(_disabledPluginsStorageKey);
     if (rawDisabled != null) {
       _disabledPlugins.addAll(rawDisabled);
-      if (onPluginToggle != null) {
-        for (final plugin in allPlugins) {
-          final oldKey = pluginKey(plugin.repoUrl, plugin.id);
-          if (oldKey != _toggleKey(plugin) && _disabledPlugins.remove(oldKey)) {
-            await onPluginToggle!(plugin, false);
-            _disabledPlugins.add(_toggleKey(plugin));
-          }
-        }
-      }
     }
 
+    if (_repositoryService != null || _repositories.isNotEmpty) {
+      final before = jsonEncode(_repositories);
+      String localManifests() =>
+          jsonEncode(_localPlugins.map((p) => p.manifest.toJson()).toList());
+      final localBefore = localManifests();
+      await _reconcileCatalog();
+      try {
+        if (!_reposStorageCorrupted && before != jsonEncode(_repositories)) {
+          await _persistRepositories();
+        }
+      } on Exception catch (error) {
+        _reposStorageError = formatPluginError(error);
+      } on StateError catch (error) {
+        _reposStorageError = formatPluginError(error);
+      }
+      try {
+        if (!_localPluginsStorageCorrupted && localBefore != localManifests()) {
+          await _persistLocalPlugins();
+        }
+        if (!setEquals(rawDisabled?.toSet() ?? <String>{}, _disabledPlugins)) {
+          await _persistDisabledPlugins();
+        }
+      } on Exception catch (error) {
+        _localPluginsStorageError = formatPluginError(error);
+      } on StateError catch (error) {
+        _localPluginsStorageError = formatPluginError(error);
+      }
+    }
     _loaded = true;
     _bumpCatalogRevision();
     notifyListeners();
+  }
+
+  // UI preferences are a projection. Only the core may authorize a source.
+  Future<void> _reconcileCatalog() async {
+    final plugins = await repositoryService.listPlugins();
+    if (!_reposStorageCorrupted) {
+      final urls = await repositoryService.subscribedUrls();
+      final dates = {
+        for (final repo in _repositories) repo.repoUrl: repo.subscribedAtMs
+      };
+      _repositories = [
+        for (final url in {...dates.keys, ...urls})
+          if (urls.contains(url))
+            SubscribedRepoRecord(
+                repoUrl: url,
+                subscribedAtMs: dates[url] ?? 0,
+                plugins: plugins.where((p) => p.repoUrl == url).toList()),
+      ];
+    }
+    if (!_localPluginsStorageCorrupted &&
+        (onRemoveLocalPlugin != null || onImportLocalPlugin != null)) {
+      final dates = {
+        for (final local in _localPlugins) local.manifest.id: local.importedAtMs
+      };
+      _localPlugins = [
+        for (final plugin in plugins.where(isLocalPlugin))
+          LocalPluginRecord(
+              manifest: plugin,
+              code: await repositoryService.localSource(plugin.id),
+              importedAtMs: dates[plugin.id] ?? 0),
+      ];
+    }
+    if (onPluginToggle != null) {
+      for (final plugin in allPlugins) {
+        final key = _toggleKey(plugin);
+        final oldKey = pluginKey(plugin.repoUrl, plugin.id);
+        if (oldKey != key &&
+            _disabledPlugins.remove(oldKey) &&
+            !await repositoryService.hasEnablementSetting(plugin.id)) {
+          await onPluginToggle!(plugin, false);
+        }
+        if (await repositoryService.isPluginEnabled(plugin.id)) {
+          _disabledPlugins.remove(key);
+        } else {
+          _disabledPlugins.add(key);
+        }
+      }
+    }
+    _availableUpdates = _availableUpdates
+        .where((item) =>
+            isPluginEnabled(item.latest) &&
+            _repositories.any((r) => r.repoUrl == item.repoUrl))
+        .toList();
+  }
+
+  Future<Never> _catalogWriteFailed(Object error) async {
+    await _reconcileCatalog();
+    _bumpCatalogRevision();
+    notifyListeners();
+    throw PluginHubException(
+        '核心授权已生效，清单保存失败，请检查存储后重试：${formatPluginError(error)}');
   }
 
   /// Explicitly clears a corrupted local-plugin manifest storage entry only
@@ -632,7 +698,7 @@ class PluginHubController extends ChangeNotifier {
   }
 
   /// Toggles an installed plugin on/off. Calls [onPluginToggle] FIRST to ensure
-  /// underlying authorization matches UI state, rolling back on any failure.
+  /// underlying authorization is authoritative even on a preferences failure.
   Future<void> setPluginEnabled(PluginManifest manifest, bool enabled) async {
     final key = _toggleKey(manifest);
     final wasDisabled = _disabledPlugins.contains(key);
@@ -656,19 +722,11 @@ class PluginHubController extends ChangeNotifier {
     try {
       await _persistDisabledPlugins();
     } catch (e) {
-      // Roll back in-memory state and best-effort revert core bridge on
-      // persistence failure so UI and core remain consistent.
+      if (onPluginToggle != null) await _catalogWriteFailed(e);
       if (wasDisabled) {
         _disabledPlugins.add(key);
       } else {
         _disabledPlugins.remove(key);
-      }
-      if (onPluginToggle != null) {
-        try {
-          await onPluginToggle!(manifest, !enabled);
-        } catch (_) {
-          // Preserve original persistence error.
-        }
       }
       if (e is PluginHubException) rethrow;
       throw PluginHubException(formatPluginError(e));
@@ -855,6 +913,7 @@ class PluginHubController extends ChangeNotifier {
       await _persistLocalPlugins();
       await _persistDisabledPlugins();
     } catch (e) {
+      if (onRemoveLocalPlugin != null) await _catalogWriteFailed(e);
       _localPlugins = prevLocalPlugins;
       _disabledPlugins
         ..clear()
@@ -932,8 +991,7 @@ class PluginHubController extends ChangeNotifier {
   }
 
   /// Removes a subscribed repository. Calls [onUnsubscribeRepo] FIRST so
-  /// underlying authorization is revoked before mutating UI state; rolls back
-  /// on failure.
+  /// underlying authorization is revoked before mutating UI state.
   Future<void> removeRepository(String repoUrl) async {
     final exists = _repositories.any((r) => r.repoUrl == repoUrl);
     if (!exists && !_subscribing.contains(repoUrl)) return;
@@ -945,11 +1003,6 @@ class PluginHubController extends ChangeNotifier {
       throw PluginHubException(formatPluginError(e));
     }
 
-    final prevRepos = List<SubscribedRepoRecord>.from(_repositories);
-    final prevVerified = Set<String>.from(_verifiedRemotePlugins);
-    final prevDisabled = Set<String>.from(_disabledPlugins);
-    final prevUpdates = List<PluginUpdateItem>.from(_availableUpdates);
-
     _repositories = _repositories.where((r) => r.repoUrl != repoUrl).toList();
     _verifiedRemotePlugins.removeWhere((k) => k.startsWith('$repoUrl::'));
     _disabledPlugins.removeWhere((k) => k.startsWith('$repoUrl::'));
@@ -959,16 +1012,7 @@ class PluginHubController extends ChangeNotifier {
       await _persistRepositories();
       await _persistDisabledPlugins();
     } catch (e) {
-      _repositories = prevRepos;
-      _verifiedRemotePlugins
-        ..clear()
-        ..addAll(prevVerified);
-      _disabledPlugins
-        ..clear()
-        ..addAll(prevDisabled);
-      _availableUpdates = prevUpdates;
-      if (e is PluginHubException) rethrow;
-      throw PluginHubException(formatPluginError(e));
+      await _catalogWriteFailed(e);
     }
 
     _bumpCatalogRevision();
@@ -983,11 +1027,15 @@ class PluginHubController extends ChangeNotifier {
     if (_checkingUpdates) {
       return PluginUpdateCheckResult(updates: _availableUpdates);
     }
+    final revision = _catalogRevision;
     _checkingUpdates = true;
     notifyListeners();
     try {
       if (onCheckUpdates != null) {
         final result = await onCheckUpdates!(_repositories);
+        if (revision != _catalogRevision) {
+          return PluginUpdateCheckResult(updates: _availableUpdates);
+        }
         _availableUpdates = List.unmodifiable(result.updates);
         notifyListeners();
         return result;
@@ -1040,6 +1088,9 @@ class PluginHubController extends ChangeNotifier {
         if (ownsClient) client.close(force: true);
       }
 
+      if (revision != _catalogRevision) {
+        return PluginUpdateCheckResult(updates: _availableUpdates);
+      }
       _availableUpdates = List.unmodifiable(foundUpdates);
       notifyListeners();
       return PluginUpdateCheckResult(

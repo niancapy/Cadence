@@ -76,7 +76,7 @@ class ComicReaderTopHudColumn extends StatelessWidget {
                   ),
                   child: LayoutBuilder(
                     builder: (context, constraints) {
-                      final isCompact = constraints.maxWidth < 680;
+                      final isCompact = constraints.maxWidth < 900;
                       return Column(
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -429,8 +429,8 @@ class ComicReaderTopHudColumn extends StatelessWidget {
                 const SizedBox(width: 5),
                 Text(
                   leader != null
-                      ? '领读：${leader.nickname} · 第 ${leader.pageIndex + 1} 页'
-                      : sync.followMode.labelFor(sync.mode),
+                      ? '领读：${leader.nickname} · 第 ${sync.anchorPageIndex + 1} 页'
+                      : '等待领读者',
                   style: CadenceTypography.tabular(
                     (theme.textTheme.labelSmall ?? const TextStyle()).copyWith(
                       color: palette.onAccentSurface,
@@ -532,11 +532,9 @@ class ComicReaderBottomBar extends StatelessWidget {
         (sync.isDetached ||
             (sync.followMode == ComicFollowMode.freeRead &&
                 sync.leaderMember != null &&
-                sync.leaderMember!.pageIndex != current));
-    final leaderName =
-        sync.leaderMember?.nickname ?? sync.partnerMember?.nickname ?? '领读者';
-    final leaderPage =
-        (sync.leaderMember?.pageIndex ?? sync.anchorPageIndex) + 1;
+                sync.anchorPageIndex != current));
+    final leaderName = sync.leaderMember?.nickname;
+    final leaderPage = sync.anchorPageIndex + 1;
 
     return SafeArea(
       top: false,
@@ -564,9 +562,11 @@ class ComicReaderBottomBar extends StatelessWidget {
                     color: tokens.semanticWarning,
                   ),
                   label: Text(
-                    sync.isDetached
-                        ? '已暂离领读 · 回到$leaderName第 $leaderPage 页'
-                        : '回到$leaderName所在页（第 $leaderPage 页）',
+                    leaderName == null
+                        ? '等待领读者'
+                        : sync.isDetached
+                            ? '已暂离领读 · 回到$leaderName第 $leaderPage 页'
+                            : '回到$leaderName所在页（第 $leaderPage 页）',
                   ),
                 ),
               )

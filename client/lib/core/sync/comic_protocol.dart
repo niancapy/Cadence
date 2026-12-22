@@ -58,7 +58,8 @@ class ComicSyncState {
         memberModes = Map.unmodifiable(modes),
         pins = List.unmodifiable(pins);
 
-  factory ComicSyncState.fromJson(Map<String, dynamic> data) {
+  factory ComicSyncState.fromJson(Map<String, dynamic> data,
+      {bool discardInvalidPins = false}) {
     final anchor = ComicPosition.fromJson(data['anchor']);
     final positions = <String, ComicPosition>{};
     final modes = <String, ComicFollowMode>{};
@@ -83,13 +84,16 @@ class ComicSyncState {
         follow.mode != ComicFollowMode.freeRead) {
       throw const FormatException('漫画房间模式无效');
     }
-    final pins = [
-      for (final pin in (data['pins'] as List? ?? const []))
-        ComicPinBubble.fromJson(pin)
-    ];
-    if (pins.any((pin) =>
-        pin.mediaSeq != follow.mediaSeq || pin.chapterId != anchor.chapterId)) {
-      throw const FormatException('快照气泡与章节不匹配');
+    final pins = <ComicPinBubble>[];
+    for (final item in data['pins'] as List? ?? const []) {
+      final pin = ComicPinBubble.tryParse(item);
+      if (pin != null &&
+          pin.mediaSeq == follow.mediaSeq &&
+          pin.chapterId == anchor.chapterId) {
+        pins.add(pin);
+      } else if (!discardInvalidPins) {
+        throw const FormatException('快照气泡无效或与章节不匹配');
+      }
     }
     return ComicSyncState(follow, anchor, positions, modes, pins);
   }
@@ -145,6 +149,18 @@ class ComicPinBubble {
     }
   }
 
+  // A display-only event must never invalidate the room's authoritative state.
+  static ComicPinBubble? tryParse(Object? value) {
+    if (value is! Map<String, dynamic>) return null;
+    try {
+      return ComicPinBubble.fromJson(value);
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
+
   factory ComicPinBubble.fromJson(Map<String, dynamic> data) => ComicPinBubble(
       mediaSeq: comicIndex(data['media_seq']),
       chapterId: comicId(data['chapter_id']),
@@ -153,7 +169,7 @@ class ComicPinBubble {
       normY: comicRatio(data['norm_y']),
       text: comicText(data['text']),
       senderId: _identity(data['sender_id']),
-      senderName: comicText(data['sender_name']),
+      senderName: comicDisplayName(data['sender_name']),
       remainingMs: data['remaining_ms'] as int?);
 
   Map<String, dynamic> toJson() => {

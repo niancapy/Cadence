@@ -217,7 +217,7 @@ void main() {
         serverBaseUrl: base,
         mode: SessionMode.duoPrivate,
         deviceId: 'host',
-        nickname: '甲');
+        nickname: 'https://unsafe.test/cover.jpg');
     host.attachSpace(credentials, promoteCurrentComic: true);
     await until('Duo promotion',
         () => host.comic.leaderId == 'host' && !reader.loading);
@@ -247,10 +247,29 @@ void main() {
         serverBaseUrl: base,
         code: credentials.inviteCode!,
         deviceId: 'peer',
-        nickname: '乙');
+        nickname: 'reader.png');
     final otherRepository = PluginRepositoryService(storage: MemoryStorage());
     addTearDown(otherRepository.dispose);
-    await otherRepository.importComicDemo();
+    final source = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => source.close(force: true));
+    final png = base64Decode(reader.pages.first.url.split(',').last);
+    final requests = <String>[];
+    source.listen((request) {
+      expect(request.headers.value('referer'), 'https://reader.test/');
+      requests.add(request.uri.path);
+      request.response.add(png);
+      request.response.close();
+    });
+    await otherRepository.importLocalComicPlugin(
+        id: 'mock_comic_demo', name: 'demo', version: '2', sourceCode: '''
+      function search(){}
+      function getDetail(){}
+      function getChapterPages(id){
+        const indices = id === 'river:2' ? [0,1,2,3] : [0,1];
+        return {pages:indices.map(index=>({index,url:'http://127.0.0.1:${source.port}/'+index,
+          headers:{Referer:'https://reader.test/'}}))};
+      }
+    ''');
     final peer = participant(otherRepository);
     peer.attachSpace(peerCredentials);
     final second = peer.localComic!;
@@ -259,11 +278,19 @@ void main() {
     expect(host.members.map((member) => member.deviceId),
         unorderedEquals(['host', 'peer']));
     expect(peer.comic.mode, ComicFollowMode.following);
-    reader.onUserViewport(ComicPosition('river:2', 2, .42));
-    await until('viewport', () => second.current?.position.pageIndex == 2);
-    expect(second.current!.position.viewportRatio, .42);
-    peer.comic.sendPin(pageIndex: 2, normX: .3, normY: .75, text: '这里');
-    await until('pin', () => host.comic.pins.isNotEmpty);
+    await until(
+        'initial window', () => second.images.image(second.pages[1]) != null);
+    expect(requests, ['/0', '/1']);
+    peer.comic.sendPin(pageIndex: 0, normX: .3, normY: .75, text: '这里');
+    await until(
+        'pin',
+        () =>
+            host.comic.pins.isNotEmpty && peer.comic.pins.isNotEmpty ||
+            host.isDetached);
+    for (final client in [host, peer]) {
+      expect(client.isDetached, isFalse);
+      expect(client.comic.pins.single.senderName, 'reader.png');
+    }
     expect(host.comic.pins.single.senderId, 'peer');
     expect(host.comic.pins.single.normY, .75);
     peer.resyncToRoom();
@@ -273,6 +300,37 @@ void main() {
             peer.comic.pins.firstOrNull?.remainingMs != null &&
             !second.loading);
     expect(peer.comic.pins.single.remainingMs, inInclusiveRange(1, 10000));
+    expect(peer.comic.pins.single.senderName, 'reader.png');
+    host.comic.sendPin(pageIndex: 0, normX: .1, normY: .2, text: '收到');
+    await until('safe host name', () => peer.comic.pins.length == 2);
+    expect(peer.comic.pins.last.senderName, '伙伴');
+    await otherRepository.setPluginEnabled('mock_comic_demo', false);
+    reader.onUserViewport(ComicPosition('river:2', 3, .27));
+    await until(
+        'remote after disable', () => peer.comic.anchor?.pageIndex == 3);
+    await until(
+        'end of prefetch or revoked',
+        () =>
+            peer.isDetached || second.images.image(second.pages.last) != null);
+    expect(requests, ['/0', '/1']);
+    expect(peer.isDetached, isTrue);
+    expect(second.pages, isEmpty);
+    second.retryPage(3);
+    second.positionAt(ComicPosition('river:2', 2));
+    await until('relay acknowledged detachment',
+        () => host.comic.memberModes['peer'] == ComicFollowMode.detached);
+    expect(requests, ['/0', '/1']);
+    await otherRepository.setPluginEnabled('mock_comic_demo', true);
+    peer.resyncToRoom();
+    await until(
+        'restored follower',
+        () =>
+            !peer.isDetached &&
+            second.current?.position.pageIndex == 3 &&
+            second.pages.length == 4);
+    reader.onUserViewport(ComicPosition('river:2', 2, .42));
+    await until('viewport', () => second.current?.position.pageIndex == 2);
+    expect(second.current!.position.viewportRatio, .42);
     peer.comic.requestFollowMode(ComicFollowMode.freeRead);
     await until(
         'personal mode', () => peer.comic.mode == ComicFollowMode.freeRead);

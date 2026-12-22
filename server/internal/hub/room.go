@@ -143,7 +143,7 @@ func (r *Room) buildRosterLocked() []MemberPresence {
 		}
 		out = append(out, MemberPresence{
 			DeviceID: m.DeviceID,
-			Nickname: m.Nickname,
+			Nickname: displayName(m.Nickname),
 			ColorHex: m.ColorHex,
 			Role:     m.Role,
 			State:    state,
@@ -174,6 +174,7 @@ func (r *Room) AddPeer(peer *PeerConn) error {
 	} else {
 		r.peerOrder = append(r.peerOrder, peer.DeviceID)
 	}
+	peer.Nickname = displayName(peer.Nickname)
 	peer.State = "ONLINE"
 	r.peers[peer.DeviceID] = peer
 	r.electTimekeeperLocked()

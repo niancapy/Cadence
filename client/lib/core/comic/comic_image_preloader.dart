@@ -13,13 +13,14 @@ typedef ComicImageLoader = Future<ui.Image> Function(ComicPageSource page);
 /// A window of the visible spread and one page on either side. The chapter's
 /// immutable page objects scope requests to their original URL and headers.
 class ComicImagePreloader extends ChangeNotifier {
-  final ComicImageLoader _load;
-  ComicImagePreloader({ComicImageLoader? load}) : _load = load ?? _decode;
+  final ComicImageLoader? _load;
+  CancelToken _requests = CancelToken();
+  ComicImagePreloader({ComicImageLoader? load}) : _load = load;
 
   static const _maxPixels = 16 * 1024 * 1024;
   static const _png = 'data:image/png;base64,';
 
-  static Future<ui.Image> _decode(ComicPageSource page) async {
+  Future<ui.Image> _decode(ComicPageSource page) async {
     final Uint8List bytes;
     if (page.url.startsWith(_png)) {
       if (page.httpHeaders.isNotEmpty || page.url.length > 128 * 1024) {
@@ -30,6 +31,7 @@ class ComicImagePreloader extends ChangeNotifier {
       final dio = Dio();
       try {
         final response = await dio.getUri<List<int>>(pluginHttpUri(page.url),
+            cancelToken: _requests,
             options: Options(
                 responseType: ResponseType.bytes,
                 followRedirects: false,
@@ -106,7 +108,7 @@ class ComicImagePreloader extends ChangeNotifier {
 
   Future<void> _fetch(ComicPageSource page) async {
     try {
-      final image = await _load(page);
+      final image = await (_load ?? _decode)(page);
       if (_window.contains(page)) {
         _images[page] = image;
       } else {
@@ -125,12 +127,21 @@ class ComicImagePreloader extends ChangeNotifier {
     }
   }
 
-  @override
-  void dispose() {
+  void invalidate() {
     _window.clear();
+    _visible = [];
+    _requests.cancel();
+    _requests = CancelToken();
+    _errors.clear();
     for (final image in _images.values) {
       image.dispose();
     }
+    _images.clear();
+  }
+
+  @override
+  void dispose() {
+    invalidate();
     super.dispose();
   }
 }

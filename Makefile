@@ -24,6 +24,7 @@ test-server:
 test-plugins: validate-json
 	node scripts/check-plugin-syntax.mjs
 	node --test plugins-repo/test/*.test.js plugins/test/*.test.js
+	node --test scripts/comic-schema.test.mjs
 
 test-client: client-get
 	cd client && $(FLUTTER) analyze --no-pub

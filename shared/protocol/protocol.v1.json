@@ -75,7 +75,7 @@
     },
     "PlainText": {
       "type": "string",
-      "not": { "pattern": "://|//|\\\\|[Dd][Aa][Tt][Aa]:|[Ww][Ww][Ww]\\.|\\.(?:[Jj][Pp][Ee]?[Gg]|[Pp][Nn][Gg]|[Gg][Ii][Ff]|[Ww][Ee][Bb][Pp]|[Aa][Vv][Ii][Ff]|[Ss][Vv][Gg])\\b" }
+      "not": { "pattern": "//|\\\\|(?:[dD][aA][tT][aA]|[jJ][aA][vV][aA][sS][cC][rR][iI][pP][tT]|[fF][iI][lL][eE]|[bB][lL][oO][bB]|[hH][tT][tT][pP][sS]?):|[wW][wW][wW]\\.|<[sS][cC][rR][iI][pP][tT]|[?&](?:[sS][iI][gG]|[tT][oO][kK][eE][nN]|[sS][iI][gG][nN][aA][tT][uU][rR][eE])=|\\.(?:[jJ][pP][eE]?[gG]|[pP][nN][gG]|[gG][iI][fF]|[wW][eE][bB][pP]|[aA][vV][iI][fF]|[bB][mM][pP]|[sS][vV][gG]|[mM][pP]4|[mM]3[uU]8|[wW][eE][bB][mM]|[hH][tT][mM][lL]?)\\b" }
     },
     "ComicKey": {
       "$ref": "#/$defs/PlainText",
@@ -93,7 +93,11 @@
       "properties": {
         "media_type": { "const": "comic" },
         "plugin_id": { "$ref": "#/$defs/ComicKey" },
-        "repo_url": { "type": "string", "pattern": "^(?:local://custom|https://[^/@?#\\s]+/[^?#\\s]*\\.json)$" },
+        "repo_url": {
+          "type": "string",
+          "pattern": "^(?:local://custom|https://[^/@?#\\s\\\\]+/[^?#\\s\\\\]*\\.json)$",
+          "not": { "pattern": "%(?!20|[89a-fA-F][a-fA-F0-9])|^https://[^/]+/.*\\.(?:[jJ][pP][eE]?[gG]|[pP][nN][gG]|[gG][iI][fF]|[wW][eE][bB][pP]|[aA][vV][iI][fF]|[bB][mM][pP]|[sS][vV][gG]|[mM][pP]4|[mM]3[uU]8|[wW][eE][bB][mM]|[hH][tT][mM][lL]?)\\b" }
+        },
         "media_id": { "$ref": "#/$defs/ComicKey" },
         "comic_id": { "$ref": "#/$defs/ComicKey" },
         "chapter_id": { "$ref": "#/$defs/ComicKey" },
@@ -153,7 +157,7 @@
         "norm_y": { "$ref": "#/$defs/Ratio" },
         "text": { "$ref": "#/$defs/PlainText", "pattern": "\\S", "maxLength": 120 },
         "sender_id": { "type": "string" },
-        "sender_name": { "type": "string" },
+        "sender_name": { "type": "string", "pattern": "\\S", "not": { "pattern": "[/\\r\\n]|//|\\\\|(?:[dD][aA][tT][aA]|[jJ][aA][vV][aA][sS][cC][rR][iI][pP][tT]|[fF][iI][lL][eE]|[bB][lL][oO][bB]|[hH][tT][tT][pP][sS]?):|[wW][wW][wW]\\.|<[sS][cC][rR][iI][pP][tT]|[?&](?:[sS][iI][gG]|[tT][oO][kK][eE][nN]|[sS][iI][gG][nN][aA][tT][uU][rR][eE])=" } },
         "remaining_ms": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "Server snapshot only. Time left until the original pin expires." }
       },
       "dependentRequired": { "sender_id": ["sender_name"], "sender_name": ["sender_id"], "remaining_ms": ["sender_id"] },

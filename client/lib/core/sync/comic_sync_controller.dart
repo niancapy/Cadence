@@ -165,7 +165,8 @@ class ComicSyncController {
       return false;
     }
     final next = ComicMedia.fromJson(raw);
-    final state = ComicSyncState.fromJson(payload['comic_state']);
+    final state = ComicSyncState.fromJson(payload['comic_state'],
+        discardInvalidPins: true);
     if (state.anchor.chapterId != next.position.chapterId) {
       throw const FormatException('快照话号不匹配');
     }
@@ -228,6 +229,11 @@ class ComicSyncController {
       _detach('请打开漫画阅读器后重试');
       return;
     }
+    _reader.onRevoked = () {
+      if (!_ready) return;
+      _ready = false;
+      _detach(_reader.error!);
+    };
     _reader.onGesture = _gesture;
     _reader.onPositioning = _positioning;
     unawaited(_prepare(next, _generation));
@@ -251,6 +257,9 @@ class ComicSyncController {
         _forceAnchor && env.type == 'COMIC_SYNC_STATE' && env.seq == _lastSeq;
     if (!_capable || _resyncing || (env.seq <= _lastSeq && !correction)) return;
     final data = env.payload;
+    final pin =
+        env.type == 'COMIC_PIN_BUBBLE' ? ComicPinBubble.tryParse(data) : null;
+    if (env.type == 'COMIC_PIN_BUBBLE' && pin == null) return;
     final seq = comicIndex(data['media_seq']);
     if (!active || seq != _mediaSeq) {
       if (seq > (_mediaSeq ?? _lastSeq)) _resync();
@@ -293,10 +302,9 @@ class ComicSyncController {
         _forceAnchor = _setFollow(next);
         _stateSeq = env.seq;
       case 'COMIC_PIN_BUBBLE':
-        final pin = ComicPinBubble.fromJson(data);
-        if (pin.chapterId != _media!.position.chapterId) return;
-        if (_ready && pin.pageIndex >= _reader.pages.length) {
-          _detach('分镜页码超出本地页表，请核对源版本');
+        if (pin == null ||
+            pin.chapterId != _media!.position.chapterId ||
+            (_ready && pin.pageIndex >= _reader.pages.length)) {
           return;
         }
         _addPin(pin);
@@ -394,8 +402,7 @@ class ComicSyncController {
       required double normX,
       required double normY,
       required String text}) {
-    if (!_online) return;
-    RangeError.checkValidIndex(pageIndex, _reader.pages);
+    if (!_online || pageIndex < 0 || pageIndex >= _reader.pages.length) return;
     final pin = ComicPinBubble(
         mediaSeq: _mediaSeq!,
         chapterId: _media!.position.chapterId,
@@ -485,6 +492,7 @@ class ComicSyncController {
     _forceAnchor = _alignLeader = _takingOver = false;
     _positioningNow = _ready = _resyncing = false;
     if (active && _session.localComic != null) {
+      _reader.onRevoked = null;
       _reader.onGesture = null;
       _reader.onPositioning = null;
       _reader.cancelPending();

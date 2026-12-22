@@ -24,7 +24,7 @@
 
 - `ROOM_SNAPSHOT` 首包包含 `space_kind`、`is_locked`、`control_mode`、成员、时间基准、媒体与位置。`PEER_STATUS` 上报设备状态，`ROSTER_UPDATE` 更新成员表。
 - 仅房主用 `ROOM_LOCK` 切换多人房锁态、用 `ROOM_MODE` 切换控场，越权返回 `ERROR`。`CO_CONTROL` 允许共同操作，`HOST_ONLY` 下普通成员暂停进入本地 `DETACHED`，不改变全房 `PLAY_STATE`。
-- `CHAT_BUBBLE` 支持文字 `TEXT`、表情 `EMOJI` 与双人界面的 `POKE`。服务端补发言人昵称和颜色，排除发送端。
+- `CHAT_BUBBLE` 支持文字 `TEXT`、表情 `EMOJI` 与双人界面的 `POKE`。服务端补发言人昵称和颜色，排除发送端。建房、加入与旧成员重连时规范昵称，空白和含链接的昵称显示为「伙伴」。漫画气泡和快照共用已净化的昵称。
 
 ## 时间基准与智能缓冲屏障
 - [Room.electTimekeeperLocked](../../../server/internal/hub/room.go) 从 `ONLINE`、`READY` 成员中优先选房主，其次当前基准端、其他活跃成员。成员离线或暂离时重选。全员不活跃时 `timekeeper_id` 为空字符串。

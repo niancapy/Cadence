@@ -1,3 +1,6 @@
+import 'package:cadence_client/features/comic/comic_library.dart';
+import 'package:cadence_client/core/comic/comic_models.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -56,6 +59,94 @@ void main() {
           pluginId: demo,
           comicId: 'river',
           chapterId: 'river:2');
+
+  for (final change in ['unsubscribe', 'resubscribe', 'toggle']) {
+    test('updates ignore an obsolete check after $change', () async {
+      await service.subscribe(repo);
+      await pages();
+      files[repo] = files[repo]!.replaceFirst('1.0.0', '1.1.0');
+      dio.interceptors.insert(0,
+          InterceptorsWrapper(onRequest: (options, handler) async {
+        dio.interceptors.removeAt(0);
+        if (change == 'toggle') {
+          await service.setPluginEnabled(demo, false);
+          await service.setPluginEnabled(demo, true);
+        } else {
+          await service.unsubscribe(repo);
+          if (change == 'resubscribe') {
+            final next = files[repo]!;
+            files[repo] = next.replaceFirst('1.1.0', '1.0.0');
+            await service.subscribe(repo);
+            files[repo] = next;
+          }
+        }
+        handler.next(options);
+      }));
+      expect(await service.checkForUpdates(), isEmpty);
+    });
+  }
+
+  test('same ID reinstall invalidates old chapter pages', () async {
+    SharedPreferences.setMockInitialValues({});
+    await service.importComicDemo();
+    final reader = createLocalComic(service);
+    addTearDown(reader.dispose);
+    final media = ComicMedia(
+        book: (repoUrl: local, pluginId: demo, mediaId: 'river'),
+        position: ComicPosition('river:2', 0));
+    expect(await reader.openChapter(media), isTrue);
+    expect(reader.pages, hasLength(4));
+    final png = reader.pages.first.url;
+    await service.removeLocalPlugin(demo);
+    expect(await reader.openChapter(media), isFalse);
+    await service.importLocalComicPlugin(
+        id: demo, name: 'demo', version: '2.0.0', sourceCode: '''
+      function search(){}
+      function getDetail(){}
+      function getChapterPages(){return {pages:[{index:0,url:'$png',width:160,height:280}]};}
+    ''');
+    expect(await reader.openChapter(media), isTrue);
+    expect(reader.pages, hasLength(1));
+  });
+
+  test('unsubscribe and update revoke active remote page tables', () async {
+    SharedPreferences.setMockInitialValues({});
+    await service.subscribe(repo);
+    final media = ComicMedia(
+        book: (
+          repoUrl: 'https://REPO.test:443/plugins/comic-index.json',
+          pluginId: demo,
+          mediaId: 'river'
+        ),
+        position: ComicPosition('river:2', 0));
+    final reader = createLocalComic(service);
+    addTearDown(reader.dispose);
+    expect(await reader.openChapter(media), isTrue);
+    final pages = reader.pages;
+    await service.setPluginEnabled('another_source', false);
+    expect(reader.pages, same(pages));
+    files[repo] = files[repo]!.replaceFirst('1.0.0', '1.1.0');
+    files[script] = files[script]!.replaceFirst('1.0.0', '1.1.0');
+    await service.updatePlugin(demo, repoUrl: repo);
+    expect(reader.pages, isEmpty);
+    expect(await reader.openChapter(media), isTrue);
+    expect(reader.pages, isNot(same(pages)));
+    await service.unsubscribe(repo);
+    expect(reader.pages, isEmpty);
+    expect(await reader.openChapter(media), isFalse);
+  });
+
+  test('chapter timestamp must fit DateTime', () {
+    final json = {
+      'title': 'date',
+      'chapter_id': 'date',
+      'index': 0,
+      'updated_at_ms': 8640000000000001
+    };
+    expect(() => ComicChapter.fromJson(json), throwsFormatException);
+    json['updated_at_ms'] = 8640000000000000;
+    expect(ComicChapter.fromJson(json).updatedAtMs, 8640000000000000);
+  });
 
   test('embedded QuickJS demo reopens offline and decodes all ten pages',
       () async {

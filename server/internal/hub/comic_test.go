@@ -12,6 +12,43 @@ import (
 	"time"
 )
 
+func TestComicMetadata(t *testing.T) {
+	raw, err := os.ReadFile("../../../shared/protocol/media-examples.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var examples struct {
+		Comic         map[string]any
+		ComicMetadata [][]any
+	}
+	if err := json.Unmarshal(raw, &examples); err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range examples.ComicMetadata {
+		key, value, valid := sample[0].(string), sample[1].(string), sample[2].(bool)
+		if key == "sender_name" {
+			r, _, p := comicDuo(t)
+			p.Nickname = value
+			send(r, p, MsgComicPinBubble, pinJSON)
+			pin := receive[comicPin](t, p, MsgComicPinBubble)
+			if (pin.SenderName == value) != valid {
+				t.Errorf("sender_name %q: %q", value, pin.SenderName)
+			}
+			continue
+		}
+		original := examples.Comic[key]
+		examples.Comic[key] = value
+		payload, err := json.Marshal(examples.Comic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		examples.Comic[key] = original
+		if _, ok := parseMedia(payload); ok != valid {
+			t.Errorf("%s %q accepted=%v", key, value, ok)
+		}
+	}
+}
+
 func TestComicMediaExamples(t *testing.T) {
 	raw, err := os.ReadFile("../../../shared/protocol/media-examples.json")
 	if err != nil {

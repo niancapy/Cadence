@@ -1,3 +1,4 @@
+import '../../core/plugin/plugin_models.dart' show ComicChapter;
 import '../../core/protocol/ws_models.dart';
 import '../../theme/material_compat.dart';
 
@@ -85,7 +86,7 @@ class ComicChapterItem {
   /// Formats [updatedAtMs] as `YYYY-MM-DD`, returning null when omitted.
   String? get formattedUpdatedAt {
     final ms = updatedAtMs;
-    if (ms == null || ms <= 0) return null;
+    if (ms == null || ms <= 0 || ms > ComicChapter.maxTimestampMs) return null;
     final dt = DateTime.fromMillisecondsSinceEpoch(ms);
     final month = dt.month.toString().padLeft(2, '0');
     final day = dt.day.toString().padLeft(2, '0');
@@ -401,6 +402,8 @@ class ComicSyncSnapshot {
   final String controlMode;
   final String myDeviceId;
   final String hostDeviceId;
+  final String spaceId;
+  final int? mediaSeq;
   final String leaderId;
   final ComicFollowMode followMode;
   final bool isDetached;
@@ -420,6 +423,8 @@ class ComicSyncSnapshot {
     this.controlMode = 'CO_CONTROL',
     this.myDeviceId = 'dev_me',
     this.hostDeviceId = '',
+    this.spaceId = '',
+    this.mediaSeq,
     this.leaderId = '',
     this.followMode = ComicFollowMode.viewportFollow,
     this.isDetached = false,
@@ -444,17 +449,13 @@ class ComicSyncSnapshot {
     return null;
   }
 
-  ComicMemberPosition? get leaderMember {
-    if (leaderId.isNotEmpty) {
-      for (final member in members) {
-        if (member.deviceId == leaderId) return member;
-      }
-    }
-    for (final member in members) {
-      if (member.isHost) return member;
-    }
-    return partnerMember;
-  }
+  ComicMemberPosition? get leaderMember => members
+      .where((member) =>
+          leaderId.isNotEmpty &&
+          member.deviceId == leaderId &&
+          member.isOnline &&
+          !member.isDetached)
+      .firstOrNull;
 
   ComicSyncSnapshot copyWith({
     SessionMode? mode,
@@ -486,6 +487,8 @@ class ComicSyncSnapshot {
       controlMode: controlMode ?? this.controlMode,
       myDeviceId: myDeviceId ?? this.myDeviceId,
       hostDeviceId: hostDeviceId ?? this.hostDeviceId,
+      spaceId: spaceId,
+      mediaSeq: mediaSeq,
       leaderId: leaderId ?? this.leaderId,
       followMode: followMode ?? this.followMode,
       isDetached: isDetached ?? this.isDetached,

@@ -60,12 +60,23 @@ final _mediaFile = RegExp(
     r'\.(jpe?g|png|gif|webp|avif|bmp|svg|mp4|m3u8|webm|html?)\b',
     caseSensitive: false);
 
+final _linkText = RegExp(
+    r'//|\\|(?:data|javascript|file|blob|https?):|www\.|<script|[?&](?:sig|token|signature)=',
+    caseSensitive: false);
+
+String comicDisplayName(Object? raw) {
+  final name = raw is String ? raw.trim() : '';
+  return name.isEmpty ||
+          name.contains(RegExp(r'[/\r\n]')) ||
+          _linkText.hasMatch(name)
+      ? '伙伴'
+      : name;
+}
+
 String comicText(Object? value) {
   if (value is! String ||
       _mediaFile.hasMatch(value) ||
-      RegExp(r'//|\\|(?:data|javascript|file|blob|https?):|www\.|<script|[?&](?:sig|token|signature)=',
-              caseSensitive: false)
-          .hasMatch(value)) {
+      _linkText.hasMatch(value)) {
     throw const FormatException('漫画文本中不能包含链接');
   }
   return value;
@@ -163,7 +174,9 @@ class ComicMedia {
             uri.userInfo.isNotEmpty ||
             !uri.path.endsWith('.json') ||
             _mediaFile.hasMatch(uri.path) ||
-            book.repoUrl.contains('\\') ||
+            !book.repoUrl.startsWith('https://') ||
+            RegExp(r'[\s?#\\]|%(?!20|[89a-fA-F][a-fA-F0-9])')
+                .hasMatch(book.repoUrl) ||
             uri.hasQuery ||
             uri.hasFragment)) {
       throw const FormatException('漫画仓库地址无效');

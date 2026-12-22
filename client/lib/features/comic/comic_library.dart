@@ -30,6 +30,9 @@ Future<void> initializeComicDemo(PluginHubController plugins) async {
 LocalComicController createLocalComic(PluginRepositoryService repository) =>
     LocalComicController(
       store: LocalComicStore(),
+      registrations: repository,
+      registrationGeneration: (book) =>
+          repository.registrationGeneration(book.repoUrl, book.pluginId),
       canReuse: (media) async {
         await repository.checkComicAuthorization(
             repoUrl: media.book.repoUrl, pluginId: media.book.pluginId);
@@ -93,7 +96,7 @@ ComicShelfEntry comicFromMedia(ComicMedia media, ComicEntry? entry) {
 ComicHubController createComicHub(
     PluginRepositoryService repository, LocalComicController reader) {
   final store = reader.store;
-  return ComicHubController(
+  final hub = ComicHubController(
     initialComics: const [],
     onSearchComics: (query) async {
       final result = await repository.searchComicsAcrossEnabledPlugins(query);
@@ -154,6 +157,10 @@ ComicHubController createComicHub(
       reader.onUserViewport(ComicPosition(chapterId, pageIndex, viewportRatio));
     },
   );
+  reader.onProgressSaved = (entry) => hub.applySavedProgress(
+      comicFromMedia(entry.media, entry), reader.pages.length);
+  hub.onDispose = () => reader.onProgressSaved = null;
+  return hub;
 }
 
 Future<void> restoreComicLibrary(ComicHubController hub, LocalComicStore store,

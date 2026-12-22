@@ -16,22 +16,54 @@ class LocalComicController extends ChangeNotifier {
   /// Plugin bridges recheck authorization and version before reusing a page table.
   final Future<bool> Function(ComicMedia media)? canReuse;
   final ComicImagePreloader images;
+  final Listenable? registrations;
+  final int Function(ComicBookKey book)? registrationGeneration;
+  int? _pageGeneration;
+  VoidCallback? onRevoked;
 
   LocalComicController(
       {required this.store,
       required this.loadPages,
       this.canReuse,
+      this.registrations,
+      this.registrationGeneration,
       ComicImageLoader? loadImage})
-      : images = ComicImagePreloader(load: loadImage);
+      : images = ComicImagePreloader(load: loadImage) {
+    registrations?.addListener(_checkRegistration);
+  }
+
+  void _checkRegistration() {
+    final media = _current;
+    if (media == null ||
+        _pages.isEmpty ||
+        _pageGeneration == registrationGeneration?.call(media.book)) {
+      return;
+    }
+    _pages = const [];
+    _request = null;
+    images.invalidate();
+    _error = '漫画源不可用或已变更，请检查授权并重新加载';
+    onRevoked?.call();
+    notifyListeners();
+  }
 
   ComicMedia? _current;
   ComicMedia? _visible;
   ComicMedia? get current => _current;
+  ComicMedia? get visibleMedia => _visible;
   List<ComicPageSource> _pages = const [];
   List<ComicPageSource> get pages => _pages;
   ComicPreferences get settings => store.settings;
-  List<int> get visiblePages =>
-      settings.visiblePages(_current!.position.pageIndex, _pages.length);
+  bool spreadVisible = true;
+  List<int> get visiblePages {
+    if (_pages.isEmpty) return const [];
+    final index = _current!.position.pageIndex;
+    return spreadVisible
+        ? settings.visiblePages(index, _pages.length)
+        : [index];
+  }
+
+  ValueChanged<ComicEntry>? onProgressSaved;
   String? _error;
   String? get error => _error;
   bool _loading = false;
@@ -63,7 +95,10 @@ class LocalComicController extends ChangeNotifier {
       if (generation != _loadGeneration) return false;
       final saved = store[media.book];
       if (resume && saved != null && saved.started) media = saved.media;
+      final registration = registrationGeneration?.call(media.book);
       final reuse = !refresh &&
+          _pages.isNotEmpty &&
+          registration == _pageGeneration &&
           _current?.sameChapter(media) == true &&
           (canReuse == null || await canReuse!(media));
       if (generation != _loadGeneration) return false;
@@ -91,7 +126,11 @@ class LocalComicController extends ChangeNotifier {
       if (media.position.pageIndex >= pages.length) {
         throw const FormatException('漫画页码超出范围');
       }
+      if (registration != registrationGeneration?.call(media.book)) {
+        throw StateError('漫画源已变更');
+      }
       if (!reuse) _visible = null;
+      _pageGeneration = registration;
       _pages = pages;
       _current = media;
       _loading = false;
@@ -128,6 +167,7 @@ class LocalComicController extends ChangeNotifier {
 
   /// Remote movement, relayout, resume, and avatar or poke jumps use this path.
   void positionAt(ComicPosition position) {
+    if (_pages.isEmpty) return;
     _show(position);
     _moved = false;
     final request = (generation: ++_viewportGeneration, position: position);
@@ -156,6 +196,7 @@ class LocalComicController extends ChangeNotifier {
 
   /// Only real local gestures enter here, including further scrolling on one page.
   void onUserViewport(ComicPosition position) {
+    if (_pages.isEmpty) return;
     _moved = true;
     if (settings.layout != ComicLayout.strip) {
       position = ComicPosition(position.chapterId, position.pageIndex);
@@ -184,7 +225,9 @@ class LocalComicController extends ChangeNotifier {
     _reachedEnd = false;
     try {
       await store.saveProgress(media, reachedEnd: reachedEnd);
-      if (_closed || generation != _saveGeneration) return;
+      if (_closed) return;
+      onProgressSaved?.call(store[media.book]!);
+      if (generation != _saveGeneration) return;
       if (_error == _saveError) _error = null;
       notifyListeners();
     } on Exception {
@@ -213,10 +256,13 @@ class LocalComicController extends ChangeNotifier {
     }
   }
 
-  void retryPage(int index) => images.retry(_pages[index]);
+  void retryPage(int index) {
+    if (index >= 0 && index < _pages.length) images.retry(_pages[index]);
+  }
 
   @override
   void dispose() {
+    registrations?.removeListener(_checkRegistration);
     _closed = true;
     cancelPending();
     unawaited(flush());

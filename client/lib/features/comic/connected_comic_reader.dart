@@ -49,6 +49,7 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
   bool promoting = false;
   ComicBookKey? requestedBook;
   late ComicMedia selection = widget.media;
+  ComicMedia? previousChapter;
 
   @override
   void initState() {
@@ -71,6 +72,9 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
           : ComicReadingDirection.ltr,
       coverSinglePage: settings.singleCover,
       onLayoutChanged: _saveLayout,
+      onSpreadLayout: (spread) => reader.spreadVisible = spread,
+      onPositionRequested: (page, ratio) => reader.positionAt(
+          ComicPosition(adapter.currentChapter.chapterId, page, ratio)),
       imageForPage: (index) => reader.images.image(reader.pages[index]),
       onOpenChapter: _open,
       onRetryPage: (_, chapter, index) async {
@@ -83,10 +87,7 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
             chapterId: chapter,
             pageIndex: page,
             pageTotal: reader.pages.length,
-            viewportRatio: ratio,
-            markChapterRead:
-                reader.settings.visiblePages(page, reader.pages.length).last ==
-                    reader.pages.length - 1);
+            viewportRatio: ratio);
       },
       onViewportApplied: (generation, chapter, page, ratio) => reader
           .onViewportApplied(generation, ComicPosition(chapter, page, ratio)),
@@ -100,10 +101,10 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
               leaderId: session.comic.leaderId.isEmpty
                   ? session.myDeviceId
                   : session.comic.leaderId);
+        } else if (free) {
+          session.comic.requestFollowMode(wire.ComicFollowMode.freeRead);
         } else {
-          session.comic.requestFollowMode(free
-              ? wire.ComicFollowMode.freeRead
-              : wire.ComicFollowMode.following);
+          session.resyncToRoom();
         }
       },
       onSendPinBubble: (
@@ -113,6 +114,12 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
           required normY,
           required text}) async {
         try {
+          final state = adapter.syncState;
+          if (chapterId != session.comic.media?.position.chapterId ||
+              state.mediaSeq != session.comic.mediaSeq ||
+              state.spaceId != session.activeCredentials?.spaceId) {
+            return null;
+          }
           session.comic.sendPin(
               pageIndex: pageIndex, normX: normX, normY: normY, text: text);
         } on FormatException catch (error) {
@@ -121,12 +128,17 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
         return null;
       },
       onSendPoke: session.sendDuoPoke,
-      onReturnToLeader: () =>
-          session.comic.requestFollowMode(wire.ComicFollowMode.following),
+      onReturnToLeader: session.resyncToRoom,
       onJumpToMember: (member) => session.comic.jumpToMember(member.deviceId),
       onPromoteToCoRead: _promote,
       onDetachToSolo: session.detachToSoloMode,
-      onStayOnPreviousChapterSolo: session.detachToSoloMode,
+      onStayOnPreviousChapterSolo: () async {
+        final old = previousChapter;
+        if (old == null) return;
+        session.detachToSoloMode();
+        selection = old;
+        await reader.openChapter(old);
+      },
     );
     bubbles = session.incomingBubbles.listen((bubble) {
       if (bubble.kind == 'POKE') {
@@ -234,8 +246,9 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
       session.resyncToRoom();
       return;
     }
-    selection = adapter.comic.mediaFor(chapter, page);
-    await session.comic.loadMedia(selection);
+    final next = adapter.comic.mediaFor(chapter, page);
+    if (session.isSolo) selection = next;
+    await session.comic.loadMedia(next);
   }
 
   ComicPageImage _page(ComicPageSource source) {
@@ -290,13 +303,35 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
 
   void _sync() {
     final comic = session.comic;
-    if (comic.active) selection = comic.media!;
+    final next = comic.media;
+    if (next == null) {
+      previousChapter = null;
+    } else if (!selection.sameChapter(next)) {
+      previousChapter = reader.visibleMedia;
+      selection = next;
+    }
+    final old = previousChapter;
     final anchor = comic.anchor;
     final members = comic.members;
     final modes = comic.memberModes;
     adapter.updateSyncState(ComicSyncSnapshot(
       mode: session.mode,
       spaceName: session.spaceName,
+      spaceId: session.activeCredentials?.spaceId ?? '',
+      mediaSeq: comic.mediaSeq,
+      chapterSwitchNotice: old == null
+          ? null
+          : ComicChapterSwitchNotice(
+              previousChapterId: old.position.chapterId,
+              previousChapterTitle: old.chapterTitle.isEmpty
+                  ? old.position.chapterId
+                  : old.chapterTitle,
+              previousPageIndex: old.position.pageIndex,
+              newChapterId: selection.position.chapterId,
+              newChapterTitle: selection.chapterTitle.isEmpty
+                  ? selection.position.chapterId
+                  : selection.chapterTitle,
+              switchedByName: ''),
       isLocked: session.isRoomLocked,
       inviteCode:
           session.isRoomLocked ? null : session.activeCredentials?.inviteCode,

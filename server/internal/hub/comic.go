@@ -306,7 +306,7 @@ func (r *Room) pinBubble(p *PeerConn, pin comicPin) {
 	}
 	p.pinTimes = append(recent, now)
 	pin.SenderID = p.DeviceID
-	pin.SenderName = p.Nickname
+	pin.SenderName = displayName(p.Nickname)
 	pin.created = now
 	r.comic.expirePins(now)
 	r.comic.pins = append(r.comic.pins, pin)

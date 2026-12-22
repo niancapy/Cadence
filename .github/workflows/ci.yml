@@ -51,6 +51,8 @@ jobs:
         run: node scripts/check-plugin-syntax.mjs
       - name: Run video and comic plugin contract tests
         run: node --test plugins-repo/test/*.test.js plugins/test/*.test.js
+      - name: Check comic metadata against the V1 schema
+        run: node --test scripts/comic-schema.test.mjs
 
   scaffold-gates:
     runs-on: ubuntu-latest

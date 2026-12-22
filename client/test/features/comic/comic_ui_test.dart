@@ -1,3 +1,7 @@
+import '../../core/plugin/test_runtime.dart';
+import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
+import 'package:cadence_client/features/comic/comic_library.dart';
+import '../../core/comic/local_comic_test.dart' show FailingPreferences;
 import 'package:cadence_client/core/comic/comic_models.dart';
 import 'package:cadence_client/core/comic/local_comic_controller.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
@@ -66,10 +70,17 @@ void main() {
   ComicShelfEntry buildSampleComic() => ComicHubController.builtInDemoComics[0];
 
   for (final mode in [SessionMode.duoPrivate, SessionMode.partyRoom]) {
-    testWidgets(
-        '$mode opens the reader from a room snapshot and applies the viewport without feedback',
-        (tester) async {
-      tester.view.physicalSize = const Size(1280, 800);
+    Future<
+        ({
+          LocalComicController reader,
+          TestSocket socket,
+          SyncSessionController session,
+          ComicMedia media,
+          ComicReaderAdapter adapter,
+          ComicHubController hub
+        })> openRoom(WidgetTester tester, {bool narrow = false}) async {
+      tester.view.physicalSize =
+          narrow ? const Size(390, 844) : const Size(1280, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -82,7 +93,7 @@ void main() {
       final reader = LocalComicController(
           store: LocalComicStore(),
           loadPages: (_) async => [
-                for (var i = 0; i < 3; i++)
+                for (var i = 0; i < 4; i++)
                   ComicPageSource(
                       index: i,
                       url: 'https://example.test/page',
@@ -90,6 +101,14 @@ void main() {
                       height: 400),
               ],
           loadImage: (_) async => image.clone());
+      if (narrow) {
+        await reader.setPreferences(const ComicPreferences(
+            layout: ComicLayout.spread, singleCover: false));
+      }
+      final repository = PluginRepositoryService(storage: MemoryStorage());
+      addTearDown(repository.dispose);
+      final hub = createComicHub(repository, reader);
+      addTearDown(hub.dispose);
       const store = SpaceCredentialsStore();
       final session = SyncSessionController(
           localPlayer: video,
@@ -116,10 +135,12 @@ void main() {
           book: (pluginId: 'demo', repoUrl: 'local://custom', mediaId: 'river'),
           position: ComicPosition('river:1', 0),
           title: '沿河');
+      await reader.store.cacheBook(media, {'river:1': '第一话', 'river:2': '第二话'});
       await store.save(credentials, lastComic: media);
       await tester.pumpWidget(MaterialApp(
           theme: buildCadenceLightTheme(SessionMode.solo),
           home: HomeHubPage(
+              comicHub: hub,
               localPlayer: video,
               syncSession: session,
               deviceId: 'me',
@@ -140,6 +161,14 @@ void main() {
         'comic': true,
         'space_kind': mode.toSpaceKindString(),
         'media': media.toJson(),
+        'members': [
+          {
+            'device_id': 'other',
+            'nickname': '乙',
+            'is_online': true,
+            'state': 'ONLINE'
+          }
+        ],
         'comic_state': {
           'media_seq': 1,
           'mode': 'VIEWPORT_FOLLOW',
@@ -150,6 +179,20 @@ void main() {
             'viewport_ratio': .25
           },
           'members': [
+            {
+              'device_id': 'other',
+              'chapter_id': 'river:1',
+              'page_index': 2,
+              'viewport_ratio': .4,
+              'mode': 'FOLLOWING'
+            },
+            {
+              'device_id': 'third',
+              'chapter_id': 'river:1',
+              'page_index': 2,
+              'viewport_ratio': .4,
+              'mode': 'FOLLOWING'
+            },
             {
               'device_id': 'me',
               'chapter_id': 'river:1',
@@ -164,17 +207,333 @@ void main() {
       expect(find.byType(ComicReaderPage), findsOneWidget);
       expect(find.byType(WatchPage), findsNothing);
       expect(reader.viewportRequest, isNull);
-      final scroll = tester.state<ScrollableState>(find
-          .descendant(
-              of: find.byKey(const ValueKey('comic_webtoon_canvas')),
-              matching: find.byType(Scrollable))
-          .first);
+      final adapter =
+          tester.widget<ComicReaderPage>(find.byType(ComicReaderPage)).adapter;
+      return (
+        reader: reader,
+        socket: socket,
+        session: session,
+        media: media,
+        adapter: adapter,
+        hub: hub
+      );
+    }
+
+    void switchChapter(TestSocket socket, ComicMedia media,
+        {String chapter = 'river:2'}) {
+      socket.receive('LOAD_MEDIA',
+          {...media.toJson(), 'chapter_id': chapter, 'page_index': 0},
+          seq: 8);
+      socket.receive(
+          'COMIC_SYNC_STATE',
+          {
+            'media_seq': 8,
+            'mode': 'VIEWPORT_FOLLOW',
+            'leader_id': 'other',
+            'anchor': {
+              'chapter_id': chapter,
+              'page_index': 0,
+              'viewport_ratio': 0
+            },
+            'members': []
+          },
+          seq: 9);
+    }
+
+    ScrollableState canvas(WidgetTester tester) =>
+        tester.state<ScrollableState>(find
+            .descendant(
+                of: find.byKey(const ValueKey('comic_webtoon_canvas')),
+                matching: find.byType(Scrollable))
+            .first);
+    testWidgets(
+        '$mode opens the reader from a room snapshot and applies the viewport without feedback',
+        (tester) async {
+      final (:adapter, :socket, :reader, :session, media: _, hub: _) =
+          await openRoom(tester);
+      final scroll = canvas(tester);
       expect(scroll.position.pixels, closeTo(1804, .01));
+      adapter.setCanvasWidthScale(.7);
+      await tester.pumpAndSettle();
+      expect(scroll.position.pixels, closeTo(1264, .01));
+      expect(reader.current!.position.toJson(),
+          {'chapter_id': 'river:1', 'page_index': 1, 'viewport_ratio': .25});
+      expect(session.comic.inRemoteGuard, isTrue);
+      tester.view.physicalSize = const Size(390, 844);
+      await tester.pumpAndSettle();
+      expect(scroll.position.pixels, closeTo(979, .01));
       expect(socket.sent, isEmpty);
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
     });
+    if (mode == SessionMode.duoPrivate) {
+      testWidgets('80 small scroll steps reach takeover and committed history',
+          (tester) async {
+        final room = await openRoom(tester);
+        await tester.pump(const Duration(milliseconds: 400));
+        room.adapter.reportUserViewport(1, 0);
+        for (var i = 1; i <= 80; i++) {
+          room.adapter.reportUserViewport(1, i / 200);
+          await tester.pump(const Duration(milliseconds: 5));
+        }
+        await tester.pump(const Duration(milliseconds: 174));
+        expect(room.socket.sent, isEmpty);
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(room.socket.sent.single.$1, 'COMIC_PROGRESS');
+        expect(room.socket.sent.single.$2['viewport_ratio'], .4);
+        expect(room.reader.store[room.media.book]!.media.position.viewportRatio,
+            .4);
+        await tester.pumpWidget(const SizedBox());
+      });
+    }
+
+    testWidgets('$mode closes draft on chapter switch, reload and leave',
+        (tester) async {
+      final room = await openRoom(tester);
+      for (final action in ['reload', 'switch', 'leave']) {
+        await tester.longPressAt(const Offset(640, 350));
+        await tester.pumpAndSettle();
+        final input = find.byKey(const ValueKey('comic_pin_input'));
+        await tester.enterText(input, 'old chapter');
+        if (action == 'leave') {
+          room.session.detachToSoloMode();
+        } else {
+          final id = action == 'reload' ? 'river:1' : 'river:2';
+          room.socket.receive(
+              'LOAD_MEDIA', {...room.media.toJson(), 'chapter_id': id},
+              seq: action == 'reload' ? 5 : 8);
+        }
+        await tester.pumpAndSettle();
+        expect(input, findsNothing, reason: action);
+        expect(
+            room.socket.sent.where((e) => e.$1 == 'COMIC_PIN_BUBBLE'), isEmpty);
+      }
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets(
+        '$mode restores the old chapter and precise offset after LOAD_MEDIA',
+        (tester) async {
+      final room = await openRoom(tester);
+      switchChapter(room.socket, room.media);
+      await tester.pumpAndSettle();
+      expect(room.reader.current!.position.chapterId, 'river:2');
+      await tester
+          .tap(find.byKey(const ValueKey('comic_stay_old_chapter_btn')));
+      await tester.pumpAndSettle();
+      expect(room.session.isSolo, isTrue);
+      expect(room.reader.current!.position, ComicPosition('river:1', 1, .25));
+      expect(canvas(tester).position.pixels, closeTo(1804, .01));
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets(
+        '$mode programmatic member return restores canvas without a gesture',
+        (tester) async {
+      final room = await openRoom(tester);
+      const member = ComicMemberPosition(
+          deviceId: 'third',
+          nickname: '丙',
+          colorHex: '#000000',
+          chapterId: 'river:1',
+          pageIndex: 2,
+          viewportRatio: .4);
+      room.adapter.jumpToMember(member);
+      await tester.pumpAndSettle();
+      expect(canvas(tester).position.pixels, closeTo(3464, .01));
+      await tester.tap(find.byKey(const ValueKey('comic_return_origin_btn')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 1));
+      expect(canvas(tester).position.pixels, closeTo(1804, .01));
+      expect(room.reader.current!.position, ComicPosition('river:1', 1, .25));
+      expect(room.socket.sent, isEmpty);
+      room.adapter.jumpToMember(member);
+      switchChapter(room.socket, room.media);
+      await tester.pumpAndSettle();
+      expect(room.adapter.returnOriginPageIndex, isNull);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets(
+        '$mode narrow spread marks only the actually displayed last page',
+        (tester) async {
+      final room = await openRoom(tester, narrow: true);
+      expect(find.byKey(const ValueKey('comic_single_page_canvas')),
+          findsOneWidget);
+      for (final page in [2, 3]) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+        await room.reader.flush();
+        expect(room.reader.current!.position.pageIndex, page);
+        final ids = page == 2 ? <String>{} : {'river:1'};
+        expect(room.reader.store[room.media.book]!.readChapterIds, ids);
+        expect(room.hub.findBook(room.adapter.comic)!.readChapterIds, ids);
+      }
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('$mode return to leader requests full snapshot',
+        (tester) async {
+      final room = await openRoom(tester);
+      room.socket.receive(
+          'COMIC_SYNC_STATE',
+          {
+            'media_seq': 1,
+            'mode': 'VIEWPORT_FOLLOW',
+            'leader_id': 'other',
+            'anchor': {
+              'chapter_id': 'river:1',
+              'page_index': 1,
+              'viewport_ratio': .25
+            },
+            'members': [
+              {
+                'device_id': 'me',
+                'chapter_id': 'river:1',
+                'page_index': 1,
+                'viewport_ratio': .25,
+                'mode': 'DETACHED'
+              }
+            ]
+          },
+          seq: 5);
+      await tester.pumpAndSettle();
+      await tester
+          .tap(find.byKey(const ValueKey('comic_return_to_leader_btn')));
+      expect(room.socket.sent.single.$1, 'RESYNC_ME');
+      await tester.pumpWidget(const SizedBox());
+    });
   }
+
+  testWidgets(
+      'party waits for a leader and uses shared rather than personal page',
+      (tester) async {
+    final adapter = ComicReaderAdapter(
+        comic: buildSampleComic(),
+        initialSyncState: const ComicSyncSnapshot(
+            mode: SessionMode.partyRoom,
+            anchorPageIndex: 2,
+            members: [
+              ComicMemberPosition(
+                  deviceId: 'host',
+                  nickname: '离线',
+                  colorHex: '#000000',
+                  chapterId: 'clocktower:3',
+                  pageIndex: 0,
+                  isHost: true,
+                  isOnline: false),
+              ComicMemberPosition(
+                  deviceId: 'other',
+                  nickname: '领读人',
+                  colorHex: '#000000',
+                  chapterId: 'clocktower:3',
+                  pageIndex: 0),
+            ]));
+    addTearDown(adapter.dispose);
+    await tester.pumpWidget(MaterialApp(
+        theme: buildCadenceLightTheme(SessionMode.partyRoom),
+        home: ComicReaderPage(adapter: adapter)));
+    await tester.pumpAndSettle();
+    expect(find.text('等待领读者'), findsOneWidget);
+    adapter.updateSyncState(adapter.syncState.copyWith(leaderId: 'other'));
+    await tester.pumpAndSettle();
+    expect(find.text('领读：领读人 · 第 3 页'), findsOneWidget);
+  });
+
+  testWidgets('image taps toggle HUD and page edges navigate', (tester) async {
+    final adapter =
+        ComicReaderAdapter(comic: buildSampleComic(), initialPageIndex: 0);
+    addTearDown(adapter.dispose);
+    await tester.pumpWidget(MaterialApp(
+        theme: buildCadenceLightTheme(SessionMode.solo),
+        home: ComicReaderPage(adapter: adapter)));
+    await tester.pumpAndSettle();
+    for (final opacity in [0.0, 1.0]) {
+      await tester.tapAt(const Offset(400, 300));
+      await tester.pumpAndSettle();
+      expect(
+          tester
+              .widget<AnimatedOpacity>(
+                  find.byKey(const ValueKey('comic_reader_top_hud_opacity')))
+              .opacity,
+          opacity);
+    }
+    adapter.setReadingMode(ComicReadingMode.singlePage);
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(550, 300));
+    await tester.pumpAndSettle();
+    expect(adapter.currentPageIndex, 1);
+  });
+
+  test('return to origin never invokes the user gesture callback', () {
+    final changes = <double>[];
+    final adapter = ComicReaderAdapter(
+        comic: buildSampleComic(),
+        initialPageIndex: 0,
+        initialViewportRatio: .27,
+        onOpenChapter: (_, __) async {},
+        onJumpToMember: (_) {},
+        onUserViewportChanged: (chapter, page, ratio) => changes.add(ratio));
+    addTearDown(adapter.dispose);
+    adapter.jumpToMember(const ComicMemberPosition(
+        deviceId: 'other',
+        nickname: '乙',
+        colorHex: '#000000',
+        chapterId: 'clocktower:3',
+        pageIndex: 2));
+    adapter.present(
+        comic: adapter.comic,
+        chapter: adapter.currentChapter,
+        pages: adapter.pages,
+        page: 2,
+        ratio: .3,
+        loading: false,
+        error: null,
+        generation: 1);
+    adapter.returnToOriginPage();
+    expect(changes, isEmpty);
+    expect(adapter.currentPageIndex, 0);
+    expect(adapter.viewportRatio, .27);
+  });
+
+  test('invalid chapter date is hidden', () {
+    const item = ComicChapterItem(
+        chapterId: 'date',
+        title: 'date',
+        index: 0,
+        updatedAtMs: 8640000000000001);
+    expect(item.formattedUpdatedAt, isNull);
+  });
+
+  test('failed progress writes never mark the shelf as read', () async {
+    final prefs = FailingPreferences()..fail = false;
+    final reader = LocalComicController(
+        store: LocalComicStore(preferences: prefs),
+        loadPages: (_) async =>
+            [ComicPageSource(index: 0, url: 'https://example.test/image')],
+        loadImage: (_) => Future.error(const FormatException()));
+    addTearDown(reader.dispose);
+    final repo = PluginRepositoryService(storage: MemoryStorage());
+    addTearDown(repo.dispose);
+    final hub = createComicHub(repo, reader);
+    addTearDown(hub.dispose);
+    final book = buildSampleComic().copyWith(readChapterIds: {});
+    hub.replaceComics([book]);
+    final chapter = book.chapters.first;
+    await reader.openChapter(book.mediaFor(chapter));
+    await reader.flush();
+    prefs.fail = true;
+    hub.recordReadingProgress(
+        comic: book,
+        chapterId: chapter.chapterId,
+        pageIndex: 0,
+        pageTotal: 1,
+        markChapterRead: true);
+    await reader.flush();
+    expect(reader.error, contains('保存失败'));
+    expect(reader.store[book.book]!.readChapterIds, isEmpty);
+    expect(hub.findBook(book)!.readChapterIds, isEmpty);
+  });
 
   group(
       'Wave 5 Track D: Discovery Comic Shelf, Detail Page & Three-Mode Reader',

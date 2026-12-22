@@ -1,3 +1,5 @@
+import 'dart:async';
+import '../../core/plugin/test_runtime.dart';
 import 'dart:convert';
 
 import 'package:cadence_client/core/plugin/plugin_models.dart';
@@ -60,6 +62,115 @@ class _FailingWritePrefs extends Fake implements SharedPreferences {
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+  });
+
+  for (final change in ['remove', 'unsubscribe', 'disable']) {
+    test('core remains authoritative after $change preferences fail', () async {
+      final memory = MemoryStorage();
+      final prefs = _FailingWritePrefs();
+      final dio = Dio();
+      const repo = 'https://repo.test/index.json';
+      final descriptor = {
+        'id': 'mock_comic_demo',
+        'type': 'comic',
+        'name': 'demo',
+        'version': '1'
+      };
+      dio.interceptors.add(InterceptorsWrapper(
+          onRequest: (options, handler) => handler.resolve(Response<String>(
+              requestOptions: options,
+              statusCode: 200,
+              data: jsonEncode({
+                'plugins': [
+                  {...descriptor, 'script_url': 'demo.js'}
+                ]
+              })))));
+      final core = PluginRepositoryService(storage: memory, dio: dio);
+      addTearDown(() => dio.close(force: true));
+      memory.values['plugin.local:mock_comic_demo'] =
+          jsonEncode({...descriptor, 'source': 'script'});
+      prefs._store['cadence_local_plugins_v1'] = jsonEncode([
+        {'manifest': descriptor, 'code': 'script'}
+      ]);
+      PluginHubController open() {
+        final hub = PluginHubController(
+            repositoryService: core,
+            prefsProvider: () async => prefs,
+            onPluginToggle: (plugin, enabled) =>
+                core.setPluginEnabled(plugin.id, enabled),
+            onRemoveLocalPlugin: (plugin) => core.removeLocalPlugin(plugin.id));
+        addTearDown(hub.dispose);
+        return hub;
+      }
+
+      final hub = open();
+      await hub.loadSavedRepositories();
+      final plugin = hub.localPlugins.single.manifest;
+      if (change == 'unsubscribe') {
+        prefs.failWrites = false;
+        await hub.subscribeRepository(repo);
+        prefs.failWrites = true;
+      }
+      final operation = switch (change) {
+        'remove' => hub.removeLocalPlugin(plugin.id),
+        'unsubscribe' => hub.removeRepository(repo),
+        _ => hub.setPluginEnabled(plugin, false),
+      };
+      await expectLater(operation, throwsA(isA<PluginHubException>()));
+      final reopened = open();
+      await reopened.loadSavedRepositories();
+      expect((await core.listPlugins()).length, change == 'remove' ? 0 : 1);
+      expect(await core.isPluginEnabled(plugin.id), change != 'disable');
+      for (final view in [hub, reopened]) {
+        expect(view.localPlugins.length, change == 'remove' ? 0 : 1);
+        expect(view.repositories, isEmpty);
+        expect(view.isPluginEnabled(plugin), change != 'disable');
+      }
+    });
+  }
+
+  test('stale bridge updates cannot reappear after unsubscribe and resubscribe',
+      () async {
+    const repo = 'https://repo.test/index.json';
+    final dio = Dio();
+    addTearDown(() => dio.close(force: true));
+    dio.interceptors.add(InterceptorsWrapper(
+        onRequest: (options, handler) => handler.resolve(Response<String>(
+            requestOptions: options,
+            statusCode: 200,
+            data: jsonEncode({
+              'plugins': [
+                {
+                  'id': 'demo',
+                  'type': 'comic',
+                  'name': 'demo',
+                  'version': '1',
+                  'script_url': 'demo.js'
+                }
+              ]
+            })))));
+    final core = PluginRepositoryService(storage: MemoryStorage(), dio: dio);
+    final pending = Completer<PluginUpdateCheckResult>();
+    final hub = PluginHubController(
+        repositoryService: core, onCheckUpdates: (_) => pending.future);
+    addTearDown(hub.dispose);
+    final plugin = (await hub.subscribeRepository(repo)).single;
+    final checking = hub.checkForUpdates();
+    await hub.removeRepository(repo);
+    await hub.subscribeRepository(repo);
+    pending.complete(PluginUpdateCheckResult(updates: [
+      PluginUpdateItem(
+          repoUrl: repo,
+          current: plugin,
+          latest: const PluginManifest(
+              id: 'demo',
+              name: 'demo',
+              type: 'comic',
+              version: '2',
+              repoUrl: repo)),
+    ]));
+    expect((await checking).updates, isEmpty);
+    expect(hub.availableUpdates, isEmpty);
   });
 
   group('Built-in demo catalog stream resolution (Red Line 3 & distinct URLs)',

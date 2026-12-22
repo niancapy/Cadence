@@ -1,3 +1,4 @@
+import 'package:cadence_client/core/sync/comic_protocol.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -35,6 +36,37 @@ class FailingPreferences extends Fake implements SharedPreferences {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('comic metadata matches the shared protocol contract', () {
+    final samples = jsonDecode(
+        File('../shared/protocol/media-examples.json').readAsStringSync());
+    for (final row in samples['comicMetadata']) {
+      final key = row[0] as String;
+      final value = row[1] as String;
+      final valid = row[2] as bool;
+      if (key == 'sender_name') {
+        final pin = ComicPinBubble.fromJson({
+          'media_seq': 1,
+          'chapter_id': 'river:1',
+          'page_index': 0,
+          'norm_x': 0,
+          'norm_y': 1,
+          'text': 'hello',
+          'sender_id': 'p',
+          'sender_name': value
+        });
+        expect(pin.senderName, valid ? value : '伙伴');
+      } else {
+        ComicMedia parse() => ComicMedia.fromJson(
+            {...samples['comic'] as Map<String, dynamic>, key: value});
+        if (valid) {
+          expect(parse().toJson()[key], value);
+        } else {
+          expect(parse, throwsFormatException, reason: value);
+        }
+      }
+    }
+  });
 
   test('HUD, gaps, different heights, range clamp and cover spreads', () {
     const images = [

@@ -59,6 +59,7 @@ func NewSpaceStore(dataDir string) (*SpaceStore, error) {
 }
 
 func (s *SpaceStore) CreateSpace(kind SpaceKind, mode ControlMode, deviceID, nickname, spaceName string, maxMembers, ttlMinutes int) (*Space, *Member, string, time.Time, error) {
+	nickname = displayName(nickname)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -172,6 +173,7 @@ func (s *SpaceStore) JoinByCode(code, deviceID, nickname string) (*Space, *Membe
 }
 
 func (s *SpaceStore) JoinWithCapability(code, deviceID, nickname string, comic bool) (*Space, *Member, error) {
+	nickname = displayName(nickname)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

@@ -30,6 +30,13 @@ typedef ViewportAppliedCallback = void Function(
   double viewportRatio,
 );
 
+typedef ComicReadingContext = ({
+  String spaceId,
+  int? mediaSeq,
+  String book,
+  String chapterId
+});
+
 typedef SendPinBubbleCallback = Future<ComicPinBubble?> Function({
   required String chapterId,
   required int pageIndex,
@@ -67,7 +74,9 @@ class ComicReaderAdapter extends ChangeNotifier {
   final ValueChanged<ComicMemberPosition>? onJumpToMember;
   final PromoteComicCoReadCallback? onPromoteToCoRead;
   final VoidCallback? onDetachToSolo;
-  final VoidCallback? onStayOnPreviousChapterSolo;
+  final Future<void> Function()? onStayOnPreviousChapterSolo;
+  final ValueChanged<bool>? onSpreadLayout;
+  final void Function(int page, double ratio)? onPositionRequested;
   final VoidCallback? onOpenPluginSources;
 
   ComicShelfEntry _comic;
@@ -90,7 +99,13 @@ class ComicReaderAdapter extends ChangeNotifier {
   int _pokeCooldownSeconds = 0;
   Timer? _pokeCooldownTimer;
   Timer? _pokeNoticeTimer;
-  int? _returnOriginPageIndex;
+  ({ComicReadingContext context, int page, double ratio})? _origin;
+  ComicReadingContext get readingContext => (
+        spaceId: _syncState.spaceId,
+        mediaSeq: _syncState.mediaSeq,
+        book: _comic.bookKey,
+        chapterId: _currentChapter.chapterId
+      );
   int _nextBubbleSeq = 1;
 
   ComicReaderAdapter({
@@ -122,6 +137,8 @@ class ComicReaderAdapter extends ChangeNotifier {
     this.onPromoteToCoRead,
     this.onDetachToSolo,
     this.onStayOnPreviousChapterSolo,
+    this.onSpreadLayout,
+    this.onPositionRequested,
     this.onOpenPluginSources,
   })  : _comic = comic,
         _currentChapter = initialChapter ??
@@ -169,7 +186,7 @@ class ComicReaderAdapter extends ChangeNotifier {
   ComicSyncSnapshot get syncState => _syncState;
   String? get pokeNotice => _pokeNotice;
   int get pokeCooldownSeconds => _pokeCooldownSeconds;
-  int? get returnOriginPageIndex => _returnOriginPageIndex;
+  int? get returnOriginPageIndex => _origin?.page;
 
   /// Ordered chapters sorted ascending by [ComicChapterItem.index] for
   /// predictable previous/next navigation.
@@ -269,6 +286,10 @@ class ComicReaderAdapter extends ChangeNotifier {
     required String? error,
     required int? generation,
   }) {
+    if (_comic.bookKey != comic.bookKey ||
+        chapter.chapterId != _currentChapter.chapterId) {
+      _origin = null;
+    }
     _comic = comic;
     _currentChapter = chapter;
     _pages = pages;
@@ -288,6 +309,10 @@ class ComicReaderAdapter extends ChangeNotifier {
   }
 
   void updateSyncState(ComicSyncSnapshot snapshot) {
+    if (_syncState.spaceId != snapshot.spaceId ||
+        _syncState.mediaSeq != snapshot.mediaSeq) {
+      _origin = null;
+    }
     _syncState = snapshot;
     notifyListeners();
   }
@@ -296,10 +321,18 @@ class ComicReaderAdapter extends ChangeNotifier {
     if (_pages.isEmpty) return;
     final safePage = pageIndex.clamp(0, _pages.length - 1);
     final safeRatio = viewportRatio.clamp(0.0, 1.0);
-    final changed = safePage != _currentPageIndex ||
-        (safeRatio - _viewportRatio).abs() > 0.01;
+    final changed =
+        safePage != _currentPageIndex || safeRatio != _viewportRatio;
     _currentPageIndex = safePage;
     _viewportRatio = safeRatio;
+
+    if (onOpenChapter != null) {
+      if (changed) {
+        onUserViewportChanged?.call(
+            _currentChapter.chapterId, safePage, safeRatio);
+      }
+      return;
+    }
 
     // Mark current chapter read in local comic metadata when reaching last page
     if (safePage >= _pages.length - 1 &&
@@ -352,12 +385,12 @@ class ComicReaderAdapter extends ChangeNotifier {
     }
   }
 
-  void reportViewportApplied(int operationGeneration) {
+  void reportViewportApplied(int operationGeneration, {(int, double)? actual}) {
     onViewportApplied?.call(
       operationGeneration,
       _currentChapter.chapterId,
-      _currentPageIndex,
-      _viewportRatio,
+      actual?.$1 ?? _currentPageIndex,
+      actual?.$2 ?? _viewportRatio,
     );
   }
 
@@ -372,7 +405,7 @@ class ComicReaderAdapter extends ChangeNotifier {
     }
     _loadingChapter = true;
     _overlayError = null;
-    _returnOriginPageIndex = null;
+    _origin = null;
     notifyListeners();
 
     try {
@@ -468,7 +501,9 @@ class ComicReaderAdapter extends ChangeNotifier {
     required String text,
   }) async {
     final trimmed = text.trim();
-    if (trimmed.isEmpty) return null;
+    if (trimmed.isEmpty || pageIndex < 0 || pageIndex >= _pages.length) {
+      return null;
+    }
     if (onSendPinBubble != null) {
       final created = await onSendPinBubble!(
         chapterId: _currentChapter.chapterId,
@@ -545,8 +580,7 @@ class ComicReaderAdapter extends ChangeNotifier {
       onReturnToLeader!();
       return;
     }
-    final leaderPage =
-        _syncState.leaderMember?.pageIndex ?? _syncState.anchorPageIndex;
+    final leaderPage = _syncState.anchorPageIndex;
     if (_pages.isNotEmpty) {
       _currentPageIndex = leaderPage.clamp(0, _pages.length - 1);
       _viewportRatio = _syncState.anchorViewportRatio.clamp(0.0, 1.0);
@@ -555,13 +589,18 @@ class ComicReaderAdapter extends ChangeNotifier {
       isDetached: false,
       followMode: ComicFollowMode.viewportFollow,
     );
-    _returnOriginPageIndex = null;
+    _origin = null;
     notifyListeners();
   }
 
   void jumpToMember(ComicMemberPosition member) {
-    if (_currentPageIndex != member.pageIndex) {
-      _returnOriginPageIndex = _currentPageIndex;
+    if (_currentPageIndex != member.pageIndex ||
+        _viewportRatio != member.viewportRatio) {
+      _origin = (
+        context: readingContext,
+        page: _currentPageIndex,
+        ratio: _viewportRatio
+      );
     }
     if (onJumpToMember != null) {
       onJumpToMember!(member);
@@ -575,15 +614,19 @@ class ComicReaderAdapter extends ChangeNotifier {
   }
 
   void returnToOriginPage() {
-    final origin = _returnOriginPageIndex;
-    if (origin == null || _pages.isEmpty) return;
-    if (onOpenChapter != null) {
-      _returnOriginPageIndex = null;
-      reportUserViewport(origin, 0);
+    final origin = _origin;
+    _origin = null;
+    if (origin == null ||
+        origin.context != readingContext ||
+        origin.page >= _pages.length) {
       return;
     }
-    _currentPageIndex = origin.clamp(0, _pages.length - 1);
-    _returnOriginPageIndex = null;
+    if (onPositionRequested != null) {
+      onPositionRequested!(origin.page, origin.ratio);
+      return;
+    }
+    _currentPageIndex = origin.page;
+    _viewportRatio = origin.ratio;
     notifyListeners();
   }
 
@@ -642,7 +685,7 @@ class ComicReaderAdapter extends ChangeNotifier {
 
   void detachToSolo() {
     onDetachToSolo?.call();
-    _returnOriginPageIndex = null;
+    _origin = null;
     _syncState = const ComicSyncSnapshot(mode: SessionMode.solo);
     notifyListeners();
   }
@@ -651,7 +694,10 @@ class ComicReaderAdapter extends ChangeNotifier {
   /// the old chapter by hot-detaching back to Solo mode.
   Future<void> stayOnPreviousChapterSolo() async {
     final notice = _syncState.chapterSwitchNotice;
-    onStayOnPreviousChapterSolo?.call();
+    if (onStayOnPreviousChapterSolo != null) {
+      await onStayOnPreviousChapterSolo!();
+      return;
+    }
     _syncState = const ComicSyncSnapshot(mode: SessionMode.solo);
     if (notice != null) {
       ComicChapterItem? prevChapter;

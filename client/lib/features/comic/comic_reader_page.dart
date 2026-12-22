@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 
 import '../../../theme/cadence_theme.dart';
@@ -94,7 +95,12 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
   bool _hudVisible = true;
   bool _pinPlacementMode = false;
   ComicReaderDrawerKind _desktopDrawer = ComicReaderDrawerKind.none;
-  ({int pageIndex, double normX, double normY})? _pendingPinAnchor;
+  ({
+    ComicReadingContext context,
+    int pageIndex,
+    double normX,
+    double normY
+  })? _pendingPinAnchor;
 
   @override
   void initState() {
@@ -137,11 +143,24 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
       if (!mounted || adapter.viewportGeneration != generation) return;
       _canvasKey.currentState
           ?.jumpToPage(adapter.currentPageIndex, adapter.viewportRatio);
-      adapter.reportViewportApplied(generation);
+      adapter.reportViewportApplied(generation,
+          actual: _canvasKey.currentState?.stripPosition);
     });
   }
 
+  bool get _draftValid {
+    final draft = _pendingPinAnchor;
+    final adapter = widget.adapter;
+    return draft != null &&
+        !adapter.syncState.isSolo &&
+        draft.context == adapter.readingContext &&
+        draft.pageIndex >= 0 &&
+        draft.pageIndex < adapter.pages.length;
+  }
+
   void _onAdapterChanged() {
+    if (!_draftValid) _pendingPinAnchor = null;
+    if (widget.adapter.syncState.isSolo) _pinPlacementMode = false;
     _applyRequestedViewport();
     if (!mounted) return;
     setState(() {});
@@ -156,6 +175,11 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
     return ctx.findAncestorWidgetOfExactType<EditableText>() != null;
   }
 
+  void _togglePlacement() {
+    setState(() => _pinPlacementMode = !_pinPlacementMode);
+    _canvasKey.currentState?.refreshPlacement();
+  }
+
   void _toggleHud() {
     setState(() => _hudVisible = !_hudVisible);
   }
@@ -163,21 +187,27 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
   void _openPinComposer(int pageIndex, double normX, double normY) {
     setState(() {
       _pinPlacementMode = false;
-      _pendingPinAnchor = (pageIndex: pageIndex, normX: normX, normY: normY);
+      _canvasKey.currentState?.refreshPlacement();
+      _pendingPinAnchor = (
+        context: widget.adapter.readingContext,
+        pageIndex: pageIndex,
+        normX: normX,
+        normY: normY
+      );
       _hudVisible = true;
     });
   }
 
   Future<void> _submitPin(String text) async {
     final anchor = _pendingPinAnchor;
-    if (anchor == null) return;
+    if (anchor == null || !_draftValid) return;
     await widget.adapter.sendPinBubble(
       pageIndex: anchor.pageIndex,
       normX: anchor.normX,
       normY: anchor.normY,
       text: text,
     );
-    if (mounted) {
+    if (mounted && anchor == _pendingPinAnchor) {
       setState(() => _pendingPinAnchor = null);
     }
   }
@@ -188,7 +218,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
       return;
     }
     if (_pinPlacementMode) {
-      setState(() => _pinPlacementMode = false);
+      _togglePlacement();
       return;
     }
     if (_desktopDrawer != ComicReaderDrawerKind.none) {
@@ -203,10 +233,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
   void _stepPage(int delta) {
     final total = widget.adapter.pages.length;
     if (total <= 0) return;
-    final step = widget.adapter.readingMode == ComicReadingMode.doublePage &&
-            MediaQuery.sizeOf(context).width >= 900
-        ? 2
-        : 1;
+    final step = _canvasKey.currentState?.spreadVisible == true ? 2 : 1;
     final target =
         (widget.adapter.currentPageIndex + delta * step).clamp(0, total - 1);
     _jumpToPage(target);
@@ -443,9 +470,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                           hudVisible: _hudVisible,
                           pinPlacementActive: _pinPlacementMode,
                           onBack: () => Navigator.of(themedCtx).maybePop(),
-                          onTogglePinPlacement: () => setState(
-                            () => _pinPlacementMode = !_pinPlacementMode,
-                          ),
+                          onTogglePinPlacement: _togglePlacement,
                           onOpenChapters: () => unawaited(
                             _openDrawer(ComicReaderDrawerKind.chapters),
                           ),
@@ -599,7 +624,51 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
     if (mounted) setState(() {});
   }
 
+  void refreshPlacement() => setState(() {});
+
   List<double> _pageOffsets = const [];
+  bool _relayoutPending = false;
+  bool? _spread;
+  bool get spreadVisible => _spread == true;
+
+  (int, double)? get stripPosition {
+    if (!_webtoonScrollCtrl.hasClients || _pageOffsets.length < 2) return null;
+    final offset = _webtoonScrollCtrl.offset;
+    final index = _pageOffsets
+        .lastIndexWhere((top) => top <= offset)
+        .clamp(0, _pageOffsets.length - 2);
+    final height = _pageOffsets[index + 1] - _pageOffsets[index] - 4;
+    final adapter = widget.adapter;
+    if (adapter.viewportGeneration != null &&
+        index == adapter.currentPageIndex &&
+        offset == _pageOffsets[index] + height * adapter.viewportRatio) {
+      return (index, adapter.viewportRatio);
+    }
+    final ratio = (offset - _pageOffsets[index]) / height;
+    if (ratio >= 1 && index < _pageOffsets.length - 2) return (index + 1, 0.0);
+    return (index, ratio.clamp(0.0, 1.0));
+  }
+
+  void _relayout() {
+    final adapter = widget.adapter;
+    if (_relayoutPending || adapter.viewportGeneration != null) return;
+    _relayoutPending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _relayoutPending = false;
+      if (!mounted ||
+          adapter.viewportGeneration != null ||
+          adapter.pages.isEmpty) {
+        return;
+      }
+      final request = adapter.onPositionRequested;
+      if (request != null) {
+        request(adapter.currentPageIndex, adapter.viewportRatio);
+      } else {
+        jumpToPage(adapter.currentPageIndex, adapter.viewportRatio);
+      }
+    });
+  }
+
   bool _jumping = false;
 
   void jumpToPage(int pageIndex, [double ratio = 0]) {
@@ -631,8 +700,7 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
 
   int _slotForPage(int pageIndex) {
     final adapter = widget.adapter;
-    final isWide = MediaQuery.sizeOf(context).width >= 900;
-    if (adapter.readingMode == ComicReadingMode.doublePage && isWide) {
+    if (spreadVisible) {
       final spreads = _buildDoublePageSpreads(
         adapter.pages,
         coverSinglePage: adapter.coverSinglePage,
@@ -690,10 +758,9 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
   void _stepPaginated(int delta) {
     final adapter = widget.adapter;
     if (adapter.pages.isEmpty) return;
-    final isDouble = adapter.readingMode == ComicReadingMode.doublePage &&
-        MediaQuery.sizeOf(context).width >= 900;
-    final nextPage = (adapter.currentPageIndex + (isDouble ? delta * 2 : delta))
-        .clamp(0, adapter.pages.length - 1);
+    final nextPage =
+        (adapter.currentPageIndex + (spreadVisible ? delta * 2 : delta))
+            .clamp(0, adapter.pages.length - 1);
     adapter.reportUserViewport(nextPage, 0.0);
     jumpToPage(nextPage);
   }
@@ -721,6 +788,12 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
                 ? ComicReadingMode.singlePage
                 : adapter.readingMode;
 
+        final spread = effectiveMode == ComicReadingMode.doublePage;
+        if (_spread != spread) {
+          adapter.onSpreadLayout?.call(spread);
+          if (_spread != null) _relayout();
+          _spread = spread;
+        }
         return switch (effectiveMode) {
           ComicReadingMode.webtoon => _buildWebtoonCanvas(context, constraints),
           ComicReadingMode.singlePage =>
@@ -743,6 +816,7 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
             .clamp(420.0, constraints.maxWidth - 32)
         : constraints.maxWidth;
 
+    final previousOffsets = _pageOffsets;
     _pageOffsets = [0];
     for (final page in adapter.pages) {
       final height =
@@ -750,6 +824,10 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
               ? 220.0
               : maxWidth / page.aspectRatio;
       _pageOffsets.add(_pageOffsets.last + height + 4);
+    }
+    if (previousOffsets.isNotEmpty &&
+        !listEquals(previousOffsets, _pageOffsets)) {
+      _relayout();
     }
     return GestureDetector(
       key: const ValueKey('comic_webtoon_canvas'),
@@ -760,14 +838,10 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
           if (notification is ScrollUpdateNotification &&
               _webtoonScrollCtrl.hasClients &&
               !_jumping &&
+              !_relayoutPending &&
               adapter.viewportGeneration == null) {
-            final offset = _webtoonScrollCtrl.offset;
-            final index = _pageOffsets
-                .lastIndexWhere((top) => top <= offset)
-                .clamp(0, adapter.pages.length - 1);
-            final height = _pageOffsets[index + 1] - _pageOffsets[index] - 4;
-            adapter.reportUserViewport(
-                index, (offset - _pageOffsets[index]) / height);
+            final (page, ratio) = stripPosition!;
+            adapter.reportUserViewport(page, ratio);
           }
           return false;
         },
@@ -811,7 +885,9 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
         reverse: adapter.direction == ComicReadingDirection.rtl,
         itemCount: adapter.pages.length,
         onPageChanged: (index) {
-          if (!_jumping && adapter.viewportGeneration == null) {
+          if (!_jumping &&
+              !_relayoutPending &&
+              adapter.viewportGeneration == null) {
             adapter.reportUserViewport(index, 0.0);
           }
         },
@@ -854,6 +930,7 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
         itemCount: spreads.length,
         onPageChanged: (slot) {
           if (!_jumping &&
+              !_relayoutPending &&
               adapter.viewportGeneration == null &&
               slot >= 0 &&
               slot < spreads.length) {
@@ -1025,11 +1102,10 @@ class _ComicPageTile extends StatelessWidget {
                 ? null
                 : (details) =>
                     _emitPinAtLocalPosition(details.localPosition, boxSize),
-            onTapUp: (details) {
-              if (!adapter.syncState.isSolo && isPinPlacementActive()) {
-                _emitPinAtLocalPosition(details.localPosition, boxSize);
-              }
-            },
+            onTapUp: !adapter.syncState.isSolo && isPinPlacementActive()
+                ? (details) =>
+                    _emitPinAtLocalPosition(details.localPosition, boxSize)
+                : null,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(4),
               child: Stack(

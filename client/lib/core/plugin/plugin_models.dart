@@ -181,12 +181,17 @@ class ComicChapter {
     this.updatedAtMs,
   });
 
+  static const maxTimestampMs = 8640000000000000;
+
   factory ComicChapter.fromJson(Map<String, dynamic> json) {
     final updated = json['updated_at_ms'];
     if (json case {'title': String title, 'index': int index}
         when title.trim().isNotEmpty &&
             index >= 0 &&
-            (updated == null || updated is int)) {
+            (updated == null ||
+                (updated is int &&
+                    updated >= -maxTimestampMs &&
+                    updated <= maxTimestampMs))) {
       return ComicChapter(
         chapterId: logicalComicId(json['chapter_id']),
         title: title,

@@ -147,6 +147,35 @@ void main() {
   void move(int page, [double ratio = 0]) =>
       reader.onUserViewport(ComicPosition('river:2', page, ratio));
 
+  testWidgets('invalid pin metadata is isolated in snapshots and deltas',
+      (tester) async {
+    await start(tester);
+    final pin = {
+      'media_seq': comic.mediaSeq,
+      'chapter_id': comic.media!.position.chapterId,
+      'page_index': 0,
+      'norm_x': 0,
+      'norm_y': 1,
+      'text': 'hello',
+      'sender_id': 'other',
+      'sender_name': 'https://bad.test/photo.png'
+    };
+    socket.receive('COMIC_PIN_BUBBLE', pin, seq: 11);
+    await tester.pump();
+    expect(session.isDetached, isFalse);
+    expect(comic.pins.single.senderName, '伙伴');
+    final data = snapshot();
+    data['comic_state']['pins'] = [
+      {...pin, 'sender_name': 42},
+      {...pin, 'media_seq': 4},
+      {...pin, 'text': null}
+    ];
+    socket.receive('ROOM_SNAPSHOT', data, seq: 12);
+    await tester.pump();
+    expect(session.isDetached, isFalse);
+    expect(comic.pins.single.senderName, '伙伴');
+  });
+
   testWidgets(
       'takeover waits exactly 180 ms from last real same-page scroll, with original state seq',
       (tester) async {

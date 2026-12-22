@@ -454,16 +454,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
       final current = reader.current;
       if (current != null) {
         final saved = comicFromMedia(current, reader.store[current.book]);
-        final book = _comicHub.findBook(saved) ?? saved;
-        _comicHub.replaceComics([
-          book.copyWith(
-              lastChapterId: saved.lastChapterId,
-              lastPageIndex: saved.lastPageIndex,
-              lastViewportRatio: saved.lastViewportRatio,
-              lastPageTotal: reader.pages.length,
-              readChapterIds: saved.readChapterIds),
-          ..._comicHub.allComics.where((c) => c.bookKey != book.bookKey),
-        ]);
+        _comicHub.applySavedProgress(saved, reader.pages.length);
       }
       if (session.isPartyRoom) _lastPartyCreds = session.activeCredentials;
     }

@@ -178,6 +178,19 @@ class ComicHubController extends ChangeNotifier {
     double viewportRatio = 0.0,
     bool markChapterRead = false,
   }) {
+    if (onRecordReadProgress != null) {
+      unawaited(
+        onRecordReadProgress!(
+          comic: comic,
+          chapterId: chapterId,
+          pageIndex: pageIndex,
+          pageTotal: pageTotal,
+          viewportRatio: viewportRatio,
+          markChapterRead: markChapterRead,
+        ),
+      );
+      return;
+    }
     final current = findBook(comic) ?? comic;
     final nextReadIds = Set<String>.from(current.readChapterIds);
     if (markChapterRead) {
@@ -191,19 +204,24 @@ class ComicHubController extends ChangeNotifier {
       readChapterIds: Set<String>.unmodifiable(nextReadIds),
     );
     _upsertComic(updated);
+  }
 
-    if (onRecordReadProgress != null) {
-      unawaited(
-        onRecordReadProgress!(
-          comic: updated,
-          chapterId: chapterId,
-          pageIndex: pageIndex,
-          pageTotal: pageTotal,
-          viewportRatio: viewportRatio,
-          markChapterRead: markChapterRead,
-        ),
-      );
-    }
+  VoidCallback? onDispose;
+
+  @override
+  void dispose() {
+    onDispose?.call();
+    super.dispose();
+  }
+
+  void applySavedProgress(ComicShelfEntry saved, int pageTotal) {
+    final current = findBook(saved) ?? saved;
+    _upsertComic(current.copyWith(
+        lastChapterId: saved.lastChapterId,
+        lastPageIndex: saved.lastPageIndex,
+        lastPageTotal: pageTotal,
+        lastViewportRatio: saved.lastViewportRatio,
+        readChapterIds: saved.readChapterIds));
   }
 
   void _upsertComic(ComicShelfEntry updated) {

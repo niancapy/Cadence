@@ -27,7 +27,7 @@ SDK 调用失败会拒绝 Promise。加载失败清空当前清单。宿主校�
 | `getPlayUrl(epId)` | `url`、`format`、`headers`。只交给本机播放器，原样传递 `Referer`、`User-Agent` 等请求头。 |
 
 ## 插件管理
-[应用入口的 createPluginHub](../../../client/lib/main.dart) 将插件中心、独看和共看接入同一份仓库服务。内置片库在本机查找，其他片源的搜索和详情通过 `ensureInstalled` 获取运行时，用完立即释放。插件中心从本地脚本的 `manifest.version` 字符串字面量读取版本，由仓库服务校验脚本声明与登记信息。本地导入或新增订阅后若界面清单保存失败，先撤销核心登记再回滚列表。已有订阅刷新成功后若界面保存失败，保留生效索引与脚本缓存并提示错误。启动时按已保存的仓库地址从 `listPlugins()` 恢复完整片源清单，同步新增、删除和版本变化，保留订阅时间。回写偏好失败时仍展示核心清单并提示保存错误。订阅清单损坏时暂停仓库授权，保留原文并禁止写入。显式重置会撤销所有旧仓库并清理对应脚本缓存。
+[应用入口的 createPluginHub](../../../client/lib/main.dart) 将插件中心、独看和共看接入同一份仓库服务。内置片库在本机查找，其他片源的搜索和详情通过 `ensureInstalled` 获取运行时，用完立即释放。插件中心从本地脚本的 `manifest.version` 字符串字面量读取版本，由仓库服务校验脚本声明与登记信息。本地导入或新增订阅后若界面清单保存失败，先撤销核心登记再回滚列表。已有订阅刷新成功后若界面保存失败，保留生效索引与脚本缓存并提示错误。启动时按核心授权索引、登记脚本和启停记录恢复清单，保留已知的订阅和导入时间。移除、退订、启停在核心提交后遇到偏好写入失败，立即重新读取核心并提示重试。回写偏好失败时仍展示核心清单并提示保存错误。订阅清单损坏时暂停仓库授权，保留原文并禁止写入。显式重置会撤销所有旧仓库并清理对应脚本缓存。
 
 [PluginRepositoryService](../../../client/lib/core/plugin/plugin_repository_service.dart) 的下列方法均异步执行。仓库地址和插件 ID 共同确定脚本来源，调用方应保留搜索命中的 `plugin.repoUrl` 和 `plugin.id`。
 
@@ -38,7 +38,7 @@ SDK 调用失败会拒绝 Promise。加载失败清空当前清单。宿主校�
 | `importLocalPlugin(id:, name:, version:, sourceCode:)` | 在 QuickJS 校验可信脚本。ID 允许字母、数字、下划线、短横线和分段用的点，禁止媒体直链标识。脚本可省略清单，已有清单须与输入匹配。通过后一次写入清单和脚本，返回 `isLocalCustom == true` 的清单。同 ID 再导入可替换本地版本，校验失败保留原件。 |
 | `unsubscribe(repoUrl)` | 先撤销仓库授权，再清理该仓库各版本的脚本缓存。后续安装和共看解析抛出 `RepositoryNotSubscribedError`。 |
 | `removeLocalPlugin(pluginId)` | 删除本地清单和脚本，后续点播提示重新导入。两种移除操作均保留 SDK 用户数据和按 ID 记录的启停偏好。 |
-| `checkForUpdates()` | 只读检查当前快照已有缓存且已启用的插件，按仓库重取 HTTPS 索引，按点分数字逐段比较版本。返回 `List<PluginUpdateInfo>`，含 `current`、`latest` 两份清单。索引请求或校验失败向调用方报错。 |
+| `checkForUpdates()` | 只读检查当前快照已有缓存且已启用的插件，按仓库重取 HTTPS 索引，按点分数字逐段比较版本。发布前复核仓库、版本、登记代次和启停，片源中心丢弃目录变更前启动的过期检查。返回 `List<PluginUpdateInfo>`，含 `current`、`latest` 两份清单。索引请求或校验失败向调用方报错。 |
 | `updatePlugin(pluginId, repoUrl: ...)` | 同 ID 出现在多个订阅时需指定仓库。每次升级重新下载脚本，通过 QuickJS 和清单校验后写入独立版本缓存，再一次写回索引切换所选条目。远端版本不再高于当前版本时拒绝升级。成功返回实际安装的清单。批量操作仅持久化成功项的实际版本。远端回退、插件消失或升级期间本地版本变化时抛出 `ObsoletePluginUpdateError`，移除过期候选并提示重新检查。其他失败保留候选供重试。 |
 | `searchAcrossEnabledPlugins(keyword)` | 并行搜索已启用的订阅插件和本地插件。返回 `PluginSearchResult`，`items` 中每项含 `plugin` 和 `item`，`failures` 中每个 `PluginSearchFailure` 含 `plugin` 和 `error`。单源脚本下载和异步搜索分别限时 30 秒，失败保留其他源的结果。 |
 

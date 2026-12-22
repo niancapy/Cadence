@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show max;
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../protocol/ws_models.dart';
@@ -51,7 +53,26 @@ class ObsoletePluginUpdateError extends StateError {
   ObsoletePluginUpdateError(super.message);
 }
 
-class PluginRepositoryService {
+class PluginRepositoryService extends ChangeNotifier {
+  // A null key component matches every plugin in a repo, or every repo for an ID.
+  final _revisions = <(String?, String?), int>{};
+
+  int registrationGeneration(String repoUrl, String id) {
+    final local = repoUrl == PluginManifest.localRepoUrl;
+    final repo = local ? repoUrl : pluginHttpUri(repoUrl).toString();
+    return [
+      _revisions[(repo, id)] ?? 0,
+      _revisions[(repo, null)] ?? 0,
+      _revisions[(null, id)] ?? 0,
+      if (!local) _revisions[(null, null)] ?? 0,
+    ].reduce(max);
+  }
+
+  void _changed(String? repo, String? id) {
+    _revisions[(repo, id)] = ++_nextGeneration;
+    notifyListeners();
+  }
+
   static const _indexPrefix = 'plugin.index:';
   static const _localPrefix = 'plugin.local:';
   static Completer<void>? _pendingChange;
@@ -184,6 +205,7 @@ class PluginRepositoryService {
         }
         checkGeneration();
         await _storage.setString(key, index);
+        _changed(repo.toString(), null);
       });
       if (_pendingSubscriptions[repo] != generation) {
         throw RepositoryNotSubscribedError();
@@ -201,6 +223,7 @@ class PluginRepositoryService {
     _pendingSubscriptions.remove(repo);
     await _serialized(() async {
       await _storage.remove('$_indexPrefix$repo');
+      _changed(repo.toString(), null);
       final prefix = 'plugin.script:[${jsonEncode(repo.toString())},';
       for (final key in await _storage.getKeys()) {
         if (key.startsWith(prefix)) await _storage.remove(key);
@@ -211,6 +234,7 @@ class PluginRepositoryService {
   // Keep the damaged catalog intact until the user explicitly resets it.
   void quarantineSubscriptions() {
     _subscriptionsBlocked = true;
+    _changed(null, null);
   }
 
   Future<void> resetSubscriptions() async {
@@ -222,11 +246,20 @@ class PluginRepositoryService {
     _subscriptionsBlocked = false;
   }
 
-  Future<void> removeLocalPlugin(String pluginId) =>
-      _serialized(() => _storage.remove('$_localPrefix$pluginId'));
+  Future<void> removeLocalPlugin(String pluginId) => _serialized(() async {
+        await _storage.remove('$_localPrefix$pluginId');
+        _changed(PluginManifest.localRepoUrl, pluginId);
+      });
 
-  Future<void> setPluginEnabled(String pluginId, bool enabled) => _serialized(
-      () => _storage.setString('plugin.enabled:$pluginId', enabled.toString()));
+  Future<void> setPluginEnabled(String pluginId, bool enabled) =>
+      _serialized(() async {
+        await _storage.setString(
+            'plugin.enabled:$pluginId', enabled.toString());
+        _changed(null, pluginId);
+      });
+
+  Future<bool> hasEnablementSetting(String id) async =>
+      await _storage.getString('plugin.enabled:$id') != null;
 
   Future<bool> isPluginEnabled(String pluginId) async =>
       await _storage.getString('plugin.enabled:$pluginId') != 'false';
@@ -301,6 +334,7 @@ class PluginRepositoryService {
             ...manifest.toJson(),
             'source': code,
           }));
+      _changed(PluginManifest.localRepoUrl, id);
     });
     return manifest;
   }
@@ -325,6 +359,14 @@ class PluginRepositoryService {
     }
     return plugins;
   }
+
+  Future<Set<String>> subscribedUrls() async => {
+        for (final key in await _storage.getKeys())
+          if (key.startsWith(_indexPrefix)) key.substring(_indexPrefix.length),
+      };
+
+  Future<String> localSource(String id) async =>
+      (await _localRegistration(id))['source'] as String;
 
   Future<Map<String, dynamic>> _localRegistration(String pluginId) async {
     final raw = await _storage.getString('$_localPrefix$pluginId');
@@ -428,6 +470,7 @@ class PluginRepositoryService {
 
   Future<List<PluginUpdateInfo>> checkForUpdates() async {
     if (_subscriptionsBlocked) throw RepositoryNotSubscribedError();
+    final generation = _nextGeneration;
     final keys = await _storage.getKeys();
     final updates = <PluginUpdateInfo>[];
     for (final key in keys.where((key) => key.startsWith(_indexPrefix))) {
@@ -448,13 +491,30 @@ class PluginRepositoryService {
         final next = latest[current.id]?.manifest;
         if (next != null &&
             next.type == current.type &&
-            _isNewer(next.version, current.version) &&
-            await isPluginEnabled(current.id)) {
+            _isNewer(next.version, current.version)) {
           updates.add(PluginUpdateInfo(current: current, latest: next));
         }
       }
     }
-    return updates;
+    return _serialized(() async {
+      final valid = <PluginUpdateInfo>[];
+      for (final update in updates) {
+        final plugin = update.current;
+        if (registrationGeneration(plugin.repoUrl, plugin.id) > generation ||
+            !await isPluginEnabled(plugin.id)) {
+          continue;
+        }
+        final raw = await _storage.getString('$_indexPrefix${plugin.repoUrl}');
+        if (raw == null || _subscriptionsBlocked) continue;
+        final current =
+            _parse(pluginHttpUri(plugin.repoUrl), raw)[plugin.id]?.manifest;
+        if (current?.version == plugin.version &&
+            current?.type == plugin.type) {
+          valid.add(update);
+        }
+      }
+      return valid;
+    });
   }
 
   Future<PluginManifest> updatePlugin(String pluginId,
@@ -469,6 +529,7 @@ class PluginRepositoryService {
     }
     if (matches.length > 1) throw StateError('多个仓库包含该插件，请指定仓库地址');
     final current = matches.single;
+    final generation = registrationGeneration(current.repoUrl, pluginId);
     final repo = pluginHttpUri(current.repoUrl);
     final latest = _parse(repo, await _fetch(repo))[pluginId];
     if (latest == null) {
@@ -489,7 +550,8 @@ class PluginRepositoryService {
       final index = jsonDecode(await _subscribedIndex(repo));
       final item = (index['plugins'] as List)
           .singleWhere((p) => p['id'] == pluginId, orElse: () => null);
-      if (item == null ||
+      if (generation != registrationGeneration(current.repoUrl, pluginId) ||
+          item == null ||
           item['version'] != current.version ||
           item['type'] != current.type) {
         throw ObsoletePluginUpdateError('升级期间插件已变更，请重新检查更新');
@@ -501,19 +563,22 @@ class PluginRepositoryService {
       item['version'] = latest.manifest.version;
       item['script_url'] = latest.script.toString();
       await _storage.setString('$_indexPrefix$repo', jsonEncode(index));
+      _changed(repo.toString(), pluginId);
     });
     return latest.manifest;
   }
 
   Future<T> _withPlugin<T>(String repoUrl, String pluginId, String type,
       Future<T> Function(JsPluginRuntime) action) async {
+    final generation = registrationGeneration(repoUrl, pluginId);
     final runtime = await _install(repoUrl, pluginId, type: type);
     try {
       final result = await action(runtime);
       if (type == 'comic') {
         final current =
             await checkComicAuthorization(repoUrl: repoUrl, pluginId: pluginId);
-        if (current.version != runtime.manifest!.version) {
+        if (current.version != runtime.manifest!.version ||
+            generation != registrationGeneration(repoUrl, pluginId)) {
           throw StateError('Comic plugin changed during request');
         }
       }
@@ -598,7 +663,9 @@ class PluginRepositoryService {
         (runtime) => runtime.getPlayUrl(media.epId));
   }
 
+  @override
   void dispose() {
+    super.dispose();
     if (_ownsDio) _dio.close(force: true);
   }
 }

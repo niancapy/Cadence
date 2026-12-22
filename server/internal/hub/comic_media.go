@@ -89,6 +89,16 @@ var comicKey = regexp.MustCompile(`^[\pL\pN_][\pL\pN_.:-]*$`)
 var mediaFile = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|webp|avif|bmp|svg|mp4|m3u8|webm|html?)(\b|$)`)
 var linkText = regexp.MustCompile(`(?i)://|//|\\|(?:data|javascript|file|blob|https?):|www\.|<script|[?&](?:sig|token|signature)=`)
 
+var invalidRepo = regexp.MustCompile(`(?i)[\s?#\\]|%(?:[013-7][a-f0-9]|2[1-9a-f])`)
+
+func displayName(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" || strings.ContainsAny(name, "/\r\n") || linkText.MatchString(name) {
+		return "伙伴"
+	}
+	return name
+}
+
 func plainComicText(s string) bool {
 	return !linkText.MatchString(s) && !mediaFile.MatchString(s)
 }
@@ -110,5 +120,5 @@ func (m MediaDescriptor) validComic() bool {
 	}
 	u, err := url.Parse(m.RepoURL)
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
-		!strings.ContainsAny(m.RepoURL, "?#\\") && strings.HasSuffix(u.Path, ".json") && !mediaFile.MatchString(u.Path)
+		strings.HasPrefix(m.RepoURL, "https://") && !invalidRepo.MatchString(m.RepoURL) && strings.HasSuffix(u.Path, ".json") && !mediaFile.MatchString(u.Path)
 }
