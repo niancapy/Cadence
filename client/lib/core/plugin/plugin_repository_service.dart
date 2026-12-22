@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -9,11 +10,45 @@ import 'plugin_models.dart';
 
 typedef _Entry = ({PluginManifest manifest, Uri script});
 
+String _cacheKey(_Entry entry) {
+  final plugin = entry.manifest;
+  final identity = [
+    plugin.repoUrl,
+    plugin.id,
+    plugin.version,
+    entry.script.toString()
+  ];
+  return 'plugin.script:${jsonEncode(identity)}';
+}
+
+bool _isNewer(String latest, String current) {
+  final numericVersion = RegExp(r'^\d+(?:\.\d+)*$');
+  if (!numericVersion.hasMatch(latest) || !numericVersion.hasMatch(current)) {
+    return false;
+  }
+  final next = latest.split('.');
+  final previous = current.split('.');
+  for (var i = 0; i < next.length || i < previous.length; i++) {
+    final a = i < next.length ? int.tryParse(next[i]) : 0;
+    final b = i < previous.length ? int.tryParse(previous[i]) : 0;
+    if (a == null || b == null) return false;
+    if (a != b) return a > b;
+  }
+  return false;
+}
+
 class RepositoryNotSubscribedError extends StateError {
   RepositoryNotSubscribedError() : super('Repository not subscribed');
 }
 
+class PluginDisabledError extends StateError {
+  PluginDisabledError(String id) : super('插件「$id」已禁用，请先在插件中心启用');
+}
+
 class PluginRepositoryService {
+  static const _indexPrefix = 'plugin.index:';
+  static const _localPrefix = 'plugin.local:';
+  static Completer<void>? _pendingChange;
   final Dio _dio;
   final SharedPreferencesAsync _storage;
   final bool _ownsDio;
@@ -28,11 +63,13 @@ class PluginRepositoryService {
         _storage = storage ?? SharedPreferencesAsync();
 
   Future<String> _fetch(Uri url) async {
-    final response = await _dio.getUri<String>(url,
-        options: Options(
-          responseType: ResponseType.plain,
-          followRedirects: false,
-        ));
+    final response = await _dio
+        .getUri<String>(url,
+            options: Options(
+              responseType: ResponseType.plain,
+              followRedirects: false,
+            ))
+        .timeout(const Duration(seconds: 30));
     if (response.statusCode != 200 || response.data == null) {
       throw StateError('Plugin repository HTTP ${response.statusCode}');
     }
@@ -68,6 +105,19 @@ class PluginRepositoryService {
     return entries;
   }
 
+  // Serialize trust changes and activation, never network requests.
+  Future<T> _serialized<T>(Future<T> Function() operation) async {
+    final previous = _pendingChange;
+    final done = _pendingChange = Completer<void>();
+    if (previous != null) await previous.future;
+    try {
+      return await operation();
+    } finally {
+      if (_pendingChange == done) _pendingChange = null;
+      done.complete();
+    }
+  }
+
   /// Only an explicit subscription can authorize a repository for LOAD_MEDIA.
   Future<List<PluginManifest>> subscribe(String repoUrl) async {
     final repo = pluginHttpUri(repoUrl);
@@ -76,44 +126,235 @@ class PluginRepositoryService {
     }
     final index = await _fetch(repo);
     final entries = _parse(repo, index);
-    await _storage.setString('plugin.index:$repo', index);
+    await _serialized(() => _storage.setString('$_indexPrefix$repo', index));
     return entries.values.map((entry) => entry.manifest).toList();
+  }
+
+  Future<void> unsubscribe(String repoUrl) async {
+    final repo = pluginHttpUri(repoUrl);
+    await _serialized(() async {
+      await _storage.remove('$_indexPrefix$repo');
+      final prefix = 'plugin.script:[${jsonEncode(repo.toString())},';
+      for (final key in await _storage.getKeys()) {
+        if (key.startsWith(prefix)) await _storage.remove(key);
+      }
+    });
+  }
+
+  Future<void> removeLocalPlugin(String pluginId) =>
+      _serialized(() => _storage.remove('$_localPrefix$pluginId'));
+
+  Future<void> setPluginEnabled(String pluginId, bool enabled) => _serialized(
+      () => _storage.setString('plugin.enabled:$pluginId', enabled.toString()));
+
+  Future<bool> isPluginEnabled(String pluginId) async =>
+      await _storage.getString('plugin.enabled:$pluginId') != 'false';
+
+  Future<void> _requireEnabled(String pluginId) async {
+    if (!await isPluginEnabled(pluginId)) throw PluginDisabledError(pluginId);
+  }
+
+  Future<String> _subscribedIndex(Uri repo) async {
+    final index = await _storage.getString('$_indexPrefix$repo');
+    if (index == null) throw RepositoryNotSubscribedError();
+    return index;
+  }
+
+  PluginManifest _localManifest(String id, Map<String, dynamic> data) {
+    if (data['id'] != id) {
+      throw const FormatException('Local plugin ID mismatch');
+    }
+    return PluginManifest.video(data, repoUrl: PluginManifest.localRepoUrl);
+  }
+
+  Future<PluginManifest> importLocalPlugin({
+    required String id,
+    required String name,
+    required String version,
+    required String sourceCode,
+  }) async {
+    if (!RegExp(r'^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$').hasMatch(id)) {
+      throw const FormatException('Invalid plugin ID');
+    }
+    logicalEpisodeId(id);
+    if (sourceCode.trim().isEmpty) throw const FormatException('Empty script');
+    final manifest = PluginManifest.video({
+      'id': id,
+      'name': name,
+      'version': version,
+      'type': 'video',
+    }, repoUrl: PluginManifest.localRepoUrl);
+    final code =
+        '$sourceCode\nglobalThis.manifest ??= ${jsonEncode(manifest.toJson())};';
+    final runtime = await _load(manifest, code);
+    runtime.dispose();
+    await _serialized(() => _storage.setString(
+        '$_localPrefix$id',
+        jsonEncode({
+          ...manifest.toJson(),
+          'source': code,
+        })));
+    return manifest;
+  }
+
+  /// Includes subscribed entries before their first download.
+  Future<List<PluginManifest>> listPlugins() async {
+    final plugins = <PluginManifest>[];
+    final keys = (await _storage.getKeys()).toList()..sort();
+    for (final key in keys) {
+      if (key.startsWith(_indexPrefix)) {
+        final repo = pluginHttpUri(key.substring(_indexPrefix.length));
+        final index = await _storage.getString(key);
+        if (index == null) continue;
+        final entries = _parse(repo, index);
+        plugins.addAll(entries.values.map((entry) => entry.manifest));
+      } else if (key.startsWith(_localPrefix)) {
+        final raw = await _storage.getString(key);
+        if (raw == null) continue;
+        plugins.add(_localManifest(
+            key.substring(_localPrefix.length), jsonDecode(raw)));
+      }
+    }
+    return plugins;
   }
 
   /// The caller owns the returned runtime and must dispose it.
   Future<JsPluginRuntime> ensureInstalled(
       {required String repoUrl, required String pluginId}) async {
+    if (repoUrl == PluginManifest.localRepoUrl) {
+      return _serialized(() async {
+        await _requireEnabled(pluginId);
+        final raw = await _storage.getString('$_localPrefix$pluginId');
+        if (raw == null) throw StateError('请先在本机导入插件「$pluginId」');
+        final data = jsonDecode(raw);
+        return _load(_localManifest(pluginId, data), data['source']);
+      });
+    }
+    await _requireEnabled(pluginId);
     final repo = pluginHttpUri(repoUrl);
-    final index = await _storage.getString('plugin.index:$repo');
-    if (index == null) throw RepositoryNotSubscribedError();
+    final index = await _subscribedIndex(repo);
     final entry = _parse(repo, index)[pluginId];
     if (entry == null) throw StateError('Plugin not in subscribed index');
-    final expected = entry.manifest;
-    final identity = [
-      repo.toString(),
-      pluginId,
-      expected.version,
-      entry.script.toString()
-    ];
-    final key = 'plugin.script:${jsonEncode(identity)}';
+    final key = _cacheKey(entry);
     final cached = await _storage.getString(key);
     final code = cached ?? await _fetch(entry.script);
+    return _serialized(() async {
+      await _requireEnabled(pluginId);
+      final active = await _subscribedIndex(repo);
+      if (active != index) {
+        final current = _parse(repo, active)[pluginId];
+        if (current == null ||
+            _cacheKey(current) != key ||
+            current.manifest.name != entry.manifest.name) {
+          throw StateError('Plugin changed during install');
+        }
+      }
+      return _load(entry.manifest, code, cacheKey: cached == null ? key : null);
+    });
+  }
+
+  Future<JsPluginRuntime> _load(PluginManifest expected, String code,
+      {String? cacheKey}) async {
     final runtime = JsPluginRuntime(dio: _dio, storage: _storage);
     var installed = false;
     try {
-      final actual =
-          await runtime.loadPluginScript(code, repoUrl: repo.toString());
-      if (actual.id != pluginId ||
-          actual.version != expected.version ||
-          actual.name != expected.name) {
-        throw const FormatException('Plugin manifest differs from index');
-      }
-      if (cached == null) await _storage.setString(key, code);
+      await runtime.loadPluginScript(code, registration: expected);
+      if (cacheKey != null) await _storage.setString(cacheKey, code);
       installed = true;
       return runtime;
     } finally {
       if (!installed) runtime.dispose();
     }
+  }
+
+  Future<List<PluginUpdateInfo>> checkForUpdates() async {
+    final keys = await _storage.getKeys();
+    final updates = <PluginUpdateInfo>[];
+    for (final key in keys.where((key) => key.startsWith(_indexPrefix))) {
+      final repo = pluginHttpUri(key.substring(_indexPrefix.length));
+      final index = await _storage.getString(key);
+      if (index == null) continue;
+      final entries = _parse(repo, index);
+      final installed =
+          entries.values.where((e) => keys.contains(_cacheKey(e)));
+      if (installed.isEmpty) continue;
+      final latest = _parse(repo, await _fetch(repo));
+      for (final entry in installed) {
+        final current = entry.manifest;
+        final next = latest[current.id]?.manifest;
+        if (next != null && _isNewer(next.version, current.version)) {
+          updates.add(PluginUpdateInfo(current: current, latest: next));
+        }
+      }
+    }
+    return updates;
+  }
+
+  Future<PluginManifest> updatePlugin(String pluginId,
+      {String? repoUrl}) async {
+    await _requireEnabled(pluginId);
+    final matches = (await listPlugins()).where((plugin) =>
+        !plugin.isLocalCustom &&
+        plugin.id == pluginId &&
+        (repoUrl == null || plugin.repoUrl == repoUrl));
+    if (matches.isEmpty) throw StateError('Plugin not in subscribed index');
+    if (matches.length > 1) throw StateError('多个仓库包含该插件，请指定仓库地址');
+    final current = matches.single;
+    final repo = pluginHttpUri(current.repoUrl);
+    final latest = _parse(repo, await _fetch(repo))[pluginId];
+    if (latest == null) throw StateError('Plugin not in latest index');
+    if (!_isNewer(latest.manifest.version, current.version)) return current;
+    final code = await _fetch(latest.script);
+
+    // Publish just the verified entry, leaving other plugins pinned.
+    await _serialized(() async {
+      await _requireEnabled(pluginId);
+      final index = jsonDecode(await _subscribedIndex(repo));
+      final item =
+          (index['plugins'] as List).singleWhere((p) => p['id'] == pluginId);
+      if (item['version'] != current.version) {
+        throw StateError('Plugin changed during update');
+      }
+      final runtime =
+          await _load(latest.manifest, code, cacheKey: _cacheKey(latest));
+      runtime.dispose();
+      item['name'] = latest.manifest.name;
+      item['version'] = latest.manifest.version;
+      item['script_url'] = latest.script.toString();
+      await _storage.setString('$_indexPrefix$repo', jsonEncode(index));
+    });
+    return latest.manifest;
+  }
+
+  Future<PluginSearchResult> searchAcrossEnabledPlugins(String keyword) async {
+    final plugins = await listPlugins();
+    final results = await Future.wait(plugins.map((plugin) async {
+      PluginSearchResult failure(Object error) => PluginSearchResult(
+          items: const [],
+          failures: [PluginSearchFailure(plugin: plugin, error: error)]);
+      try {
+        final runtime =
+            await ensureInstalled(repoUrl: plugin.repoUrl, pluginId: plugin.id);
+        try {
+          final items = await runtime.search(keyword);
+          return PluginSearchResult(
+              items: [for (final item in items) (plugin: plugin, item: item)],
+              failures: const []);
+        } finally {
+          runtime.dispose();
+        }
+      } on PluginDisabledError {
+        return const PluginSearchResult(items: [], failures: []);
+      } on StateError catch (error) {
+        return failure(error);
+      } on Exception catch (error) {
+        return failure(error);
+      }
+    }));
+    return PluginSearchResult(
+      items: results.expand((result) => result.items).toList(),
+      failures: results.expand((result) => result.failures).toList(),
+    );
   }
 
   Future<PlayStreamSource> resolve(SharedMediaDescriptor media) async {

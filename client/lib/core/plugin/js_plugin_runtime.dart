@@ -17,6 +17,7 @@ class JsPluginRuntime {
   final SharedPreferencesAsync _storage;
   QuickJsRuntime2? _js;
   PluginManifest? _manifest;
+  late List<String> _storageScope;
 
   PluginManifest? get manifest => _manifest;
 
@@ -30,7 +31,7 @@ class JsPluginRuntime {
             ));
 
   Future<PluginManifest> loadPluginScript(String jsCode,
-      {String repoUrl = ''}) async {
+      {String repoUrl = '', PluginManifest? registration}) async {
     _closeScript();
     final js = QuickJsRuntime2(
       memoryLimit: 64 * 1024 * 1024,
@@ -57,7 +58,20 @@ class JsPluginRuntime {
       if (data is! Map<String, dynamic>) {
         throw const FormatException('Invalid plugin manifest');
       }
-      return _manifest = PluginManifest.video(data, repoUrl: repoUrl);
+      final declared =
+          PluginManifest.video(data, repoUrl: registration?.repoUrl ?? repoUrl);
+      if (registration != null &&
+          (declared.id != registration.id ||
+              declared.name != registration.name ||
+              declared.version != registration.version ||
+              declared.type != registration.type)) {
+        throw const FormatException('Plugin manifest differs from index');
+      }
+      // Standalone callers have no trusted registration and cannot share its keys.
+      _storageScope = registration == null
+          ? ['standalone', repoUrl, declared.id]
+          : [registration.repoUrl, registration.id];
+      return _manifest = registration ?? declared;
     } finally {
       if (_manifest == null) _closeScript();
     }
@@ -77,9 +91,8 @@ class JsPluginRuntime {
     final id = args['id'] as int;
     String reply;
     try {
-      final plugin = _manifest;
-      if (plugin == null) throw StateError('Plugin not loaded');
-      final value = await _handle(plugin, method, args['params']);
+      if (_js != js || _manifest == null) throw StateError('Plugin not loaded');
+      final value = await _handle(method, args['params']);
       reply = jsonEncode({'value': value});
     } on Exception catch (error) {
       reply = jsonEncode({'error': '$method failed (${error.runtimeType})'});
@@ -93,8 +106,7 @@ class JsPluginRuntime {
     if (_js == js) _evaluate('__reply($id, $reply)');
   }
 
-  Future<Object> _handle(
-      PluginManifest plugin, String method, Map<String, dynamic> params) async {
+  Future<Object> _handle(String method, Map<String, dynamic> params) async {
     switch (method) {
       case 'http.request':
         final url = pluginHttpUri(params['url']);
@@ -126,8 +138,7 @@ class JsPluginRuntime {
         return utf8.decode(base64Decode(params['text'] as String));
       case 'storage.get':
       case 'storage.set':
-        final key =
-            jsonEncode([plugin.repoUrl, plugin.id, params['key'] as String]);
+        final key = jsonEncode([..._storageScope, params['key'] as String]);
         if (method == 'storage.get') return await _storage.getString(key) ?? '';
         await _storage.setString(key, params['value'] as String);
         return 'ok';

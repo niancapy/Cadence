@@ -13,7 +13,7 @@
     {
       "id": "maccms_v10_template",
       "name": "MacCMS V10 通用模板源",
-      "version": "2.0.0",
+      "version": "2.1.0",
       "type": "video",
       "script_url": "./templates/maccms_v10_template.js",
       "description": "配置 BASE_API_URL 和 REFERER_URL 后接入 MacCMS V10，按逻辑集 ID 本地取流"

@@ -94,6 +94,58 @@ test("MacCMS keeps original coordinates through filtering and refreshes URLs on 
   await assert.rejects(remote.getPlayUrl("42:9:0"), /Episode not found/);
 });
 
+test("MacCMS cleans provider fields without renumbering sparse lines or splitting HTML entities", async () => {
+  const vod = {
+    vod_id: " 71 ", vod_name: " <b>星</b>&nbsp; &amp;  海 ",
+    vod_pic: " &nbsp; ", vod_remarks: " &#x66f4;&#26032; ",
+    vod_content: " <p>第一段</p><br> 第二段 &quot;原声&quot; ",
+    vod_play_from: " 主&nbsp;线 $$$ 广告 $$$   ",
+    vod_play_url: [
+      " 预告$bad## 第&#49;集 $ https://cdn.test/a.m3u8?x=1&amp;y=$v # $ https://cdn.test/b.mp4 ",
+      "仅解析$javascript:bad",
+      " https://cdn.test/c.MP4 ",
+      "无地址$#花絮$https://cdn.test/d.m3u8"
+    ].join("$$$")
+  };
+  const plugin = load("maccms_v10_template", async () => ({
+    status: 200, body: JSON.stringify({ code: 1, list: [null, {}, { vod_id: "a.mp4" }, vod] })
+  }));
+  assert.deepEqual(JSON.parse(JSON.stringify(await plugin.search("星"))), [
+    { mediaId: "71", title: "星 & 海", cover: "", remark: "更新" }
+  ]);
+  const detail = await plugin.getDetail("71");
+  assert.deepEqual(episodeIds(detail), [["71:0:2", "71:0:3"], ["71:2:0"], ["71:3:1"]]);
+  assert.deepEqual(Array.from(detail.lines, line => line.name), ["主 线", "线路3", "线路4"]);
+  assert.deepEqual(Array.from(detail.lines[0].episodes, ep => ep.title), ["第1集", "正片"]);
+  assert.equal(detail.desc, '第一段 第二段 "原声"');
+  assert.equal(detail.cover, "");
+  assert.equal(detail.title, "星 & 海");
+  vod.vod_play_url = vod.vod_play_url.replace("x=1", "x=2");
+  const stream = await plugin.getPlayUrl("71:0:2");
+  assert.equal(stream.url, "https://cdn.test/a.m3u8?x=2&y=$v");
+  assert.equal(stream.headers.Referer, "https://example-vod-site.com/");
+  assert.equal((await plugin.getPlayUrl("71:2:0")).format, "mp4");
+  vod.vod_play_from = "A$$$B";
+  vod.vod_play_url = "https://cdn.test/only.mp4";
+  assert.deepEqual(episodeIds(await plugin.getDetail("71")), [["71:0:0"]]);
+  await assert.rejects(plugin.getPlayUrl("71:0:2"), /Episode not found/);
+});
+
+test("MacCMS handles missing fields and rejects invalid payloads and coordinates", async () => {
+  let data = { list: [{ vod_id: 5 }] };
+  const plugin = load("maccms_v10_template", async () => ({ status: 200, body: JSON.stringify(data) }));
+  assert.deepEqual(JSON.parse(JSON.stringify(await plugin.getDetail("5"))),
+    { title: "", cover: "", desc: "", lines: [] });
+  await assert.rejects(plugin.getDetail("5.mp4"), /Invalid media ID/);
+  await assert.rejects(plugin.getPlayUrl("5:0:0.m3u8"), /Invalid episode ID/);
+  await assert.rejects(plugin.getPlayUrl("5:0:0"), /Episode not found/);
+  data = { code: 0, list: [] };
+  await assert.rejects(plugin.search("a"), /MacCMS API/);
+  for (data of [null, {}, { list: "bad" }]) {
+    await assert.rejects(plugin.search("a"), /Invalid MacCMS list/);
+  }
+});
+
 test("MacCMS propagates HTTP failures and rejects unrelated media", async () => {
   const offline = load("maccms_v10_template", async () => ({ status: 503, body: "" }));
   await assert.rejects(offline.search("a"), /HTTP 503/);

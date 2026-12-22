@@ -31,11 +31,15 @@ String logicalEpisodeId(Object? value) {
 }
 
 class PluginManifest {
+  static const localRepoUrl = 'local://custom';
+
   final String id;
   final String name;
   final String version;
   final String type; // video | audio | comic | novel
   final String repoUrl;
+
+  bool get isLocalCustom => repoUrl == localRepoUrl;
 
   const PluginManifest({
     required this.id,
@@ -78,6 +82,33 @@ class PluginManifest {
         'type': type,
         'repo_url': repoUrl,
       };
+}
+
+class PluginUpdateInfo {
+  final PluginManifest current;
+  final PluginManifest latest;
+
+  const PluginUpdateInfo({required this.current, required this.latest});
+
+  String get pluginId => current.id;
+  String get currentVersion => current.version;
+  String get latestVersion => latest.version;
+}
+
+class PluginSearchFailure {
+  final PluginManifest plugin;
+  final Object error;
+
+  const PluginSearchFailure({required this.plugin, required this.error});
+
+  String get pluginId => plugin.id;
+}
+
+class PluginSearchResult {
+  final List<({PluginManifest plugin, MediaSearchItem item})> items;
+  final List<PluginSearchFailure> failures;
+
+  const PluginSearchResult({required this.items, required this.failures});
 }
 
 class MediaSearchItem {
