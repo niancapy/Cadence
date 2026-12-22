@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../config/app_config.dart';
 import '../protocol/ws_models.dart';
 import 'clock_sync.dart';
 
@@ -29,6 +30,18 @@ class WsClient {
     required this.clockSync,
   });
 
+  factory WsClient.forSpace(SpaceCredentials creds) => WsClient(
+        wsUrl: AppConfig.toWebSocketUrl(
+          httpBaseUrl: creds.serverBaseUrl,
+          spaceId: creds.spaceId,
+          deviceId: creds.deviceId,
+          token: creds.token,
+        ),
+        spaceId: creds.spaceId,
+        deviceId: creds.deviceId,
+        clockSync: ClockSync(),
+      );
+
   void connect() {
     if (_disposed) return;
     _cleanupChannel();
@@ -46,7 +59,7 @@ class WsClient {
           if (sendTs != null) {
             clockSync.recordPong(
               clientSendTs: sendTs,
-              clientRecvTs: DateTime.now().millisecondsSinceEpoch,
+              clientRecvTs: clockSync.now().millisecondsSinceEpoch,
               serverTs: env.serverTs,
             );
           }
@@ -59,7 +72,8 @@ class WsClient {
     );
 
     _sendPing();
-    _pingTimer = Timer.periodic(const Duration(seconds: 10), (_) => _sendPing());
+    _pingTimer =
+        Timer.periodic(const Duration(seconds: 10), (_) => _sendPing());
   }
 
   void send(String type, Map<String, dynamic> payload, {int seq = 0}) {
@@ -77,7 +91,7 @@ class WsClient {
   }
 
   void _sendPing() {
-    send('PING', {'client_send_ts': DateTime.now().millisecondsSinceEpoch});
+    send('PING', {'client_send_ts': clockSync.now().millisecondsSinceEpoch});
   }
 
   void _scheduleReconnect() {

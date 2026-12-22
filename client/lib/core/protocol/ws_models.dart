@@ -113,6 +113,13 @@ class SharedMediaDescriptor {
     );
   }
 
+  bool sameEpisode(SharedMediaDescriptor other) =>
+      pluginId == other.pluginId &&
+      repoUrl == other.repoUrl &&
+      mediaId == other.mediaId &&
+      lineIndex == other.lineIndex &&
+      epId == other.epId;
+
   factory SharedMediaDescriptor.fromJson(Map<String, dynamic> json) {
     return SharedMediaDescriptor(
       pluginId: json['plugin_id'] as String,
@@ -133,7 +140,7 @@ class SharedMediaDescriptor {
         'line_index': lineIndex,
         'ep_id': epId,
         'title': title,
-        'episode_title': episodeTitle,
+        if (episodeTitle.isNotEmpty) 'episode_title': episodeTitle,
         'start_position_ms': startPositionMs,
       };
 }
