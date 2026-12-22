@@ -992,3 +992,107 @@ class MediaResolveErrorOverlay extends StatelessWidget {
     );
   }
 }
+
+/// Non-destructive center guidance shown when entering an empty WatchPage
+/// (before any episode is loaded), layered above Z0 persistent Video surface.
+class WatchEmptyMediaGuide extends StatelessWidget {
+  final SessionMode mode;
+  final bool canControl;
+  final VoidCallback onOpenEpisodes;
+  final VoidCallback? onOpenPluginSearch;
+
+  const WatchEmptyMediaGuide({
+    super.key,
+    required this.mode,
+    required this.canControl,
+    required this.onOpenEpisodes,
+    this.onOpenPluginSearch,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.cadence;
+    final palette = tokens.modePalette;
+    final isSolo = mode == SessionMode.solo;
+    final headline = canControl
+        ? (isSolo ? '尚未选片 · 点击选择剧集/搜索片源开始播放' : '尚未选片 · 点击选择剧集/搜索片源开始同看')
+        : '尚未选片 · 等待房主选择剧集开始同看';
+    final subtitle = canControl
+        ? (isSolo
+            ? '可从内置公开测试片库直接挑选，或通过插件中心检索剧目。'
+            : '选定剧集后将仅向房间同步逻辑片源坐标，各端本地独立解析播放。')
+        : '当前为房主控场模式，房主选片后将自动同步准备并开播。';
+
+    return ConstrainedBox(
+      key: const ValueKey('watch_empty_media_guide'),
+      constraints: const BoxConstraints(maxWidth: 440),
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 20),
+        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 20),
+        decoration: BoxDecoration(
+          color: tokens.overlayHudStrong,
+          borderRadius: BorderRadius.circular(tokens.radiusCard),
+          border: Border.all(color: palette.accentBorder),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: palette.accentSurface,
+                borderRadius: BorderRadius.circular(tokens.radiusControl),
+                border: Border.all(color: palette.accentBorder),
+              ),
+              child: Icon(
+                Icons.movie_filter_rounded,
+                size: 22,
+                color: palette.accent,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              headline,
+              textAlign: TextAlign.center,
+              style: CadenceTypography.titleSection(tokens),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              subtitle,
+              textAlign: TextAlign.center,
+              style: CadenceTypography.labelCaption(tokens),
+            ),
+            if (canControl) ...[
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  FilledButton.icon(
+                    key: const ValueKey('watch_empty_open_episodes_btn'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: palette.accent,
+                      foregroundColor: tokens.textOnAccent,
+                    ),
+                    onPressed: onOpenEpisodes,
+                    icon: const Icon(Icons.playlist_play_rounded, size: 18),
+                    label: const Text('选择剧集 / 演示片库'),
+                  ),
+                  if (onOpenPluginSearch != null)
+                    OutlinedButton.icon(
+                      key: const ValueKey('watch_empty_open_plugin_search_btn'),
+                      onPressed: onOpenPluginSearch,
+                      icon: const Icon(Icons.search_rounded, size: 16),
+                      label: const Text('搜索插件片源'),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -33,6 +33,7 @@ class HomeHubPage extends StatefulWidget {
   final PluginHubController? pluginHub;
   final PluginRepositoryService? pluginRepositoryService;
   final String? initialServerUrl;
+  final WidgetBuilder? videoSurfaceBuilder;
 
   const HomeHubPage({
     super.key,
@@ -45,6 +46,7 @@ class HomeHubPage extends StatefulWidget {
     this.pluginHub,
     this.pluginRepositoryService,
     this.initialServerUrl,
+    this.videoSurfaceBuilder,
   });
 
   @override
@@ -179,6 +181,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
   Future<void> _pushWatchPage({
     List<PlayLine>? lines,
     SharedMediaDescriptor? pendingMedia,
+    String? initialControlMode,
   }) async {
     _pluginHub.clearResolveState();
     await Navigator.of(context).push(
@@ -194,6 +197,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
           apiClient: _api,
           pluginHub: _pluginHub,
           pendingMedia: pendingMedia,
+          initialControlMode: initialControlMode,
+          videoSurfaceBuilder: widget.videoSurfaceBuilder,
         ),
       ),
     );
@@ -418,6 +423,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
         nickname: _nickname.isEmpty ? '房主' : _nickname,
         spaceName: config.spaceName,
         maxMembers: config.maxMembers,
+        // TODO(merge-codex): 主干合入 SpaceApiClient.createSpace(controlMode:) 后
+        // 直接透传 `controlMode: config.initialControlMode`。
+        // 当前同时透传至 WatchPage，在建房连上会话后通过 SyncSessionController 对齐控场模式。
       ).onError<SpaceSaveException>((error, _) => error.credentials);
       if (!mounted) return;
       _lastPartyCreds = creds;
@@ -428,7 +436,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           '放映厅已创建 · 房间码 ${CadenceTypography.formatRoomCode(creds.inviteCode!)}',
         );
       }
-      await _pushWatchPage();
+      await _pushWatchPage(initialControlMode: config.initialControlMode);
     } catch (e) {
       if (mounted) {
         setState(() => _partyError = _formatSpaceError(e, isDuo: false));

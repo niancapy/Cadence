@@ -813,5 +813,177 @@ void main() {
 
       await tester.pump(const Duration(seconds: 2));
     });
+
+    testWidgets(
+        'Empty room enters WatchPage with media selection guide instead of defaulting to BBB, and preserves Red Line 1',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      int initCount = 0;
+      int disposeCount = 0;
+
+      final player = FakePlayer(playing: false, duration: Duration.zero);
+      final localPlayer = createTestLocalPlayer(
+        player: player,
+        initialMedia: null,
+      );
+      final session = TestSyncSessionController(localPlayer: localPlayer);
+      final hub = PluginHubController();
+      addTearDown(() async {
+        hub.dispose();
+        session.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      session.applyState(
+        mode: SessionMode.partyRoom,
+        spaceName: '新开空房放映厅',
+        hostDeviceId: 'dev_me',
+        controlMode: 'HOST_ONLY',
+        activeCredentials: const SpaceCredentials(
+          serverBaseUrl: 'http://127.0.0.1:8080',
+          spaceId: 'party_empty',
+          spaceName: '新开空房放映厅',
+          mode: SessionMode.partyRoom,
+          deviceId: 'dev_me',
+          nickname: '念念',
+          token: 'tok',
+          inviteCode: '123456',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceTheme(SessionMode.partyRoom),
+          home: WatchPage(
+            localPlayer: localPlayer,
+            syncSession: session,
+            deviceId: 'dev_me',
+            pluginHub: hub,
+            videoSurfaceBuilder: (_) => _LifecycleTrackingVideoSurface(
+              onInit: () => initCount++,
+              onDispose: () => disposeCount++,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Empty room shows guidance prompt and does NOT bind default BBB media
+      expect(localPlayer.currentMedia, isNull);
+      expect(find.byKey(const ValueKey('watch_empty_media_guide')),
+          findsOneWidget);
+      expect(
+        find.text('尚未选片 · 点击选择剧集/搜索片源开始同看'),
+        findsOneWidget,
+      );
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      // Opening drawer from empty-room CTA shows empty-room picker (NOT forced BBB episode list)
+      await tester.tap(
+        find.byKey(const ValueKey('watch_empty_open_episodes_btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('watch_episode_selector_panel')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('episode_empty_room_guide')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('episode_item_bbb_hls_1080p')),
+          findsNothing);
+      expect(find.byIcon(Icons.equalizer_rounded), findsNothing);
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      // Picking Sintel from catalog loads Sintel, dismisses empty guide, and highlights active episode on reopen
+      await tester.tap(
+        find.byKey(const ValueKey('episode_catalog_item_sintel_demo')),
+      );
+      await tester.pumpAndSettle();
+      expect(session.loadedDescriptors.length, 1);
+      expect(session.loadedDescriptors.first.mediaId, 'sintel_demo');
+      expect(session.loadedDescriptors.first.epId, 'sintel_ep01');
+      expect(find.byKey(const ValueKey('watch_empty_media_guide')),
+          findsNothing);
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      // Reopening episode drawer now shows Sintel episodes and highlights current episode
+      await tester.tap(find.byKey(const ValueKey('watch_episodes_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('episode_empty_room_guide')),
+          findsNothing);
+      expect(find.byKey(const ValueKey('episode_item_sintel_ep01')),
+          findsOneWidget);
+      expect(find.byIcon(Icons.equalizer_rounded), findsOneWidget);
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      await tester.pump(const Duration(seconds: 3));
+    });
+
+    testWidgets(
+        'Empty HOST_ONLY Party Room shows read-only wait guidance for non-host members',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final player = FakePlayer(playing: false, duration: Duration.zero);
+      final localPlayer = createTestLocalPlayer(
+        player: player,
+        initialMedia: null,
+      );
+      final session = TestSyncSessionController(localPlayer: localPlayer);
+      addTearDown(() async {
+        session.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      session.applyState(
+        mode: SessionMode.partyRoom,
+        spaceName: '房主控场空房',
+        hostDeviceId: 'dev_host',
+        controlMode: 'HOST_ONLY',
+        activeCredentials: const SpaceCredentials(
+          serverBaseUrl: 'http://127.0.0.1:8080',
+          spaceId: 'party_empty_guest',
+          spaceName: '房主控场空房',
+          mode: SessionMode.partyRoom,
+          deviceId: 'dev_guest',
+          nickname: '小葵',
+          token: 'tok',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceTheme(SessionMode.partyRoom),
+          home: WatchPage(
+            localPlayer: localPlayer,
+            syncSession: session,
+            deviceId: 'dev_guest',
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('watch_empty_media_guide')),
+          findsOneWidget);
+      expect(find.text('尚未选片 · 等待房主选择剧集开始同看'), findsOneWidget);
+      expect(find.byKey(const ValueKey('watch_empty_open_episodes_btn')),
+          findsNothing);
+    });
   });
 }
