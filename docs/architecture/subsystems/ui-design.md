@@ -8,13 +8,19 @@
 - [交互流程与线框图](../../design/flows-and-wireframes.md)定义首页、配对和观影状态切换。
 - [交互原型](../../design/preview.html)用于浏览器预览与交互核对。
 
-## 页面边界
-[HomeHubPage](../../../client/lib/features/home/home_hub_page.dart) 提供三种入口。[WatchPage](../../../client/lib/features/watch_room/watch_page.dart) 在同一播放器上切换浮层，所有播放和房间操作交给[客户端控制器](player-sync-client.md)。
+## 主题层与组件落盘
+- **主题系统**：[cadence_theme.dart](../../../client/lib/theme/cadence_theme.dart) 实现 `ThemeExtension<CadenceTokens>`、`CadenceModePalette`（Solo 银雾白 / Private Duo 暖陶珊瑚 / Party Room 信号青）、`CadenceModeTheme`（320 ms `AnimatedTheme` + `Curves.easeOutExpo`）与 `CadenceTypography`（强制 `FontFeature.tabularFigures()` 与 `3+3` 房间码分组）。[material_compat.dart](../../../client/lib/theme/material_compat.dart) 集中承载 Flutter 3.47+ `material.dart` 兼容导出。
+- **首页入口**：[HomeHubPage](../../../client/lib/features/home/home_hub_page.dart) 按 Compact（`<600dp` 底部导航）、Medium（`600–839dp` 窄 Rail）、Expanded/Wide Cinema（`>=840dp` 侧边栏 + 62/38 双区）自适应布局，拆分为 [solo_hero_section.dart](../../../client/lib/features/home/widgets/solo_hero_section.dart) 与 [space_cards.dart](../../../client/lib/features/home/widgets/space_cards.dart)。中转服与昵称配置收纳在顶部状态胶囊弹窗中，不阻断单人流程。
+- **三态观影页**：[WatchPage](../../../client/lib/features/watch_room/watch_page.dart) 在 `initState` 中一次性创建视频视图并通过 `AnimatedBuilder.child` 常驻挂载，确保 Solo ↔ Private Duo ↔ Party Room 热升级与热卸载全程不销毁重建播放器子树。所有播放和房间操作交给[客户端控制器](player-sync-client.md)，浮层拆分为：
+  - [watch_top_hud.dart](../../../client/lib/features/watch_room/widgets/watch_top_hud.dart)：三模式顶部状态栏、伴侣微状态、`2/2` 锁房徽章与多人 8 色头像簇；
+  - [watch_sync_overlays.dart](../../../client/lib/features/watch_room/widgets/watch_sync_overlays.dart)：智能缓冲点名屏障（`等待就绪 (x/y)` + `先开播`）、`HOST_ONLY` 本地暂离琥珀追平胶囊、右上字幕安全区轻弹幕与双人 `POKE` 涟漪层；
+  - [watch_bottom_controls.dart](../../../client/lib/features/watch_room/widgets/watch_bottom_controls.dart)：影院进度条、等宽时间戳、倍速/本地静音与双人/多人轻气泡输入条；
+  - [episode_selector_sheet.dart](../../../client/lib/features/watch_room/widgets/episode_selector_sheet.dart) 与 [hot_promote_sheet.dart](../../../client/lib/features/watch_room/widgets/hot_promote_sheet.dart)：宽屏右侧 `360dp` / 窄屏底部抽屉，支持选集换线与「拉人同看」不断流热升级。
 
 | 模式 | 首页与播放交互目标 |
 | --- | --- |
-| 独看 | 本地最近观看与选源，播放时保留「拉人同看」，无需先填写服务地址。 |
-| 私密双人 | 配对卡、伴侣在线或缓冲状态、共享续播、戳一戳与轻气泡。 |
-| 好友多人 | 头像簇、署名气泡、控场和锁房开关、等待名单与先开播。暂离成员可一键追平。 |
+| 独看 | 本地最近观看与插件搜索直达，播放时保留「拉人同看」与选集面板，无需先填写服务地址。 |
+| 私密双人 | 配对卡与「上次看到这里·一键续播」、`2/2 永久锁房` 徽章、伴侣在线/缓冲/后台状态、`POKE` 涟漪（3s 节流）与轻气泡。 |
+| 好友多人 | 头像簇（上限 5 枚 + `+N` 与成员弹窗）、署名轻弹幕（距底 ≥22% 避让字幕区）、控场和锁房开关、等待点名与先开播。暂离成员可一键追平。 |
 
-触屏与键盘均应能操作，核对窄屏和桌面布局。退出共看后视频继续播放。
+触屏与键盘（`Space`/`←`/`→`/`↑`/`↓`/`M`/`P`/`R`/`U`/`E`/`Esc`）均应能操作，核对窄屏和桌面布局。退出共看后视频继续播放。

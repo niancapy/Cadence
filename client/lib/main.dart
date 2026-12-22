@@ -1,4 +1,3 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:uuid/uuid.dart';
@@ -7,6 +6,8 @@ import 'core/player/local_player_controller.dart';
 import 'core/plugin/plugin_models.dart';
 import 'core/sync/sync_session_controller.dart';
 import 'features/home/home_hub_page.dart';
+import 'theme/cadence_theme.dart';
+import 'theme/material_compat.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -60,11 +61,19 @@ class _CadenceAppState extends State<CadenceApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Cadence',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark(useMaterial3: true),
-      home: HomeHubPage(
+    return AnimatedBuilder(
+      animation: _syncSession,
+      builder: (context, child) {
+        return MaterialApp(
+          title: 'Cadence',
+          debugShowCheckedModeBanner: false,
+          theme: buildCadenceTheme(_syncSession.mode),
+          themeAnimationDuration: CadenceTokens.modeTransitionDuration,
+          themeAnimationCurve: CadenceTokens.modeTransitionCurve,
+          home: child,
+        );
+      },
+      child: HomeHubPage(
         localPlayer: _localPlayer,
         syncSession: _syncSession,
         deviceId: _deviceId,
