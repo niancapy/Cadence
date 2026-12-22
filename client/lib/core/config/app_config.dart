@@ -6,24 +6,24 @@ class AppConfig {
     defaultValue: 'http://127.0.0.1:8080',
   );
 
+  static String normalizeServerBaseUrl(String url) =>
+      url.trim().replaceFirst(RegExp(r'/+$'), '');
+
   static String toWebSocketUrl({
     required String httpBaseUrl,
     required String spaceId,
     required String deviceId,
     required String token,
   }) {
-    final uri = Uri.parse(httpBaseUrl);
+    final uri = Uri.parse('${normalizeServerBaseUrl(httpBaseUrl)}/ws');
     final wsScheme = uri.scheme == 'https' ? 'wss' : 'ws';
-    return uri
-        .replace(
-          scheme: wsScheme,
-          path: '/ws',
-          queryParameters: {
-            'space_id': spaceId,
-            'device_id': deviceId,
-            'token': token,
-          },
-        )
-        .toString();
+    return uri.replace(
+      scheme: wsScheme,
+      queryParameters: {
+        'space_id': spaceId,
+        'device_id': deviceId,
+        'token': token,
+      },
+    ).toString();
   }
 }
