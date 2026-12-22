@@ -37,6 +37,9 @@ class LocalPlayerController extends ChangeNotifier {
   void Function(double speed)? onUserSpeedChange;
 
   StreamSubscription? _playingSub;
+  StreamSubscription<PlayerLog>? _gpuErrors;
+  NativePlayer? _fallbackPlayer;
+  bool _waitingForOutput = false;
   Timer? _historySaveTimer;
 
   LocalPlayerController({
@@ -44,6 +47,21 @@ class LocalPlayerController extends ChangeNotifier {
     required this.resolveStream,
     this.historyStore = const LocalHistoryStore(),
   }) {
+    final native = player.platform;
+    if (!kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        native is NativePlayer) {
+      _gpuErrors = player.stream.log
+          .where((log) =>
+              log.prefix.startsWith('vo/gpu') &&
+              (log.text.contains('EGL_BAD_ATTRIBUTE') ||
+                  log.text.contains('Could not create EGL context') ||
+                  log.text.contains(
+                      'Failed initializing any suitable GPU context')))
+          .take(1)
+          .listen((_) => _useMediaCodec(native));
+    }
+
     _playingSub = player.stream.playing.listen((playing) {
       if (!inRemoteGuard) onUserPlayPause?.call(playing);
       _persistLocalProgress();
@@ -54,6 +72,37 @@ class LocalPlayerController extends ChangeNotifier {
       const Duration(seconds: 8),
       (_) => _persistLocalProgress(),
     );
+  }
+
+  Future<void> _useMediaCodec(NativePlayer native) async {
+    _fallbackPlayer = native;
+    final openId = _openId;
+    var resumeMs = currentMedia?.startPositionMs ?? 0;
+    // mpv reports the current vo first. media_kit_video restores gpu on Surface reattachment.
+    await native.observeProperty('vo', (output) async {
+      if (_disposed || output != 'gpu') return;
+      await native.setProperty('vo', 'mediacodec_embed');
+      if (_disposed) return;
+      await native.setProperty('hwdec', 'mediacodec');
+      if (_disposed) return;
+      // A failed GPU context leaves the video track disabled even after changing vo.
+      await native.setProperty('vid', '1');
+      if (_disposed || openId != _openId || resumeMs == 0) return;
+      // EGL failure resets a pending seek. Seeking before the new output is ready can skip to the next keyframe.
+      final position = currentPositionMs == 0 ? resumeMs : currentPositionMs;
+      resumeMs = 0;
+      _waitingForOutput = true;
+      await native.observeProperty('vo-configured', (configured) async {
+        if (_disposed || configured != 'yes') return;
+        _waitingForOutput = false;
+        await native.unobserveProperty('vo-configured',
+            waitForInitialization: false);
+        if (!_disposed && openId == _openId) {
+          // The seek reply is delivered by the same mpv event loop.
+          unawaited(player.seek(Duration(milliseconds: position)));
+        }
+      }, waitForInitialization: false);
+    }, waitForInitialization: false);
   }
 
   bool get inRemoteGuard => _remoteActions > 0 || _cooldown != null;
@@ -194,6 +243,13 @@ class LocalPlayerController extends ChangeNotifier {
     _cooldown?.cancel();
     _historySaveTimer?.cancel();
     _playingSub?.cancel();
+    _gpuErrors?.cancel();
+    if (_waitingForOutput) {
+      unawaited(_fallbackPlayer!
+          .unobserveProperty('vo-configured', waitForInitialization: false));
+    }
+    unawaited(
+        _fallbackPlayer?.unobserveProperty('vo', waitForInitialization: false));
     super.dispose();
   }
 }

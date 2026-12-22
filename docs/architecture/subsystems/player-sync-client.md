@@ -8,6 +8,16 @@
 - [LocalHistoryStore](../../../client/lib/core/player/local_history_store.dart) 沿用 `SharedPreferences` 的 `cadence_solo_last_media`，只保存最近一集的逻辑坐标和毫秒进度。每 8 秒、播放状态切换、手动定位、换片及释放时保存。独看优先使用显式正数起点，否则按完整坐标匹配续播。损坏记录会输出不含原文的诊断，允许从头播放。共看起点由房间指定。
 - [SyncSessionController](../../../client/lib/core/sync/sync_session_controller.dart) 管理可选的房间连接、成员、暂离和屏障状态。创建与加入由 [SpaceApiClient](../../../client/lib/core/sync/space_api_client.dart) 处理，心跳与重连由 [WsClient](../../../client/lib/core/sync/ws_client.dart) 处理。共享续播取自[服务端快照](sync-server.md)。
 
+## Android 视频输出
+
+播放页沿用 `media_kit_video` 1.3.1 的默认 `VideoController`。Android 使用 `vo=gpu`，模拟器即使设置了 `hwdec=no`，视频输出仍需创建 EGL 上下文。初始化失败时 mpv 可能关闭视频轨（`vid=no`），播放时间仍会推进。
+
+仅在 Android 原生播放器上，`LocalPlayerController` 从 `stream.log` 捕获首条 `vo/gpu` 或其子模块的 `EGL_BAD_ATTRIBUTE`、`Could not create EGL context` 或 `Failed initializing any suitable GPU context`。此时开始观察 mpv 的 `vo`。首次通知和 Surface 重挂后插件写回 `gpu` 时，依次设置 `vo=mediacodec_embed`、`hwdec=mediacodec`、`vid=1`，在原 `Player` 上重新启用视频轨。Surface 分离时的 `null` 和降级自身产生的通知均跳过。控制器释放时注销监听。
+
+若首次降级前已完成续播或同步定位，视频轨失效可能让进度归零。收到 `vo-configured=yes` 后，按降级时的进度发起一次定位，进度归零时使用本集起点。换片或后续 Surface 重挂时跳过旧起点。模拟器上首次定位可能落在目标之后的关键帧。
+
+此策略依赖 Android MediaCodec 能解码当前片源。API 36 x86_64 模拟器上，Sintel MP4 和 Big Buck Bunny 720p HLS 可出帧，Big Buck Bunny 1080p HLS 冷启动仍可能阻塞在模拟器 H.264 解码器等待输出缓冲区的调用中。
+
 ## 空间凭证与共享续播
 
 - 将同一个 [SpaceCredentialsStore](../../../client/lib/core/sync/space_credentials_store.dart) 通过 `credentialsStore` 注入 `SpaceApiClient` 和 `SyncSessionController`。默认用 `SharedPreferences` 明文保存，可用 `preferences` 注入内存实现。每个中转服地址与空间 ID 组合保留最近一次身份，`save` 更新后排在最前。`load` 和 `delete` 需要 `serverBaseUrl`、`spaceId`。删除最后一条时移除存储键。
