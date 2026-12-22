@@ -469,10 +469,11 @@ class PluginHubController extends ChangeNotifier {
       _availableUpdates = const [];
     } else if (_repositories.isNotEmpty) {
       try {
-        final manifests = await repositoryService.listPlugins();
-        if (_syncRepositoryPlugins({
-          for (final p in manifests) pluginKey(p.repoUrl, p.id): p,
-        })) {
+        final byRepo = <String, List<PluginManifest>>{};
+        for (final plugin in await repositoryService.listPlugins()) {
+          (byRepo[plugin.repoUrl] ??= []).add(plugin);
+        }
+        if (_syncRepositoryPlugins((repo) => byRepo[repo.repoUrl] ?? const [])) {
           await _persistRepositories();
         }
       } on Exception catch (error) {
@@ -566,18 +567,17 @@ class PluginHubController extends ChangeNotifier {
     if (_reposStorageCorrupted) throw PluginHubException(_reposStorageError!);
   }
 
-  bool _syncRepositoryPlugins(Map<String, PluginManifest> installed) {
+  bool _syncRepositoryPlugins(
+    List<PluginManifest> Function(SubscribedRepoRecord) pluginsFor,
+  ) {
     var changed = false;
     _repositories = _repositories.map((repo) {
-      final plugins = repo.plugins.map((saved) {
-        final actual = installed[pluginKey(repo.repoUrl, saved.id)];
-        if (actual == null ||
-            (actual.version == saved.version && actual.name == saved.name)) {
-          return saved;
-        }
-        return actual;
-      }).toList();
-      if (listEquals(plugins, repo.plugins)) return repo;
+      final plugins = pluginsFor(repo);
+      if (plugins.length == repo.plugins.length &&
+          plugins.asMap().keys.every(
+              (i) => mapEquals(plugins[i].toJson(), repo.plugins[i].toJson()))) {
+        return repo;
+      }
       changed = true;
       return SubscribedRepoRecord(
         repoUrl: repo.repoUrl,
@@ -1132,7 +1132,11 @@ class PluginHubController extends ChangeNotifier {
 
       _availableUpdates =
           _availableUpdates.where((item) => !completed.contains(item)).toList();
-      if (installed.isNotEmpty && _syncRepositoryPlugins(installed)) {
+      if (installed.isNotEmpty &&
+          _syncRepositoryPlugins((repo) => [
+                for (final plugin in repo.plugins)
+                  installed[pluginKey(repo.repoUrl, plugin.id)] ?? plugin,
+              ])) {
         _bumpCatalogRevision();
         await _persistRepositories();
       }

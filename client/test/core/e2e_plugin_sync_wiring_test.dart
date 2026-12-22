@@ -86,6 +86,7 @@ void main() {
   late PluginRepositoryService repository;
   late MemoryStorage storage;
   late String version;
+  late String pluginId;
   late List<String> requests;
   late _GuardedPlayer platform;
   late TestSocket socket;
@@ -97,15 +98,16 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     requests = [];
     version = '1';
+    pluginId = 'demo';
     dio = Dio();
     dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
       final url = options.uri.toString();
       requests.add(url);
       final data = switch (url) {
         repo =>
-          '''{"plugins":[{"id":"demo","name":"Demo","version":"$version","type":"video","script_url":"video.js"}]}''',
+          '''{"plugins":[{"id":"$pluginId","name":"Demo","version":"$version","type":"video","script_url":"video.js"}]}''',
         script => '''
-          globalThis.manifest = {id:"demo",name:"Demo",version:"$version",type:"video"};
+          globalThis.manifest = {id:"$pluginId",name:"Demo",version:"$version",type:"video"};
           globalThis.search = async () => [];
           globalThis.getDetail = async () => ({});
           globalThis.getPlayUrl = async id => {
@@ -275,6 +277,42 @@ void main() {
     expect(hub.repositories.single.repoUrl, repo);
     expect((await repository.resolve(episode)).headers, headers);
     expect(requests, [repo, script, repo]);
+  });
+
+  test('startup replaces removed A with B after refresh preferences fail',
+      () async {
+    const key = 'cadence_subscribed_plugin_repos_v1';
+    final prefs = await SharedPreferences.getInstance();
+    var full = false;
+    final hub = PluginHubController(
+      repositoryService: repository,
+      prefsProvider: () async => full ? _FullPreferences(prefs) : prefs,
+    );
+    addTearDown(hub.dispose);
+    pluginId = 'A';
+    await hub.subscribeRepository(repo);
+    final subscribedAt = hub.repositories.single.subscribedAtMs;
+    pluginId = 'B';
+    full = true;
+    await expectLater(
+        hub.subscribeRepository(repo),
+        throwsA(isA<PluginHubException>()
+            .having((e) => e.message, 'write', contains('保存订阅'))));
+    expect(prefs.getString(key), contains('"id":"A"'));
+    expect((await repository.listPlugins()).single.id, 'B');
+
+    final reopened = PluginRepositoryService(dio: dio, storage: storage);
+    addTearDown(reopened.dispose);
+    final restored = createPluginHub(reopened);
+    addTearDown(restored.dispose);
+    await restored.loadSavedRepositories();
+    final saved = restored.repositories.single;
+    expect(saved.repoUrl, repo);
+    expect(saved.subscribedAtMs, subscribedAt);
+    expect(saved.plugins.single.id, 'B');
+    expect(prefs.getString(key), contains('"id":"B"'));
+    expect(prefs.getString(key), isNot(contains('"id":"A"')));
+    expect(requests, [repo, repo]);
   });
 
   test('failed local persistence revokes the real QuickJS registration',
