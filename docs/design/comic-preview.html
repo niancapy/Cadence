@@ -1,0 +1,3499 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-viewport="desktop" data-mode="solo">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cadence — 漫画阅读与多模式共读交互原型</title>
+<style>
+  /* ==========================================================================
+     Cadence Unified Material 3 Tokens (Matches client/lib/theme/cadence_theme.dart)
+     ========================================================================== */
+  :root, [data-theme="light"] {
+    --md-primary: #2D436B;
+    --md-on-primary: #FFFFFF;
+    --md-primary-container: #E7ECF6;
+    --md-on-primary-container: #1A2945;
+
+    --md-secondary: #2F6575;
+    --md-on-secondary: #FFFFFF;
+    --md-secondary-container: #E4F0F3;
+    --md-on-secondary-container: #143540;
+
+    --md-tertiary: #964F5E;
+    --md-on-tertiary: #FFFFFF;
+    --md-tertiary-container: #F6E7EA;
+    --md-on-tertiary-container: #4A1D27;
+
+    --md-surface: #F8F9FB;
+    --md-surface-lowest: #FFFFFF;
+    --md-surface-low: #FFFFFF;
+    --md-surface-container: #F1F3F7;
+    --md-surface-high: #E9ECF2;
+    --md-surface-highest: #E1E5EE;
+
+    --md-on-surface: #141820;
+    --md-on-surface-variant: #5D6675;
+    --md-outline: #BFC6D4;
+    --md-outline-variant: #E4E8F0;
+
+    --md-error: #C23B3B;
+    --md-error-container: #FCEAEA;
+    --md-on-error-container: #691818;
+
+    --hud-bg: rgba(255, 255, 255, 0.92);
+    --hud-blur: blur(14px);
+    --bubble-bg: rgba(255, 255, 255, 0.92);
+    --bubble-shadow: 0 6px 20px rgba(20, 24, 32, 0.12);
+    --card-shadow: 0 2px 10px rgba(20, 24, 32, 0.04);
+    --card-shadow-hover: 0 10px 26px rgba(20, 24, 32, 0.10);
+    --stage-backdrop: #ECEFF4;
+    --scrim: rgba(15, 17, 21, 0.36);
+
+    --sem-success: #2E8B67;
+    --sem-warning-bg: #FDF4E3;
+    --sem-warning-fg: #6E470B;
+
+    --paper-auto: #F3F5F8;
+    --paper-white: #FFFFFF;
+    --paper-sepia: #F5EFE0;
+    --paper-black: #0B0C0F;
+  }
+
+  [data-theme="dark"] {
+    --md-primary: #9DB7E5;
+    --md-on-primary: #0E1B33;
+    --md-primary-container: #21304C;
+    --md-on-primary-container: #DCE6FA;
+
+    --md-secondary: #83C0CE;
+    --md-on-secondary: #0C262E;
+    --md-secondary-container: #1C353D;
+    --md-on-secondary-container: #D2EEF5;
+
+    --md-tertiary: #E29CAA;
+    --md-on-tertiary: #38131B;
+    --md-tertiary-container: #3F2028;
+    --md-on-tertiary-container: #FCE4E9;
+
+    --md-surface: #0F1115;
+    --md-surface-lowest: #0B0D10;
+    --md-surface-low: #171A21;
+    --md-surface-container: #1E222B;
+    --md-surface-high: #252A35;
+    --md-surface-highest: #2D3340;
+
+    --md-on-surface: #F0F2F6;
+    --md-on-surface-variant: #97A0B0;
+    --md-outline: #454D5E;
+    --md-outline-variant: #262B36;
+
+    --md-error: #F28B82;
+    --md-error-container: #4A1D1D;
+    --md-on-error-container: #FFDAD6;
+
+    --hud-bg: rgba(23, 26, 33, 0.92);
+    --hud-blur: blur(14px);
+    --bubble-bg: rgba(23, 26, 33, 0.92);
+    --bubble-shadow: 0 8px 24px rgba(0, 0, 0, 0.44);
+    --card-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+    --card-shadow-hover: 0 12px 30px rgba(0, 0, 0, 0.45);
+    --stage-backdrop: #08090C;
+    --scrim: rgba(0, 0, 0, 0.56);
+
+    --sem-success: #52C997;
+    --sem-warning-bg: #322714;
+    --sem-warning-fg: #FAD89A;
+
+    --paper-auto: #12141A;
+    --paper-white: #FFFFFF;
+    --paper-sepia: #F5EFE0;
+    --paper-black: #0B0C0F;
+  }
+
+  [data-mode="solo"] {
+    --mode-accent: var(--md-primary);
+    --mode-on-accent: var(--md-on-primary);
+    --mode-container: var(--md-primary-container);
+    --mode-on-container: var(--md-on-primary-container);
+  }
+  [data-mode="duo"] {
+    --mode-accent: var(--md-tertiary);
+    --mode-on-accent: var(--md-on-tertiary);
+    --mode-container: var(--md-tertiary-container);
+    --mode-on-container: var(--md-on-tertiary-container);
+  }
+  [data-mode="party"] {
+    --mode-accent: var(--md-secondary);
+    --mode-on-accent: var(--md-on-secondary);
+    --mode-container: var(--md-secondary-container);
+    --mode-on-container: var(--md-on-secondary-container);
+  }
+
+  :root {
+    --radius-sm: 10px;
+    --radius-md: 12px;
+    --radius-card: 16px;
+    --radius-sheet: 20px;
+    --radius-pill: 999px;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --font-sans: "Segoe UI Variable", "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Roboto", -apple-system, BlinkMacSystemFont, sans-serif;
+
+    --m-1: #5CA99A;
+    --m-2: #C97D6E;
+    --m-3: #648EC7;
+    --m-4: #B9974F;
+    --m-5: #987CC2;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    height: 100%;
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    background: var(--stage-backdrop);
+    color: var(--md-on-surface);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  .tabular { font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
+  button, input, select { font-family: inherit; color: inherit; }
+  button { border: none; background: none; cursor: pointer; }
+  button:focus-visible, input:focus-visible, select:focus-visible {
+    outline: 2px solid var(--mode-accent);
+    outline-offset: 2px;
+  }
+  svg { display: block; flex-shrink: 0; }
+
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--md-outline-variant); border-radius: 99px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--md-outline); }
+
+  /* ==========================================================================
+     Prototype Stage Top Bar
+     ========================================================================== */
+  .proto-root {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    width: 100vw;
+  }
+
+  .stage-bar {
+    height: 50px;
+    background: var(--md-surface-low);
+    border-bottom: 1px solid var(--md-outline-variant);
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+    z-index: 200;
+  }
+
+  .stage-brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    white-space: nowrap;
+  }
+  .brand-mark {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: var(--md-primary-container);
+    color: var(--md-on-primary-container);
+    display: grid;
+    place-items: center;
+  }
+  .stage-title { font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; }
+  .stage-sub {
+    font-size: 11.5px;
+    color: var(--md-on-surface-variant);
+    background: var(--md-surface-container);
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+  }
+
+  .stage-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .stage-controls::-webkit-scrollbar { display: none; }
+
+  .seg {
+    display: inline-flex;
+    align-items: center;
+    background: var(--md-surface-container);
+    border: 1px solid var(--md-outline-variant);
+    border-radius: 10px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg-btn {
+    padding: 4px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--md-on-surface-variant);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: all 180ms var(--ease);
+  }
+  .seg-btn:hover { color: var(--md-on-surface); }
+  .seg-btn.active {
+    background: var(--md-surface-low);
+    color: var(--md-on-surface);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  }
+  .seg-dot { width: 6px; height: 6px; border-radius: 50%; }
+
+  .stage-select {
+    background: var(--md-surface-container);
+    border: 1px solid var(--md-outline-variant);
+    color: var(--md-on-surface);
+    border-radius: 9px;
+    padding: 4px 9px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  /* ==========================================================================
+     Viewport Stage Container (Desktop Native vs Mobile 390x844 Safe Area)
+     ========================================================================== */
+  .stage-canvas {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    transition: padding 220ms var(--ease);
+  }
+  [data-viewport="mobile"] .stage-canvas { padding: 14px; overflow: auto; }
+
+  .device-frame {
+    width: 100%;
+    height: 100%;
+    background: var(--md-surface);
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    overflow: hidden;
+    transition: width 240ms var(--ease), height 240ms var(--ease), border-radius 240ms var(--ease);
+  }
+  [data-viewport="mobile"] .device-frame {
+    width: 390px;
+    height: min(844px, calc(100vh - 78px));
+    min-height: 620px;
+    border-radius: 30px;
+    border: 1px solid var(--md-outline);
+    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.22);
+    flex-shrink: 0;
+  }
+
+  .android-status-bar {
+    display: none;
+    height: 28px;
+    padding: 0 18px;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--md-on-surface);
+    background: var(--md-surface);
+    flex-shrink: 0;
+    z-index: 60;
+  }
+  [data-viewport="mobile"] .android-status-bar { display: flex; }
+
+  .android-nav-wrap { position: relative; flex-shrink: 0; }
+  .android-nav-bar {
+    display: none;
+    height: 48px;
+    background: var(--md-surface-lowest);
+    border-top: 1px solid var(--md-outline-variant);
+    align-items: center;
+    justify-content: space-around;
+    padding: 0 42px;
+    z-index: 90;
+    color: var(--md-on-surface-variant);
+  }
+  [data-viewport="mobile"] .android-nav-bar { display: flex; }
+  .android-nav-label {
+    position: absolute;
+    right: 16px;
+    bottom: 2px;
+    font-size: 9px;
+    color: var(--md-on-surface-variant);
+    opacity: 0.55;
+    pointer-events: none;
+  }
+
+  /* ==========================================================================
+     Shared App Viewport & Cadence 4-View Navigation Shell
+     ========================================================================== */
+  .app-viewport {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    overflow: hidden;
+  }
+
+  .home-shell {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+  }
+  [data-viewport="mobile"] .home-shell { flex-direction: column; }
+
+  .nav-rail {
+    width: 84px;
+    background: var(--md-surface-low);
+    border-right: 1px solid var(--md-outline-variant);
+    padding: 18px 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  [data-viewport="mobile"] .nav-rail { display: none; }
+
+  .rail-item {
+    width: 64px;
+    padding: 8px 4px;
+    border-radius: 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    color: var(--md-on-surface-variant);
+    font-size: 11.5px;
+    font-weight: 500;
+    transition: all 180ms var(--ease);
+  }
+  .rail-pill {
+    width: 48px;
+    height: 30px;
+    border-radius: var(--radius-pill);
+    display: grid;
+    place-items: center;
+    transition: background 180ms var(--ease), color 180ms var(--ease);
+  }
+  .rail-item:hover .rail-pill { background: var(--md-surface-container); color: var(--md-on-surface); }
+  .rail-item.active { color: var(--md-on-surface); font-weight: 600; }
+  .rail-item.active .rail-pill {
+    background: var(--md-primary-container);
+    color: var(--md-on-primary-container);
+  }
+
+  .nav-bar-mobile {
+    display: none;
+    height: 62px;
+    background: var(--md-surface-low);
+    border-top: 1px solid var(--md-outline-variant);
+    align-items: center;
+    justify-content: space-around;
+    padding: 0 8px;
+    flex-shrink: 0;
+  }
+  [data-viewport="mobile"] .nav-bar-mobile { display: flex; }
+  .nav-bar-mobile .rail-item { width: auto; flex: 1; padding: 6px 2px; }
+  .nav-bar-mobile .rail-pill { height: 26px; width: 46px; }
+
+  .home-main {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    background: var(--md-surface);
+  }
+  .home-inner {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 28px 36px 40px;
+  }
+  [data-viewport="mobile"] .home-inner { padding: 14px 16px 24px; }
+
+  .home-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 24px;
+    flex-wrap: wrap;
+  }
+  [data-viewport="mobile"] .home-header { gap: 10px; margin-bottom: 16px; }
+  .home-header-left { display: flex; align-items: center; gap: 14px; }
+  .home-title { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; }
+  [data-viewport="mobile"] .home-title { font-size: 20px; }
+
+  .media-seg {
+    display: inline-flex;
+    background: var(--md-surface-container);
+    border: 1px solid var(--md-outline-variant);
+    border-radius: var(--radius-pill);
+    padding: 3px;
+    gap: 2px;
+  }
+  .media-seg-btn {
+    padding: 5px 14px;
+    border-radius: var(--radius-pill);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--md-on-surface-variant);
+    transition: all 200ms var(--ease);
+  }
+  .media-seg-btn.active {
+    background: var(--md-surface-low);
+    color: var(--md-on-surface);
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.07);
+  }
+
+  .home-header-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1;
+    justify-content: flex-end;
+    max-width: 440px;
+  }
+  [data-viewport="mobile"] .home-header-right { max-width: none; width: 100%; order: 3; }
+
+  .search-pill {
+    flex: 1;
+    height: 40px;
+    background: var(--md-surface-low);
+    border: 1px solid var(--md-outline-variant);
+    border-radius: var(--radius-pill);
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    transition: border-color 180ms var(--ease);
+  }
+  .search-pill:focus-within { border-color: var(--md-primary); }
+  .search-pill input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    font-size: 13.5px;
+    outline: none;
+  }
+  .search-pill input::placeholder { color: var(--md-on-surface-variant); }
+
+  .icon-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: var(--radius-pill);
+    display: grid;
+    place-items: center;
+    color: var(--md-on-surface-variant);
+    transition: background 160ms var(--ease), color 160ms var(--ease);
+    position: relative;
+    flex-shrink: 0;
+  }
+  .icon-btn:hover { background: var(--md-surface-container); color: var(--md-on-surface); }
+
+  .sec-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-top: 24px;
+    margin-bottom: 12px;
+  }
+  .sec-head:first-child { margin-top: 0; }
+  .sec-title { font-size: 16px; font-weight: 600; }
+  .sec-meta { font-size: 12.5px; color: var(--md-on-surface-variant); }
+
+  /* Continue Reading Strip */
+  .continue-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 26px;
+  }
+  [data-viewport="mobile"] .continue-row {
+    display: flex;
+    overflow-x: auto;
+    gap: 12px;
+    padding-bottom: 4px;
+    scrollbar-width: none;
+  }
+  [data-viewport="mobile"] .continue-row::-webkit-scrollbar { display: none; }
+
+  .continue-card {
+    background: var(--md-surface-low);
+    border: 1px solid var(--md-outline-variant);
+    border-radius: var(--radius-card);
+    padding: 12px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    cursor: pointer;
+    text-align: left;
+    box-shadow: var(--card-shadow);
+    transition: transform 220ms var(--ease), border-color 220ms var(--ease), box-shadow 220ms var(--ease);
+  }
+  [data-viewport="mobile"] .continue-card { min-width: 264px; flex-shrink: 0; }
+  .continue-card:hover {
+    transform: scale(1.012);
+    border-color: var(--md-outline);
+    box-shadow: var(--card-shadow-hover);
+  }
+  .continue-thumb {
+    width: 50px;
+    height: 74px;
+    border-radius: 9px;
+    overflow: hidden;
+    border: 1px solid var(--md-outline-variant);
+    flex-shrink: 0;
+  }
+  .continue-info { flex: 1; min-width: 0; }
+  .continue-name {
+    font-size: 14.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-bottom: 3px;
+  }
+  .continue-sub { font-size: 12.5px; color: var(--md-on-surface-variant); margin-bottom: 10px; }
+  .progress-track { height: 3px; background: var(--md-surface-high); border-radius: 99px; overflow: hidden; }
+  .progress-fill { height: 100%; background: var(--md-primary); border-radius: 99px; }
+
+  /* Mihon-Inspired Clean 2:3 Cover Grid (Top-Left Unread Badge + Bottom Soft Scrim Title) */
+  .comic-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 18px;
+  }
+  [data-viewport="mobile"] .comic-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .comic-card {
+    position: relative;
+    aspect-ratio: 2 / 3;
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    border: 1px solid var(--md-outline-variant);
+    background: var(--md-surface-container);
+    cursor: pointer;
+    box-shadow: var(--card-shadow);
+    transition: transform 220ms var(--ease), border-color 220ms var(--ease), box-shadow 220ms var(--ease);
+  }
+  .comic-card:hover {
+    transform: translateY(-2px) scale(1.012);
+    border-color: var(--md-outline);
+    box-shadow: var(--card-shadow-hover);
+  }
+  .comic-card svg.cover-svg { width: 100%; height: 100%; display: block; }
+
+  /* Restrained Top-Left Unread Badge (Mihon signature) */
+  .unread-badge {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    height: 20px;
+    min-width: 22px;
+    padding: 0 6px;
+    border-radius: 6px;
+    background: var(--md-primary);
+    color: var(--md-on-primary);
+    font-size: 11px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  }
+  [data-viewport="mobile"] .unread-badge { top: 6px; left: 6px; height: 18px; font-size: 10.5px; }
+
+  /* Bottom Soft Gradient Scrim Title (Zero external clutter) */
+  .cover-scrim {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 28px 10px 10px;
+    background: linear-gradient(to top, rgba(12, 14, 19, 0.84) 0%, rgba(12, 14, 19, 0.44) 58%, transparent 100%);
+    color: #F6F7FA;
+    text-align: left;
+    pointer-events: none;
+  }
+  [data-viewport="mobile"] .cover-scrim { padding: 22px 7px 7px; }
+  .cover-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1.28;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  }
+  [data-viewport="mobile"] .cover-title { font-size: 12px; }
+
+  /* Desktop Hover Quick-Resume Icon (Desktop only, reinforces native desktop craft) */
+  .cover-quick-play {
+    position: absolute;
+    right: 9px;
+    bottom: 9px;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: var(--md-primary);
+    color: var(--md-on-primary);
+    display: grid;
+    place-items: center;
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 180ms var(--ease), transform 180ms var(--ease);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  }
+  .comic-card:hover .cover-quick-play { opacity: 1; transform: translateY(0); }
+  [data-viewport="mobile"] .cover-quick-play { display: none; }
+
+  /* Video Grid (for 影视 | 漫画 toggle comparison) */
+  .video-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 18px;
+  }
+  [data-viewport="mobile"] .video-grid { grid-template-columns: 1fr; gap: 12px; }
+  .video-card { display: flex; flex-direction: column; gap: 8px; cursor: pointer; text-align: left; }
+  .video-thumb {
+    aspect-ratio: 16 / 9;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--md-outline-variant);
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  /* Together & Shared Buttons */
+  .space-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+  [data-viewport="mobile"] .space-grid { grid-template-columns: 1fr; gap: 14px; }
+  .space-card {
+    background: var(--md-surface-low);
+    border: 1px solid var(--md-outline-variant);
+    border-radius: var(--radius-card);
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    box-shadow: var(--card-shadow);
+  }
+  .space-icon { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; }
+  .space-bookmark {
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--md-surface-container);
+    border: 1px solid var(--md-outline-variant);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12.5px;
+  }
+  .btn-row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .btn-primary {
+    padding: 9px 16px;
+    border-radius: var(--radius-pill);
+    background: var(--mode-accent);
+    color: var(--mode-on-accent);
+    font-size: 13px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: opacity 160ms var(--ease);
+  }
+  .btn-primary:hover { opacity: 0.9; }
+  .btn-tonal {
+    padding: 9px 15px;
+    border-radius: var(--radius-pill);
+    background: var(--md-surface-container);
+    color: var(--md-on-surface);
+    border: 1px solid var(--md-outline-variant);
+    font-size: 13px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 160ms var(--ease);
+  }
+  .btn-tonal:hover { background: var(--md-surface-high); }
+  .btn-tonal.fav-on {
+    background: var(--md-tertiary-container);
+    color: var(--md-on-tertiary-container);
+    border-color: transparent;
+  }
+
+  .empty-state {
+    max-width: 420px;
+    margin: 56px auto;
+    padding: 32px 24px;
+    text-align: center;
+    background: var(--md-surface-low);
+    border: 1px solid var(--md-outline-variant);
+    border-radius: var(--radius-card);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  .empty-icon {
+    width: 52px;
+    height: 52px;
+    border-radius: 16px;
+    background: var(--md-primary-container);
+    color: var(--md-on-primary-container);
+    display: grid;
+    place-items: center;
+  }
+
+  /* ==========================================================================
+     Comic Detail View (Desktop Native Split-Pane vs Mobile Mihon Vertical Flow)
+     ========================================================================== */
+  .detail-shell {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    background: var(--md-surface);
+    position: relative;
+    overflow: hidden;
+  }
+
+  .detail-main-wrap {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .detail-topbar {
+    height: 54px;
+    padding: 0 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--md-outline-variant);
+    background: var(--md-surface-low);
+    flex-shrink: 0;
+    z-index: 15;
+  }
+  [data-viewport="mobile"] .detail-topbar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 48px;
+    padding: 0 8px;
+    background: transparent;
+    border-bottom: none;
+  }
+
+  /* Desktop Split-Pane Grid (Left 356px Fixed Info + Right Scrollable Chapters) */
+  .detail-body {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 356px minmax(0, 1fr);
+    overflow: hidden;
+  }
+  [data-viewport="mobile"] .detail-body {
+    display: block;
+    overflow-y: auto;
+    padding-bottom: 84px;
+  }
+
+  /* Left / Top Info Column */
+  .detail-info-pane {
+    position: relative;
+    border-right: 1px solid var(--md-outline-variant);
+    background: var(--md-surface);
+    overflow-y: auto;
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  [data-viewport="mobile"] .detail-info-pane {
+    border-right: none;
+    overflow: visible;
+    padding: 56px 16px 16px;
+    gap: 14px;
+  }
+
+  /* Soft Blurred Cover Backdrop Banner (Mihon signature) */
+  .detail-backdrop {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 168px;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 0;
+  }
+  [data-viewport="mobile"] .detail-backdrop { height: 210px; }
+  .detail-backdrop-art {
+    width: 100%;
+    height: 100%;
+    transform: scale(1.22);
+    filter: blur(22px) saturate(1.1);
+    opacity: 0.36;
+  }
+  .detail-backdrop::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(to bottom, transparent 15%, var(--md-surface) 100%);
+  }
+
+  .detail-hero {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    gap: 16px;
+    align-items: flex-end;
+  }
+  .detail-cover {
+    width: 112px;
+    aspect-ratio: 2 / 3;
+    border-radius: 12px;
+    overflow: hidden;
+    border: 1px solid var(--md-outline-variant);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+    flex-shrink: 0;
+  }
+  [data-viewport="mobile"] .detail-cover { width: 96px; }
+  .detail-cover svg { width: 100%; height: 100%; }
+
+  .detail-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; padding-bottom: 4px; }
+  .detail-title { font-size: 21px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
+  [data-viewport="mobile"] .detail-title { font-size: 19px; }
+  .detail-author { font-size: 13px; color: var(--md-on-surface-variant); display: flex; align-items: center; gap: 6px; }
+  .detail-status-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--md-primary);
+    font-weight: 500;
+  }
+
+  .detail-actions {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  [data-viewport="mobile"] .detail-actions {
+    flex-direction: row;
+    gap: 8px;
+  }
+  [data-viewport="mobile"] .detail-desktop-cta { display: none; }
+  .detail-action-secondary { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; }
+  .detail-action-secondary button { justify-content: center; }
+
+  .detail-synopsis {
+    position: relative;
+    z-index: 1;
+    font-size: 13px;
+    color: var(--md-on-surface-variant);
+    line-height: 1.62;
+  }
+  [data-viewport="mobile"] .detail-synopsis.clamped {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .synopsis-toggle {
+    display: none;
+    font-size: 12px;
+    color: var(--md-primary);
+    font-weight: 500;
+    margin-top: 2px;
+  }
+  [data-viewport="mobile"] .synopsis-toggle { display: inline-block; }
+
+  .genre-row {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .genre-chip {
+    padding: 3px 10px;
+    border-radius: 8px;
+    background: var(--md-surface-container);
+    border: 1px solid var(--md-outline-variant);
+    font-size: 11.5px;
+    color: var(--md-on-surface-variant);
+  }
+
+  /* Right / Bottom Chapters Pane */
+  .detail-chapters-pane {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--md-surface);
+  }
+  [data-viewport="mobile"] .detail-chapters-pane {
+    overflow: visible;
+    border-top: 1px solid var(--md-outline-variant);
+  }
+
+  .chapters-toolbar {
+    padding: 16px 26px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+  [data-viewport="mobile"] .chapters-toolbar { padding: 14px 16px 8px; }
+  .chapter-filter-input {
+    height: 34px;
+    width: 196px;
+    padding: 0 12px;
+    border-radius: var(--radius-pill);
+    background: var(--md-surface-low);
+    border: 1px solid var(--md-outline-variant);
+    font-size: 12.5px;
+    outline: none;
+  }
+  .chapter-filter-input:focus { border-color: var(--md-primary); }
+  [data-viewport="mobile"] .chapter-filter-input { display: none; }
+
+  .detail-chapter-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0 20px 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  [data-viewport="mobile"] .detail-chapter-scroll { overflow: visible; padding: 0 10px 16px; }
+
+  .detail-ch-item {
+    width: 100%;
+    padding: 12px 14px;
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    text-align: left;
+    transition: background 160ms var(--ease);
+  }
+  .detail-ch-item:hover { background: var(--md-surface-container); }
+  .detail-ch-item.current {
+    background: var(--md-primary-container);
+    color: var(--md-on-primary-container);
+  }
+  .detail-ch-item.read { opacity: 0.56; }
+  .detail-ch-title { font-size: 14px; font-weight: 500; }
+  .detail-ch-item.current .detail-ch-title { font-weight: 600; }
+  .detail-ch-sub { font-size: 12px; color: var(--md-on-surface-variant); margin-top: 2px; }
+  .detail-ch-item.current .detail-ch-sub { color: var(--md-on-primary-container); opacity: 0.85; }
+
+  /* Mobile Floating Continue Reading FAB (Strictly above 48dp 3-Button Bar) */
+  .mobile-detail-fab {
+    display: none;
+    position: absolute;
+    right: 16px;
+    bottom: 16px;
+    height: 46px;
+    padding: 0 18px;
+    border-radius: 16px;
+    background: var(--md-primary);
+    color: var(--md-on-primary);
+    font-size: 13.5px;
+    font-weight: 600;
+    align-items: center;
+    gap: 7px;
+    box-shadow: 0 6px 20px rgba(20, 24, 32, 0.24);
+    z-index: 25;
+  }
+  [data-viewport="mobile"] .mobile-detail-fab { display: inline-flex; }
+
+  /* ==========================================================================
+     Comic Reader View (Desktop Non-Blocking Docked Drawer vs Mobile Bottom Sheet)
+     ========================================================================== */
+  .reader-shell {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    flex-direction: row;
+    overflow: hidden;
+    background: var(--paper-auto);
+    transition: background 220ms var(--ease);
+  }
+  .reader-shell[data-paper="white"] { background: var(--paper-white); }
+  .reader-shell[data-paper="sepia"] { background: var(--paper-sepia); }
+  .reader-shell[data-paper="black"] { background: var(--paper-black); }
+
+  .reader-stage {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* Top Overlay Column (Strict Vertical Flow — Zero Overlap) */
+  .reader-top-flow {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    pointer-events: none;
+  }
+
+  .reader-top-hud {
+    background: var(--hud-bg);
+    backdrop-filter: var(--hud-blur);
+    -webkit-backdrop-filter: var(--hud-blur);
+    border-bottom: 1px solid var(--md-outline-variant);
+    padding: 8px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    pointer-events: auto;
+    transition: transform 220ms var(--ease), opacity 220ms var(--ease);
+  }
+  .reader-shell.hud-hidden .reader-top-hud {
+    transform: translateY(-100%);
+    opacity: 0;
+    pointer-events: none;
+  }
+  [data-viewport="mobile"] .reader-top-hud {
+    padding: 6px 10px;
+    gap: 6px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  [data-viewport="mobile"] .hud-right {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    justify-content: flex-start;
+    scrollbar-width: none;
+    padding-bottom: 1px;
+  }
+  [data-viewport="mobile"] .hud-right::-webkit-scrollbar { display: none; }
+
+  .hud-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+  .hud-title-col { min-width: 0; }
+  .hud-chapter {
+    font-size: 14px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .hud-progress-sub {
+    font-size: 11.5px;
+    color: var(--md-on-surface-variant);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .hud-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+
+  .mode-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: var(--radius-pill);
+    background: var(--mode-container);
+    color: var(--mode-on-container);
+    font-size: 12px;
+    font-weight: 600;
+    position: relative;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background 220ms var(--ease), color 220ms var(--ease);
+  }
+  .online-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--sem-success); flex-shrink: 0; }
+  .mini-seg {
+    display: inline-flex;
+    background: var(--md-surface-container);
+    border: 1px solid var(--md-outline-variant);
+    border-radius: var(--radius-pill);
+    padding: 2px;
+    flex-shrink: 0;
+  }
+  .mini-seg-btn {
+    padding: 4px 9px;
+    border-radius: var(--radius-pill);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--md-on-surface-variant);
+    white-space: nowrap;
+    transition: all 180ms var(--ease);
+  }
+  .mini-seg-btn.active {
+    background: var(--mode-accent);
+    color: var(--mode-on-accent);
+    font-weight: 600;
+  }
+
+  .hud-chip-btn {
+    height: 34px;
+    padding: 0 11px;
+    border-radius: var(--radius-pill);
+    background: var(--md-surface-container);
+    border: 1px solid var(--md-outline-variant);
+    color: var(--md-on-surface);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: all 160ms var(--ease);
+  }
+  .hud-chip-btn:hover { background: var(--md-surface-high); }
+  .hud-chip-btn.active {
+    background: var(--mode-accent);
+    color: var(--mode-on-accent);
+    border-color: transparent;
+  }
+
+  .top-banners {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 14px 0;
+    pointer-events: none;
+  }
+  .flow-banner {
+    pointer-events: auto;
+    max-width: 540px;
+    padding: 7px 14px;
+    border-radius: var(--radius-pill);
+    background: var(--hud-bg);
+    backdrop-filter: var(--hud-blur);
+    border: 1px solid var(--md-outline-variant);
+    box-shadow: var(--bubble-shadow);
+    font-size: 12.5px;
+    color: var(--md-on-surface);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    animation: bannerIn 200ms var(--ease);
+  }
+  .flow-banner.warning { background: var(--sem-warning-bg); color: var(--sem-warning-fg); border-color: transparent; }
+  .flow-banner.duo-accent { background: var(--md-tertiary-container); color: var(--md-on-tertiary-container); border-color: transparent; }
+  .banner-link {
+    font-weight: 600;
+    color: var(--mode-accent);
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--md-surface-low);
+  }
+  @keyframes bannerIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
+
+  /* Poke Ripple & Glow */
+  .poke-ripple-ring {
+    position: absolute;
+    inset: -2px;
+    border-radius: var(--radius-pill);
+    border: 2px solid var(--md-tertiary);
+    pointer-events: none;
+    opacity: 0;
+  }
+  .poke-ripple-ring.play { animation: pokeRipple 760ms var(--ease) forwards; }
+  .poke-ripple-ring.play-delay { animation: pokeRipple 760ms var(--ease) 140ms forwards; }
+  @keyframes pokeRipple { 0% { transform: scale(0.96); opacity: 0.78; } 100% { transform: scale(1.48); opacity: 0; } }
+  .poke-edge-glow {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 35;
+    box-shadow: inset 0 0 60px rgba(150, 79, 94, 0.24);
+    opacity: 0;
+    transition: opacity 280ms var(--ease);
+  }
+  .poke-edge-glow.show { opacity: 1; }
+
+  /* Reader Pages Canvas */
+  .reader-viewport {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    position: relative;
+    scroll-behavior: smooth;
+  }
+  .reader-viewport.pin-mode { cursor: crosshair; }
+
+  .pages-track {
+    margin: 0 auto;
+    padding: 68px 24px 128px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+  }
+  [data-viewport="mobile"] #btnNextChapter { flex-direction: column-reverse; }
+  [data-viewport="mobile"] .pages-track { padding: 92px 10px 132px; gap: 6px; }
+  .pages-track.paged-mode {
+    height: 100%;
+    min-height: 100%;
+    justify-content: center;
+    padding: 64px 24px 108px;
+  }
+  .pages-track.paged-mode .comic-page-frame {
+    height: min(100%, calc(100vh - 232px));
+    width: auto;
+    max-width: min(100%, var(--page-max-w, 620px));
+  }
+  .pages-track.double-mode { flex-direction: row; justify-content: center; align-items: center; gap: 8px; }
+  .pages-track.double-mode .comic-page-frame {
+    height: min(100%, calc(100vh - 240px));
+    width: auto;
+    max-width: 47%;
+  }
+  .pages-track.double-mode.rtl { flex-direction: row-reverse; }
+
+  .comic-page-frame {
+    position: relative;
+    width: min(100%, var(--page-max-w, 620px));
+    aspect-ratio: 600 / 820;
+    background: #FFFFFF;
+    border-radius: 6px;
+    overflow: visible;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
+    flex-shrink: 0;
+    user-select: none;
+  }
+  .pages-track.double-mode .comic-page-frame { max-width: 47%; }
+  .comic-page-art { width: 100%; height: 100%; border-radius: 6px; overflow: hidden; position: relative; }
+  .comic-page-art svg { width: 100%; height: 100%; }
+
+  .page-error-card {
+    width: 100%;
+    height: 100%;
+    background: var(--md-surface-container);
+    border: 1px solid var(--md-outline-variant);
+    border-radius: 6px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 28px;
+    text-align: center;
+    gap: 12px;
+  }
+
+  /* Normalized Panel Bubbles */
+  .bubble-layer { position: absolute; inset: 0; pointer-events: none; z-index: 15; transition: opacity 200ms var(--ease); }
+  .bubble-layer.hidden { opacity: 0; }
+  .panel-pin { position: absolute; transform: translate(-50%, -50%); pointer-events: auto; z-index: 16; }
+  .pin-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 2px solid #FFFFFF;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+    cursor: pointer;
+    transition: transform 160ms var(--ease);
+  }
+  .pin-dot:hover { transform: scale(1.22); }
+  .panel-pin.pulse .pin-dot { animation: pinPulse 900ms var(--ease) 2; }
+  @keyframes pinPulse {
+    0% { box-shadow: 0 0 0 0 rgba(47, 101, 117, 0.55); }
+    100% { box-shadow: 0 0 0 14px rgba(47, 101, 117, 0); }
+  }
+  .pin-card {
+    position: absolute;
+    left: 10px;
+    top: -10px;
+    min-width: 112px;
+    max-width: 196px;
+    padding: 6px 10px;
+    border-radius: 12px;
+    background: var(--bubble-bg);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid var(--md-outline-variant);
+    box-shadow: var(--bubble-shadow);
+    color: var(--md-on-surface);
+    font-size: 12px;
+    line-height: 1.4;
+    cursor: pointer;
+    transition: opacity 160ms var(--ease), transform 160ms var(--ease);
+  }
+  .panel-pin.flip-left .pin-card { left: auto; right: 10px; }
+  .panel-pin.collapsed .pin-card { opacity: 0; pointer-events: none; transform: scale(0.92); }
+  .pin-author { display: flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; color: var(--md-on-surface-variant); margin-bottom: 2px; }
+  .pin-avatar-dot { width: 14px; height: 14px; border-radius: 50%; color: #FFFFFF; font-size: 9px; font-weight: 700; display: grid; place-items: center; flex-shrink: 0; }
+
+  .bubble-composer {
+    position: absolute;
+    z-index: 30;
+    width: 244px;
+    padding: 10px;
+    border-radius: 14px;
+    background: var(--md-surface-low);
+    border: 1px solid var(--md-outline);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    animation: bannerIn 160ms var(--ease);
+  }
+  .composer-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--md-on-surface-variant); }
+  .composer-input-row { display: flex; gap: 6px; }
+  .composer-input-row input {
+    flex: 1;
+    min-width: 0;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 9px;
+    background: var(--md-surface-container);
+    border: 1px solid var(--md-outline-variant);
+    font-size: 12.5px;
+    outline: none;
+  }
+  .composer-input-row input:focus { border-color: var(--mode-accent); }
+  .composer-send { height: 32px; padding: 0 12px; border-radius: 9px; background: var(--mode-accent); color: var(--mode-on-accent); font-size: 12px; font-weight: 600; }
+  .quick-chips { display: flex; gap: 5px; flex-wrap: wrap; }
+  .quick-chip { padding: 2px 8px; border-radius: var(--radius-pill); background: var(--md-surface-container); font-size: 11px; color: var(--md-on-surface-variant); }
+  .quick-chip:hover { color: var(--md-on-surface); background: var(--md-surface-high); }
+
+  /* Party Right-Edge Avatar Page Rail */
+  .avatar-rail {
+    position: absolute;
+    right: 14px;
+    top: 50%;
+    transform: translateY(-50%);
+    height: min(360px, 56%);
+    width: 34px;
+    z-index: 32;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    pointer-events: auto;
+  }
+  [data-mode="party"] .avatar-rail { display: flex; }
+  [data-viewport="mobile"] .avatar-rail { right: 6px; width: 28px; }
+  .rail-track-line { position: absolute; top: 14px; bottom: 14px; left: 50%; width: 2px; transform: translateX(-50%); background: var(--md-outline-variant); border-radius: 99px; }
+  .rail-end-label { font-size: 10px; color: var(--md-on-surface-variant); background: var(--hud-bg); padding: 1px 5px; border-radius: 6px; z-index: 2; }
+  .rail-nodes { position: absolute; top: 26px; bottom: 26px; left: 0; right: 0; }
+  .rail-avatar-node {
+    position: absolute;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    color: #FFFFFF;
+    font-size: 11px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+    border: 2px solid var(--md-surface-low);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+    transition: top 300ms var(--ease), transform 160ms var(--ease);
+    z-index: 3;
+  }
+  .rail-avatar-node:hover { transform: translate(-50%, -50%) scale(1.14); }
+  .rail-avatar-node.is-me { box-shadow: 0 0 0 2px var(--md-secondary); }
+  .rail-popover {
+    position: absolute;
+    right: 44px;
+    width: 210px;
+    padding: 12px;
+    border-radius: 14px;
+    background: var(--md-surface-low);
+    border: 1px solid var(--md-outline-variant);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+    z-index: 38;
+    display: none;
+    flex-direction: column;
+    gap: 8px;
+    animation: bannerIn 160ms var(--ease);
+  }
+  .rail-popover.show { display: flex; }
+  .rail-pop-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; }
+  .rail-pop-quote { font-size: 12px; color: var(--md-on-surface-variant); background: var(--md-surface-container); padding: 6px 8px; border-radius: 8px; }
+
+  /* Floating Return Pill & Bottom HUD */
+  .floating-return-wrap {
+    position: absolute;
+    left: 50%;
+    bottom: 112px;
+    transform: translateX(-50%);
+    z-index: 36;
+    display: flex;
+    gap: 8px;
+    pointer-events: none;
+  }
+  .reader-shell.hud-hidden .floating-return-wrap { bottom: 20px; }
+  .floating-return-pill {
+    pointer-events: auto;
+    padding: 7px 14px;
+    border-radius: var(--radius-pill);
+    background: var(--md-surface-low);
+    border: 1px solid var(--md-outline);
+    box-shadow: var(--bubble-shadow);
+    color: var(--md-on-surface);
+    font-size: 12.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    animation: bannerIn 180ms var(--ease);
+  }
+  .floating-return-pill.accent { background: var(--mode-container); color: var(--mode-on-container); border-color: transparent; }
+
+  .corner-page-badge {
+    position: absolute;
+    right: 16px;
+    bottom: 14px;
+    padding: 3px 9px;
+    border-radius: var(--radius-pill);
+    background: var(--hud-bg);
+    color: var(--md-on-surface-variant);
+    font-size: 11px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 200ms var(--ease);
+    z-index: 25;
+  }
+  .reader-shell.hud-hidden .corner-page-badge { opacity: 0.72; }
+
+  .reader-bottom-hud {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    background: var(--hud-bg);
+    backdrop-filter: var(--hud-blur);
+    -webkit-backdrop-filter: var(--hud-blur);
+    border-top: 1px solid var(--md-outline-variant);
+    padding: 10px 20px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: transform 220ms var(--ease), opacity 220ms var(--ease);
+  }
+  .reader-shell.hud-hidden .reader-bottom-hud { transform: translateY(100%); opacity: 0; pointer-events: none; }
+  [data-viewport="mobile"] .reader-bottom-hud { padding: 8px 14px 10px; }
+
+  .slider-row { display: flex; align-items: center; gap: 12px; max-width: 720px; width: 100%; margin: 0 auto; }
+  .slider-num { font-size: 12px; color: var(--md-on-surface-variant); min-width: 24px; text-align: center; }
+  .page-slider { flex: 1; accent-color: var(--mode-accent); height: 4px; cursor: pointer; }
+
+  .bottom-actions { display: flex; align-items: center; justify-content: space-between; max-width: 720px; width: 100%; margin: 0 auto; gap: 6px; }
+  .bottom-act-btn {
+    height: 36px;
+    padding: 0 12px;
+    border-radius: var(--radius-pill);
+    color: var(--md-on-surface);
+    font-size: 12.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 160ms var(--ease);
+  }
+  .bottom-act-btn:hover { background: var(--md-surface-container); }
+  .bottom-act-btn.active { background: var(--mode-container); color: var(--mode-on-container); }
+  [data-viewport="mobile"] .bottom-act-btn {
+    flex-direction: column;
+    gap: 2px;
+    height: auto;
+    padding: 4px 6px;
+    font-size: 10.5px;
+    white-space: nowrap;
+  }
+  [data-viewport="mobile"] .bottom-actions { justify-content: space-around; gap: 2px; }
+
+  /* ==========================================================================
+     Desktop Non-Blocking Docked Drawer vs Mobile ModalBottomSheet
+     ========================================================================== */
+  .sheet-scrim {
+    display: none;
+    position: absolute;
+    inset: 0;
+    background: var(--scrim);
+    z-index: 50;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 200ms var(--ease);
+  }
+  /* Only mobile shows modal backdrop scrim; desktop stays non-blocking! */
+  [data-viewport="mobile"] .sheet-scrim { display: block; }
+  [data-viewport="mobile"] .sheet-scrim.open { opacity: 1; pointer-events: auto; }
+
+  .desktop-dock-drawer {
+    width: 0;
+    overflow: hidden;
+    background: var(--md-surface-low);
+    border-left: 0 solid var(--md-outline-variant);
+    transition: width 220ms var(--ease), border-left-width 220ms var(--ease);
+    flex-shrink: 0;
+    z-index: 55;
+    display: flex;
+    flex-direction: column;
+  }
+  .desktop-dock-drawer.open {
+    width: 320px;
+    border-left-width: 1px;
+  }
+
+  [data-viewport="mobile"] .desktop-dock-drawer {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100% !important;
+    max-height: 70%;
+    border-left: none;
+    border-top: 1px solid var(--md-outline-variant);
+    border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
+    transform: translateY(104%);
+    transition: transform 240ms var(--ease);
+  }
+  [data-viewport="mobile"] .desktop-dock-drawer.open {
+    transform: translateY(0);
+  }
+
+  .drawer-inner {
+    width: 320px;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    overflow-y: auto;
+    flex: 1;
+  }
+  [data-viewport="mobile"] .drawer-inner { width: 100%; padding: 12px 18px 20px; }
+
+  .sheet-handle {
+    display: none;
+    width: 36px;
+    height: 4px;
+    border-radius: 99px;
+    background: var(--md-outline);
+    margin: 0 auto 2px;
+    opacity: 0.5;
+  }
+  [data-viewport="mobile"] .sheet-handle { display: block; }
+
+  .sheet-head { display: flex; align-items: center; justify-content: space-between; }
+  .sheet-title { font-size: 16px; font-weight: 600; }
+  .drawer-note {
+    font-size: 11.5px;
+    color: var(--md-on-surface-variant);
+    background: var(--md-surface-container);
+    padding: 6px 10px;
+    border-radius: 9px;
+  }
+  [data-viewport="mobile"] .drawer-note { display: none; }
+
+  .setting-group { display: flex; flex-direction: column; gap: 8px; }
+  .setting-label { font-size: 12.5px; font-weight: 600; color: var(--md-on-surface-variant); }
+  .paper-swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .paper-swatch {
+    padding: 8px 4px;
+    border-radius: 12px;
+    border: 1.5px solid var(--md-outline-variant);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--md-on-surface-variant);
+  }
+  .paper-swatch.active { border-color: var(--mode-accent); color: var(--md-on-surface); font-weight: 600; }
+  .swatch-dot { width: 24px; height: 24px; border-radius: 50%; border: 1px solid var(--md-outline-variant); }
+
+  .switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    color: var(--md-on-surface);
+    padding: 4px 0;
+  }
+  .m3-switch {
+    width: 38px;
+    height: 22px;
+    border-radius: 99px;
+    background: var(--md-surface-high);
+    border: 1px solid var(--md-outline);
+    position: relative;
+    transition: background 180ms var(--ease);
+  }
+  .m3-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--md-on-surface-variant);
+    transition: transform 180ms var(--ease), background 180ms var(--ease);
+  }
+  .m3-switch.on { background: var(--mode-accent); border-color: transparent; }
+  .m3-switch.on::after { transform: translateX(16px); background: var(--mode-on-accent); }
+
+  .chapter-list { display: flex; flex-direction: column; gap: 5px; }
+  .chapter-row {
+    padding: 10px 12px;
+    border-radius: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13.5px;
+    color: var(--md-on-surface);
+    text-align: left;
+  }
+  .chapter-row:hover { background: var(--md-surface-container); }
+  .chapter-row.current { background: var(--mode-container); color: var(--mode-on-container); font-weight: 600; }
+  .chapter-row.read { color: var(--md-on-surface-variant); opacity: 0.72; }
+
+  .promote-option {
+    padding: 14px;
+    border-radius: 14px;
+    border: 1px solid var(--md-outline-variant);
+    background: var(--md-surface-container);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    text-align: left;
+    transition: border-color 180ms var(--ease);
+  }
+  .promote-option:hover { border-color: var(--md-outline); }
+
+  .hidden-el { display: none !important; }
+</style>
+</head>
+<body>
+<div class="proto-root">
+  <!-- ======================================================================
+       Prototype Control Stage Bar
+       ====================================================================== -->
+  <header class="stage-bar">
+    <div class="stage-brand">
+      <div class="brand-mark">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+      </div>
+      <span class="stage-title">Cadence 漫画交互原型</span>
+      <span class="stage-sub">统一 M3 · 全平台原生</span>
+    </div>
+
+    <div class="stage-controls">
+      <div class="seg" role="group" aria-label="主视图">
+        <button class="seg-btn active" data-stage-view="home">书架主页</button>
+        <button class="seg-btn" data-stage-view="detail">漫画详情</button>
+        <button class="seg-btn" data-stage-view="reader">阅读器</button>
+      </div>
+
+      <div class="seg" role="group" aria-label="共读模式">
+        <button class="seg-btn active" data-stage-mode="solo"><span class="seg-dot" style="background:var(--md-primary)"></span>单人</button>
+        <button class="seg-btn" data-stage-mode="duo"><span class="seg-dot" style="background:var(--md-tertiary)"></span>私密双人</button>
+        <button class="seg-btn" data-stage-mode="party"><span class="seg-dot" style="background:var(--md-secondary)"></span>好友多人</button>
+      </div>
+
+      <div class="seg" role="group" aria-label="视口">
+        <button class="seg-btn active" data-stage-viewport="desktop">桌面端</button>
+        <button class="seg-btn" data-stage-viewport="mobile">手机端 · 三键安全区</button>
+      </div>
+
+      <div class="seg" role="group" aria-label="主题">
+        <button class="seg-btn active" data-stage-theme="light">明亮</button>
+        <button class="seg-btn" data-stage-theme="dark">暗黑</button>
+      </div>
+
+      <select class="stage-select" id="stageEdgeSelect" aria-label="状态模拟">
+        <option value="normal">常规态</option>
+        <option value="empty">模拟：空书架引导</option>
+        <option value="page-error">模拟：单页加载失败</option>
+        <option value="reconnecting">模拟：弱网同步重连</option>
+      </select>
+    </div>
+  </header>
+
+  <!-- ======================================================================
+       Device Frame Stage
+       ====================================================================== -->
+  <main class="stage-canvas">
+    <div class="device-frame" id="deviceFrame">
+      <div class="android-status-bar tabular">
+        <span>21:58</span>
+        <span style="display:inline-flex;align-items:center;gap:6px;">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg>
+          <span>5G · 88%</span>
+        </span>
+      </div>
+
+      <div class="app-viewport">
+        <!-- ================= 1. HOME HUB VIEW ================= -->
+        <section class="home-shell" id="homeView">
+          <nav class="nav-rail" aria-label="主导航">
+            <button class="rail-item active" data-home-tab="discover">
+              <span class="rail-pill"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg></span>
+              <span>发现</span>
+            </button>
+            <button class="rail-item" data-home-tab="together">
+              <span class="rail-pill"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+              <span>同看</span>
+            </button>
+            <button class="rail-item" data-home-tab="sources">
+              <span class="rail-pill"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg></span>
+              <span>来源</span>
+            </button>
+            <button class="rail-item" data-home-tab="settings">
+              <span class="rail-pill"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></span>
+              <span>设置</span>
+            </button>
+          </nav>
+
+          <div class="home-main">
+            <div class="home-inner">
+              <!-- Discover Tab -->
+              <div id="tabDiscover">
+                <div class="home-header">
+                  <div class="home-header-left">
+                    <h1 class="home-title">发现</h1>
+                    <div class="media-seg" role="tablist" aria-label="内容类型">
+                      <button class="media-seg-btn" data-media-type="video">影视</button>
+                      <button class="media-seg-btn active" data-media-type="comic">漫画</button>
+                    </div>
+                  </div>
+                  <div class="home-header-right">
+                    <div class="search-pill">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--md-on-surface-variant)" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                      <input id="homeSearchInput" type="text" placeholder="搜索漫画书名、作者…" aria-label="搜索漫画">
+                    </div>
+                    <button class="icon-btn" id="homeThemeBtn" title="切换明暗主题" aria-label="切换明暗主题">
+                      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div id="discoverComicBody">
+                  <div id="comicFilledContent">
+                    <div class="sec-head">
+                      <h2 class="sec-title">继续阅读</h2>
+                      <span class="sec-meta">点击直达上次页码</span>
+                    </div>
+                    <div class="continue-row" id="continueRow"></div>
+
+                    <div class="sec-head">
+                      <h2 class="sec-title">我的书架</h2>
+                      <span class="sec-meta tabular" id="shelfCountLabel">共 6 部 · 点击封面进详情</span>
+                    </div>
+                    <div class="comic-grid" id="comicGrid"></div>
+                  </div>
+
+                  <div class="empty-state hidden-el" id="comicEmptyState">
+                    <div class="empty-icon">
+                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+                    </div>
+                    <div style="font-size:16px;font-weight:600;">书架还是空的</div>
+                    <div style="font-size:13px;color:var(--md-on-surface-variant);">去发现喜欢的漫画，或添加漫画来源开始阅读</div>
+                    <div class="btn-row" style="margin-top:6px;">
+                      <button class="btn-primary" id="emptyRestoreBtn">查看精选漫画</button>
+                      <button class="btn-tonal" id="emptyGoSourceBtn">添加来源</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="discoverVideoBody" class="hidden-el">
+                  <div class="sec-head">
+                    <h2 class="sec-title">精选片库</h2>
+                    <span class="sec-meta">与漫画共用同一 M3 设计系统与四视图骨架</span>
+                  </div>
+                  <div class="video-grid">
+                    <div class="video-card" onclick="openComicReader('solo', 0)">
+                      <div class="video-thumb" style="background:linear-gradient(135deg,#24344D,#161E2C);color:#DCE6FA;">白昼之海 · 16:9</div>
+                      <div style="font-size:14px;font-weight:600;">白昼之海</div>
+                      <div style="font-size:12px;color:var(--md-on-surface-variant);">全 12 集 · 3 条线路</div>
+                    </div>
+                    <div class="video-card" onclick="openComicReader('solo', 0)">
+                      <div class="video-thumb" style="background:linear-gradient(135deg,#2A3D45,#18242A);color:#D2EEF5;">山谷回声 · 16:9</div>
+                      <div style="font-size:14px;font-weight:600;">山谷回声</div>
+                      <div style="font-size:12px;color:var(--md-on-surface-variant);">全 8 集 · 2 条线路</div>
+                    </div>
+                    <div class="video-card" onclick="openComicReader('solo', 0)">
+                      <div class="video-thumb" style="background:linear-gradient(135deg,#3C2A32,#1F161B);color:#FCE4E9;">夜班电车 · 16:9</div>
+                      <div style="font-size:14px;font-weight:600;">夜班电车</div>
+                      <div style="font-size:12px;color:var(--md-on-surface-variant);">剧场版 · 2 条线路</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Together Tab -->
+              <div id="tabTogether" class="hidden-el">
+                <div class="home-header">
+                  <h1 class="home-title">同看</h1>
+                  <span class="mode-pill" style="background:var(--md-surface-container);color:var(--md-on-surface-variant);">
+                    <span class="online-dot"></span>同步服务已连接
+                  </span>
+                </div>
+                <div class="space-grid">
+                  <div class="space-card">
+                    <div class="space-icon" style="background:var(--md-tertiary-container);color:var(--md-on-tertiary-container);">
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+                    </div>
+                    <div>
+                      <div style="font-size:17px;font-weight:600;margin-bottom:4px;">私密双人空间</div>
+                      <div style="font-size:13px;color:var(--md-on-surface-variant);">两台设备永久锁房，统一承载影视同看与漫画共读</div>
+                    </div>
+                    <div class="space-bookmark">
+                      <div>
+                        <div style="font-weight:600;">继续上次共读 · 白昼钟楼</div>
+                        <div class="tabular" style="color:var(--md-on-surface-variant);font-size:12px;">第 12 话 · 第 2 / 4 页 · 小葵在线</div>
+                      </div>
+                      <button class="btn-primary" style="background:var(--md-tertiary);color:var(--md-on-tertiary);" onclick="openComicReader('duo', 1)">继续</button>
+                    </div>
+                    <div class="btn-row">
+                      <button class="btn-tonal" onclick="openComicDetail('belltower')">查看详情</button>
+                    </div>
+                  </div>
+
+                  <div class="space-card">
+                    <div class="space-icon" style="background:var(--md-secondary-container);color:var(--md-on-secondary-container);">
+                      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                    </div>
+                    <div>
+                      <div style="font-size:17px;font-weight:600;margin-bottom:4px;">好友同看房</div>
+                      <div style="font-size:13px;color:var(--md-on-surface-variant);">凭 6 位房间码加入，支持领读切换与页边头像轨串门</div>
+                    </div>
+                    <div class="space-bookmark">
+                      <div>
+                        <div style="font-weight:600;">周末追漫小队 · 4 人在线</div>
+                        <div class="tabular" style="color:var(--md-on-surface-variant);font-size:12px;">房间码 482 910 · 白昼钟楼 第 12 话</div>
+                      </div>
+                      <button class="btn-primary" style="background:var(--md-secondary);color:var(--md-on-secondary);" onclick="openComicReader('party', 1)">进入</button>
+                    </div>
+                    <div class="btn-row">
+                      <button class="btn-tonal" onclick="openComicReader('party', 0)">体验多人共读</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Sources Tab -->
+              <div id="tabSources" class="hidden-el">
+                <div class="home-header">
+                  <h1 class="home-title">来源</h1>
+                  <div class="media-seg">
+                    <button class="media-seg-btn active">全部</button>
+                    <button class="media-seg-btn">影视</button>
+                    <button class="media-seg-btn">漫画</button>
+                  </div>
+                </div>
+                <div class="space-card" style="gap:12px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <div>
+                      <div style="font-weight:600;">内置漫画示例库</div>
+                      <div style="font-size:12.5px;color:var(--md-on-surface-variant);">本地离线可用 · 6 部矢量漫画示例</div>
+                    </div>
+                    <span class="stage-sub" style="background:var(--md-primary-container);color:var(--md-on-primary-container);">已启用</span>
+                  </div>
+                  <div style="height:1px;background:var(--md-outline-variant);"></div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <div>
+                      <div style="font-weight:600;">内置影视示例库</div>
+                      <div style="font-size:12.5px;color:var(--md-on-surface-variant);">公开测试片源 · 11 路可播线路</div>
+                    </div>
+                    <span class="stage-sub" style="background:var(--md-primary-container);color:var(--md-on-primary-container);">已启用</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Settings Tab -->
+              <div id="tabSettings" class="hidden-el">
+                <div class="home-header"><h1 class="home-title">设置</h1></div>
+                <div class="space-card" style="gap:14px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <div>
+                      <div style="font-weight:600;">外观主题</div>
+                      <div style="font-size:12.5px;color:var(--md-on-surface-variant);">与影视模块共用全局明暗主题</div>
+                    </div>
+                    <div class="media-seg">
+                      <button class="media-seg-btn" id="setLightBtn" onclick="setTheme('light')">明亮</button>
+                      <button class="media-seg-btn" id="setDarkBtn" onclick="setTheme('dark')">暗黑</button>
+                    </div>
+                  </div>
+                  <div style="height:1px;background:var(--md-outline-variant);"></div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <div>
+                      <div style="font-weight:600;">默认阅读方式</div>
+                      <div style="font-size:12.5px;color:var(--md-on-surface-variant);">桌面端支持双页对开与非阻塞侧边抽屉</div>
+                    </div>
+                    <span class="stage-sub">条漫滚读</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <nav class="nav-bar-mobile" aria-label="底部主导航">
+            <button class="rail-item active" data-home-tab="discover">
+              <span class="rail-pill"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg></span>
+              <span>发现</span>
+            </button>
+            <button class="rail-item" data-home-tab="together">
+              <span class="rail-pill"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg></span>
+              <span>同看</span>
+            </button>
+            <button class="rail-item" data-home-tab="sources">
+              <span class="rail-pill"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg></span>
+              <span>来源</span>
+            </button>
+            <button class="rail-item" data-home-tab="settings">
+              <span class="rail-pill"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12M2 12h3m14 0h3M4.93 19.07l2.12-2.12m9.9-9.9 2.12-2.12"/></svg></span>
+              <span>设置</span>
+            </button>
+          </nav>
+        </section>
+
+        <!-- ================= 2. COMIC DETAIL VIEW ================= -->
+        <section class="detail-shell hidden-el" id="detailView">
+          <!-- Keeps Desktop NavigationRail unified across Home & Detail -->
+          <nav class="nav-rail" aria-label="主导航">
+            <button class="rail-item active" onclick="goHomeTab('discover')">
+              <span class="rail-pill"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg></span>
+              <span>发现</span>
+            </button>
+            <button class="rail-item" onclick="goHomeTab('together')">
+              <span class="rail-pill"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+              <span>同看</span>
+            </button>
+            <button class="rail-item" onclick="goHomeTab('sources')">
+              <span class="rail-pill"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg></span>
+              <span>来源</span>
+            </button>
+            <button class="rail-item" onclick="goHomeTab('settings')">
+              <span class="rail-pill"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12M2 12h3m14 0h3M4.93 19.07l2.12-2.12m9.9-9.9 2.12-2.12"/></svg></span>
+              <span>设置</span>
+            </button>
+          </nav>
+
+          <div class="detail-main-wrap">
+            <div class="detail-topbar">
+              <button class="btn-tonal" style="padding:6px 12px;" id="detailBackBtn">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg>
+                <span>返回书架</span>
+              </button>
+              <button class="icon-btn" id="detailThemeBtn" title="切换明暗主题" aria-label="切换明暗主题">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
+              </button>
+            </div>
+
+            <div class="detail-body">
+              <!-- Left (Desktop Fixed Gallery Pane) / Top (Mobile Blurred Header Flow) -->
+              <div class="detail-info-pane">
+                <div class="detail-backdrop">
+                  <div class="detail-backdrop-art" id="detailBackdropArt"></div>
+                </div>
+
+                <div class="detail-hero">
+                  <div class="detail-cover" id="detailCoverBox"></div>
+                  <div class="detail-meta">
+                    <h1 class="detail-title" id="detailTitle">白昼钟楼</h1>
+                    <div class="detail-author" id="detailAuthor">林屿 · 内置漫画库</div>
+                    <div class="detail-status-row">
+                      <span class="online-dot" style="background:var(--md-primary);"></span>
+                      <span id="detailStatus">连载中 · 条漫</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="detail-actions">
+                  <button class="btn-primary detail-desktop-cta" style="justify-content:center;width:100%;height:42px;" id="detailContinueBtn">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                    <span id="detailContinueLabel">继续阅读 · 第 12 话</span>
+                  </button>
+                  <div class="detail-action-secondary">
+                    <button class="btn-tonal fav-on" id="detailFavBtn">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+                      <span id="detailFavLabel">已在书架</span>
+                    </button>
+                    <button class="btn-tonal" id="detailCoreadBtn">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6m3-3h-6"/></svg>
+                      <span>邀请同看</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <p class="detail-synopsis clamped" id="detailSynopsis"></p>
+                  <button class="synopsis-toggle" id="synopsisToggleBtn">展开简介</button>
+                </div>
+
+                <div class="genre-row" id="detailGenres"></div>
+              </div>
+
+              <!-- Right (Desktop Scrollable Chapters) / Bottom (Mobile Chapters) -->
+              <div class="detail-chapters-pane">
+                <div class="chapters-toolbar">
+                  <div style="display:flex;align-items:baseline;gap:8px;">
+                    <span style="font-size:15.5px;font-weight:600;" class="tabular" id="detailChapterCount">共 7 话</span>
+                    <span style="font-size:12px;color:var(--md-on-surface-variant);">已读章节自动置灰</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <input class="chapter-filter-input" id="detailChapterSearch" type="text" placeholder="筛选话次…">
+                    <button class="hud-chip-btn" id="detailSortBtn">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m3 8 4-4 4 4M7 4v16M21 16l-4 4-4-4M17 20V4"/></svg>
+                      <span id="detailSortLabel">倒序</span>
+                    </button>
+                  </div>
+                </div>
+                <div class="detail-chapter-scroll" id="detailChapterList"></div>
+              </div>
+            </div>
+
+            <!-- Mobile Extended FAB strictly above 48dp 3-button bar -->
+            <button class="mobile-detail-fab" id="mobileDetailFab">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+              <span>继续第 12 话</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- ================= 3. COMIC READER VIEW ================= -->
+        <section class="reader-shell hidden-el" id="readerView" data-paper="auto">
+          <div class="reader-stage">
+            <div class="poke-edge-glow" id="pokeEdgeGlow"></div>
+
+            <div class="reader-top-flow">
+              <div class="reader-top-hud" id="readerTopHud">
+                <div class="hud-left">
+                  <button class="icon-btn" id="readerBackBtn" title="返回详情" aria-label="返回详情">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg>
+                  </button>
+                  <div class="hud-title-col">
+                    <div class="hud-chapter" id="readerChapterTitle">第 12 话 · 钟楼之约</div>
+                    <div class="hud-progress-sub tabular">
+                      <span id="readerPageIndicator">第 1 / 4 页</span>
+                      <span id="readerLayoutBadge">· 条漫</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="hud-right">
+                  <!-- Solo -->
+                  <button class="hud-chip-btn" id="btnInviteCoread">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6m3-3h-6"/></svg>
+                    <span>邀请一起看</span>
+                  </button>
+
+                  <!-- Duo -->
+                  <div class="mode-pill hidden-el" id="duoStatusPill" title="点击跳转至小葵所在页" style="cursor:pointer;">
+                    <span class="poke-ripple-ring" id="pokeRing1"></span>
+                    <span class="poke-ripple-ring" id="pokeRing2"></span>
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                    <span class="online-dot"></span>
+                    <span id="duoPartnerText" class="tabular">小葵 · 视口跟随</span>
+                  </div>
+                  <div class="mini-seg hidden-el" id="duoSyncToggle" role="group" aria-label="双人同步方式">
+                    <button class="mini-seg-btn active" data-duo-sync="follow">视口跟随</button>
+                    <button class="mini-seg-btn" data-duo-sync="free">自由翻页</button>
+                  </div>
+                  <button class="hud-chip-btn hidden-el" id="btnSimPartnerTurn">小葵翻页</button>
+                  <button class="hud-chip-btn hidden-el" id="btnPoke" title="轻戳对方一下 (快捷键 P)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48 2.83 2.83M2 12h4m12 0h4"/></svg>
+                    <span>戳一戳</span>
+                  </button>
+
+                  <!-- Party -->
+                  <div class="mode-pill hidden-el" id="partyStatusPill">
+                    <span class="online-dot"></span>
+                    <span class="tabular">周末追漫 · 4 人</span>
+                  </div>
+                  <div class="mini-seg hidden-el" id="partySyncToggle" role="group" aria-label="多人控场方式">
+                    <button class="mini-seg-btn active" data-party-sync="free">自由翻页</button>
+                    <button class="mini-seg-btn" data-party-sync="lead">领读跟随</button>
+                  </div>
+                  <button class="hud-chip-btn hidden-el" id="btnSimHostChapter">房主切话</button>
+
+                  <!-- Co-read Bubble Tools -->
+                  <button class="hud-chip-btn hidden-el" id="btnPinBubble" title="点击分镜任意位置贴上吐槽气泡">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 8v6m-3-3h6"/></svg>
+                    <span>贴气泡</span>
+                  </button>
+                  <button class="hud-chip-btn hidden-el" id="btnToggleBubbles" title="隐藏或过滤分镜气泡 (快捷键 B)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                    <span id="bubbleVisLabel">气泡开</span>
+                  </button>
+                  <button class="icon-btn hidden-el" id="btnDetachSolo" title="退回单人阅读" aria-label="退回单人阅读">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <div class="top-banners" id="topBanners"></div>
+            </div>
+
+            <div class="reader-viewport" id="readerViewport">
+              <div class="pages-track" id="pagesTrack"></div>
+            </div>
+
+            <aside class="avatar-rail" id="avatarRail" aria-label="好友页码轨">
+              <span class="rail-end-label tabular">1</span>
+              <div class="rail-track-line"></div>
+              <div class="rail-nodes" id="railNodes"></div>
+              <span class="rail-end-label tabular">4</span>
+              <div class="rail-popover" id="railPopover"></div>
+            </aside>
+
+            <div class="floating-return-wrap" id="floatingReturnWrap"></div>
+            <div class="corner-page-badge tabular" id="cornerPageBadge">1 / 4</div>
+
+            <div class="reader-bottom-hud" id="readerBottomHud">
+              <div class="slider-row">
+                <span class="slider-num tabular" id="sliderLeftNum">1</span>
+                <input class="page-slider" id="pageSlider" type="range" min="1" max="4" value="1" aria-label="页码进度">
+                <span class="slider-num tabular" id="sliderRightNum">4</span>
+              </div>
+              <div class="bottom-actions">
+                <button class="bottom-act-btn" id="btnPrevChapter">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m15 18-6-6 6-6"/></svg>
+                  <span>上一话</span>
+                </button>
+                <button class="bottom-act-btn" id="btnOpenChapters">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>
+                  <span>目录</span>
+                </button>
+                <button class="bottom-act-btn" id="btnQuickLayout">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="4" y="3" width="16" height="18" rx="2"/><line x1="4" y1="12" x2="20" y2="12"/></svg>
+                  <span id="quickLayoutLabel">切翻页</span>
+                </button>
+                <button class="bottom-act-btn" id="btnOpenSettings">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+                  <span>设置</span>
+                </button>
+                <button class="bottom-act-btn" id="btnNextChapter">
+                  <span>下一话</span>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="sheet-scrim" id="sheetScrim"></div>
+          </div>
+
+          <!-- Unified Drawer: Non-blocking Docked Side Drawer on Desktop / ModalBottomSheet on Mobile -->
+          <aside class="desktop-dock-drawer" id="readerDrawer" aria-label="阅读侧栏">
+            <div class="drawer-inner">
+              <div class="sheet-handle"></div>
+
+              <!-- Drawer Pane: Settings -->
+              <div id="drawerSettingsPane" class="hidden-el" style="display:flex;flex-direction:column;gap:16px;">
+                <div class="sheet-head">
+                  <span class="sheet-title">阅读设置</span>
+                  <button class="icon-btn" onclick="closeDrawer()" aria-label="关闭"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+                </div>
+                <div class="drawer-note">桌面端采用非阻塞侧栏，调节纸色与排版时实时预览画布</div>
+                <div class="setting-group">
+                  <span class="setting-label">阅读方式</span>
+                  <div class="seg" style="width:100%;display:grid;grid-template-columns:repeat(3,1fr);">
+                    <button class="seg-btn active" data-layout="webtoon">条漫</button>
+                    <button class="seg-btn" data-layout="single">单页</button>
+                    <button class="seg-btn" data-layout="double">双页</button>
+                  </div>
+                </div>
+                <div class="setting-group" id="directionSettingGroup">
+                  <span class="setting-label">翻页方向</span>
+                  <div class="seg" style="width:100%;display:grid;grid-template-columns:repeat(2,1fr);">
+                    <button class="seg-btn active" data-dir="ltr">从左到右</button>
+                    <button class="seg-btn" data-dir="rtl">从右到左（日漫）</button>
+                  </div>
+                  <div class="switch-row" id="coverOffsetRow">
+                    <span>封面单页展示（双页对齐）</span>
+                    <button class="m3-switch" id="coverOffsetSwitch" role="switch" aria-checked="false"></button>
+                  </div>
+                </div>
+                <div class="setting-group">
+                  <span class="setting-label">画布纸色</span>
+                  <div class="paper-swatches">
+                    <button class="paper-swatch active" data-paper-pick="auto"><span class="swatch-dot" style="background:linear-gradient(135deg,#F3F5F8 50%,#12141A 50%);"></span><span>跟随</span></button>
+                    <button class="paper-swatch" data-paper-pick="white"><span class="swatch-dot" style="background:#FFFFFF;"></span><span>纯白</span></button>
+                    <button class="paper-swatch" data-paper-pick="sepia"><span class="swatch-dot" style="background:#F5EFE0;"></span><span>米黄</span></button>
+                    <button class="paper-swatch" data-paper-pick="black"><span class="swatch-dot" style="background:#0B0C0F;"></span><span>纯黑</span></button>
+                  </div>
+                </div>
+                <div class="setting-group">
+                  <div style="display:flex;justify-content:space-between;">
+                    <span class="setting-label">画面宽度</span>
+                    <span class="setting-label tabular" id="zoomPctLabel">100%</span>
+                  </div>
+                  <input type="range" min="70" max="125" value="100" id="zoomSlider" class="page-slider">
+                </div>
+              </div>
+
+              <!-- Drawer Pane: Chapters -->
+              <div id="drawerChaptersPane" class="hidden-el" style="display:flex;flex-direction:column;gap:14px;">
+                <div class="sheet-head">
+                  <span class="sheet-title">白昼钟楼 · 目录</span>
+                  <button class="icon-btn" onclick="closeDrawer()" aria-label="关闭"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+                </div>
+                <div class="chapter-list" id="chapterList"></div>
+              </div>
+
+              <!-- Drawer Pane: Hot-Promote -->
+              <div id="drawerPromotePane" class="hidden-el" style="display:flex;flex-direction:column;gap:14px;">
+                <div class="sheet-head">
+                  <span class="sheet-title">邀请一起看</span>
+                  <button class="icon-btn" onclick="closeDrawer()" aria-label="关闭"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+                </div>
+                <div style="font-size:13px;color:var(--md-on-surface-variant);">与观影热升级一致：当前画面保持原位，无缝带对方进入这一页。</div>
+                <button class="promote-option" id="promoteToDuoBtn">
+                  <div style="display:flex;align-items:center;justify-content:space-between;">
+                    <strong style="color:var(--md-tertiary);">私密双人共读</strong>
+                    <span class="stage-sub" style="background:var(--md-tertiary-container);color:var(--md-on-tertiary-container);">已绑定小葵</span>
+                  </div>
+                  <span style="font-size:12.5px;color:var(--md-on-surface-variant);">一键推送当前页码，支持视口跟随、分镜气泡与戳一戳</span>
+                </button>
+                <button class="promote-option" id="promoteToPartyBtn">
+                  <div style="display:flex;align-items:center;justify-content:space-between;">
+                    <strong style="color:var(--md-secondary);">好友多人共读</strong>
+                    <span class="stage-sub tabular" style="background:var(--md-secondary-container);color:var(--md-on-secondary-container);">房码 482 910</span>
+                  </div>
+                  <span style="font-size:12.5px;color:var(--md-on-surface-variant);">支持房主领读与右侧页边好友头像页码轨随时串门</span>
+                </button>
+              </div>
+            </div>
+          </aside>
+        </section>
+      </div>
+
+      <!-- Simulated Android 3-Button System Navigation Bar (48dp Safe Area) -->
+      <div class="android-nav-wrap">
+        <div class="android-nav-bar" aria-label="模拟系统三键导航栏">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><polygon points="17 4 7 12 17 20 17 4"/></svg>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="7"/></svg>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+          <span class="android-nav-label">系统三键安全区 48dp</span>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ==========================================================================
+     Curated Offline Library & Original Vector Covers
+     ========================================================================== */
+  const COMICS = [
+    {
+      id: 'belltower', title: '白昼钟楼', author: '林屿', status: '连载中 · 条漫', unread: 2,
+      sub: '第 12 话 · 2 / 4 页', pct: 50, modeTag: '条漫', currentCh: 12,
+      genres: ['日常', '治愈', '微悬疑'],
+      synopsis: '停摆一年的老城钟楼在某个起风的午后再次响起。两名循声登上窄梯的少年，在静止的巨大齿轮缝隙里发现了一枚夹在去年秋天的折纸鹤，关于这座街区被遗忘的时间秘密由此缓缓转动。',
+      cover: `<svg class="cover-svg" viewBox="0 0 200 300" xmlns="http://www.w3.org/2000/svg">
+        <rect width="200" height="300" fill="#DDE5F0"/>
+        <circle cx="145" cy="72" r="34" fill="#F8F9FB" opacity="0.9"/>
+        <path d="M0 215 Q60 190 120 205 T200 198 L200 300 L0 300 Z" fill="#9BB0CC"/>
+        <rect x="76" y="88" width="48" height="162" fill="#2D436B"/>
+        <polygon points="72,88 100,44 128,88" fill="#1E2F4F"/>
+        <circle cx="100" cy="126" r="14" fill="#F8F9FB"/>
+        <path d="M100 126 L100 116 M100 126 L108 128" stroke="#2D436B" stroke-width="2.2" stroke-linecap="round"/>
+        <rect x="92" y="160" width="16" height="28" rx="8" fill="#E7ECF6" opacity="0.85"/>
+        <path d="M22 252 Q100 236 178 256 L178 300 L22 300 Z" fill="#1A2945" opacity="0.24"/>
+      </svg>`
+    },
+    {
+      id: 'fogpost', title: '雾海邮差', author: '陈青', status: '连载中 · 单页', unread: 1,
+      sub: '第 5 话 · 19 / 28 页', pct: 68, modeTag: '单页', currentCh: 5,
+      genres: ['奇幻', '公路', '旅途'],
+      synopsis: '终年被白雾覆盖的群岛间，只有挂着铜铃的木帆船能辨认航标。年轻邮差阿舟每逢退潮便启程，把迟到多年的信件送往即将搬空的灯塔。',
+      cover: `<svg class="cover-svg" viewBox="0 0 200 300" xmlns="http://www.w3.org/2000/svg">
+        <rect width="200" height="300" fill="#DCEAEF"/>
+        <path d="M0 165 Q55 150 110 168 T200 160 L200 300 L0 300 Z" fill="#83B0BE" opacity="0.55"/>
+        <path d="M0 215 Q75 198 150 216 T200 208 L200 300 L0 300 Z" fill="#2F6575"/>
+        <polygon points="62,195 142,195 128,214 74,214" fill="#183944"/>
+        <path d="M100 195 L100 118 L138 176 Z" fill="#F8F9FB"/>
+        <circle cx="56" cy="78" r="18" fill="#FFFFFF" opacity="0.8"/>
+      </svg>`
+    },
+    {
+      id: 'quietorbit', title: '静默轨道', author: '沈默', status: '已完结 · 全 18 话', unread: 18,
+      sub: '', pct: 0, modeTag: '单页', currentCh: 1,
+      genres: ['科幻', '诗意'],
+      synopsis: '在仅剩两名留守员的近地气象观测站里，无线电静默期意外收到了一段来自二十年前的校准语音。',
+      cover: `<svg class="cover-svg" viewBox="0 0 200 300" xmlns="http://www.w3.org/2000/svg">
+        <rect width="200" height="300" fill="#1E2430"/>
+        <ellipse cx="100" cy="148" rx="72" ry="26" transform="rotate(-24 100 148)" fill="none" stroke="#9DB7E5" stroke-width="2" opacity="0.7"/>
+        <circle cx="100" cy="148" r="34" fill="#3A4F7A"/>
+        <circle cx="152" cy="116" r="8" fill="#E29CAA"/>
+        <circle cx="44" cy="70" r="2.2" fill="#F0F2F6"/><circle cx="160" cy="60" r="1.8" fill="#F0F2F6"/><circle cx="62" cy="238" r="2" fill="#9DB7E5"/>
+      </svg>`
+    },
+    {
+      id: 'mossstore', title: '青苔便利店', author: '周未', status: '连载中 · 条漫', unread: 6,
+      sub: '', pct: 0, modeTag: '条漫', currentCh: 36,
+      genres: ['温暖', '深夜食光'],
+      synopsis: '只在雨夜亮灯的巷口便利店，每份热腾腾的关东煮旁都附带一张陌生人留下的便签。',
+      cover: `<svg class="cover-svg" viewBox="0 0 200 300" xmlns="http://www.w3.org/2000/svg">
+        <rect width="200" height="300" fill="#E6EDE8"/>
+        <rect x="28" y="96" width="144" height="148" rx="8" fill="#FFFFFF" stroke="#B7C9BE" stroke-width="2"/>
+        <rect x="24" y="84" width="152" height="26" rx="5" fill="#46705D"/>
+        <rect x="44" y="130" width="66" height="62" rx="4" fill="#F5EFE0"/>
+        <rect x="122" y="130" width="34" height="114" rx="4" fill="#D5E3DA"/>
+        <circle cx="77" cy="164" r="12" fill="#E29CAA" opacity="0.65"/>
+      </svg>`
+    },
+    {
+      id: 'papercrane', title: '纸鹤往复', author: '苏南', status: '连载中 · 单页', unread: 9,
+      sub: '', pct: 0, modeTag: '单页', currentCh: 3,
+      genres: ['校园', '信笺'],
+      synopsis: '两个分属不同时区的旧图书馆借书人，依靠夹在绝版画册里的折纸鹤互通近况。',
+      cover: `<svg class="cover-svg" viewBox="0 0 200 300" xmlns="http://www.w3.org/2000/svg">
+        <rect width="200" height="300" fill="#F4E9EC"/>
+        <polygon points="100,82 162,148 100,166 42,136" fill="#FFFFFF"/>
+        <polygon points="100,82 100,166 146,192" fill="#E9D2D8"/>
+        <polygon points="100,166 56,204 78,150" fill="#964F5E" opacity="0.82"/>
+        <path d="M36 238 Q100 218 164 238" fill="none" stroke="#964F5E" stroke-width="1.6" stroke-dasharray="4 5" opacity="0.5"/>
+      </svg>`
+    },
+    {
+      id: 'breezenote', title: '微风标本', author: '许桐', status: '已完结 · 全 24 话', unread: 0,
+      sub: '', pct: 0, modeTag: '条漫', currentCh: 1,
+      genres: ['博物', '手绘'],
+      synopsis: '植物学插画师在旧山村整理祖父留下的手绘标本册，一页页拼回消失在山谷里的四季草木。',
+      cover: `<svg class="cover-svg" viewBox="0 0 200 300" xmlns="http://www.w3.org/2000/svg">
+        <rect width="200" height="300" fill="#F2EFE7"/>
+        <rect x="34" y="42" width="132" height="216" rx="6" fill="#FFFFFF" stroke="#D8D1C2" stroke-width="1.5"/>
+        <path d="M100 210 C100 156 108 118 124 84" fill="none" stroke="#5A7260" stroke-width="2.4" stroke-linecap="round"/>
+        <ellipse cx="86" cy="144" rx="22" ry="10" transform="rotate(-28 86 144)" fill="#8CA893" opacity="0.85"/>
+        <ellipse cx="122" cy="126" rx="20" ry="9" transform="rotate(24 122 126)" fill="#6C8B74" opacity="0.85"/>
+        <ellipse cx="114" cy="172" rx="18" ry="8" transform="rotate(18 114 172)" fill="#A3BBA9"/>
+      </svg>`
+    }
+  ];
+
+  const CHAPTERS = [
+    { id: 14, title: '第 14 话 · 写给明天的明信片', date: '昨天', pages: 24, state: 'unread' },
+    { id: 13, title: '第 13 话 · 响在午后的钟声', date: '3 天前', pages: 26, state: 'unread' },
+    { id: 12, title: '第 12 话 · 钟楼之约', date: '1 周前', pages: 4, state: 'current', note: '读至第 2 / 4 页' },
+    { id: 11, title: '第 11 话 · 旧楼梯与风信子', date: '2 周前', pages: 24, state: 'read' },
+    { id: 10, title: '第 10 话 · 停摆前的三分钟', date: '3 周前', pages: 22, state: 'read' },
+    { id: 9, title: '第 09 话 · 雨季的铁门', date: '1 个月前', pages: 20, state: 'read' },
+    { id: 8, title: '第 08 话 · 街角修表铺', date: '1 个月前', pages: 24, state: 'read' }
+  ];
+
+  /* Four Original Vector Manga Pages */
+  const MANGA_PAGES = [
+    {
+      index: 0,
+      svg: `<svg viewBox="0 0 600 820" xmlns="http://www.w3.org/2000/svg">
+        <rect width="600" height="820" fill="#FAFBFD"/>
+        <g transform="translate(28,28)">
+          <rect width="544" height="310" fill="#EEF2F8" stroke="#1E2430" stroke-width="2.5"/>
+          <circle cx="448" cy="76" r="42" fill="#FFFFFF" opacity="0.92"/>
+          <path d="M0 244 Q140 218 280 238 T544 226 L544 310 L0 310 Z" fill="#C4D1E2"/>
+          <rect x="226" y="64" width="92" height="246" fill="#2D436B"/>
+          <polygon points="218,64 272,12 326,64" fill="#1A2945"/>
+          <circle cx="272" cy="126" r="24" fill="#FFFFFF"/>
+          <path d="M272 126 L272 108 M272 126 L286 130" stroke="#1A2945" stroke-width="3" stroke-linecap="round"/>
+          <rect x="18" y="18" width="214" height="44" rx="4" fill="#FFFFFF" stroke="#1E2430" stroke-width="1.8"/>
+          <text x="30" y="45" font-size="15.5" font-weight="600" fill="#1E2430">下午三点零五分，起风了。</text>
+        </g>
+        <g transform="translate(28,358)">
+          <rect width="262" height="430" fill="#F5F7FA" stroke="#1E2430" stroke-width="2.5"/>
+          <path d="M40 430 Q68 250 132 238 Q196 250 220 430 Z" fill="#3A4F7A"/>
+          <circle cx="132" cy="184" r="44" fill="#FFFFFF" stroke="#1E2430" stroke-width="2.4"/>
+          <path d="M90 176 Q114 124 176 168 Q174 134 132 132 Q88 134 90 176 Z" fill="#1E2430"/>
+          <path d="M116 188 L124 188 M142 188 L150 188" stroke="#1E2430" stroke-width="2.4" stroke-linecap="round"/>
+          <ellipse cx="144" cy="72" rx="96" ry="38" fill="#FFFFFF" stroke="#1E2430" stroke-width="2"/>
+          <text x="72" y="68" font-size="15" font-weight="600" fill="#1E2430">你真的以为今天</text>
+          <text x="86" y="88" font-size="15" font-weight="600" fill="#1E2430">它会重新敲响吗？</text>
+        </g>
+        <g transform="translate(310,358)">
+          <rect width="262" height="430" fill="#E8EEF6" stroke="#1E2430" stroke-width="2.5"/>
+          <line x1="20" y1="380" x2="242" y2="380" stroke="#2D436B" stroke-width="4"/>
+          <line x1="46" y1="330" x2="242" y2="330" stroke="#2D436B" stroke-width="3.5"/>
+          <line x1="72" y1="280" x2="242" y2="280" stroke="#2D436B" stroke-width="3"/>
+          <line x1="98" y1="230" x2="242" y2="230" stroke="#2D436B" stroke-width="2.5"/>
+          <rect x="44" y="42" width="176" height="86" rx="16" fill="#FFFFFF" stroke="#1E2430" stroke-width="2"/>
+          <text x="68" y="80" font-size="15" font-weight="600" fill="#1E2430">上去看看不就</text>
+          <text x="86" y="102" font-size="15" font-weight="600" fill="#1E2430">知道了么。</text>
+          <text x="30" y="210" font-size="28" font-weight="700" fill="#2D436B" opacity="0.24">哒、哒……</text>
+        </g>
+      </svg>`
+    },
+    {
+      index: 1,
+      svg: `<svg viewBox="0 0 600 820" xmlns="http://www.w3.org/2000/svg">
+        <rect width="600" height="820" fill="#FAFBFD"/>
+        <g transform="translate(28,28)">
+          <rect width="544" height="360" fill="#F0F3F7" stroke="#1E2430" stroke-width="2.5"/>
+          <circle cx="195" cy="186" r="108" fill="none" stroke="#2D436B" stroke-width="18" stroke-dasharray="22 14"/>
+          <circle cx="195" cy="186" r="72" fill="#FFFFFF" stroke="#1E2430" stroke-width="2.5"/>
+          <circle cx="378" cy="142" r="76" fill="none" stroke="#964F5E" stroke-width="14" stroke-dasharray="16 12" opacity="0.82"/>
+          <circle cx="378" cy="142" r="44" fill="#FFFFFF" stroke="#1E2430" stroke-width="2.2"/>
+          <rect x="330" y="264" width="186" height="58" rx="12" fill="#FFFFFF" stroke="#1E2430" stroke-width="2"/>
+          <text x="352" y="299" font-size="16" font-weight="600" fill="#1E2430">指针卡在三点十五了。</text>
+        </g>
+        <g transform="translate(28,408)">
+          <rect width="544" height="380" fill="#E3EAF3" stroke="#1E2430" stroke-width="2.5"/>
+          <circle cx="272" cy="190" r="144" fill="#FFFFFF" stroke="#1E2430" stroke-width="3"/>
+          <line x1="272" y1="46" x2="272" y2="334" stroke="#BFC6D4" stroke-width="2"/>
+          <line x1="128" y1="190" x2="416" y2="190" stroke="#BFC6D4" stroke-width="2"/>
+          <path d="M188 334 Q202 252 226 248 Q250 252 260 334 Z" fill="#2D436B"/>
+          <circle cx="225" cy="218" r="24" fill="#2D436B"/>
+          <path d="M292 334 Q304 260 326 256 Q348 260 360 334 Z" fill="#964F5E"/>
+          <circle cx="326" cy="228" r="22" fill="#964F5E"/>
+          <rect x="24" y="24" width="166" height="66" rx="14" fill="#FFFFFF" stroke="#1E2430" stroke-width="2"/>
+          <text x="42" y="54" font-size="15" font-weight="600" fill="#1E2430">看，齿轮缝里</text>
+          <text x="42" y="75" font-size="15" font-weight="600" fill="#1E2430">夹着一枚纸鹤！</text>
+        </g>
+      </svg>`
+    },
+    {
+      index: 2,
+      svg: `<svg viewBox="0 0 600 820" xmlns="http://www.w3.org/2000/svg">
+        <rect width="600" height="820" fill="#FAFBFD"/>
+        <g transform="translate(28,28)">
+          <rect width="544" height="270" fill="#F6E7EA" stroke="#1E2430" stroke-width="2.5"/>
+          <polygon points="296,90 366,136 300,162 240,130" fill="#FFFFFF" stroke="#1E2430" stroke-width="2.2"/>
+          <polygon points="296,90 300,162 346,192" fill="#E9D2D8" stroke="#1E2430" stroke-width="1.8"/>
+          <text x="36" y="76" font-size="17" font-weight="600" fill="#4A1D27">“是我去年秋天折的那只。”</text>
+          <text x="394" y="230" font-size="26" font-weight="700" fill="#964F5E" opacity="0.35">咔嗒——</text>
+        </g>
+        <g transform="translate(28,318)">
+          <rect width="262" height="470" fill="#1E2430" stroke="#1E2430" stroke-width="2.5"/>
+          <circle cx="131" cy="240" r="98" fill="#FAFBFD"/>
+          <path d="M131 240 L131 168 M131 240 L196 240" stroke="#1E2430" stroke-width="6" stroke-linecap="round"/>
+          <circle cx="131" cy="240" r="8" fill="#964F5E"/>
+          <text x="58" y="74" font-size="22" font-weight="700" fill="#DCE6FA">当 —— ！</text>
+        </g>
+        <g transform="translate(310,318)">
+          <rect width="262" height="470" fill="#EEF4F6" stroke="#1E2430" stroke-width="2.5"/>
+          <circle cx="131" cy="252" r="56" fill="#FFFFFF" stroke="#1E2430" stroke-width="2.4"/>
+          <path d="M78 242 Q128 176 186 244 Q182 198 131 194 Q78 198 78 242 Z" fill="#2F6575"/>
+          <circle cx="112" cy="256" r="4" fill="#1E2430"/><circle cx="150" cy="256" r="4" fill="#1E2430"/>
+          <ellipse cx="131" cy="96" rx="102" ry="44" fill="#FFFFFF" stroke="#1E2430" stroke-width="2"/>
+          <text x="64" y="92" font-size="15" font-weight="600" fill="#1E2430">真的重新走了！</text>
+          <text x="72" y="114" font-size="15" font-weight="600" fill="#1E2430">全城都听得见！</text>
+        </g>
+      </svg>`
+    },
+    {
+      index: 3,
+      svg: `<svg viewBox="0 0 600 820" xmlns="http://www.w3.org/2000/svg">
+        <rect width="600" height="820" fill="#FAFBFD"/>
+        <g transform="translate(28,28)">
+          <rect width="544" height="764" fill="#E4EDF5" stroke="#1E2430" stroke-width="2.5"/>
+          <circle cx="300" cy="220" r="96" fill="#FFFFFF" opacity="0.88"/>
+          <path d="M120 160 Q132 146 144 160 Q156 146 168 160" fill="none" stroke="#2D436B" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M396 130 Q406 118 416 130 Q426 118 436 130" fill="none" stroke="#2D436B" stroke-width="2.2" stroke-linecap="round"/>
+          <path d="M236 108 Q244 98 252 108 Q260 98 268 108" fill="none" stroke="#2D436B" stroke-width="2" stroke-linecap="round"/>
+          <path d="M0 540 L76 484 L148 540 L220 492 L298 548 L382 478 L466 534 L544 494 L544 764 L0 764 Z" fill="#7D96B5"/>
+          <path d="M0 620 L118 564 L236 626 L360 572 L478 620 L544 590 L544 764 L0 764 Z" fill="#2D436B"/>
+          <rect x="44" y="646" width="456" height="76" rx="12" fill="#FFFFFF" stroke="#1E2430" stroke-width="2"/>
+          <text x="74" y="680" font-size="16" font-weight="600" fill="#1E2430">风把钟声吹过整片街区，</text>
+          <text x="74" y="705" font-size="16" font-weight="600" fill="#1E2430">停在去年的时间，终于陪我们一起向前了。</text>
+          <text x="418" y="746" font-size="13" font-weight="600" fill="#DCE6FA">第 12 话 · 完</text>
+        </g>
+      </svg>`
+    }
+  ];
+
+  /* ==========================================================================
+     Application State
+     ========================================================================== */
+  const state = {
+    view: 'home',            // 'home' | 'detail' | 'reader'
+    homeTab: 'discover',     // 'discover' | 'together' | 'sources' | 'settings'
+    mediaType: 'comic',      // 'comic' | 'video'
+    selectedComicId: 'belltower',
+    detailFavorite: true,
+    detailSortDesc: true,
+    synopsisExpanded: false,
+
+    mode: 'solo',            // 'solo' | 'duo' | 'party'
+    viewport: 'desktop',     // 'desktop' | 'mobile'
+    theme: 'light',          // 'light' | 'dark'
+    edgeSim: 'normal',
+
+    currentPage: 0,
+    layout: 'webtoon',       // 'webtoon' | 'single' | 'double'
+    direction: 'ltr',        // 'ltr' | 'rtl'
+    coverOffset: false,
+    paper: 'auto',
+    zoomPct: 100,
+    hudHidden: false,
+    drawerPane: null,        // null | 'settings' | 'chapters' | 'promote'
+    pinMode: false,
+    bubbleFilter: 'all',
+    failedPageIdx: -1,
+
+    duoSync: 'follow',
+    duoPartnerPage: 1,
+    partySync: 'free',
+    partyHostPage: 2,
+    returnFromPage: null,
+    openRailFriendId: null,
+    composer: null,
+
+    friends: [
+      { id: 'f1', name: '阿强', short: '强', color: 'var(--m-3)', page: 0, isHost: false },
+      { id: 'f2', name: '小林', short: '林', color: 'var(--m-1)', page: 2, isHost: true },
+      { id: 'f3', name: '小美', short: '美', color: 'var(--m-5)', page: 3, isHost: false }
+    ],
+
+    bubbles: [
+      { id: 'b0', pageIdx: 0, normX: 0.72, normY: 0.24, author: '小葵', short: '葵', color: 'var(--md-tertiary)', isHost: false, scope: 'duo', text: '钟楼这格构图好安静，像我们去年去过的老城！', collapsed: false },
+      { id: 'b1', pageIdx: 0, normX: 0.72, normY: 0.24, author: '阿强', short: '强', color: 'var(--m-3)', isHost: false, scope: 'party', text: '钟楼这格构图太有氛围了！', collapsed: false },
+      { id: 'b2', pageIdx: 1, normX: 0.64, normY: 0.22, author: '小葵', short: '葵', color: 'var(--md-tertiary)', isHost: false, scope: 'both', text: '快看齿轮这里，真的卡着纸鹤！', collapsed: false },
+      { id: 'b3', pageIdx: 2, normX: 0.56, normY: 0.19, author: '小林', short: '林', color: 'var(--m-1)', isHost: true, scope: 'party', text: '去年秋天那只纸鹤伏笔回收了', collapsed: false },
+      { id: 'b4', pageIdx: 2, normX: 0.30, normY: 0.68, author: '小林', short: '林', color: 'var(--m-1)', isHost: true, scope: 'party', text: '指针动起来这格鸡皮疙瘩起来了', collapsed: false },
+      { id: 'b5', pageIdx: 3, normX: 0.50, normY: 0.32, author: '小美', short: '美', color: 'var(--m-5)', isHost: false, scope: 'party', text: '这一页飞鸟和屋顶太治愈啦', collapsed: false }
+    ],
+
+    banners: []
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const rootEl = document.documentElement;
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  }
+
+  /* ==========================================================================
+     1. Render Home Hub (Mihon Clean 2:3 Cards + Cadence 4-View Skeleton)
+     ========================================================================== */
+  function renderHome() {
+    const query = ($('homeSearchInput').value || '').trim();
+    const isEmpty = state.edgeSim === 'empty';
+
+    $('comicFilledContent').classList.toggle('hidden-el', isEmpty);
+    $('comicEmptyState').classList.toggle('hidden-el', !isEmpty);
+
+    const continueItems = COMICS.filter((c) => c.pct > 0);
+    $('continueRow').innerHTML = continueItems.map((c) => `
+      <button class="continue-card" data-resume-comic="${c.id}">
+        <div class="continue-thumb">${c.cover}</div>
+        <div class="continue-info">
+          <div class="continue-name">${c.title}</div>
+          <div class="continue-sub tabular">${c.sub} · ${c.modeTag}</div>
+          <div class="progress-track"><div class="progress-fill" style="width:${c.pct}%"></div></div>
+        </div>
+      </button>
+    `).join('');
+
+    const list = COMICS.filter((c) => !query || c.title.includes(query) || c.author.includes(query));
+    $('shelfCountLabel').textContent = `共 ${list.length} 部 · 点击封面进详情`;
+    $('comicGrid').innerHTML = list.map((c) => `
+      <div class="comic-card" role="button" tabindex="0" data-open-detail="${c.id}" aria-label="${c.title}">
+        ${c.cover}
+        ${c.unread > 0 ? `<span class="unread-badge tabular" title="未读 ${c.unread} 话">${c.unread}</span>` : ''}
+        <div class="cover-scrim">
+          <div class="cover-title">${c.title}</div>
+        </div>
+        <button class="cover-quick-play" data-quick-read="${c.id}" title="直接续读 ${c.title}" aria-label="直接续读 ${c.title}">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        </button>
+      </div>
+    `).join('');
+
+    $('continueRow').querySelectorAll('[data-resume-comic]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.selectedComicId = btn.dataset.resumeComic;
+        openComicReader(state.mode, 1);
+      });
+    });
+    $('comicGrid').querySelectorAll('[data-open-detail]').forEach((card) => {
+      card.addEventListener('click', (e) => {
+        if (e.target.closest('[data-quick-read]')) return;
+        openComicDetail(card.dataset.openDetail);
+      });
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openComicDetail(card.dataset.openDetail); }
+      });
+    });
+    $('comicGrid').querySelectorAll('[data-quick-read]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.selectedComicId = btn.dataset.quickRead;
+        openComicReader(state.mode, 0);
+      });
+    });
+
+    ['discover', 'together', 'sources', 'settings'].forEach((t) => {
+      const cap = t.charAt(0).toUpperCase() + t.slice(1);
+      $('tab' + cap).classList.toggle('hidden-el', state.homeTab !== t);
+    });
+    document.querySelectorAll('#homeView [data-home-tab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.homeTab === state.homeTab);
+    });
+
+    $('discoverComicBody').classList.toggle('hidden-el', state.mediaType !== 'comic');
+    $('discoverVideoBody').classList.toggle('hidden-el', state.mediaType !== 'video');
+    document.querySelectorAll('[data-media-type]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.mediaType === state.mediaType);
+    });
+    $('homeSearchInput').placeholder = state.mediaType === 'comic' ? '搜索漫画书名、作者…' : '搜索片名、剧集…';
+
+    $('setLightBtn').classList.toggle('active', state.theme === 'light');
+    $('setDarkBtn').classList.toggle('active', state.theme === 'dark');
+  }
+
+  /* ==========================================================================
+     2. Render Comic Detail View (Desktop Split-Pane vs Mobile Vertical Flow)
+     ========================================================================== */
+  function renderDetail() {
+    const comic = COMICS.find((c) => c.id === state.selectedComicId) || COMICS[0];
+    $('detailBackdropArt').innerHTML = comic.cover;
+    $('detailCoverBox').innerHTML = comic.cover;
+    $('detailTitle').textContent = comic.title;
+    $('detailAuthor').textContent = `${comic.author} · 内置漫画库`;
+    $('detailStatus').textContent = comic.status;
+    $('detailContinueLabel').textContent = `继续阅读 · 第 ${comic.currentCh} 话`;
+    $('mobileDetailFab').querySelector('span').textContent = `继续第 ${comic.currentCh} 话`;
+
+    const syn = $('detailSynopsis');
+    syn.textContent = comic.synopsis;
+    syn.classList.toggle('clamped', !state.synopsisExpanded);
+    $('synopsisToggleBtn').textContent = state.synopsisExpanded ? '收起简介' : '展开简介';
+
+    $('detailGenres').innerHTML = comic.genres.map((g) => `<span class="genre-chip">${g}</span>`).join('');
+    $('detailFavBtn').classList.toggle('fav-on', state.detailFavorite);
+    $('detailFavLabel').textContent = state.detailFavorite ? '已在书架' : '加入书架';
+
+    const filter = ($('detailChapterSearch').value || '').trim();
+    let list = CHAPTERS.filter((ch) => !filter || ch.title.includes(filter));
+    if (!state.detailSortDesc) list = [...list].reverse();
+    $('detailSortLabel').textContent = state.detailSortDesc ? '倒序' : '正序';
+    $('detailChapterCount').textContent = `共 ${list.length} 话`;
+
+    $('detailChapterList').innerHTML = list.map((ch) => `
+      <button class="detail-ch-item ${ch.state === 'current' ? 'current' : (ch.state === 'read' ? 'read' : '')}" data-read-ch="${ch.id}">
+        <div>
+          <div class="detail-ch-title">${ch.title}</div>
+          <div class="detail-ch-sub tabular">${ch.date} · ${ch.note ? ch.note : (ch.state === 'read' ? '已读完' : `${ch.pages} 页`)}</div>
+        </div>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg>
+      </button>
+    `).join('');
+
+    $('detailChapterList').querySelectorAll('[data-read-ch]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ch = CHAPTERS.find((x) => x.id === Number(btn.dataset.readCh));
+        if (ch) $('readerChapterTitle').textContent = ch.title;
+        openComicReader(state.mode, ch && ch.state === 'current' ? 1 : 0);
+      });
+    });
+  }
+
+  /* ==========================================================================
+     3. Render Reader HUD, Pages, Bubbles & Party Avatar Rail
+     ========================================================================== */
+  function renderReaderHud() {
+    const reader = $('readerView');
+    reader.dataset.paper = state.paper;
+    reader.classList.toggle('hud-hidden', state.hudHidden);
+
+    const isSolo = state.mode === 'solo';
+    const isDuo = state.mode === 'duo';
+    const isParty = state.mode === 'party';
+
+    $('btnInviteCoread').classList.toggle('hidden-el', !isSolo);
+    $('duoStatusPill').classList.toggle('hidden-el', !isDuo);
+    $('duoSyncToggle').classList.toggle('hidden-el', !isDuo);
+    $('btnSimPartnerTurn').classList.toggle('hidden-el', !isDuo);
+    $('btnPoke').classList.toggle('hidden-el', !isDuo);
+
+    $('partyStatusPill').classList.toggle('hidden-el', !isParty);
+    $('partySyncToggle').classList.toggle('hidden-el', !isParty);
+    $('btnSimHostChapter').classList.toggle('hidden-el', !isParty);
+
+    $('btnPinBubble').classList.toggle('hidden-el', isSolo);
+    $('btnToggleBubbles').classList.toggle('hidden-el', isSolo);
+    $('btnDetachSolo').classList.toggle('hidden-el', isSolo);
+
+    $('btnPinBubble').classList.toggle('active', state.pinMode);
+    $('readerViewport').classList.toggle('pin-mode', state.pinMode && !isSolo);
+
+    const visText = state.bubbleFilter === 'hidden'
+      ? '已隐藏'
+      : (state.bubbleFilter === 'host' ? '仅房主' : '气泡开');
+    $('bubbleVisLabel').textContent = visText;
+    $('btnToggleBubbles').classList.toggle('active', state.bubbleFilter === 'hidden');
+
+    const cur = state.currentPage + 1;
+    const total = MANGA_PAGES.length;
+    $('readerPageIndicator').textContent = `第 ${cur} / ${total} 页`;
+    $('cornerPageBadge').textContent = `${cur} / ${total}`;
+    const effLayout = (state.layout === 'double' && state.viewport === 'mobile') ? 'single' : state.layout;
+    const layoutText = effLayout === 'webtoon'
+      ? '· 条漫'
+      : (effLayout === 'double' ? `· 双页对开${state.direction === 'rtl' ? ' 日漫' : ''}` : `· 单页${state.direction === 'rtl' ? ' 日漫' : ''}`);
+    $('readerLayoutBadge').textContent = layoutText;
+    $('quickLayoutLabel').textContent = state.layout === 'webtoon' ? '切翻页' : '切条漫';
+
+    const slider = $('pageSlider');
+    slider.min = 1;
+    slider.max = total;
+    slider.value = cur;
+    $('sliderLeftNum').textContent = state.direction === 'rtl' && state.layout !== 'webtoon' ? String(total) : '1';
+    $('sliderRightNum').textContent = state.direction === 'rtl' && state.layout !== 'webtoon' ? '1' : String(total);
+
+    const duoModeHint = state.duoSync === 'follow' ? '视口跟随' : `第 ${state.duoPartnerPage + 1} 页`;
+    $('duoPartnerText').textContent = `小葵 · ${duoModeHint}`;
+    document.querySelectorAll('[data-duo-sync]').forEach((b) => b.classList.toggle('active', b.dataset.duoSync === state.duoSync));
+    document.querySelectorAll('[data-party-sync]').forEach((b) => b.classList.toggle('active', b.dataset.partySync === state.partySync));
+
+    // Drawer active states
+    $('btnOpenSettings').classList.toggle('active', state.drawerPane === 'settings');
+    $('btnOpenChapters').classList.toggle('active', state.drawerPane === 'chapters');
+    document.querySelectorAll('[data-layout]').forEach((b) => b.classList.toggle('active', b.dataset.layout === state.layout));
+    document.querySelectorAll('[data-dir]').forEach((b) => b.classList.toggle('active', b.dataset.dir === state.direction));
+    document.querySelectorAll('[data-paper-pick]').forEach((b) => b.classList.toggle('active', b.dataset.paperPick === state.paper));
+    $('directionSettingGroup').classList.toggle('hidden-el', state.layout === 'webtoon');
+    $('coverOffsetRow').classList.toggle('hidden-el', state.layout !== 'double');
+    $('coverOffsetSwitch').classList.toggle('on', state.coverOffset);
+    $('coverOffsetSwitch').setAttribute('aria-checked', String(state.coverOffset));
+    $('zoomPctLabel').textContent = `${state.zoomPct}%`;
+    $('zoomSlider').value = state.zoomPct;
+
+    renderDrawer();
+    renderBanners();
+    renderFloatingReturnPills();
+    renderAvatarRail();
+  }
+
+  function renderDrawer() {
+    const drawer = $('readerDrawer');
+    const scrim = $('sheetScrim');
+    const open = state.drawerPane !== null;
+    drawer.classList.toggle('open', open);
+    scrim.classList.toggle('open', open);
+
+    $('drawerSettingsPane').classList.toggle('hidden-el', state.drawerPane !== 'settings');
+    $('drawerChaptersPane').classList.toggle('hidden-el', state.drawerPane !== 'chapters');
+    $('drawerPromotePane').classList.toggle('hidden-el', state.drawerPane !== 'promote');
+  }
+
+  function renderPages() {
+    const track = $('pagesTrack');
+    const effLayout = (state.layout === 'double' && state.viewport === 'mobile') ? 'single' : state.layout;
+    track.className = 'pages-track';
+    if (effLayout !== 'webtoon') track.classList.add('paged-mode');
+    if (effLayout === 'double') {
+      track.classList.add('double-mode');
+      if (state.direction === 'rtl') track.classList.add('rtl');
+    }
+
+    const baseWidth = state.viewport === 'mobile' ? 370 : 620;
+    track.style.setProperty('--page-max-w', `${Math.round(baseWidth * (state.zoomPct / 100))}px`);
+
+    let visibleIndices = [];
+    if (effLayout === 'webtoon') {
+      visibleIndices = MANGA_PAGES.map((p) => p.index);
+    } else if (effLayout === 'single') {
+      visibleIndices = [state.currentPage];
+    } else {
+      if (state.coverOffset && state.currentPage === 0) {
+        visibleIndices = [0];
+      } else {
+        const pairStart = state.coverOffset
+          ? (state.currentPage % 2 === 1 ? state.currentPage : Math.max(1, state.currentPage - 1))
+          : (state.currentPage - (state.currentPage % 2));
+        visibleIndices = [pairStart];
+        if (pairStart + 1 < MANGA_PAGES.length) visibleIndices.push(pairStart + 1);
+      }
+    }
+
+    track.innerHTML = visibleIndices.map((idx) => {
+      const page = MANGA_PAGES[idx];
+      const isFailed = state.failedPageIdx === idx;
+      const artHtml = isFailed
+        ? `<div class="page-error-card">
+            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="var(--md-on-surface-variant)" stroke-width="1.6" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+            <div style="font-size:15px;font-weight:600;">第 ${idx + 1} 页加载失败</div>
+            <div style="font-size:12.5px;color:var(--md-on-surface-variant);max-width:260px;">该页图源暂时受限，可重新加载此页，其余页面仍可正常阅读</div>
+            <button class="btn-primary" data-retry-page="${idx}">重新加载此页</button>
+          </div>`
+        : page.svg;
+
+      return `
+        <div class="comic-page-frame" data-page-idx="${idx}">
+          <div class="comic-page-art">${artHtml}</div>
+          <div class="bubble-layer ${state.mode === 'solo' || state.bubbleFilter === 'hidden' ? 'hidden' : ''}" data-bubble-layer="${idx}"></div>
+        </div>
+      `;
+    }).join('');
+
+    track.querySelectorAll('[data-retry-page]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        state.failedPageIdx = -1;
+        state.edgeSim = 'normal';
+        $('stageEdgeSelect').value = 'normal';
+        renderPages();
+        pushBanner('第 2 页已重新加载完成', 'normal', null, null, 2400);
+      });
+    });
+
+    track.querySelectorAll('.comic-page-frame').forEach((frame) => {
+      const pageIdx = Number(frame.dataset.pageIdx);
+      frame.addEventListener('click', (e) => {
+        if (e.target.closest('.panel-pin') || e.target.closest('.bubble-composer') || e.target.closest('[data-retry-page]')) return;
+        const rect = frame.getBoundingClientRect();
+        const normX = Math.max(0.06, Math.min(0.94, (e.clientX - rect.left) / rect.width));
+        const normY = Math.max(0.06, Math.min(0.94, (e.clientY - rect.top) / rect.height));
+
+        if (state.mode !== 'solo' && (state.pinMode || e.altKey)) {
+          state.composer = { pageIdx, normX, normY };
+          renderBubbles();
+          return;
+        }
+        if (state.composer) {
+          state.composer = null;
+          renderBubbles();
+          return;
+        }
+        if (effLayout !== 'webtoon') {
+          if (normX < 0.28) { stepPage(state.direction === 'rtl' ? 1 : -1); return; }
+          if (normX > 0.72) { stepPage(state.direction === 'rtl' ? -1 : 1); return; }
+        }
+        state.hudHidden = !state.hudHidden;
+        renderReaderHud();
+      });
+    });
+
+    renderBubbles();
+  }
+
+  function renderBubbles(highlightPageIdx = -1) {
+    document.querySelectorAll('[data-bubble-layer]').forEach((layer) => {
+      const pageIdx = Number(layer.dataset.bubbleLayer);
+      layer.classList.toggle('hidden', state.mode === 'solo' || state.bubbleFilter === 'hidden');
+      if (state.mode === 'solo') { layer.innerHTML = ''; return; }
+
+      const items = state.bubbles.filter((b) => {
+        if (b.pageIdx !== pageIdx) return false;
+        if (state.mode === 'duo' && b.scope === 'party') return false;
+        if (state.mode === 'party' && b.scope === 'duo') return false;
+        if (state.bubbleFilter === 'host' && state.mode === 'party') return b.isHost;
+        return true;
+      });
+
+      let html = items.map((b) => `
+        <div class="panel-pin ${b.normX > 0.56 ? 'flip-left' : ''} ${highlightPageIdx === pageIdx ? 'pulse' : ''} ${b.collapsed ? 'collapsed' : ''}"
+          data-pin-id="${b.id}" style="left:${(b.normX * 100).toFixed(2)}%;top:${(b.normY * 100).toFixed(2)}%;">
+          <div class="pin-dot" style="background:${b.color};" title="点击展开或折叠气泡"></div>
+          <div class="pin-card">
+            <div class="pin-author">
+              <span class="pin-avatar-dot" style="background:${b.color};">${b.short}</span>
+              <span>${b.author}</span>
+            </div>
+            <div>${escapeHtml(b.text)}</div>
+          </div>
+        </div>
+      `).join('');
+
+      if (state.composer && state.composer.pageIdx === pageIdx) {
+        const cx = Math.min(72, Math.max(8, state.composer.normX * 100 - 16));
+        const cy = Math.min(76, Math.max(8, state.composer.normY * 100 + 2));
+        html += `
+          <div class="bubble-composer" style="left:${cx.toFixed(1)}%;top:${cy.toFixed(1)}%;" id="activeComposer">
+            <div class="composer-head">
+              <span>贴在此处分镜</span>
+              <button onclick="cancelComposer()" style="font-size:12px;">取消</button>
+            </div>
+            <div class="composer-input-row">
+              <input id="composerInput" type="text" maxlength="60" placeholder="写一句吐槽，回车贴上…" autofocus>
+              <button class="composer-send" id="composerSendBtn">发送</button>
+            </div>
+            <div class="quick-chips">
+              <button class="quick-chip" data-quick-text="这一格太绝了！">这一格太绝了！</button>
+              <button class="quick-chip" data-quick-text="注意看这里细节">注意看这里细节</button>
+              <button class="quick-chip" data-quick-text="哈哈哈哈">哈哈哈哈</button>
+            </div>
+          </div>
+        `;
+      }
+
+      layer.innerHTML = html;
+
+      layer.querySelectorAll('.panel-pin').forEach((pinEl) => {
+        pinEl.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const b = state.bubbles.find((x) => x.id === pinEl.dataset.pinId);
+          if (b) { b.collapsed = !b.collapsed; renderBubbles(); }
+        });
+      });
+
+      const composerEl = layer.querySelector('#activeComposer');
+      if (composerEl) {
+        const input = composerEl.querySelector('#composerInput');
+        const submit = () => {
+          const text = input.value.trim();
+          if (!text) return;
+          state.bubbles.push({
+            id: 'b_' + Date.now(),
+            pageIdx,
+            normX: state.composer.normX,
+            normY: state.composer.normY,
+            author: '念念（我）',
+            short: '我',
+            color: state.mode === 'duo' ? 'var(--md-tertiary)' : 'var(--md-secondary)',
+            isHost: false,
+            scope: state.mode,
+            text,
+            collapsed: false
+          });
+          state.composer = null;
+          state.pinMode = false;
+          renderReaderHud();
+          renderBubbles(pageIdx);
+          pushBanner('已贴上分镜气泡，跨端缩放自动对齐原位置', 'normal', null, null, 2400);
+        };
+        composerEl.querySelector('#composerSendBtn').addEventListener('click', (e) => { e.stopPropagation(); submit(); });
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); submit(); }
+          if (e.key === 'Escape') { e.preventDefault(); cancelComposer(); }
+        });
+        composerEl.querySelectorAll('[data-quick-text]').forEach((chip) => {
+          chip.addEventListener('click', (e) => { e.stopPropagation(); input.value = chip.dataset.quickText; submit(); });
+        });
+        setTimeout(() => input.focus(), 20);
+      }
+    });
+  }
+
+  function renderAvatarRail() {
+    if (state.mode !== 'party') return;
+    const nodesEl = $('railNodes');
+    const total = MANGA_PAGES.length - 1;
+    const allNodes = [
+      ...state.friends.map((f) => ({ ...f, isMe: false })),
+      { id: 'me', name: '念念（我）', short: '我', color: 'var(--md-secondary)', page: state.currentPage, isMe: true }
+    ];
+
+    nodesEl.innerHTML = allNodes.map((n, idx) => {
+      const pct = (n.page / total) * 100;
+      const offsetX = n.isMe ? -8 : 0;
+      return `
+        <button class="rail-avatar-node ${n.isMe ? 'is-me' : ''}" data-rail-id="${n.id}"
+          style="top:${pct.toFixed(1)}%;margin-left:${offsetX}px;background:${n.color};z-index:${n.isMe ? 5 : 3 + idx};"
+          title="${n.name} · 第 ${n.page + 1} 页">${n.short}</button>
+      `;
+    }).join('');
+
+    nodesEl.querySelectorAll('[data-rail-id]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.dataset.railId;
+        state.openRailFriendId = (id === 'me' || state.openRailFriendId === id) ? null : id;
+        renderRailPopover();
+      });
+    });
+
+    renderRailPopover();
+  }
+
+  function renderRailPopover() {
+    const pop = $('railPopover');
+    const friend = state.friends.find((f) => f.id === state.openRailFriendId);
+    if (!friend || state.mode !== 'party') { pop.classList.remove('show'); return; }
+    const total = MANGA_PAGES.length - 1;
+    const topPct = Math.min(72, Math.max(10, (friend.page / total) * 80));
+    const friendBubble = state.bubbles.find((b) => b.pageIdx === friend.page);
+    pop.style.top = `${topPct}%`;
+    pop.innerHTML = `
+      <div class="rail-pop-head">
+        <span>${friend.name}${friend.isHost ? ' · 房主' : ''}</span>
+        <span class="tabular" style="font-size:12px;color:var(--md-on-surface-variant);">第 ${friend.page + 1} 页</span>
+      </div>
+      <div class="rail-pop-quote">${friendBubble ? `“${escapeHtml(friendBubble.text)}”` : '正在安静翻看这一页'}</div>
+      <button class="btn-primary" style="justify-content:center;width:100%;" id="railJumpBtn">去第 ${friend.page + 1} 页看看</button>
+    `;
+    pop.classList.add('show');
+    pop.querySelector('#railJumpBtn').addEventListener('click', () => {
+      if (state.currentPage !== friend.page) state.returnFromPage = state.currentPage;
+      state.openRailFriendId = null;
+      goToPage(friend.page, true);
+      renderBubbles(friend.page);
+      renderRailPopover();
+    });
+  }
+
+  function pushBanner(text, kind = 'normal', actionLabel = null, actionFn = null, ttlMs = 3600) {
+    const id = 'bn_' + Date.now() + Math.random();
+    state.banners.push({ id, text, kind, actionLabel, actionFn });
+    renderBanners();
+    if (ttlMs > 0) {
+      setTimeout(() => {
+        state.banners = state.banners.filter((b) => b.id !== id);
+        renderBanners();
+      }, ttlMs);
+    }
+  }
+
+  function renderBanners() {
+    const wrap = $('topBanners');
+    const items = [...state.banners];
+    if (state.edgeSim === 'reconnecting' && state.mode !== 'solo') {
+      items.unshift({
+        id: 'sim_reconn',
+        text: '同步连接已断开，正在重连…（本地阅读不受影响）',
+        kind: 'warning',
+        actionLabel: '恢复连接',
+        actionFn: () => {
+          state.edgeSim = 'normal';
+          $('stageEdgeSelect').value = 'normal';
+          renderReaderHud();
+          pushBanner('已重新连接并对齐最新进度', 'normal', null, null, 2400);
+        }
+      });
+    }
+    wrap.innerHTML = items.map((b, i) => `
+      <div class="flow-banner ${b.kind === 'warning' ? 'warning' : (b.kind === 'duo' ? 'duo-accent' : '')}">
+        <span>${escapeHtml(b.text)}</span>
+        ${b.actionLabel ? `<button class="banner-link" data-banner-act="${i}">${b.actionLabel}</button>` : ''}
+      </div>
+    `).join('');
+    wrap.querySelectorAll('[data-banner-act]').forEach((btn) => {
+      const item = items[Number(btn.dataset.bannerAct)];
+      if (item && item.actionFn) {
+        btn.addEventListener('click', () => {
+          item.actionFn();
+          state.banners = state.banners.filter((x) => x.id !== item.id);
+          renderBanners();
+        });
+      }
+    });
+  }
+
+  function renderFloatingReturnPills() {
+    const wrap = $('floatingReturnWrap');
+    const pills = [];
+    if (state.mode === 'duo' && state.duoSync === 'follow' && state.currentPage !== state.duoPartnerPage) {
+      pills.push({ label: `回到小葵所在页（第 ${state.duoPartnerPage + 1} 页）`, accent: true, fn: () => goToPage(state.duoPartnerPage, true) });
+    }
+    if (state.mode === 'party' && state.partySync === 'lead' && state.currentPage !== state.partyHostPage) {
+      pills.push({ label: `已暂离领读 · 回到房主第 ${state.partyHostPage + 1} 页`, accent: true, fn: () => goToPage(state.partyHostPage, true) });
+    }
+    if (state.mode === 'party' && state.returnFromPage !== null && state.returnFromPage !== state.currentPage) {
+      pills.push({
+        label: `返回我刚才的第 ${state.returnFromPage + 1} 页`,
+        accent: false,
+        fn: () => { const t = state.returnFromPage; state.returnFromPage = null; goToPage(t, true); }
+      });
+    }
+    wrap.innerHTML = pills.map((p, i) => `<button class="floating-return-pill ${p.accent ? 'accent' : ''}" data-float-pill="${i}">${p.label}</button>`).join('');
+    wrap.querySelectorAll('[data-float-pill]').forEach((btn) => {
+      btn.addEventListener('click', pills[Number(btn.dataset.floatPill)].fn);
+    });
+  }
+
+  function renderChaptersDrawerList() {
+    $('chapterList').innerHTML = CHAPTERS.map((ch) => `
+      <button class="chapter-row ${ch.state === 'current' ? 'current' : (ch.state === 'read' ? 'read' : '')}" data-ch-id="${ch.id}">
+        <span>${ch.title}</span>
+        <span class="tabular" style="font-size:12px;opacity:0.78;">${ch.state === 'current' ? '当前' : `${ch.pages} 页`}</span>
+      </button>
+    `).join('');
+    $('chapterList').querySelectorAll('[data-ch-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ch = CHAPTERS.find((x) => x.id === Number(btn.dataset.chId));
+        if (ch) {
+          $('readerChapterTitle').textContent = ch.title;
+          if (state.viewport === 'mobile') closeDrawer();
+          goToPage(0, true);
+          pushBanner(`已切换至 ${ch.title}`, 'normal', null, null, 2200);
+        }
+      });
+    });
+  }
+
+  /* ==========================================================================
+     Navigation & State Helpers
+     ========================================================================== */
+  function goToPage(idx, scrollIntoView = true) {
+    state.currentPage = Math.max(0, Math.min(MANGA_PAGES.length - 1, idx));
+    const effLayout = (state.layout === 'double' && state.viewport === 'mobile') ? 'single' : state.layout;
+    if (effLayout !== 'webtoon') {
+      renderPages();
+    } else if (scrollIntoView) {
+      const targetEl = document.querySelector(`.comic-page-frame[data-page-idx="${state.currentPage}"]`);
+      if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    renderReaderHud();
+  }
+
+  function stepPage(delta) {
+    const step = (state.layout === 'double' && state.viewport !== 'mobile') ? delta * 2 : delta;
+    goToPage(state.currentPage + step, true);
+  }
+
+  function toggleDrawer(pane) {
+    state.drawerPane = state.drawerPane === pane ? null : pane;
+    renderReaderHud();
+  }
+
+  window.closeDrawer = function closeDrawer() {
+    state.drawerPane = null;
+    renderReaderHud();
+  };
+
+  window.cancelComposer = function cancelComposer() {
+    state.composer = null;
+    renderBubbles();
+  };
+
+  window.setTheme = function setTheme(theme) {
+    state.theme = theme;
+    rootEl.dataset.theme = theme;
+    document.querySelectorAll('[data-stage-theme]').forEach((b) => b.classList.toggle('active', b.dataset.stageTheme === theme));
+    renderHome();
+  };
+
+  window.goHomeTab = function goHomeTab(tab) {
+    state.view = 'home';
+    state.homeTab = tab;
+    syncAll();
+  };
+
+  window.openComicDetail = function openComicDetail(comicId = 'belltower') {
+    state.selectedComicId = comicId;
+    state.view = 'detail';
+    state.synopsisExpanded = false;
+    syncAll();
+  };
+
+  window.openComicReader = function openComicReader(mode = 'solo', startPage = 0) {
+    state.view = 'reader';
+    state.mode = mode;
+    state.currentPage = startPage;
+    state.hudHidden = false;
+    state.composer = null;
+    state.openRailFriendId = null;
+    syncAll();
+    goToPage(startPage, true);
+  };
+
+  function triggerPoke() {
+    const r1 = $('pokeRing1');
+    const r2 = $('pokeRing2');
+    const glow = $('pokeEdgeGlow');
+    r1.classList.remove('play');
+    r2.classList.remove('play-delay');
+    void r1.offsetWidth;
+    r1.classList.add('play');
+    r2.classList.add('play-delay');
+    glow.classList.add('show');
+    setTimeout(() => glow.classList.remove('show'), 520);
+    pushBanner(
+      `小葵 戳了你一下（她在第 ${state.duoPartnerPage + 1} 页）`,
+      'duo',
+      state.currentPage !== state.duoPartnerPage ? `去第 ${state.duoPartnerPage + 1} 页` : null,
+      () => goToPage(state.duoPartnerPage, true),
+      3200
+    );
+  }
+
+  function syncAll() {
+    rootEl.dataset.theme = state.theme;
+    rootEl.dataset.viewport = state.viewport;
+    rootEl.dataset.mode = state.mode;
+
+    $('homeView').classList.toggle('hidden-el', state.view !== 'home');
+    $('detailView').classList.toggle('hidden-el', state.view !== 'detail');
+    $('readerView').classList.toggle('hidden-el', state.view !== 'reader');
+
+    document.querySelectorAll('[data-stage-view]').forEach((b) => b.classList.toggle('active', b.dataset.stageView === state.view));
+    document.querySelectorAll('[data-stage-mode]').forEach((b) => b.classList.toggle('active', b.dataset.stageMode === state.mode));
+    document.querySelectorAll('[data-stage-viewport]').forEach((b) => b.classList.toggle('active', b.dataset.stageViewport === state.viewport));
+    document.querySelectorAll('[data-stage-theme]').forEach((b) => b.classList.toggle('active', b.dataset.stageTheme === state.theme));
+
+    renderHome();
+    if (state.view === 'detail') renderDetail();
+    if (state.view === 'reader') {
+      renderPages();
+      renderReaderHud();
+      renderChaptersDrawerList();
+    }
+  }
+
+  /* ==========================================================================
+     Event Bindings
+     ========================================================================== */
+  document.querySelectorAll('[data-stage-view]').forEach((btn) => {
+    btn.addEventListener('click', () => { state.view = btn.dataset.stageView; syncAll(); });
+  });
+  document.querySelectorAll('[data-stage-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.mode = btn.dataset.stageMode;
+      state.view = 'reader';
+      state.pinMode = false;
+      state.composer = null;
+      state.openRailFriendId = null;
+      syncAll();
+    });
+  });
+  document.querySelectorAll('[data-stage-viewport]').forEach((btn) => {
+    btn.addEventListener('click', () => { state.viewport = btn.dataset.stageViewport; syncAll(); });
+  });
+  document.querySelectorAll('[data-stage-theme]').forEach((btn) => {
+    btn.addEventListener('click', () => setTheme(btn.dataset.stageTheme));
+  });
+
+  $('stageEdgeSelect').addEventListener('change', (e) => {
+    state.edgeSim = e.target.value;
+    if (state.edgeSim === 'empty') {
+      state.view = 'home'; state.homeTab = 'discover'; state.mediaType = 'comic';
+    } else if (state.edgeSim === 'page-error') {
+      state.view = 'reader'; state.failedPageIdx = 1; state.currentPage = 1;
+    } else if (state.edgeSim === 'reconnecting') {
+      state.view = 'reader'; if (state.mode === 'solo') state.mode = 'duo'; state.failedPageIdx = -1;
+    } else {
+      state.failedPageIdx = -1;
+    }
+    syncAll();
+  });
+
+  // Home events
+  document.querySelectorAll('#homeView [data-home-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => { state.homeTab = btn.dataset.homeTab; renderHome(); });
+  });
+  document.querySelectorAll('[data-media-type]').forEach((btn) => {
+    btn.addEventListener('click', () => { state.mediaType = btn.dataset.mediaType; renderHome(); });
+  });
+  $('homeSearchInput').addEventListener('input', renderHome);
+  $('homeThemeBtn').addEventListener('click', () => setTheme(state.theme === 'light' ? 'dark' : 'light'));
+  $('emptyRestoreBtn').addEventListener('click', () => { state.edgeSim = 'normal'; $('stageEdgeSelect').value = 'normal'; renderHome(); });
+  $('emptyGoSourceBtn').addEventListener('click', () => { state.homeTab = 'sources'; renderHome(); });
+
+  // Detail events
+  $('detailBackBtn').addEventListener('click', () => goHomeTab('discover'));
+  $('detailThemeBtn').addEventListener('click', () => setTheme(state.theme === 'light' ? 'dark' : 'light'));
+  $('detailContinueBtn').addEventListener('click', () => openComicReader(state.mode, 1));
+  $('mobileDetailFab').addEventListener('click', () => openComicReader(state.mode, 1));
+  $('detailFavBtn').addEventListener('click', () => { state.detailFavorite = !state.detailFavorite; renderDetail(); });
+  $('detailCoreadBtn').addEventListener('click', () => {
+    openComicReader('solo', 1);
+    toggleDrawer('promote');
+  });
+  $('synopsisToggleBtn').addEventListener('click', () => { state.synopsisExpanded = !state.synopsisExpanded; renderDetail(); });
+  $('detailChapterSearch').addEventListener('input', renderDetail);
+  $('detailSortBtn').addEventListener('click', () => { state.detailSortDesc = !state.detailSortDesc; renderDetail(); });
+
+  // Reader events
+  $('readerBackBtn').addEventListener('click', () => { closeDrawer(); openComicDetail(state.selectedComicId); });
+  $('btnInviteCoread').addEventListener('click', () => toggleDrawer('promote'));
+  $('promoteToDuoBtn').addEventListener('click', () => {
+    closeDrawer(); state.mode = 'duo'; state.duoPartnerPage = state.currentPage; syncAll();
+    pushBanner('已无缝进入私密双人共读 · 当前页面零重载', 'duo', null, null, 2800);
+  });
+  $('promoteToPartyBtn').addEventListener('click', () => {
+    closeDrawer(); state.mode = 'party'; syncAll();
+    pushBanner('已创建好友共读房 · 房间码 482 910', 'normal', null, null, 2800);
+  });
+  $('btnDetachSolo').addEventListener('click', () => {
+    state.mode = 'solo'; state.pinMode = false; state.composer = null; syncAll();
+    pushBanner('已退回单人阅读 · 当前页码已保留', 'normal', null, null, 2400);
+  });
+
+  document.querySelectorAll('[data-duo-sync]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.duoSync = btn.dataset.duoSync;
+      renderReaderHud();
+      pushBanner(state.duoSync === 'follow' ? '已切换为「视口跟随」：对方翻页时平滑同步' : '已切换为「自由翻页」：同话内各自按节奏阅读', 'duo', null, null, 2400);
+    });
+  });
+  $('duoStatusPill').addEventListener('click', () => { goToPage(state.duoPartnerPage, true); renderBubbles(state.duoPartnerPage); });
+  $('btnSimPartnerTurn').addEventListener('click', () => {
+    state.duoPartnerPage = (state.duoPartnerPage + 1) % MANGA_PAGES.length;
+    if (state.duoSync === 'follow') {
+      goToPage(state.duoPartnerPage, true);
+      pushBanner(`小葵翻到了第 ${state.duoPartnerPage + 1} 页，视口已同步跟随`, 'duo', null, null, 2400);
+    } else {
+      renderReaderHud();
+      pushBanner(`小葵正在看第 ${state.duoPartnerPage + 1} 页`, 'duo', '过去看看', () => goToPage(state.duoPartnerPage, true), 3000);
+    }
+  });
+  $('btnPoke').addEventListener('click', triggerPoke);
+
+  document.querySelectorAll('[data-party-sync]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.partySync = btn.dataset.partySync;
+      if (state.partySync === 'lead') {
+        goToPage(state.partyHostPage, true);
+        pushBanner(`房主已开启「领读跟随」· 对齐至第 ${state.partyHostPage + 1} 页`, 'normal', null, null, 2500);
+      } else {
+        renderReaderHud();
+        pushBanner('已切换为「自由翻页」· 点击右侧头像可去好友所在页串门', 'normal', null, null, 2500);
+      }
+    });
+  });
+  $('btnSimHostChapter').addEventListener('click', () => {
+    if (state.partySync === 'lead') {
+      $('readerChapterTitle').textContent = '第 13 话 · 响在午后的钟声';
+      goToPage(0, true);
+      pushBanner('房主已切换至第 13 话，已自动同步', 'normal', null, null, 2600);
+    } else {
+      pushBanner('房主已前往第 13 话', 'normal', '跟过去', () => {
+        $('readerChapterTitle').textContent = '第 13 话 · 响在午后的钟声';
+        goToPage(0, true);
+      }, 6000);
+    }
+  });
+
+  $('btnPinBubble').addEventListener('click', () => {
+    state.pinMode = !state.pinMode; state.composer = null; renderReaderHud();
+    if (state.pinMode) pushBanner('请点击漫画分镜任意位置，贴上吐槽气泡', 'normal', null, null, 2600);
+  });
+  $('btnToggleBubbles').addEventListener('click', () => {
+    if (state.mode === 'party') {
+      const order = ['all', 'host', 'hidden'];
+      state.bubbleFilter = order[(order.indexOf(state.bubbleFilter) + 1) % order.length];
+    } else {
+      state.bubbleFilter = state.bubbleFilter === 'hidden' ? 'all' : 'hidden';
+    }
+    renderReaderHud();
+    renderBubbles();
+  });
+
+  $('pageSlider').addEventListener('input', (e) => goToPage(Number(e.target.value) - 1, true));
+  $('btnOpenSettings').addEventListener('click', () => toggleDrawer('settings'));
+  $('btnOpenChapters').addEventListener('click', () => toggleDrawer('chapters'));
+  $('btnQuickLayout').addEventListener('click', () => {
+    state.layout = state.layout === 'webtoon' ? (state.viewport === 'desktop' ? 'double' : 'single') : 'webtoon';
+    renderPages(); renderReaderHud();
+  });
+  $('btnPrevChapter').addEventListener('click', () => {
+    $('readerChapterTitle').textContent = '第 11 话 · 旧楼梯与风信子';
+    goToPage(0, true); pushBanner('已进入上一话', 'normal', null, null, 2000);
+  });
+  $('btnNextChapter').addEventListener('click', () => {
+    $('readerChapterTitle').textContent = '第 13 话 · 响在午后的钟声';
+    goToPage(0, true); pushBanner('已进入下一话', 'normal', null, null, 2000);
+  });
+  $('sheetScrim').addEventListener('click', closeDrawer);
+
+  document.querySelectorAll('[data-layout]').forEach((btn) => {
+    btn.addEventListener('click', () => { state.layout = btn.dataset.layout; renderPages(); renderReaderHud(); });
+  });
+  document.querySelectorAll('[data-dir]').forEach((btn) => {
+    btn.addEventListener('click', () => { state.direction = btn.dataset.dir; renderPages(); renderReaderHud(); });
+  });
+  $('coverOffsetSwitch').addEventListener('click', () => {
+    state.coverOffset = !state.coverOffset; renderPages(); renderReaderHud();
+  });
+  document.querySelectorAll('[data-paper-pick]').forEach((btn) => {
+    btn.addEventListener('click', () => { state.paper = btn.dataset.paperPick; renderReaderHud(); });
+  });
+  $('zoomSlider').addEventListener('input', (e) => {
+    state.zoomPct = Number(e.target.value); renderPages(); renderReaderHud();
+  });
+
+  // Webtoon Scroll Tracking
+  let scrollTimer = null;
+  $('readerViewport').addEventListener('scroll', () => {
+    if (state.layout !== 'webtoon') return;
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => {
+      const vp = $('readerViewport').getBoundingClientRect();
+      const center = vp.top + vp.height * 0.42;
+      let bestIdx = state.currentPage;
+      let bestDist = Infinity;
+      document.querySelectorAll('.comic-page-frame').forEach((el) => {
+        const r = el.getBoundingClientRect();
+        const dist = Math.abs((r.top + r.bottom) / 2 - center);
+        if (dist < bestDist) { bestDist = dist; bestIdx = Number(el.dataset.pageIdx); }
+      });
+      if (bestIdx !== state.currentPage) { state.currentPage = bestIdx; renderReaderHud(); }
+    }, 60);
+  });
+
+  // Keyboard Shortcuts
+  document.addEventListener('keydown', (e) => {
+    if (state.view !== 'reader') return;
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (e.key === 'Escape') {
+      closeDrawer(); state.composer = null; state.openRailFriendId = null; state.pinMode = false;
+      renderReaderHud(); renderBubbles();
+    } else if (e.key === 'ArrowRight' || e.key.toLowerCase() === 'd' || e.key.toLowerCase() === 'j') {
+      stepPage(state.direction === 'rtl' && state.layout !== 'webtoon' && e.key !== 'j' ? -1 : 1);
+    } else if (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'a' || e.key.toLowerCase() === 'k') {
+      stepPage(state.direction === 'rtl' && state.layout !== 'webtoon' && e.key !== 'k' ? 1 : -1);
+    } else if (e.key.toLowerCase() === 'b' && state.mode !== 'solo') {
+      $('btnToggleBubbles').click();
+    } else if (e.key.toLowerCase() === 'p' && state.mode === 'duo') {
+      triggerPoke();
+    } else if (e.key.toLowerCase() === 'c') {
+      toggleDrawer('chapters');
+    }
+  });
+
+  // Optional URL query preset for direct state preview (?view=detail&mode=party&viewport=mobile&theme=dark&layout=double&drawer=settings)
+  const params = new URLSearchParams(window.location.search);
+  if (['home', 'detail', 'reader'].includes(params.get('view'))) state.view = params.get('view');
+  if (['solo', 'duo', 'party'].includes(params.get('mode'))) state.mode = params.get('mode');
+  if (['desktop', 'mobile'].includes(params.get('viewport'))) state.viewport = params.get('viewport');
+  if (['light', 'dark'].includes(params.get('theme'))) state.theme = params.get('theme');
+  if (['webtoon', 'single', 'double'].includes(params.get('layout'))) state.layout = params.get('layout');
+  if (['settings', 'chapters', 'promote'].includes(params.get('drawer'))) state.drawerPane = params.get('drawer');
+  if (params.get('rail') === 'f2') state.openRailFriendId = 'f2';
+
+  syncAll();
+})();
+</script>
+</body>
+</html>
