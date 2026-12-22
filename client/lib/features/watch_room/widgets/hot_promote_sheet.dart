@@ -64,7 +64,7 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
     final colorScheme = theme.colorScheme;
     final posStr = CadenceTypography.formatDuration(widget.currentPosition);
 
-    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final extraBottom = cadenceExtraBottomClearance(context);
 
     return Container(
       key: const ValueKey('watch_hot_promote_panel'),
@@ -82,7 +82,7 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
             20,
             widget.isSidePanel ? 12 : 8,
             20,
-            24 + keyboardInset,
+            24 + extraBottom,
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

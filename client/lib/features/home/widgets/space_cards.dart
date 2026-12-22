@@ -101,14 +101,17 @@ Future<T?> showCadenceFormModal<T>({
     useSafeArea: true,
     builder: (sheetCtx) {
       final size = MediaQuery.sizeOf(sheetCtx);
-      final bottomInset = MediaQuery.viewInsetsOf(sheetCtx).bottom;
+      final extraBottom = cadenceExtraBottomClearance(sheetCtx);
       return ConstrainedBox(
         constraints: BoxConstraints(
-          maxHeight: size.height * 0.88,
+          maxHeight: size.height * 0.90,
         ),
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + bottomInset),
-          child: builder(sheetCtx),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + extraBottom),
+            child: builder(sheetCtx),
+          ),
         ),
       );
     },

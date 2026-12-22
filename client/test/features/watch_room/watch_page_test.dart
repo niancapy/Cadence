@@ -1363,5 +1363,165 @@ void main() {
       session.detachToSoloMode();
       await tester.pump(const Duration(seconds: 4));
     });
+
+    testWidgets(
+        'narrow portrait WatchPage keeps barrier, notice, reconnect pills, and bubbles strictly below wrapped WatchTopHud and clears 48dp Android 3-button nav bar',
+        (tester) async {
+      // Simulates 1080x2400 @ ~2.625x (411x914dp) with Android 3-button nav bar
+      const screenSize = Size(411, 914);
+      tester.view.physicalSize = screenSize;
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.viewPadding = const FakeViewPadding(top: 32, bottom: 48);
+      tester.view.padding = const FakeViewPadding(top: 32, bottom: 48);
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.view.resetViewPadding();
+        tester.view.resetPadding();
+      });
+
+      int initCount = 0;
+      int disposeCount = 0;
+
+      final player = FakePlayer(
+        playing: false,
+        position: const Duration(seconds: 20),
+        duration: const Duration(seconds: 52),
+      );
+      final localPlayer = createTestLocalPlayer(
+        player: player,
+        initialMedia: sampleMedia,
+      );
+      final session = TestSyncSessionController(localPlayer: localPlayer);
+      final reconnectNotifier = ValueNotifier<String?>('网络波动，正在重连…');
+      addTearDown(() async {
+        reconnectNotifier.dispose();
+        session.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      session.applyState(
+        mode: SessionMode.partyRoom,
+        spaceName: '周末放映厅',
+        hostDeviceId: 'dev_host',
+        controlMode: 'CO_CONTROL',
+        isWaitingRoomReady: true,
+        latestNotice: '念念 调整了进度',
+        activeCredentials: const SpaceCredentials(
+          serverBaseUrl: 'http://127.0.0.1:8080',
+          spaceId: 'party_android',
+          spaceName: '周末放映厅',
+          mode: SessionMode.partyRoom,
+          deviceId: 'dev_host',
+          nickname: '念念',
+          token: 'tok',
+          inviteCode: '552884',
+        ),
+        barrierProgress: const BarrierProgress(
+          readyCount: 1,
+          targetCount: 2,
+          waitingNicknames: ['小葵'],
+        ),
+        members: const [
+          RoomMemberPresence(
+            deviceId: 'dev_host',
+            nickname: '念念',
+            colorHex: '#E08A7B',
+            role: 'HOST',
+            state: 'ONLINE',
+            isOnline: true,
+          ),
+          RoomMemberPresence(
+            deviceId: 'dev_p2',
+            nickname: '小葵',
+            colorHex: '#6CC4B2',
+            role: 'MEMBER',
+            state: 'BUFFERING',
+            isOnline: true,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.partyRoom),
+          darkTheme: buildCadenceDarkTheme(SessionMode.partyRoom),
+          themeMode: ThemeMode.dark,
+          home: WatchPage(
+            localPlayer: localPlayer,
+            syncSession: session,
+            deviceId: 'dev_host',
+            availableLines: sampleLines,
+            reconnectStatus: reconnectNotifier,
+            videoSurfaceBuilder: (_) => _LifecycleTrackingVideoSurface(
+              onInit: () => initCount++,
+              onDispose: () => disposeCount++,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      session.emitIncomingBubble(
+        const FloatingBubbleItem(
+          id: 'b_android',
+          senderNickname: '小葵',
+          colorHex: '#6CC4B2',
+          content: '画面很清晰',
+        ),
+      );
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      final topHudRect =
+          tester.getRect(find.byKey(const ValueKey('watch_top_hud')));
+      final barrierRect =
+          tester.getRect(find.byKey(const ValueKey('watch_party_barrier_hud')));
+      final noticeRect =
+          tester.getRect(find.byKey(const ValueKey('watch_notice_pill')));
+      final reconnectRect =
+          tester.getRect(find.byKey(const ValueKey('watch_reconnect_pill')));
+      final bubbleRect = tester
+          .getRect(find.byKey(const ValueKey('watch_floating_bubbles_zone')));
+
+      // Strictly below multi-row wrapped WatchTopHud (zero overlap)
+      expect(barrierRect.top, greaterThanOrEqualTo(topHudRect.bottom));
+      expect(noticeRect.top, greaterThanOrEqualTo(barrierRect.bottom));
+      expect(noticeRect.top, greaterThanOrEqualTo(topHudRect.bottom));
+      expect(reconnectRect.top, greaterThanOrEqualTo(barrierRect.bottom));
+      expect(bubbleRect.top, greaterThanOrEqualTo(noticeRect.bottom));
+
+      // Bottom controls & bubble input stay strictly above 48dp 3-button nav bar
+      final bubbleInputRect =
+          tester.getRect(find.byKey(const ValueKey('watch_bubble_input')));
+      expect(
+        bubbleInputRect.bottom,
+        lessThanOrEqualTo(screenSize.height - 48.0),
+      );
+
+      // Verify Duo mode poke toast also stays strictly below wrapped Duo top HUD
+      session.applyState(
+        mode: SessionMode.duoPrivate,
+        isWaitingRoomReady: false,
+        latestNotice: null,
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('watch_duo_poke_btn')));
+      await tester.pump();
+      final duoTopHudRect =
+          tester.getRect(find.byKey(const ValueKey('watch_top_hud')));
+      final pokeToastRect =
+          tester.getRect(find.byKey(const ValueKey('watch_duo_poke_toast')));
+      expect(pokeToastRect.top, greaterThanOrEqualTo(duoTopHudRect.bottom));
+
+      session.detachToSoloMode();
+      await tester.pump(const Duration(seconds: 4));
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+    });
   });
 }

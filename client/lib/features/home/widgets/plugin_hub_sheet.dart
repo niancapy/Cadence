@@ -127,17 +127,24 @@ Future<void> showPluginHubSheet(
     isScrollControlled: true,
     useSafeArea: true,
     builder: (sheetCtx) {
+      final extraBottom = cadenceExtraBottomClearance(sheetCtx);
       return SizedBox(
         height: MediaQuery.sizeOf(sheetCtx).height * 0.88,
-        child: PluginHubPanel(
-          pluginHub: pluginHub,
-          initialQuery: initialQuery,
-          isModal: true,
-          onClose: () => Navigator.of(sheetCtx).pop(),
-          onPlayEpisode: (desc, lines) {
-            Navigator.of(sheetCtx).pop();
-            onPlayEpisode(desc, lines);
-          },
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: EdgeInsets.only(bottom: extraBottom),
+            child: PluginHubPanel(
+              pluginHub: pluginHub,
+              initialQuery: initialQuery,
+              isModal: true,
+              onClose: () => Navigator.of(sheetCtx).pop(),
+              onPlayEpisode: (desc, lines) {
+                Navigator.of(sheetCtx).pop();
+                onPlayEpisode(desc, lines);
+              },
+            ),
+          ),
         ),
       );
     },
@@ -443,7 +450,8 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     final topPad = widget.isModal
         ? 18.0
         : (isCompactLandscape ? 16.0 : 28.0);
-    final bottomPad = isCompactLandscape ? 24.0 : 36.0;
+    final bottomPad = (isCompactLandscape ? 24.0 : 36.0) +
+        (widget.isModal ? 0.0 : cadenceExtraBottomClearance(context));
 
     return SingleChildScrollView(
       key: const ValueKey('plugin_hub_panel'),

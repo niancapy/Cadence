@@ -206,7 +206,12 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
                         ),
                       )
                     : ListView.separated(
-                        padding: const EdgeInsets.all(16),
+                        padding: EdgeInsets.fromLTRB(
+                          16,
+                          16,
+                          16,
+                          16 + cadenceExtraBottomClearance(context),
+                        ),
                         itemCount: activeLine.episodes.length,
                         separatorBuilder: (_, __) => const SizedBox(height: 8),
                         itemBuilder: (context, idx) {
@@ -311,7 +316,12 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
 
     return ListView(
       key: const ValueKey('episode_empty_room_guide'),
-      padding: const EdgeInsets.all(20),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        20,
+        20,
+        20 + cadenceExtraBottomClearance(context),
+      ),
       children: [
         if (widget.onOpenPluginSearch != null && widget.canControl) ...[
           SizedBox(

@@ -901,5 +901,119 @@ void main() {
         }
       }
     });
+
+    testWidgets(
+        'BottomSheets for Party create, Duo create/join, and Sources dialogs clear 48dp Android 3-button navigation bar without occlusion',
+        (tester) async {
+      const screenSize = Size(390, 844);
+      const navBarHeight = 48.0;
+      tester.view.physicalSize = screenSize;
+      tester.view.devicePixelRatio = 1.0;
+      // Simulate Android 3-button navigation bar (48dp bottom viewPadding)
+      tester.view.viewPadding = const FakeViewPadding(
+        top: 32,
+        bottom: navBarHeight,
+      );
+      // Also verify the edge-to-edge ModalBottomSheet case where padding.bottom
+      // is consumed (0) while viewPadding.bottom remains 48dp.
+      tester.view.padding = const FakeViewPadding(top: 32, bottom: 0);
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.view.resetViewPadding();
+        tester.view.resetPadding();
+      });
+
+      final player = FakePlayer();
+      final localPlayer = createTestLocalPlayer(player: player);
+      final syncSession = TestSyncSessionController(localPlayer: localPlayer);
+      addTearDown(() async {
+        syncSession.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: HomeHubPage(
+            localPlayer: localPlayer,
+            syncSession: syncSession,
+            deviceId: 'dev_3button_nav',
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Together tab -> Party create bottom sheet submit button clears 48dp nav bar
+      await tester.tap(find.text('同看').last);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('home_party_create_btn')),
+      );
+      await tester.tap(find.byKey(const ValueKey('home_party_create_btn')));
+      await tester.pumpAndSettle();
+
+      final partySubmitRect = tester.getRect(
+        find.byKey(const ValueKey('party_create_submit_btn')),
+      );
+      expect(
+        partySubmitRect.bottom,
+        lessThanOrEqualTo(screenSize.height - navBarHeight),
+        reason: 'Party create CTA must stay strictly above 48dp 3-button nav bar',
+      );
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+
+      // 2. Duo create bottom sheet submit button clears 48dp nav bar
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('home_duo_create_cta')),
+      );
+      await tester.tap(find.byKey(const ValueKey('home_duo_create_cta')));
+      await tester.pumpAndSettle();
+
+      final duoSubmitRect = tester.getRect(
+        find.byKey(const ValueKey('duo_create_submit_btn')),
+      );
+      expect(
+        duoSubmitRect.bottom,
+        lessThanOrEqualTo(screenSize.height - navBarHeight),
+        reason: 'Duo create CTA must stay strictly above 48dp 3-button nav bar',
+      );
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+
+      // 3. Sources tab -> Add subscription & Import local bottom sheets clear 48dp nav bar
+      await tester.tap(find.text('片源').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('plugin_open_subscribe_btn')));
+      await tester.pumpAndSettle();
+
+      final subSubmitRect = tester.getRect(
+        find.byKey(const ValueKey('plugin_repo_subscribe_btn')),
+      );
+      expect(
+        subSubmitRect.bottom,
+        lessThanOrEqualTo(screenSize.height - navBarHeight),
+        reason: 'Subscribe CTA must stay strictly above 48dp 3-button nav bar',
+      );
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_local_import_btn')));
+      await tester.pumpAndSettle();
+
+      final importSubmitRect = tester.getRect(
+        find.byKey(const ValueKey('local_plugin_import_submit_btn')),
+      );
+      expect(
+        importSubmitRect.bottom,
+        lessThanOrEqualTo(screenSize.height - navBarHeight),
+        reason: 'Local import CTA must stay strictly above 48dp 3-button nav bar',
+      );
+      expect(tester.takeException(), isNull);
+    });
   });
 }

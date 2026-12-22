@@ -1122,6 +1122,25 @@ class CadenceModeTheme extends StatelessWidget {
   }
 }
 
+/// Computes extra bottom clearance needed beyond what an ancestor `SafeArea`
+/// (`MediaQuery.paddingOf(context).bottom`) already reserves, ensuring modal
+/// sheets, drawers, and controls clear Android 3-button navigation bars
+/// (`viewPadding.bottom`) and soft keyboards (`viewInsets.bottom`) without
+/// double-counting.
+double cadenceExtraBottomClearance(
+  BuildContext context, {
+  bool includeKeyboard = true,
+}) {
+  final mq = MediaQuery.of(context);
+  final handledBySafeArea = mq.padding.bottom;
+  final navBar = mq.viewPadding.bottom;
+  final requiredBottom = includeKeyboard
+      ? (mq.viewInsets.bottom > navBar ? mq.viewInsets.bottom : navBar)
+      : navBar;
+  final extra = requiredBottom - handledBySafeArea;
+  return extra > 0 ? extra : 0;
+}
+
 /// Shorthand accessor for `CadenceTokens` from `BuildContext`.
 extension CadenceThemeContext on BuildContext {
   CadenceTokens get cadence {
