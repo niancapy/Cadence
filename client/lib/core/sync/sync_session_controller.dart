@@ -2,10 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
-import '../config/app_config.dart';
 import '../player/local_player_controller.dart';
 import '../protocol/ws_models.dart';
-import 'clock_sync.dart';
 import 'ws_client.dart';
 
 /// Pluggable Synchronization Overlay Controller.
@@ -36,7 +34,9 @@ class SyncSessionController extends ChangeNotifier {
   bool _isSoftCatchingUp = false;
   int _latestSeq = 0;
 
-  ClockSync? _clockSync;
+  final WsClient Function(SpaceCredentials) createClient;
+  int _generation = 0;
+  bool _preparing = false;
   WsClient? _wsClient;
   StreamSubscription? _wsSub;
   Timer? _tickTimer;
@@ -63,7 +63,10 @@ class SyncSessionController extends ChangeNotifier {
     return null;
   }
 
-  SyncSessionController({required this.localPlayer}) {
+  SyncSessionController({
+    required this.localPlayer,
+    this.createClient = WsClient.forSpace,
+  }) {
     _wireLocalPlayerHooks();
   }
 
@@ -89,7 +92,8 @@ class SyncSessionController extends ChangeNotifier {
         notifyListeners();
         return;
       }
-      _broadcastPlayState('SEEK', positionMs: posMs, isPlaying: localPlayer.isPlaying);
+      _broadcastPlayState('SEEK',
+          positionMs: posMs, isPlaying: localPlayer.isPlaying);
     };
 
     localPlayer.onUserSpeedChange = (speed) {
@@ -111,26 +115,10 @@ class SyncSessionController extends ChangeNotifier {
     activeCredentials = creds;
     mode = creds.mode;
     spaceName = creds.spaceName;
-    isDetached = false;
-    isWaitingRoomReady = false;
     _promoteLocalMediaOnSnapshot =
         promoteCurrentPlayback && localPlayer.currentMedia != null;
 
-    final clock = ClockSync();
-    final wsUrl = AppConfig.toWebSocketUrl(
-      httpBaseUrl: creds.serverBaseUrl,
-      spaceId: creds.spaceId,
-      deviceId: creds.deviceId,
-      token: creds.token,
-    );
-    final client = WsClient(
-      wsUrl: wsUrl,
-      spaceId: creds.spaceId,
-      deviceId: creds.deviceId,
-      clockSync: clock,
-    );
-
-    _clockSync = clock;
+    final client = createClient(creds);
     _wsClient = client;
     _wsSub = client.messages.listen(_onWsMessage);
     client.connect();
@@ -148,12 +136,7 @@ class SyncSessionController extends ChangeNotifier {
     _teardownWsOnly();
     mode = SessionMode.solo;
     activeCredentials = null;
-    members = const [];
-    barrierProgress = null;
-    isWaitingRoomReady = false;
-    isDetached = false;
     _setNotice('已退出同步房间，继续单人本地播放');
-    notifyListeners();
   }
 
   /// Unified entry to load an episode in whichever mode is active (Solo, Duo, or Party).
@@ -215,7 +198,8 @@ class SyncSessionController extends ChangeNotifier {
     });
   }
 
-  void _broadcastPlayState(String action, {int? positionMs, required bool isPlaying}) {
+  void _broadcastPlayState(String action,
+      {int? positionMs, required bool isPlaying}) {
     _wsClient?.send(
       'PLAY_STATE',
       {
@@ -229,8 +213,12 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void _sendProgressTick() {
-    final clock = _clockSync;
-    if (isSolo || clock == null) return;
+    final clock = _wsClient?.clockSync;
+    if (clock == null ||
+        timekeeperId != myDeviceId ||
+        localPlayer.inRemoteGuard) {
+      return;
+    }
     if (!localPlayer.isPlaying || isWaitingRoomReady || isDetached) return;
     _wsClient?.send('PROGRESS_TICK', {
       'position_ms': localPlayer.currentPositionMs,
@@ -251,6 +239,13 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   Future<void> _onWsMessage(WsEnvelope env) async {
+    if (env.spaceId.isNotEmpty && env.spaceId != activeCredentials?.spaceId) {
+      return;
+    }
+    if (env.type == 'ROOM_SNAPSHOT') {
+      _resetPlaybackSync();
+      _latestSeq = 0;
+    }
     if (env.seq > 0 && env.seq < _latestSeq && env.type == 'PLAY_STATE') {
       return;
     }
@@ -284,10 +279,12 @@ class SyncSessionController extends ChangeNotifier {
         notifyListeners();
         break;
       case 'PLAY_AT':
-        _handlePlayAt(env.payload);
+        if (!_preparing && !isDetached) _handlePlayAt(env.payload);
         break;
       case 'PLAY_STATE':
-        if (!isDetached) await _handleRemotePlayState(env.payload);
+        if (!_preparing && !isDetached) {
+          await _handleRemotePlayState(env.payload);
+        }
         break;
       case 'SYNC_TICK':
         if (!isDetached) await _handleAuthoritativeSyncTick(env.payload);
@@ -318,7 +315,8 @@ class SyncSessionController extends ChangeNotifier {
     timekeeperId = payload['timekeeper_id'] as String? ?? timekeeperId;
     final rawMembers = (payload['members'] as List?) ?? const [];
     members = rawMembers
-        .map((e) => RoomMemberPresence.fromJson(Map<String, dynamic>.from(e as Map)))
+        .map((e) =>
+            RoomMemberPresence.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
     notifyListeners();
   }
@@ -329,8 +327,9 @@ class SyncSessionController extends ChangeNotifier {
     _updateRoster(payload);
 
     // Hot-promote solo playback directly into the room!
-    if (_promoteLocalMediaOnSnapshot && localPlayer.currentMedia != null) {
-      _promoteLocalMediaOnSnapshot = false;
+    final promote = _promoteLocalMediaOnSnapshot;
+    _promoteLocalMediaOnSnapshot = false;
+    if (promote && canControlRoom && localPlayer.currentMedia != null) {
       final promoted = localPlayer.currentMedia!.copyWith(
         startPositionMs: localPlayer.currentPositionMs,
       );
@@ -342,42 +341,52 @@ class SyncSessionController extends ChangeNotifier {
     if (mediaJson != null) {
       final desc = SharedMediaDescriptor.fromJson(mediaJson);
       final posMs = (payload['position_ms'] as num?)?.toInt() ?? 0;
-      final shouldPlay = payload['is_playing'] as bool? ?? false;
       localPlayer.baseSpeed = (payload['speed'] as num?)?.toDouble() ?? 1.0;
-
-      await localPlayer.prepareForSyncBarrier(desc.copyWith(startPositionMs: posMs));
-      await localPlayer.runRemoteAction(() async {
-        await localPlayer.player.setRate(localPlayer.baseSpeed);
-        if (shouldPlay) {
-          await localPlayer.player.play();
-        }
-      });
-      if (!shouldPlay && posMs > 0) {
-        final sec = (posMs / 1000).round();
-        _setNotice('已恢复上次共看进度 (${sec}s)，点击播放即可续看');
-      }
+      final barrier =
+          payload['is_playing'] == true || payload['is_buffering'] == true;
+      await _prepareAndReportReady(
+        desc.copyWith(startPositionMs: posMs),
+        barrier: barrier,
+      );
     }
   }
 
-  Future<void> _prepareAndReportReady(SharedMediaDescriptor desc) async {
+  Future<void> _prepareAndReportReady(SharedMediaDescriptor desc,
+      {bool barrier = true}) async {
+    final generation = ++_generation;
     _scheduledPlayTimer?.cancel();
     isDetached = false;
+    _preparing = true;
     isWaitingRoomReady = true;
     barrierProgress = null;
     notifyListeners();
 
-    // Optimization: If we are already on the exact same episode (e.g. hot-upgraded from Solo),
-    // skip re-opening the stream and just pause at startPositionMs!
-    if (localPlayer.currentMedia?.epId == desc.epId &&
-        localPlayer.player.state.duration > Duration.zero) {
-      await localPlayer.runRemoteAction(() async {
-        await localPlayer.player.seek(Duration(milliseconds: desc.startPositionMs));
-        await localPlayer.player.pause();
-      });
-    } else {
+    try {
       await localPlayer.prepareForSyncBarrier(desc);
+    } on Exception catch (error) {
+      if (generation != _generation) return;
+      isWaitingRoomReady = false;
+      isDetached = true;
+      _wsClient?.send('PEER_STATUS', {'state': 'DETACHED'});
+      _setNotice(error is TimeoutException
+          ? '媒体准备超时，请重试'
+          : '媒体准备失败（${error.runtimeType}），请重试');
+      return;
+    } finally {
+      if (generation == _generation) _preparing = false;
     }
-
+    if (generation != _generation) return;
+    _isSoftCatchingUp = false;
+    if (!barrier) {
+      isWaitingRoomReady = false;
+      if (desc.startPositionMs > 0) {
+        _setNotice(
+            '已恢复上次共看进度 (${(desc.startPositionMs / 1000).round()}s)，点击播放即可续看');
+      } else {
+        notifyListeners();
+      }
+      return;
+    }
     _wsClient?.send('CLIENT_READY', {
       'ep_id': desc.epId,
       'position_ms': desc.startPositionMs,
@@ -385,33 +394,40 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void _handlePlayAt(Map<String, dynamic> payload) {
-    final clock = _clockSync;
+    final clock = _wsClient?.clockSync;
     if (clock == null) return;
     final targetServerTs = (payload['target_server_ts'] as num).toInt();
     final posMs = (payload['position_ms'] as num).toInt();
     localPlayer.baseSpeed = (payload['speed'] as num?)?.toDouble() ?? 1.0;
 
+    final generation = _generation;
     final waitMs = (targetServerTs - clock.estimatedServerNowMs).clamp(0, 3000);
     _scheduledPlayTimer?.cancel();
     _scheduledPlayTimer = Timer(Duration(milliseconds: waitMs), () async {
+      if (generation != _generation || isDetached) return;
       isWaitingRoomReady = false;
-      isDetached = false;
+      _isSoftCatchingUp = false;
       barrierProgress = null;
       notifyListeners();
       await localPlayer.runRemoteAction(() async {
         await localPlayer.player.seek(Duration(milliseconds: posMs));
+        if (generation != _generation) return;
         await localPlayer.player.setRate(localPlayer.baseSpeed);
+        if (generation != _generation) return;
         await localPlayer.player.play();
       });
     });
   }
 
   Future<void> _handleRemotePlayState(Map<String, dynamic> payload) async {
+    _scheduledPlayTimer?.cancel();
+    final generation = _generation;
     final action = payload['action'] as String? ?? '';
     final actor = payload['actor_nickname'] as String? ?? '';
     final posMs = (payload['position_ms'] as num).toInt();
     final isPlaying = payload['is_playing'] as bool;
-    final speed = (payload['speed'] as num?)?.toDouble() ?? localPlayer.baseSpeed;
+    final speed =
+        (payload['speed'] as num?)?.toDouble() ?? localPlayer.baseSpeed;
     localPlayer.baseSpeed = speed;
     _isSoftCatchingUp = false;
 
@@ -428,10 +444,12 @@ class SyncSessionController extends ChangeNotifier {
 
     await localPlayer.runRemoteAction(() async {
       final diff = (localPlayer.currentPositionMs - posMs).abs();
-      if (diff > _deadzoneMs) {
+      if (diff >= _deadzoneMs) {
         await localPlayer.player.seek(Duration(milliseconds: posMs));
       }
+      if (generation != _generation) return;
       await localPlayer.player.setRate(localPlayer.baseSpeed);
+      if (generation != _generation) return;
       if (isPlaying && !localPlayer.isPlaying) {
         await localPlayer.player.play();
       } else if (!isPlaying && localPlayer.isPlaying) {
@@ -440,9 +458,13 @@ class SyncSessionController extends ChangeNotifier {
     });
   }
 
-  Future<void> _handleAuthoritativeSyncTick(Map<String, dynamic> payload) async {
-    final clock = _clockSync;
-    if (clock == null || !localPlayer.isPlaying || isWaitingRoomReady || isDetached) {
+  Future<void> _handleAuthoritativeSyncTick(
+      Map<String, dynamic> payload) async {
+    final clock = _wsClient?.clockSync;
+    if (clock == null ||
+        !localPlayer.isPlaying ||
+        isWaitingRoomReady ||
+        isDetached) {
       return;
     }
     final anchorPos = (payload['position_ms'] as num).toInt();
@@ -450,12 +472,17 @@ class SyncSessionController extends ChangeNotifier {
     final tk = payload['timekeeper_id'] as String? ?? '';
     if (tk == myDeviceId) return;
 
+    final generation = _generation;
+    final speed =
+        (payload['speed'] as num?)?.toDouble() ?? localPlayer.baseSpeed;
+    final speedChanged = speed != localPlayer.baseSpeed;
+    localPlayer.baseSpeed = speed;
     final transitMs = (clock.estimatedServerNowMs - anchorTs).clamp(0, 2500);
     final targetPos = anchorPos + (transitMs * localPlayer.baseSpeed).round();
     final deltaMs = targetPos - localPlayer.currentPositionMs;
 
-    if (deltaMs.abs() <= _deadzoneMs) {
-      if (_isSoftCatchingUp) {
+    if (deltaMs.abs() < _deadzoneMs) {
+      if (_isSoftCatchingUp || speedChanged) {
         _isSoftCatchingUp = false;
         await localPlayer.runRemoteAction(
           () => localPlayer.player.setRate(localPlayer.baseSpeed),
@@ -468,31 +495,57 @@ class SyncSessionController extends ChangeNotifier {
       _isSoftCatchingUp = false;
       await localPlayer.runRemoteAction(() async {
         await localPlayer.player.seek(Duration(milliseconds: targetPos));
+        if (generation != _generation) return;
         await localPlayer.player.setRate(localPlayer.baseSpeed);
       });
       return;
     }
 
     _isSoftCatchingUp = true;
-    final catchUpRate =
-        deltaMs > 0 ? localPlayer.baseSpeed * 1.05 : localPlayer.baseSpeed * 0.95;
+    final catchUpRate = deltaMs > 0
+        ? localPlayer.baseSpeed * 1.05
+        : localPlayer.baseSpeed * 0.95;
     await localPlayer.runRemoteAction(
       () => localPlayer.player.setRate(catchUpRate),
     );
   }
 
-  void _teardownWsOnly() {
+  void _resetPlaybackSync() {
     _scheduledPlayTimer?.cancel();
+    if (_preparing) localPlayer.cancelPendingOpen();
+    _generation++;
+    _preparing = false;
+    if (_isSoftCatchingUp) {
+      unawaited(localPlayer.runRemoteAction(
+          () => localPlayer.player.setRate(localPlayer.baseSpeed)));
+    }
+    _isSoftCatchingUp = false;
+    barrierProgress = null;
+    isWaitingRoomReady = isDetached = false;
+  }
+
+  void _teardownWsOnly() {
     _tickTimer?.cancel();
     _wsSub?.cancel();
     _wsClient?.dispose();
     _wsClient = null;
-    _clockSync = null;
+    _resetPlaybackSync();
+    _latestSeq = 0;
+    _noticeClearTimer?.cancel();
+    latestNotice = null;
+    spaceName = '';
+    hostDeviceId = timekeeperId = '';
+    members = const [];
+    controlMode = 'CO_CONTROL';
+    isRoomLocked = false;
+    _promoteLocalMediaOnSnapshot = false;
   }
 
   @override
   void dispose() {
-    _noticeClearTimer?.cancel();
+    localPlayer.onUserPlayPause = null;
+    localPlayer.onUserSeek = null;
+    localPlayer.onUserSpeedChange = null;
     _teardownWsOnly();
     _bubbleCtrl.close();
     super.dispose();

@@ -1,12 +1,11 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../plugin/plugin_models.dart';
 import '../protocol/ws_models.dart';
+import 'local_history_store.dart';
 
 typedef ResolveStreamCallback = Future<PlayStreamSource> Function(
   SharedMediaDescriptor descriptor,
@@ -20,13 +19,16 @@ class LocalPlayerController extends ChangeNotifier {
   final ResolveStreamCallback resolveStream;
 
   static const Duration _guardCooldown = Duration(milliseconds: 350);
-  static const String _localHistoryKey = 'cadence_solo_last_media';
+  final LocalHistoryStore historyStore;
 
   SharedMediaDescriptor? currentMedia;
   double baseSpeed = 1.0;
 
-  bool _isRemoteCommand = false;
-  DateTime _remoteGuardUntil = DateTime.fromMillisecondsSinceEpoch(0);
+  int _remoteActions = 0;
+  Timer? _cooldown;
+  bool _disposed = false;
+  int _openId = 0;
+  Completer<void>? _waitingForDuration;
 
   /// Optional callback wired when a sync session (`DUO_PRIVATE` or `PARTY_ROOM`) is attached.
   void Function(bool isPlaying)? onUserPlayPause;
@@ -39,10 +41,10 @@ class LocalPlayerController extends ChangeNotifier {
   LocalPlayerController({
     required this.player,
     required this.resolveStream,
+    this.historyStore = const LocalHistoryStore(),
   }) {
     _playingSub = player.stream.playing.listen((playing) {
-      if (inRemoteGuard) return;
-      onUserPlayPause?.call(playing);
+      if (!inRemoteGuard) onUserPlayPause?.call(playing);
       _persistLocalProgress();
     });
 
@@ -53,105 +55,130 @@ class LocalPlayerController extends ChangeNotifier {
     );
   }
 
-  bool get inRemoteGuard =>
-      _isRemoteCommand || DateTime.now().isBefore(_remoteGuardUntil);
+  bool get inRemoteGuard => _remoteActions > 0 || _cooldown != null;
 
   int get currentPositionMs => player.state.position.inMilliseconds;
   bool get isPlaying => player.state.playing;
 
   /// Executes an operation driven by remote WebSocket signaling without firing local user callbacks.
   Future<void> runRemoteAction(Future<void> Function() action) async {
-    _isRemoteCommand = true;
-    _remoteGuardUntil = DateTime.now().add(_guardCooldown);
+    _remoteActions++;
     try {
       await action();
     } finally {
-      _isRemoteCommand = false;
-      _remoteGuardUntil = DateTime.now().add(_guardCooldown);
+      _remoteActions--;
+      if (_remoteActions == 0 && !_disposed) {
+        _cooldown?.cancel();
+        _cooldown = Timer(_guardCooldown, () => _cooldown = null);
+      }
     }
   }
 
-  /// Pure standalone media open & play (used directly in Solo Mode).
-  Future<void> openAndPlaySolo(SharedMediaDescriptor descriptor) async {
-    currentMedia = descriptor;
-    notifyListeners();
+  Future<void> openAndPlaySolo(SharedMediaDescriptor descriptor) =>
+      _open(descriptor, solo: true);
 
-    final source = await resolveStream(descriptor);
-    await runRemoteAction(() async {
-      await player.open(
-        Media(source.url, httpHeaders: source.headers),
-        play: false,
-      );
-      await player.stream.duration
-          .firstWhere((d) => d > Duration.zero)
-          .timeout(const Duration(seconds: 15), onTimeout: () => Duration.zero);
-      if (descriptor.startPositionMs > 0) {
-        await player.seek(Duration(milliseconds: descriptor.startPositionMs));
-      }
-      await player.setRate(baseSpeed);
-      await player.play();
-    });
-    await _persistLocalProgress();
+  Future<void> prepareForSyncBarrier(SharedMediaDescriptor descriptor) =>
+      _open(descriptor, solo: false);
+
+  void cancelPendingOpen() {
+    _openId++;
+    final pending = _waitingForDuration;
+    if (pending != null && !pending.isCompleted) pending.complete();
   }
 
-  /// Prepares stream and pauses at startPositionMs (used by Sync Ready Barrier).
-  Future<void> prepareForSyncBarrier(SharedMediaDescriptor descriptor) async {
-    currentMedia = descriptor;
-    notifyListeners();
-
-    final source = await resolveStream(descriptor);
-    await runRemoteAction(() async {
-      await player.open(
-        Media(source.url, httpHeaders: source.headers),
-        play: false,
-      );
-      await player.stream.duration
-          .firstWhere((d) => d > Duration.zero)
-          .timeout(const Duration(seconds: 15), onTimeout: () => Duration.zero);
-      if (descriptor.startPositionMs > 0) {
-        await player.seek(Duration(milliseconds: descriptor.startPositionMs));
+  Future<void> _open(SharedMediaDescriptor descriptor,
+      {required bool solo}) async {
+    cancelPendingOpen();
+    final id = _openId;
+    await _persistLocalProgress();
+    if (solo && descriptor.startPositionMs == 0) {
+      final saved = await historyStore.load();
+      if (saved != null && descriptor.sameEpisode(saved)) {
+        descriptor =
+            descriptor.copyWith(startPositionMs: saved.startPositionMs);
       }
-      await player.pause();
+    }
+    if (id != _openId) return;
+    final reuse = !solo && currentMedia?.sameEpisode(descriptor) == true;
+    final source = reuse ? null : await resolveStream(descriptor);
+    if (id != _openId) return;
+    await runRemoteAction(() async {
+      if (source != null) {
+        // Never attribute an old position to a new or failed stream.
+        currentMedia = null;
+        await player.open(Media(source.url, httpHeaders: source.headers),
+            play: false);
+        if (id != _openId) return;
+      }
+      if ((!solo || descriptor.startPositionMs > 0) &&
+          player.state.duration <= Duration.zero) {
+        await _waitForDuration();
+        if (id != _openId) return;
+      }
+      if (reuse || descriptor.startPositionMs > 0) {
+        await player.seek(Duration(milliseconds: descriptor.startPositionMs));
+        if (id != _openId) return;
+      }
+      await player.setRate(baseSpeed);
+      if (id != _openId) return;
+      if (solo) {
+        await player.play();
+      } else {
+        await player.pause();
+      }
+      if (id != _openId) return;
+      currentMedia = descriptor;
+      notifyListeners();
     });
+    if (solo && id == _openId) await _persistLocalProgress();
+  }
+
+  Future<void> _waitForDuration() async {
+    final ready = _waitingForDuration = Completer<void>();
+    final sub = player.stream.duration.listen((duration) {
+      if (duration > Duration.zero && !ready.isCompleted) ready.complete();
+    });
+    try {
+      await ready.future.timeout(const Duration(seconds: 15));
+    } finally {
+      if (_waitingForDuration == ready) _waitingForDuration = null;
+      unawaited(sub.cancel());
+    }
   }
 
   Future<void> seekByUser(Duration target) async {
     await runRemoteAction(() => player.seek(target));
     onUserSeek?.call(target.inMilliseconds);
-    await _persistLocalProgress();
+    await _persistLocalProgress(positionMs: target.inMilliseconds);
   }
 
   Future<void> setSpeedByUser(double speed) async {
-    baseSpeed = speed;
+    if (!speed.isFinite || speed <= 0) {
+      throw ArgumentError.value(speed, 'speed');
+    }
     await runRemoteAction(() => player.setRate(speed));
+    baseSpeed = speed;
+    notifyListeners();
     onUserSpeedChange?.call(speed);
   }
 
-  Future<SharedMediaDescriptor?> loadSavedSoloProgress() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_localHistoryKey);
-    if (raw == null || raw.isEmpty) return null;
-    try {
-      return SharedMediaDescriptor.fromJson(
-        jsonDecode(raw) as Map<String, dynamic>,
-      );
-    } catch (_) {
-      return null;
-    }
-  }
+  Future<SharedMediaDescriptor?> loadSavedSoloProgress() => historyStore.load();
 
-  Future<void> _persistLocalProgress() async {
+  Future<void> _persistLocalProgress({int? positionMs}) async {
     final media = currentMedia;
     if (media == null) return;
-    final pos = currentPositionMs;
-    if (pos <= 0) return;
-    final prefs = await SharedPreferences.getInstance();
-    final updated = media.copyWith(startPositionMs: pos);
-    await prefs.setString(_localHistoryKey, jsonEncode(updated.toJson()));
+    final pos = positionMs ?? currentPositionMs;
+    if (pos > 0 || positionMs == 0) {
+      await historyStore.save(media.copyWith(startPositionMs: pos));
+    }
   }
 
   @override
   void dispose() {
+    _disposed = true;
+    cancelPendingOpen();
+    unawaited(_persistLocalProgress());
+    _cooldown?.cancel();
     _historySaveTimer?.cancel();
     _playingSub?.cancel();
     super.dispose();

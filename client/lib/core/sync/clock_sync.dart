@@ -5,6 +5,9 @@ class _ClockSample {
 }
 
 class ClockSync {
+  ClockSync({this.now = DateTime.now});
+
+  final DateTime Function() now;
   static const int _windowSize = 5;
   final List<_ClockSample> _samples = [];
   int _medianOffsetMs = 0;
@@ -14,14 +17,15 @@ class ClockSync {
   int get lastRttMs => _lastRttMs;
 
   int get estimatedServerNowMs =>
-      DateTime.now().millisecondsSinceEpoch + _medianOffsetMs;
+      now().millisecondsSinceEpoch + _medianOffsetMs;
 
   void recordPong({
     required int clientSendTs,
     required int clientRecvTs,
     required int serverTs,
   }) {
-    final rtt = (clientRecvTs - clientSendTs).clamp(0, 30000);
+    final rtt = clientRecvTs - clientSendTs;
+    if (rtt < 0 || rtt > 30000) return;
     final midpoint = (clientSendTs + clientRecvTs) ~/ 2;
     final offset = serverTs - midpoint;
 
@@ -38,6 +42,9 @@ class ClockSync {
         : sortedByRtt;
 
     final offsets = filtered.map((s) => s.offsetMs).toList()..sort();
-    _medianOffsetMs = offsets[offsets.length ~/ 2];
+    final middle = offsets.length ~/ 2;
+    _medianOffsetMs = offsets.length.isOdd
+        ? offsets[middle]
+        : (offsets[middle - 1] + offsets[middle]) ~/ 2;
   }
 }
