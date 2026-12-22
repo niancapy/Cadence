@@ -248,10 +248,6 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   }
 
   Future<void> _handleCheckUpdates() async {
-    if (widget.pluginHub.hasAvailableUpdates) {
-      await _openUpdatesDialog();
-      return;
-    }
     final PluginUpdateCheckResult result;
     try {
       result = await widget.pluginHub.checkForUpdates();
@@ -542,6 +538,14 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _buildHeader(context),
+              if (!widget.pluginHub.hasCorruptedReposStorage &&
+                  widget.pluginHub.reposStorageError != null) ...[
+                const SizedBox(height: 16),
+                Text(
+                  widget.pluginHub.reposStorageError!,
+                  style: TextStyle(color: colorScheme.error),
+                ),
+              ],
               if (_statusNotice != null) ...[
                 const SizedBox(height: 16),
                 Container(
@@ -1819,26 +1823,25 @@ class _PluginUpdatesDialog extends StatefulWidget {
 }
 
 class _PluginUpdatesDialogState extends State<_PluginUpdatesDialog> {
-  bool _applying = false;
+  bool _busy = false;
   String? _error;
 
-  Future<void> _applyAll() async {
-    setState(() {
-      _applying = true;
-      _error = null;
-    });
+  Future<void> _runUpdateAction({required bool apply}) async {
+    setState(() => _busy = true);
     try {
-      final count = await widget.pluginHub.applyAvailableUpdates();
-      if (!mounted) return;
-      Navigator.of(context).pop(count);
-    } on PluginHubException catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    } catch (e) {
-      if (mounted) {
-        setState(() => _error = PluginHubController.formatPluginError(e));
+      if (apply) {
+        final count = await widget.pluginHub.applyAvailableUpdates();
+        if (mounted) Navigator.of(context).pop(count);
+      } else {
+        final result = await widget.pluginHub.checkForUpdates();
+        _error = result.hasFailures ? '部分订阅检查失败，请稍后重试' : null;
       }
+    } on Exception catch (error) {
+      _error = PluginHubController.formatPluginError(error);
+    } on StateError catch (error) {
+      _error = PluginHubController.formatPluginError(error);
     } finally {
-      if (mounted) setState(() => _applying = false);
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -1857,9 +1860,9 @@ class _PluginUpdatesDialogState extends State<_PluginUpdatesDialog> {
           Text('片源更新', style: theme.textTheme.titleLarge),
           const SizedBox(height: 16),
         ],
-        if (updates.isEmpty)
+        if (updates.isEmpty && _error == null)
           Text('所有片源均为最新版本', style: theme.textTheme.bodyMedium)
-        else
+        else if (updates.isNotEmpty)
           Material(
             color: colorScheme.surfaceContainer,
             borderRadius: BorderRadius.circular(12),
@@ -1902,14 +1905,17 @@ class _PluginUpdatesDialogState extends State<_PluginUpdatesDialog> {
             ),
           ),
         ],
+        TextButton(
+          onPressed: _busy ? null : () => _runUpdateAction(apply: false),
+          child: const Text('重新检查'),
+        ),
         if (!isWide) ...[
           const SizedBox(height: 20),
           Row(
             children: [
               Expanded(
                 child: OutlinedButton(
-                  onPressed:
-                      _applying ? null : () => Navigator.of(context).pop(),
+                  onPressed: _busy ? null : () => Navigator.of(context).pop(),
                   child: const Text('稍后'),
                 ),
               ),
@@ -1918,7 +1924,8 @@ class _PluginUpdatesDialogState extends State<_PluginUpdatesDialog> {
                 Expanded(
                   child: FilledButton(
                     key: const ValueKey('plugin_apply_updates_btn'),
-                    onPressed: _applying ? null : _applyAll,
+                    onPressed:
+                        _busy ? null : () => _runUpdateAction(apply: true),
                     child: const Text('全部更新'),
                   ),
                 ),
@@ -1939,14 +1946,14 @@ class _PluginUpdatesDialogState extends State<_PluginUpdatesDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: _applying ? null : () => Navigator.of(context).pop(),
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
           child: const Text('稍后'),
         ),
         if (updates.isNotEmpty)
           FilledButton(
             key: const ValueKey('plugin_apply_updates_btn'),
-            onPressed: _applying ? null : _applyAll,
-            child: _applying
+            onPressed: _busy ? null : () => _runUpdateAction(apply: true),
+            child: _busy && widget.pluginHub.isApplyingUpdates
                 ? const SizedBox(
                     width: 16,
                     height: 16,

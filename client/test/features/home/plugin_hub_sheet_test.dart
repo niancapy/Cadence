@@ -630,6 +630,75 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
       expect(find.byKey(const ValueKey('plugin_updates_badge')), findsNothing);
     });
 
+    testWidgets('after rollback both update actions rescan other repositories',
+        (tester) async {
+      tester.view.physicalSize = const Size(1100, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      const first = 'https://first.test/index.json';
+      const second = 'https://second.test/index.json';
+      final versions = {first: '1', second: '1'};
+      final dio = Dio();
+      dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+        final version = versions[options.uri.toString()]!;
+        handler.resolve(Response(
+          requestOptions: options,
+          statusCode: 200,
+          data: '{"plugins":[{"id":"demo","name":"Demo","version":"$version",'
+              '"type":"video","script_url":"demo.js"}]}',
+        ));
+      }));
+      final service = PluginRepositoryService(dio: dio, storage: MemoryStorage());
+      final hub = PluginHubController(
+        repositoryService: service,
+        readOnlyHttpClient: dio,
+        onApplyUpdates: (item) =>
+            service.updatePlugin(item.latest.id, repoUrl: item.repoUrl),
+      );
+      addTearDown(() {
+        hub.dispose();
+        service.dispose();
+        dio.close(force: true);
+      });
+      await tester.runAsync(() async {
+        await hub.subscribeRepository(first);
+        await hub.subscribeRepository(second);
+      });
+      await tester.pumpWidget(MaterialApp(
+        theme: buildCadenceLightTheme(SessionMode.solo),
+        home: Scaffold(
+          body: PluginHubPanel(pluginHub: hub, onPlayEpisode: (_, __) {}),
+        ),
+      ));
+      final check = find.byKey(const ValueKey('plugin_check_updates_btn'));
+      versions[first] = '2';
+      await tester.tap(check);
+      await tester.pumpAndSettle();
+      expect(find.text('v1 → v2'), findsOneWidget);
+      versions[first] = '1';
+      await tester.tap(find.byKey(const ValueKey('plugin_apply_updates_btn')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('不高于已安装版本'), findsOneWidget);
+      expect(hub.availableUpdates, isEmpty);
+      expect(find.text('所有片源均为最新版本'), findsNothing);
+
+      versions[second] = '3';
+      await tester.tap(find.text('重新检查'));
+      await tester.pumpAndSettle();
+      expect(find.text('v1 → v3'), findsOneWidget);
+      expect(hub.availableUpdates.single.repoUrl, second);
+      await tester.tap(find.text('稍后'));
+      await tester.pumpAndSettle();
+      versions[second] = '4';
+      await tester.tap(check);
+      await tester.pumpAndSettle();
+      expect(find.text('v1 → v4'), findsOneWidget);
+      expect(find.text('v1 → v3'), findsNothing);
+    });
+
     testWidgets(
         'Import Local Plugin dialog blocks mismatched manifest.id and corrupted storage banner requires explicit reset',
         (tester) async {

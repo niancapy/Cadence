@@ -60,8 +60,14 @@ class _GuardedPlayer extends TestPlayer {
 }
 
 class _FullPreferences extends Fake implements SharedPreferences {
+  final SharedPreferences? saved;
+  _FullPreferences([this.saved]);
+
   @override
-  String? getString(String key) => null;
+  String? getString(String key) => saved?.getString(key);
+
+  @override
+  List<String>? getStringList(String key) => saved?.getStringList(key);
 
   @override
   Future<bool> setString(String key, String value) async => false;
@@ -78,6 +84,7 @@ void main() {
 
   late Dio dio;
   late PluginRepositoryService repository;
+  late MemoryStorage storage;
   late String version;
   late List<String> requests;
   late _GuardedPlayer platform;
@@ -125,7 +132,8 @@ void main() {
       handler.resolve(
           Response(requestOptions: options, statusCode: 200, data: data));
     }));
-    repository = PluginRepositoryService(dio: dio, storage: MemoryStorage());
+    storage = MemoryStorage();
+    repository = PluginRepositoryService(dio: dio, storage: storage);
     platform = _GuardedPlayer();
     socket = TestSocket();
   });
@@ -245,6 +253,28 @@ void main() {
     await expectLater(repository.resolve(episode),
         throwsA(isA<RepositoryNotSubscribedError>()));
     expect(requests, [repo]);
+  });
+
+  test('failed refresh persistence keeps authorization and cached playback',
+      () async {
+    final prefs = await SharedPreferences.getInstance();
+    var full = false;
+    final hub = PluginHubController(
+      repositoryService: repository,
+      onUnsubscribeRepo: repository.unsubscribe,
+      prefsProvider: () async => full ? _FullPreferences(prefs) : prefs,
+    );
+    addTearDown(hub.dispose);
+    await hub.subscribeRepository(repo);
+    await repository.resolve(episode);
+    full = true;
+    await expectLater(
+        hub.subscribeRepository('https://EXAMPLE.org:443/index.json'),
+        throwsA(isA<PluginHubException>()
+            .having((e) => e.message, 'write', contains('保存订阅'))));
+    expect(hub.repositories.single.repoUrl, repo);
+    expect((await repository.resolve(episode)).headers, headers);
+    expect(requests, [repo, script, repo]);
   });
 
   test('failed local persistence revokes the real QuickJS registration',
@@ -437,6 +467,46 @@ void main() {
         throwsA(isA<StateError>().having(
             (e) => e.message, 'missing local plugin', contains('本机导入'))));
     expect(requests, isEmpty);
+  });
+
+  test('startup repairs stale preferences after a committed upgrade', () async {
+    const key = 'cadence_subscribed_plugin_repos_v1';
+    final prefs = await SharedPreferences.getInstance();
+    final wired = createPluginHub(repository);
+    addTearDown(wired.dispose);
+    var full = false;
+    final hub = PluginHubController(
+      repositoryService: repository,
+      onCheckUpdates: wired.onCheckUpdates,
+      onApplyUpdates: wired.onApplyUpdates,
+      prefsProvider: () async => full ? _FullPreferences(prefs) : prefs,
+    );
+    addTearDown(hub.dispose);
+    await hub.subscribeRepository(repo);
+    await repository.resolve(episode);
+    version = '2';
+    await hub.checkForUpdates();
+    full = true;
+    await expectLater(
+        hub.applyAvailableUpdates(),
+        throwsA(isA<PluginHubException>()
+            .having((e) => e.message, 'write', contains('保存订阅'))));
+    expect((await repository.listPlugins()).single.version, '2');
+    await hub.loadSavedRepositories();
+    expect(hub.repositories.single.plugins.single.version, '2');
+    expect(hub.reposStorageError, contains('保存订阅'));
+    expect(hub.hasCorruptedReposStorage, isFalse);
+    expect(prefs.getString(key), contains('"version":"1"'));
+
+    final reopened = PluginRepositoryService(dio: dio, storage: storage);
+    addTearDown(reopened.dispose);
+    final restored = createPluginHub(reopened);
+    addTearDown(restored.dispose);
+    await restored.loadSavedRepositories();
+    expect(restored.repositories.single.plugins.single.version, '2');
+    expect(prefs.getString(key), contains('"version":"2"'));
+    expect(requests, [repo, script, repo, repo, script]);
+    expect((await restored.checkForUpdates()).updates, isEmpty);
   });
 
   test('hub updates only the installed version after confirmation', () async {

@@ -45,6 +45,10 @@ class PluginDisabledError extends StateError {
   PluginDisabledError(String id) : super('插件「$id」已禁用，请先在插件中心启用');
 }
 
+class ObsoletePluginUpdateError extends StateError {
+  ObsoletePluginUpdateError(super.message);
+}
+
 class PluginRepositoryService {
   static const _indexPrefix = 'plugin.index:';
   static const _localPrefix = 'plugin.local:';
@@ -362,14 +366,18 @@ class PluginRepositoryService {
         !plugin.isLocalCustom &&
         plugin.id == pluginId &&
         (repoUrl == null || plugin.repoUrl == repoUrl));
-    if (matches.isEmpty) throw StateError('Plugin not in subscribed index');
+    if (matches.isEmpty) {
+      throw ObsoletePluginUpdateError('Plugin not in subscribed index');
+    }
     if (matches.length > 1) throw StateError('多个仓库包含该插件，请指定仓库地址');
     final current = matches.single;
     final repo = pluginHttpUri(current.repoUrl);
     final latest = _parse(repo, await _fetch(repo))[pluginId];
-    if (latest == null) throw StateError('Plugin not in latest index');
+    if (latest == null) {
+      throw ObsoletePluginUpdateError('远端索引已移除该插件，请重新检查更新');
+    }
     if (!_isNewer(latest.manifest.version, current.version)) {
-      throw StateError(
+      throw ObsoletePluginUpdateError(
           '远端版本 ${latest.manifest.version} 不高于已安装版本 ${current.version}，请重新检查更新');
     }
     final code = await _fetch(latest.script);
@@ -378,10 +386,10 @@ class PluginRepositoryService {
     await _serialized(() async {
       await _requireEnabled(pluginId);
       final index = jsonDecode(await _subscribedIndex(repo));
-      final item =
-          (index['plugins'] as List).singleWhere((p) => p['id'] == pluginId);
-      if (item['version'] != current.version) {
-        throw StateError('Plugin changed during update');
+      final item = (index['plugins'] as List)
+          .singleWhere((p) => p['id'] == pluginId, orElse: () => null);
+      if (item == null || item['version'] != current.version) {
+        throw ObsoletePluginUpdateError('升级期间插件已变更，请重新检查更新');
       }
       final runtime =
           await _load(latest.manifest, code, cacheKey: _cacheKey(latest));

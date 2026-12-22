@@ -461,9 +461,12 @@ void main() {
               .having(
                   (e) => e.message, 'failed', contains('maccms_v10_template'))
               .having((e) => e.message, 'reason', contains('版本'))));
-      expect(hub.availableUpdates.single.latest.id, 'maccms_v10_template');
+      expect(hub.availableUpdates, isEmpty);
       expect((await service.listPlugins()).map((p) => p.version),
           ['1.4.0', '2.1.0']);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('cadence_subscribed_plugin_repos_v1'),
+          contains('"version":"1.4.0"'));
       final restored = createPluginHub(service);
       addTearDown(restored.dispose);
       await restored.loadSavedRepositories();
@@ -471,6 +474,8 @@ void main() {
           ['1.4.0', '2.1.0']);
       files[repo] = files[repo]!.replaceFirst('2.1.0', '2.3.0');
       files[template] = files[template]!.replaceFirst('2.1.0', '2.3.0');
+      expect(
+          (await hub.checkForUpdates()).updates.single.latest.version, '2.3.0');
       expect(await hub.applyAvailableUpdates(), 1);
       expect(hub.availableUpdates, isEmpty);
       expect(hub.repositories.single.plugins.map((p) => p.version),
