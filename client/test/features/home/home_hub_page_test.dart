@@ -18,6 +18,7 @@ import '../test_helpers.dart';
 class _StubSpaceApiClient extends SpaceApiClient {
   final SpaceCredentials? createResult;
   final Object? joinError;
+  String? requestedControlMode;
 
   _StubSpaceApiClient({this.createResult, this.joinError});
 
@@ -31,6 +32,7 @@ class _StubSpaceApiClient extends SpaceApiClient {
     int maxMembers = 8,
     String? controlMode,
   }) async {
+    requestedControlMode = controlMode;
     return createResult!;
   }
 
@@ -378,6 +380,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('party_create_submit_btn')));
       await tester.pumpAndSettle();
 
+      expect(stubApi.requestedControlMode, 'HOST_ONLY');
       // WatchPage receives initialControlMode == HOST_ONLY and shows 房主控场 immediately
       final watchPage = tester.widget<WatchPage>(find.byType(WatchPage));
       expect(watchPage.initialControlMode, 'HOST_ONLY');
@@ -495,6 +498,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('party_create_submit_btn')));
       await tester.pumpAndSettle();
 
+      expect(stubApi.requestedControlMode, 'CO_CONTROL');
       final watchPage = tester.widget<WatchPage>(find.byType(WatchPage));
       expect(watchPage.initialControlMode, 'CO_CONTROL');
       expect(

@@ -423,9 +423,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
         nickname: _nickname.isEmpty ? '房主' : _nickname,
         spaceName: config.spaceName,
         maxMembers: config.maxMembers,
-        // TODO(merge-codex): 主干合入 SpaceApiClient.createSpace(controlMode:) 后
-        // 直接透传 `controlMode: config.initialControlMode`。
-        // 当前同时透传至 WatchPage，在建房连上会话后通过 SyncSessionController 对齐控场模式。
+        controlMode: config.initialControlMode,
       ).onError<SpaceSaveException>((error, _) => error.credentials);
       if (!mounted) return;
       _lastPartyCreds = creds;

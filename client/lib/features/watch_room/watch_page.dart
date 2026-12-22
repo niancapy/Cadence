@@ -317,8 +317,7 @@ class _WatchPageState extends State<WatchPage>
     }
     if (session.isHost && !_initialControlModeRequested) {
       _initialControlModeRequested = true;
-      // TODO(merge-codex): 主干合入 SpaceApiClient.createSpace(controlMode:) 后，
-      // 首个 ROOM_SNAPSHOT 会直接携带目标控场模式，此处自动收敛为空操作。
+      // 旧版中转服可能忽略建房时指定的控场模式。
       session.toggleControlMode();
     }
   }
