@@ -1367,6 +1367,7 @@
     transition: opacity 160ms var(--ease), transform 160ms var(--ease);
   }
   .panel-pin.flip-left .pin-card { left: auto; right: 10px; }
+  .panel-pin.flip-up .pin-card { top: auto; bottom: 10px; }
   .panel-pin.collapsed .pin-card { opacity: 0; pointer-events: none; transform: scale(0.92); }
   .pin-author { display: flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; color: var(--md-on-surface-variant); margin-bottom: 2px; }
   .pin-avatar-dot { width: 14px; height: 14px; border-radius: 50%; color: #FFFFFF; font-size: 9px; font-weight: 700; display: grid; place-items: center; flex-shrink: 0; }
@@ -1895,9 +1896,9 @@
                     <div class="space-bookmark">
                       <div>
                         <div style="font-weight:600;">继续上次共读 · 白昼钟楼</div>
-                        <div class="tabular" style="color:var(--md-on-surface-variant);font-size:12px;">第 12 话 · 第 2 / 4 页 · 小葵在线</div>
+                        <div class="tabular" style="color:var(--md-on-surface-variant);font-size:12px;">按云端双人快照续读 · 第 12 话 第 2 / 4 页 · 小葵在线</div>
                       </div>
-                      <button class="btn-primary" style="background:var(--md-tertiary);color:var(--md-on-tertiary);" onclick="openComicReader('duo', 1)">继续</button>
+                      <button class="btn-primary" style="background:var(--md-tertiary);color:var(--md-on-tertiary);" onclick="resumeDuoSnapshot()">继续</button>
                     </div>
                     <div class="btn-row">
                       <button class="btn-tonal" onclick="openComicDetail('belltower')">查看详情</button>
@@ -2160,6 +2161,7 @@
                     <button class="mini-seg-btn active" data-party-sync="free">自由翻页</button>
                     <button class="mini-seg-btn" data-party-sync="lead">领读跟随</button>
                   </div>
+                  <button class="hud-chip-btn hidden-el" id="btnSimLeaderTurn" title="演示当前领读者翻到下一页">领读翻页</button>
                   <button class="hud-chip-btn hidden-el" id="btnSimHostChapter">房主切话</button>
 
                   <!-- Co-read Bubble Tools -->
@@ -2292,13 +2294,13 @@
                   <span class="sheet-title">邀请一起看</span>
                   <button class="icon-btn" onclick="closeDrawer()" aria-label="关闭"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
                 </div>
-                <div style="font-size:13px;color:var(--md-on-surface-variant);">与观影热升级一致：当前画面保持原位，无缝带对方进入这一页。</div>
+                <div style="font-size:13px;color:var(--md-on-surface-variant);">与观影热升级一致：页面节点常驻零重载；连接后先校验首包房间快照，再显式推送当前话与当前页。</div>
                 <button class="promote-option" id="promoteToDuoBtn">
                   <div style="display:flex;align-items:center;justify-content:space-between;">
                     <strong style="color:var(--md-tertiary);">私密双人共读</strong>
                     <span class="stage-sub" style="background:var(--md-tertiary-container);color:var(--md-on-tertiary-container);">已绑定小葵</span>
                   </div>
-                  <span style="font-size:12.5px;color:var(--md-on-surface-variant);">一键推送当前页码，支持视口跟随、分镜气泡与戳一戳</span>
+                  <span style="font-size:12.5px;color:var(--md-on-surface-variant);">校验双人空间快照后显式同步当前页（不与首页快照续读混淆）</span>
                 </button>
                 <button class="promote-option" id="promoteToPartyBtn">
                   <div style="display:flex;align-items:center;justify-content:space-between;">
@@ -2422,13 +2424,13 @@
   ];
 
   const CHAPTERS = [
-    { id: 14, title: '第 14 话 · 写给明天的明信片', date: '昨天', pages: 24, state: 'unread' },
-    { id: 13, title: '第 13 话 · 响在午后的钟声', date: '3 天前', pages: 26, state: 'unread' },
-    { id: 12, title: '第 12 话 · 钟楼之约', date: '1 周前', pages: 4, state: 'current', note: '读至第 2 / 4 页' },
-    { id: 11, title: '第 11 话 · 旧楼梯与风信子', date: '2 周前', pages: 24, state: 'read' },
-    { id: 10, title: '第 10 话 · 停摆前的三分钟', date: '3 周前', pages: 22, state: 'read' },
-    { id: 9, title: '第 09 话 · 雨季的铁门', date: '1 个月前', pages: 20, state: 'read' },
-    { id: 8, title: '第 08 话 · 街角修表铺', date: '1 个月前', pages: 24, state: 'read' }
+    { id: 14, title: '第 14 话 · 写给明天的明信片', date: '昨天', pages: 24 },
+    { id: 13, title: '第 13 话 · 响在午后的钟声', date: '3 天前', pages: 26 },
+    { id: 12, title: '第 12 话 · 钟楼之约', date: '1 周前', pages: 4, note: '读至第 2 / 4 页' },
+    { id: 11, title: '第 11 话 · 旧楼梯与风信子', date: '2 周前', pages: 24 },
+    { id: 10, title: '第 10 话 · 停摆前的三分钟', date: null, pages: 22 },
+    { id: 9, title: '第 09 话 · 雨季的铁门', date: '1 个月前', pages: 20 },
+    { id: 8, title: '第 08 话 · 街角修表铺', date: null, pages: 24 }
   ];
 
   /* Four Original Vector Manga Pages */
@@ -2566,6 +2568,10 @@
     theme: 'light',          // 'light' | 'dark'
     edgeSim: 'normal',
 
+    currentChapterId: 12,
+    readChapterIds: new Set([8, 9, 10, 11]),
+    duoSnapshot: { chapterId: 12, pageIdx: 1 },
+
     currentPage: 0,
     layout: 'webtoon',       // 'webtoon' | 'single' | 'double'
     direction: 'ltr',        // 'ltr' | 'rtl'
@@ -2578,10 +2584,15 @@
     bubbleFilter: 'all',
     failedPageIdx: -1,
 
-    duoSync: 'follow',
+    // Single leader_id anchor + detached protection
+    duoSync: 'follow',       // 'follow' | 'free' (same-chapter free flip)
+    duoLeaderId: 'partner',  // 'partner' | 'me'
     duoPartnerPage: 1,
-    partySync: 'free',
-    partyHostPage: 2,
+    duoDetached: false,
+
+    partySync: 'free',       // 'free' | 'lead'
+    partyLeaderId: 'f2',     // actual leader_id anchor (defaults to host 小林)
+    partyDetached: false,
     returnFromPage: null,
     openRailFriendId: null,
     composer: null,
@@ -2593,16 +2604,36 @@
     ],
 
     bubbles: [
-      { id: 'b0', pageIdx: 0, normX: 0.72, normY: 0.24, author: '小葵', short: '葵', color: 'var(--md-tertiary)', isHost: false, scope: 'duo', text: '钟楼这格构图好安静，像我们去年去过的老城！', collapsed: false },
-      { id: 'b1', pageIdx: 0, normX: 0.72, normY: 0.24, author: '阿强', short: '强', color: 'var(--m-3)', isHost: false, scope: 'party', text: '钟楼这格构图太有氛围了！', collapsed: false },
-      { id: 'b2', pageIdx: 1, normX: 0.64, normY: 0.22, author: '小葵', short: '葵', color: 'var(--md-tertiary)', isHost: false, scope: 'both', text: '快看齿轮这里，真的卡着纸鹤！', collapsed: false },
-      { id: 'b3', pageIdx: 2, normX: 0.56, normY: 0.19, author: '小林', short: '林', color: 'var(--m-1)', isHost: true, scope: 'party', text: '去年秋天那只纸鹤伏笔回收了', collapsed: false },
-      { id: 'b4', pageIdx: 2, normX: 0.30, normY: 0.68, author: '小林', short: '林', color: 'var(--m-1)', isHost: true, scope: 'party', text: '指针动起来这格鸡皮疙瘩起来了', collapsed: false },
-      { id: 'b5', pageIdx: 3, normX: 0.50, normY: 0.32, author: '小美', short: '美', color: 'var(--m-5)', isHost: false, scope: 'party', text: '这一页飞鸟和屋顶太治愈啦', collapsed: false }
+      { id: 'b0', chapterId: 12, pageIdx: 0, normX: 0.72, normY: 0.24, author: '小葵', short: '葵', color: 'var(--md-tertiary)', isHost: false, scope: 'duo', text: '钟楼这格构图好安静，像我们去年去过的老城！', collapsed: false },
+      { id: 'b1', chapterId: 12, pageIdx: 0, normX: 0.72, normY: 0.24, author: '阿强', short: '强', color: 'var(--m-3)', isHost: false, scope: 'party', text: '钟楼这格构图太有氛围了！', collapsed: false },
+      { id: 'b2', chapterId: 12, pageIdx: 1, normX: 0.64, normY: 0.22, author: '小葵', short: '葵', color: 'var(--md-tertiary)', isHost: false, scope: 'both', text: '快看齿轮这里，真的卡着纸鹤！', collapsed: false },
+      { id: 'b3', chapterId: 12, pageIdx: 2, normX: 0.56, normY: 0.19, author: '小林', short: '林', color: 'var(--m-1)', isHost: true, scope: 'party', text: '去年秋天那只纸鹤伏笔回收了', collapsed: false },
+      { id: 'b4', chapterId: 12, pageIdx: 2, normX: 0.30, normY: 0.68, author: '小林', short: '林', color: 'var(--m-1)', isHost: true, scope: 'party', text: '指针动起来这格鸡皮疙瘩起来了', collapsed: false },
+      { id: 'b5', chapterId: 12, pageIdx: 3, normX: 0.50, normY: 0.32, author: '小美', short: '美', color: 'var(--m-5)', isHost: false, scope: 'party', text: '这一页飞鸟和屋顶太治愈啦', collapsed: false }
     ],
 
     banners: []
   };
+
+  // Persistent DOM pool for comic pages (Redline 1: never recreate on mode upgrade/downgrade)
+  const persistentPageNodes = new Map();
+  let lastRenderedFailedIdx = -2;
+  let lastRenderedChapterId = -1;
+
+  function getPartyLeader() {
+    return state.friends.find((f) => f.id === state.partyLeaderId) || state.friends[1];
+  }
+
+  function getChapterById(id) {
+    return CHAPTERS.find((c) => c.id === id) || CHAPTERS[2];
+  }
+
+  function computeUnreadForComic(c) {
+    if (c.id === 'belltower') {
+      return CHAPTERS.filter((ch) => !state.readChapterIds.has(ch.id) && ch.id !== state.currentChapterId).length;
+    }
+    return c.unread;
+  }
 
   const $ = (id) => document.getElementById(id);
   const rootEl = document.documentElement;
@@ -2635,10 +2666,12 @@
 
     const list = COMICS.filter((c) => !query || c.title.includes(query) || c.author.includes(query));
     $('shelfCountLabel').textContent = `共 ${list.length} 部 · 点击封面进详情`;
-    $('comicGrid').innerHTML = list.map((c) => `
+    $('comicGrid').innerHTML = list.map((c) => {
+      const unreadCount = computeUnreadForComic(c);
+      return `
       <div class="comic-card" role="button" tabindex="0" data-open-detail="${c.id}" aria-label="${c.title}">
         ${c.cover}
-        ${c.unread > 0 ? `<span class="unread-badge tabular" title="未读 ${c.unread} 话">${c.unread}</span>` : ''}
+        ${unreadCount > 0 ? `<span class="unread-badge tabular" title="未读 ${unreadCount} 话">${unreadCount}</span>` : ''}
         <div class="cover-scrim">
           <div class="cover-title">${c.title}</div>
         </div>
@@ -2646,7 +2679,8 @@
           <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
         </button>
       </div>
-    `).join('');
+    `;
+    }).join('');
 
     $('continueRow').querySelectorAll('[data-resume-comic]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2718,21 +2752,26 @@
     $('detailSortLabel').textContent = state.detailSortDesc ? '倒序' : '正序';
     $('detailChapterCount').textContent = `共 ${list.length} 话`;
 
-    $('detailChapterList').innerHTML = list.map((ch) => `
-      <button class="detail-ch-item ${ch.state === 'current' ? 'current' : (ch.state === 'read' ? 'read' : '')}" data-read-ch="${ch.id}">
+    $('detailChapterList').innerHTML = list.map((ch) => {
+      const isCurrent = ch.id === state.currentChapterId;
+      const isRead = state.readChapterIds.has(ch.id);
+      const statusText = isCurrent && ch.note ? ch.note : (isRead ? '已读完' : `${ch.pages} 页`);
+      const metaText = ch.date ? `${ch.date} · ${statusText}` : statusText;
+      return `
+      <button class="detail-ch-item ${isCurrent ? 'current' : (isRead ? 'read' : '')}" data-read-ch="${ch.id}">
         <div>
           <div class="detail-ch-title">${ch.title}</div>
-          <div class="detail-ch-sub tabular">${ch.date} · ${ch.note ? ch.note : (ch.state === 'read' ? '已读完' : `${ch.pages} 页`)}</div>
+          <div class="detail-ch-sub tabular">${metaText}</div>
         </div>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg>
       </button>
-    `).join('');
+    `;
+    }).join('');
 
     $('detailChapterList').querySelectorAll('[data-read-ch]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const ch = CHAPTERS.find((x) => x.id === Number(btn.dataset.readCh));
-        if (ch) $('readerChapterTitle').textContent = ch.title;
-        openComicReader(state.mode, ch && ch.state === 'current' ? 1 : 0);
+        const ch = getChapterById(Number(btn.dataset.readCh));
+        switchChapter(ch.id, ch.id === 12 ? 1 : 0, { openReader: true, silent: true });
       });
     });
   }
@@ -2757,6 +2796,7 @@
 
     $('partyStatusPill').classList.toggle('hidden-el', !isParty);
     $('partySyncToggle').classList.toggle('hidden-el', !isParty);
+    $('btnSimLeaderTurn').classList.toggle('hidden-el', !isParty);
     $('btnSimHostChapter').classList.toggle('hidden-el', !isParty);
 
     $('btnPinBubble').classList.toggle('hidden-el', isSolo);
@@ -2772,6 +2812,8 @@
     $('bubbleVisLabel').textContent = visText;
     $('btnToggleBubbles').classList.toggle('active', state.bubbleFilter === 'hidden');
 
+    const activeChapter = getChapterById(state.currentChapterId);
+    $('readerChapterTitle').textContent = activeChapter.title;
     const cur = state.currentPage + 1;
     const total = MANGA_PAGES.length;
     $('readerPageIndicator').textContent = `第 ${cur} / ${total} 页`;
@@ -2790,7 +2832,9 @@
     $('sliderLeftNum').textContent = state.direction === 'rtl' && state.layout !== 'webtoon' ? String(total) : '1';
     $('sliderRightNum').textContent = state.direction === 'rtl' && state.layout !== 'webtoon' ? '1' : String(total);
 
-    const duoModeHint = state.duoSync === 'follow' ? '视口跟随' : `第 ${state.duoPartnerPage + 1} 页`;
+    const duoModeHint = state.duoSync === 'follow'
+      ? (state.duoDetached ? `已暂离 · 第 ${state.duoPartnerPage + 1} 页` : (state.duoLeaderId === 'me' ? '我领读中' : '视口跟随'))
+      : `第 ${state.duoPartnerPage + 1} 页`;
     $('duoPartnerText').textContent = `小葵 · ${duoModeHint}`;
     document.querySelectorAll('[data-duo-sync]').forEach((b) => b.classList.toggle('active', b.dataset.duoSync === state.duoSync));
     document.querySelectorAll('[data-party-sync]').forEach((b) => b.classList.toggle('active', b.dataset.partySync === state.partySync));
@@ -2826,7 +2870,101 @@
     $('drawerPromotePane').classList.toggle('hidden-el', state.drawerPane !== 'promote');
   }
 
+  function buildPageArtHtml(idx) {
+    const page = MANGA_PAGES[idx];
+    if (state.failedPageIdx === idx) {
+      return `<div class="page-error-card">
+        <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="var(--md-on-surface-variant)" stroke-width="1.6" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+        <div style="font-size:15px;font-weight:600;">第 ${idx + 1} 页加载失败</div>
+        <div style="font-size:12.5px;color:var(--md-on-surface-variant);max-width:260px;">该页图源暂时受限，可重新加载此页，其余页面仍可正常阅读</div>
+        <button class="btn-primary" data-retry-page="${idx}">重新加载此页</button>
+      </div>`;
+    }
+    return page.svg;
+  }
+
+  function ensurePersistentPageNodes() {
+    const track = $('pagesTrack');
+    if (persistentPageNodes.size === MANGA_PAGES.length && track.children.length === MANGA_PAGES.length) {
+      if (lastRenderedFailedIdx !== state.failedPageIdx || lastRenderedChapterId !== state.currentChapterId) {
+        for (let idx = 0; idx < MANGA_PAGES.length; idx++) {
+          const frame = persistentPageNodes.get(idx);
+          const artEl = frame.querySelector('.comic-page-art');
+          artEl.innerHTML = buildPageArtHtml(idx);
+          const retryBtn = artEl.querySelector('[data-retry-page]');
+          if (retryBtn) {
+            retryBtn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              state.failedPageIdx = -1;
+              state.edgeSim = 'normal';
+              $('stageEdgeSelect').value = 'normal';
+              renderPages();
+              pushBanner(`第 ${idx + 1} 页已重新加载完成`, 'normal', null, null, 2400);
+            });
+          }
+        }
+        lastRenderedFailedIdx = state.failedPageIdx;
+        lastRenderedChapterId = state.currentChapterId;
+      }
+      return;
+    }
+
+    track.innerHTML = '';
+    persistentPageNodes.clear();
+
+    MANGA_PAGES.forEach((page) => {
+      const idx = page.index;
+      const frame = document.createElement('div');
+      frame.className = 'comic-page-frame';
+      frame.dataset.pageIdx = String(idx);
+
+      const artEl = document.createElement('div');
+      artEl.className = 'comic-page-art';
+      artEl.innerHTML = buildPageArtHtml(idx);
+
+      const bubbleEl = document.createElement('div');
+      bubbleEl.className = 'bubble-layer';
+      bubbleEl.dataset.bubbleLayer = String(idx);
+
+      frame.appendChild(artEl);
+      frame.appendChild(bubbleEl);
+      track.appendChild(frame);
+      persistentPageNodes.set(idx, frame);
+
+      frame.addEventListener('click', (e) => {
+        if (e.target.closest('.panel-pin') || e.target.closest('.bubble-composer') || e.target.closest('[data-retry-page]')) return;
+        const rect = frame.getBoundingClientRect();
+        // Preserve raw [0.0, 1.0] normalized coordinates without clamping away from edges
+        const normX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        const normY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+
+        if (state.mode !== 'solo' && (state.pinMode || e.altKey)) {
+          state.composer = { pageIdx: idx, normX, normY };
+          renderBubbles();
+          return;
+        }
+        if (state.composer) {
+          state.composer = null;
+          renderBubbles();
+          return;
+        }
+        const effLayout = (state.layout === 'double' && state.viewport === 'mobile') ? 'single' : state.layout;
+        if (effLayout !== 'webtoon') {
+          if (normX < 0.28) { stepPage(state.direction === 'rtl' ? 1 : -1); return; }
+          if (normX > 0.72) { stepPage(state.direction === 'rtl' ? -1 : 1); return; }
+        }
+        state.hudHidden = !state.hudHidden;
+        renderReaderHud();
+      });
+    });
+
+    lastRenderedFailedIdx = state.failedPageIdx;
+    lastRenderedChapterId = state.currentChapterId;
+  }
+
   function renderPages() {
+    ensurePersistentPageNodes();
+
     const track = $('pagesTrack');
     const effLayout = (state.layout === 'double' && state.viewport === 'mobile') ? 'single' : state.layout;
     track.className = 'pages-track';
@@ -2839,82 +2977,52 @@
     const baseWidth = state.viewport === 'mobile' ? 370 : 620;
     track.style.setProperty('--page-max-w', `${Math.round(baseWidth * (state.zoomPct / 100))}px`);
 
-    let visibleIndices = [];
+    let visibleSet;
     if (effLayout === 'webtoon') {
-      visibleIndices = MANGA_PAGES.map((p) => p.index);
+      visibleSet = new Set(MANGA_PAGES.map((p) => p.index));
     } else if (effLayout === 'single') {
-      visibleIndices = [state.currentPage];
+      visibleSet = new Set([state.currentPage]);
     } else {
       if (state.coverOffset && state.currentPage === 0) {
-        visibleIndices = [0];
+        visibleSet = new Set([0]);
       } else {
         const pairStart = state.coverOffset
           ? (state.currentPage % 2 === 1 ? state.currentPage : Math.max(1, state.currentPage - 1))
           : (state.currentPage - (state.currentPage % 2));
-        visibleIndices = [pairStart];
-        if (pairStart + 1 < MANGA_PAGES.length) visibleIndices.push(pairStart + 1);
+        visibleSet = new Set([pairStart]);
+        if (pairStart + 1 < MANGA_PAGES.length) visibleSet.add(pairStart + 1);
       }
     }
 
-    track.innerHTML = visibleIndices.map((idx) => {
-      const page = MANGA_PAGES[idx];
-      const isFailed = state.failedPageIdx === idx;
-      const artHtml = isFailed
-        ? `<div class="page-error-card">
-            <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="var(--md-on-surface-variant)" stroke-width="1.6" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
-            <div style="font-size:15px;font-weight:600;">第 ${idx + 1} 页加载失败</div>
-            <div style="font-size:12.5px;color:var(--md-on-surface-variant);max-width:260px;">该页图源暂时受限，可重新加载此页，其余页面仍可正常阅读</div>
-            <button class="btn-primary" data-retry-page="${idx}">重新加载此页</button>
-          </div>`
-        : page.svg;
-
-      return `
-        <div class="comic-page-frame" data-page-idx="${idx}">
-          <div class="comic-page-art">${artHtml}</div>
-          <div class="bubble-layer ${state.mode === 'solo' || state.bubbleFilter === 'hidden' ? 'hidden' : ''}" data-bubble-layer="${idx}"></div>
-        </div>
-      `;
-    }).join('');
-
-    track.querySelectorAll('[data-retry-page]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        state.failedPageIdx = -1;
-        state.edgeSim = 'normal';
-        $('stageEdgeSelect').value = 'normal';
-        renderPages();
-        pushBanner('第 2 页已重新加载完成', 'normal', null, null, 2400);
-      });
-    });
-
-    track.querySelectorAll('.comic-page-frame').forEach((frame) => {
-      const pageIdx = Number(frame.dataset.pageIdx);
-      frame.addEventListener('click', (e) => {
-        if (e.target.closest('.panel-pin') || e.target.closest('.bubble-composer') || e.target.closest('[data-retry-page]')) return;
-        const rect = frame.getBoundingClientRect();
-        const normX = Math.max(0.06, Math.min(0.94, (e.clientX - rect.left) / rect.width));
-        const normY = Math.max(0.06, Math.min(0.94, (e.clientY - rect.top) / rect.height));
-
-        if (state.mode !== 'solo' && (state.pinMode || e.altKey)) {
-          state.composer = { pageIdx, normX, normY };
-          renderBubbles();
-          return;
-        }
-        if (state.composer) {
-          state.composer = null;
-          renderBubbles();
-          return;
-        }
-        if (effLayout !== 'webtoon') {
-          if (normX < 0.28) { stepPage(state.direction === 'rtl' ? 1 : -1); return; }
-          if (normX > 0.72) { stepPage(state.direction === 'rtl' ? -1 : 1); return; }
-        }
-        state.hudHidden = !state.hudHidden;
-        renderReaderHud();
-      });
+    persistentPageNodes.forEach((frame, idx) => {
+      frame.classList.toggle('hidden-el', !visibleSet.has(idx));
     });
 
     renderBubbles();
+  }
+
+  function addPanelBubble(pageIdx, normX, normY, text) {
+    const cleanText = String(text || '').trim();
+    if (!cleanText) return null;
+    // Strictly preserve raw [0.0, 1.0] normalized coordinates in data model
+    const rawX = Math.max(0, Math.min(1, Number(normX)));
+    const rawY = Math.max(0, Math.min(1, Number(normY)));
+    const entry = {
+      id: 'b_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+      chapterId: state.currentChapterId,
+      pageIdx,
+      normX: rawX,
+      normY: rawY,
+      author: '念念（我）',
+      short: '我',
+      color: state.mode === 'duo' ? 'var(--md-tertiary)' : 'var(--md-secondary)',
+      isHost: false,
+      scope: state.mode,
+      text: cleanText,
+      collapsed: false
+    };
+    state.bubbles.push(entry);
+    return entry;
   }
 
   function renderBubbles(highlightPageIdx = -1) {
@@ -2924,6 +3032,7 @@
       if (state.mode === 'solo') { layer.innerHTML = ''; return; }
 
       const items = state.bubbles.filter((b) => {
+        if (b.chapterId !== state.currentChapterId) return false;
         if (b.pageIdx !== pageIdx) return false;
         if (state.mode === 'duo' && b.scope === 'party') return false;
         if (state.mode === 'party' && b.scope === 'duo') return false;
@@ -2931,9 +3040,15 @@
         return true;
       });
 
-      let html = items.map((b) => `
-        <div class="panel-pin ${b.normX > 0.56 ? 'flip-left' : ''} ${highlightPageIdx === pageIdx ? 'pulse' : ''} ${b.collapsed ? 'collapsed' : ''}"
-          data-pin-id="${b.id}" style="left:${(b.normX * 100).toFixed(2)}%;top:${(b.normY * 100).toFixed(2)}%;">
+      let html = items.map((b) => {
+        // Render-layer edge-clip protection only; raw normX/normY data stays untouched
+        const visLeftPct = Math.max(2, Math.min(98, b.normX * 100));
+        const visTopPct = Math.max(2, Math.min(98, b.normY * 100));
+        const flipLeft = b.normX > 0.56 ? 'flip-left' : '';
+        const flipUp = b.normY > 0.78 ? 'flip-up' : '';
+        return `
+        <div class="panel-pin ${flipLeft} ${flipUp} ${highlightPageIdx === pageIdx ? 'pulse' : ''} ${b.collapsed ? 'collapsed' : ''}"
+          data-pin-id="${b.id}" style="left:${visLeftPct.toFixed(2)}%;top:${visTopPct.toFixed(2)}%;">
           <div class="pin-dot" style="background:${b.color};" title="点击展开或折叠气泡"></div>
           <div class="pin-card">
             <div class="pin-author">
@@ -2943,11 +3058,12 @@
             <div>${escapeHtml(b.text)}</div>
           </div>
         </div>
-      `).join('');
+      `;
+      }).join('');
 
       if (state.composer && state.composer.pageIdx === pageIdx) {
-        const cx = Math.min(72, Math.max(8, state.composer.normX * 100 - 16));
-        const cy = Math.min(76, Math.max(8, state.composer.normY * 100 + 2));
+        const cx = Math.min(58, Math.max(4, state.composer.normX * 100 - 16));
+        const cy = Math.min(72, Math.max(4, state.composer.normY * 100 + 2));
         html += `
           <div class="bubble-composer" style="left:${cx.toFixed(1)}%;top:${cy.toFixed(1)}%;" id="activeComposer">
             <div class="composer-head">
@@ -2981,21 +3097,8 @@
       if (composerEl) {
         const input = composerEl.querySelector('#composerInput');
         const submit = () => {
-          const text = input.value.trim();
-          if (!text) return;
-          state.bubbles.push({
-            id: 'b_' + Date.now(),
-            pageIdx,
-            normX: state.composer.normX,
-            normY: state.composer.normY,
-            author: '念念（我）',
-            short: '我',
-            color: state.mode === 'duo' ? 'var(--md-tertiary)' : 'var(--md-secondary)',
-            isHost: false,
-            scope: state.mode,
-            text,
-            collapsed: false
-          });
+          const added = addPanelBubble(pageIdx, state.composer.normX, state.composer.normY, input.value);
+          if (!added) return;
           state.composer = null;
           state.pinMode = false;
           renderReaderHud();
@@ -3052,11 +3155,12 @@
     if (!friend || state.mode !== 'party') { pop.classList.remove('show'); return; }
     const total = MANGA_PAGES.length - 1;
     const topPct = Math.min(72, Math.max(10, (friend.page / total) * 80));
-    const friendBubble = state.bubbles.find((b) => b.pageIdx === friend.page);
+    const friendBubble = state.bubbles.find((b) => b.chapterId === state.currentChapterId && b.pageIdx === friend.page && b.scope !== 'duo');
+    const isLeader = friend.id === state.partyLeaderId;
     pop.style.top = `${topPct}%`;
     pop.innerHTML = `
       <div class="rail-pop-head">
-        <span>${friend.name}${friend.isHost ? ' · 房主' : ''}</span>
+        <span>${friend.name}${isLeader ? ' · 领读' : (friend.isHost ? ' · 房主' : '')}</span>
         <span class="tabular" style="font-size:12px;color:var(--md-on-surface-variant);">第 ${friend.page + 1} 页</span>
       </div>
       <div class="rail-pop-quote">${friendBubble ? `“${escapeHtml(friendBubble.text)}”` : '正在安静翻看这一页'}</div>
@@ -3066,7 +3170,7 @@
     pop.querySelector('#railJumpBtn').addEventListener('click', () => {
       if (state.currentPage !== friend.page) state.returnFromPage = state.currentPage;
       state.openRailFriendId = null;
-      goToPage(friend.page, true);
+      goToPage(friend.page, true, { userInitiated: true });
       renderBubbles(friend.page);
       renderRailPopover();
     });
@@ -3122,17 +3226,33 @@
   function renderFloatingReturnPills() {
     const wrap = $('floatingReturnWrap');
     const pills = [];
-    if (state.mode === 'duo' && state.duoSync === 'follow' && state.currentPage !== state.duoPartnerPage) {
-      pills.push({ label: `回到小葵所在页（第 ${state.duoPartnerPage + 1} 页）`, accent: true, fn: () => goToPage(state.duoPartnerPage, true) });
+    if (state.mode === 'duo' && state.duoSync === 'follow' && (state.duoDetached || (state.duoLeaderId === 'partner' && state.currentPage !== state.duoPartnerPage))) {
+      pills.push({
+        label: `已暂离跟随 · 回到小葵第 ${state.duoPartnerPage + 1} 页`,
+        accent: true,
+        fn: () => {
+          state.duoDetached = false;
+          state.duoLeaderId = 'partner';
+          goToPage(state.duoPartnerPage, true, { userInitiated: false });
+        }
+      });
     }
-    if (state.mode === 'party' && state.partySync === 'lead' && state.currentPage !== state.partyHostPage) {
-      pills.push({ label: `已暂离领读 · 回到房主第 ${state.partyHostPage + 1} 页`, accent: true, fn: () => goToPage(state.partyHostPage, true) });
+    const partyLeader = getPartyLeader();
+    if (state.mode === 'party' && state.partySync === 'lead' && (state.partyDetached || state.currentPage !== partyLeader.page)) {
+      pills.push({
+        label: `已暂离领读 · 回到${partyLeader.name}（领读）第 ${partyLeader.page + 1} 页`,
+        accent: true,
+        fn: () => {
+          state.partyDetached = false;
+          goToPage(partyLeader.page, true, { userInitiated: false });
+        }
+      });
     }
     if (state.mode === 'party' && state.returnFromPage !== null && state.returnFromPage !== state.currentPage) {
       pills.push({
         label: `返回我刚才的第 ${state.returnFromPage + 1} 页`,
         accent: false,
-        fn: () => { const t = state.returnFromPage; state.returnFromPage = null; goToPage(t, true); }
+        fn: () => { const t = state.returnFromPage; state.returnFromPage = null; goToPage(t, true, { userInitiated: true }); }
       });
     }
     wrap.innerHTML = pills.map((p, i) => `<button class="floating-return-pill ${p.accent ? 'accent' : ''}" data-float-pill="${i}">${p.label}</button>`).join('');
@@ -3142,35 +3262,92 @@
   }
 
   function renderChaptersDrawerList() {
-    $('chapterList').innerHTML = CHAPTERS.map((ch) => `
-      <button class="chapter-row ${ch.state === 'current' ? 'current' : (ch.state === 'read' ? 'read' : '')}" data-ch-id="${ch.id}">
+    $('chapterList').innerHTML = CHAPTERS.map((ch) => {
+      const isCurrent = ch.id === state.currentChapterId;
+      const isRead = state.readChapterIds.has(ch.id);
+      return `
+      <button class="chapter-row ${isCurrent ? 'current' : (isRead ? 'read' : '')}" data-ch-id="${ch.id}">
         <span>${ch.title}</span>
-        <span class="tabular" style="font-size:12px;opacity:0.78;">${ch.state === 'current' ? '当前' : `${ch.pages} 页`}</span>
+        <span class="tabular" style="font-size:12px;opacity:0.78;">${isCurrent ? '当前' : `${ch.pages} 页`}</span>
       </button>
-    `).join('');
+    `;
+    }).join('');
     $('chapterList').querySelectorAll('[data-ch-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const ch = CHAPTERS.find((x) => x.id === Number(btn.dataset.chId));
-        if (ch) {
-          $('readerChapterTitle').textContent = ch.title;
-          if (state.viewport === 'mobile') closeDrawer();
-          goToPage(0, true);
-          pushBanner(`已切换至 ${ch.title}`, 'normal', null, null, 2200);
-        }
+        const chId = Number(btn.dataset.chId);
+        if (state.viewport === 'mobile') closeDrawer();
+        switchChapter(chId, 0, { openReader: false });
       });
     });
   }
 
   /* ==========================================================================
-     Navigation & State Helpers
+     Navigation, Chapter Sync & State Helpers
      ========================================================================== */
-  function goToPage(idx, scrollIntoView = true) {
-    state.currentPage = Math.max(0, Math.min(MANGA_PAGES.length - 1, idx));
+  function switchChapter(chapterId, startPage = 0, opts = {}) {
+    const ch = getChapterById(chapterId);
+    const prevChapterId = state.currentChapterId;
+    const prevPage = state.currentPage;
+    if (prevChapterId !== ch.id) {
+      state.readChapterIds.add(prevChapterId);
+    }
+    state.currentChapterId = ch.id;
+    state.composer = null;
+    state.openRailFriendId = null;
+    state.returnFromPage = null;
+    if (opts.openReader) {
+      state.view = 'reader';
+      state.hudHidden = false;
+    }
+    goToPage(startPage, true, { userInitiated: false });
+    renderPages();
+    renderChaptersDrawerList();
+    renderHome();
+    if (state.view === 'detail') renderDetail();
+
+    if (!opts.silent) {
+      if (opts.fromRemoteRoom && prevChapterId !== ch.id) {
+        const prevCh = getChapterById(prevChapterId);
+        pushBanner(
+          `房间已统一切换至 ${ch.title}`,
+          'normal',
+          `留在第 ${prevCh.id} 话独看`,
+          () => {
+            state.mode = 'solo';
+            state.pinMode = false;
+            state.composer = null;
+            switchChapter(prevChapterId, prevPage, { silent: true });
+            syncAll();
+            pushBanner(`已退出房间，继续单人阅读第 ${prevCh.id} 话`, 'normal', null, null, 2800);
+          },
+          6000
+        );
+      } else {
+        pushBanner(`已切换至 ${ch.title}`, 'normal', null, null, 2200);
+      }
+    }
+  }
+
+  function goToPage(idx, scrollIntoView = true, opts = {}) {
+    const clamped = Math.max(0, Math.min(MANGA_PAGES.length - 1, idx));
+    const userInitiated = opts.userInitiated !== false;
+    state.currentPage = clamped;
+
+    // Detach protection: user moving away from active leader enters detached state
+    if (userInitiated) {
+      if (state.mode === 'duo' && state.duoSync === 'follow' && state.duoLeaderId === 'partner' && clamped !== state.duoPartnerPage) {
+        state.duoDetached = true;
+      }
+      if (state.mode === 'party' && state.partySync === 'lead' && clamped !== getPartyLeader().page) {
+        state.partyDetached = true;
+      }
+    }
+
     const effLayout = (state.layout === 'double' && state.viewport === 'mobile') ? 'single' : state.layout;
     if (effLayout !== 'webtoon') {
       renderPages();
     } else if (scrollIntoView) {
-      const targetEl = document.querySelector(`.comic-page-frame[data-page-idx="${state.currentPage}"]`);
+      const targetEl = persistentPageNodes.get(state.currentPage);
       if (targetEl) targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
     renderReaderHud();
@@ -3178,8 +3355,18 @@
 
   function stepPage(delta) {
     const step = (state.layout === 'double' && state.viewport !== 'mobile') ? delta * 2 : delta;
-    goToPage(state.currentPage + step, true);
+    goToPage(state.currentPage + step, true, { userInitiated: true });
   }
+
+  window.resumeDuoSnapshot = function resumeDuoSnapshot() {
+    // Strictly resumes from server duo snapshot without overwriting shared progress
+    state.currentChapterId = state.duoSnapshot.chapterId;
+    state.duoPartnerPage = state.duoSnapshot.pageIdx;
+    state.duoLeaderId = 'partner';
+    state.duoDetached = false;
+    openComicReader('duo', state.duoSnapshot.pageIdx);
+    pushBanner(`已按双人快照续读第 ${state.duoSnapshot.chapterId} 话 第 ${state.duoSnapshot.pageIdx + 1} 页`, 'duo', null, null, 2800);
+  };
 
   function toggleDrawer(pane) {
     state.drawerPane = state.drawerPane === pane ? null : pane;
@@ -3224,7 +3411,7 @@
     state.composer = null;
     state.openRailFriendId = null;
     syncAll();
-    goToPage(startPage, true);
+    goToPage(startPage, true, { userInitiated: false });
   };
 
   function triggerPoke() {
@@ -3337,34 +3524,64 @@
   $('readerBackBtn').addEventListener('click', () => { closeDrawer(); openComicDetail(state.selectedComicId); });
   $('btnInviteCoread').addEventListener('click', () => toggleDrawer('promote'));
   $('promoteToDuoBtn').addEventListener('click', () => {
-    closeDrawer(); state.mode = 'duo'; state.duoPartnerPage = state.currentPage; syncAll();
-    pushBanner('已无缝进入私密双人共读 · 当前页面零重载', 'duo', null, null, 2800);
+    closeDrawer();
+    // Explicit Hot-Promote: wait for ROOM_SNAPSHOT check, then push current chapter & page while keeping page DOM persistent
+    state.mode = 'duo';
+    state.duoSync = 'follow';
+    state.duoLeaderId = 'me';
+    state.duoDetached = false;
+    state.duoPartnerPage = state.currentPage;
+    state.duoSnapshot = { chapterId: state.currentChapterId, pageIdx: state.currentPage };
+    syncAll();
+    pushBanner(`已校验双人空间快照，并将第 ${state.currentChapterId} 话第 ${state.currentPage + 1} 页推送给小葵`, 'duo', null, null, 3000);
   });
   $('promoteToPartyBtn').addEventListener('click', () => {
-    closeDrawer(); state.mode = 'party'; syncAll();
-    pushBanner('已创建好友共读房 · 房间码 482 910', 'normal', null, null, 2800);
+    closeDrawer(); state.mode = 'party'; state.partyDetached = false; syncAll();
+    pushBanner('已创建好友共读房 · 页面节点常驻零重载 · 房码 482 910', 'normal', null, null, 2800);
   });
   $('btnDetachSolo').addEventListener('click', () => {
-    state.mode = 'solo'; state.pinMode = false; state.composer = null; syncAll();
-    pushBanner('已退回单人阅读 · 当前页码已保留', 'normal', null, null, 2400);
+    state.mode = 'solo'; state.pinMode = false; state.composer = null; state.duoDetached = false; state.partyDetached = false; syncAll();
+    pushBanner('已退回单人阅读 · 当前页码与画布节点均已保留', 'normal', null, null, 2400);
   });
 
   document.querySelectorAll('[data-duo-sync]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.duoSync = btn.dataset.duoSync;
+      if (state.duoSync === 'follow') {
+        state.duoDetached = false;
+        state.duoLeaderId = 'partner';
+      }
       renderReaderHud();
-      pushBanner(state.duoSync === 'follow' ? '已切换为「视口跟随」：对方翻页时平滑同步' : '已切换为「自由翻页」：同话内各自按节奏阅读', 'duo', null, null, 2400);
+      pushBanner(
+        state.duoSync === 'follow'
+          ? '已切换为「视口跟随」：由单一领读锚点 180ms 节流同步'
+          : '已切换为「同话自由翻页」：互不抢夺视口',
+        'duo', null, null, 2400
+      );
     });
   });
-  $('duoStatusPill').addEventListener('click', () => { goToPage(state.duoPartnerPage, true); renderBubbles(state.duoPartnerPage); });
+  $('duoStatusPill').addEventListener('click', () => {
+    state.duoDetached = false;
+    state.duoLeaderId = 'partner';
+    goToPage(state.duoPartnerPage, true, { userInitiated: false });
+    renderBubbles(state.duoPartnerPage);
+  });
   $('btnSimPartnerTurn').addEventListener('click', () => {
     state.duoPartnerPage = (state.duoPartnerPage + 1) % MANGA_PAGES.length;
-    if (state.duoSync === 'follow') {
-      goToPage(state.duoPartnerPage, true);
-      pushBanner(`小葵翻到了第 ${state.duoPartnerPage + 1} 页，视口已同步跟随`, 'duo', null, null, 2400);
+    state.duoLeaderId = 'partner';
+    // Never force-jump when user is in free-read or detached state!
+    if (state.duoSync === 'follow' && !state.duoDetached) {
+      goToPage(state.duoPartnerPage, true, { userInitiated: false });
+      pushBanner(`小葵（领读）翻到了第 ${state.duoPartnerPage + 1} 页，视口已同步跟随`, 'duo', null, null, 2400);
     } else {
       renderReaderHud();
-      pushBanner(`小葵正在看第 ${state.duoPartnerPage + 1} 页`, 'duo', '过去看看', () => goToPage(state.duoPartnerPage, true), 3000);
+      pushBanner(
+        `小葵正在看第 ${state.duoPartnerPage + 1} 页（当前为${state.duoDetached ? '暂离' : '自由翻页'}态，未强制跳页）`,
+        'duo',
+        '过去看看',
+        () => { state.duoDetached = false; goToPage(state.duoPartnerPage, true, { userInitiated: false }); },
+        3000
+      );
     }
   });
   $('btnPoke').addEventListener('click', triggerPoke);
@@ -3372,26 +3589,39 @@
   document.querySelectorAll('[data-party-sync]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.partySync = btn.dataset.partySync;
+      const leader = getPartyLeader();
       if (state.partySync === 'lead') {
-        goToPage(state.partyHostPage, true);
-        pushBanner(`房主已开启「领读跟随」· 对齐至第 ${state.partyHostPage + 1} 页`, 'normal', null, null, 2500);
+        state.partyDetached = false;
+        goToPage(leader.page, true, { userInitiated: false });
+        pushBanner(`已开启「领读跟随」· 对齐至${leader.name}第 ${leader.page + 1} 页`, 'normal', null, null, 2500);
       } else {
+        state.partyDetached = false;
         renderReaderHud();
-        pushBanner('已切换为「自由翻页」· 点击右侧头像可去好友所在页串门', 'normal', null, null, 2500);
+        pushBanner('已切换为「同话自由翻页」· 点击右侧头像可去好友所在页串门', 'normal', null, null, 2500);
       }
     });
   });
-  $('btnSimHostChapter').addEventListener('click', () => {
-    if (state.partySync === 'lead') {
-      $('readerChapterTitle').textContent = '第 13 话 · 响在午后的钟声';
-      goToPage(0, true);
-      pushBanner('房主已切换至第 13 话，已自动同步', 'normal', null, null, 2600);
+  $('btnSimLeaderTurn').addEventListener('click', () => {
+    const leader = getPartyLeader();
+    leader.page = (leader.page + 1) % MANGA_PAGES.length;
+    if (state.partySync === 'lead' && !state.partyDetached) {
+      goToPage(leader.page, true, { userInitiated: false });
+      pushBanner(`${leader.name}（领读）翻至第 ${leader.page + 1} 页，已同步跟随`, 'normal', null, null, 2400);
     } else {
-      pushBanner('房主已前往第 13 话', 'normal', '跟过去', () => {
-        $('readerChapterTitle').textContent = '第 13 话 · 响在午后的钟声';
-        goToPage(0, true);
-      }, 6000);
+      renderReaderHud();
+      pushBanner(
+        `${leader.name}（领读）已翻至第 ${leader.page + 1} 页（已保持当前视口）`,
+        'normal',
+        '归队查看',
+        () => { state.partyDetached = false; goToPage(leader.page, true, { userInitiated: false }); },
+        3000
+      );
     }
+  });
+  $('btnSimHostChapter').addEventListener('click', () => {
+    // Unified LOAD_MEDIA chapter switch for room; users wishing to stay on old chapter can hot-detach to solo
+    const nextId = state.currentChapterId === 13 ? 12 : 13;
+    switchChapter(nextId, 0, { fromRemoteRoom: true });
   });
 
   $('btnPinBubble').addEventListener('click', () => {
@@ -3409,7 +3639,7 @@
     renderBubbles();
   });
 
-  $('pageSlider').addEventListener('input', (e) => goToPage(Number(e.target.value) - 1, true));
+  $('pageSlider').addEventListener('input', (e) => goToPage(Number(e.target.value) - 1, true, { userInitiated: true }));
   $('btnOpenSettings').addEventListener('click', () => toggleDrawer('settings'));
   $('btnOpenChapters').addEventListener('click', () => toggleDrawer('chapters'));
   $('btnQuickLayout').addEventListener('click', () => {
@@ -3417,12 +3647,10 @@
     renderPages(); renderReaderHud();
   });
   $('btnPrevChapter').addEventListener('click', () => {
-    $('readerChapterTitle').textContent = '第 11 话 · 旧楼梯与风信子';
-    goToPage(0, true); pushBanner('已进入上一话', 'normal', null, null, 2000);
+    switchChapter(Math.max(8, state.currentChapterId - 1), 0, { fromRemoteRoom: false });
   });
   $('btnNextChapter').addEventListener('click', () => {
-    $('readerChapterTitle').textContent = '第 13 话 · 响在午后的钟声';
-    goToPage(0, true); pushBanner('已进入下一话', 'normal', null, null, 2000);
+    switchChapter(Math.min(14, state.currentChapterId + 1), 0, { fromRemoteRoom: false });
   });
   $('sheetScrim').addEventListener('click', closeDrawer);
 
@@ -3442,22 +3670,36 @@
     state.zoomPct = Number(e.target.value); renderPages(); renderReaderHud();
   });
 
-  // Webtoon Scroll Tracking
+  // Webtoon Scroll Tracking — Top-Edge Viewport Anchor (aligned with architecture contract)
   let scrollTimer = null;
   $('readerViewport').addEventListener('scroll', () => {
     if (state.layout !== 'webtoon') return;
     clearTimeout(scrollTimer);
     scrollTimer = setTimeout(() => {
       const vp = $('readerViewport').getBoundingClientRect();
-      const center = vp.top + vp.height * 0.42;
-      let bestIdx = state.currentPage;
-      let bestDist = Infinity;
-      document.querySelectorAll('.comic-page-frame').forEach((el) => {
+      const topHudHeight = state.hudHidden ? 0 : $('readerTopHud').getBoundingClientRect().height;
+      const topEdgeAnchor = vp.top + topHudHeight + 12;
+      let activeIdx = 0;
+      for (let i = 0; i < MANGA_PAGES.length; i++) {
+        const el = persistentPageNodes.get(i);
+        if (!el || el.classList.contains('hidden-el')) continue;
         const r = el.getBoundingClientRect();
-        const dist = Math.abs((r.top + r.bottom) / 2 - center);
-        if (dist < bestDist) { bestDist = dist; bestIdx = Number(el.dataset.pageIdx); }
-      });
-      if (bestIdx !== state.currentPage) { state.currentPage = bestIdx; renderReaderHud(); }
+        if (r.top <= topEdgeAnchor) {
+          activeIdx = i;
+        } else {
+          break;
+        }
+      }
+      if (activeIdx !== state.currentPage) {
+        state.currentPage = activeIdx;
+        if (state.mode === 'duo' && state.duoSync === 'follow' && state.duoLeaderId === 'partner' && activeIdx !== state.duoPartnerPage) {
+          state.duoDetached = true;
+        }
+        if (state.mode === 'party' && state.partySync === 'lead' && activeIdx !== getPartyLeader().page) {
+          state.partyDetached = true;
+        }
+        renderReaderHud();
+      }
     }, 60);
   });
 
@@ -3493,6 +3735,60 @@
   if (params.get('rail') === 'f2') state.openRailFriendId = 'f2';
 
   syncAll();
+
+  // Optional headless browser self-test (?selftest=1) verifying P1 invariants against live DOM
+  if (params.get('selftest') === '1') {
+    const results = {};
+    // (4) Persistent page DOM nodes across solo -> duo -> party -> solo transitions
+    openComicReader('solo', 0);
+    const snapNodes = [0, 1, 2, 3].map((i) => document.querySelector(`.comic-page-frame[data-page-idx="${i}"]`));
+    $('promoteToDuoBtn').click();
+    const duoNodesSame = snapNodes.every((n, i) => n && n === document.querySelector(`.comic-page-frame[data-page-idx="${i}"]`));
+    $('btnDetachSolo').click();
+    $('promoteToPartyBtn').click();
+    const partyNodesSame = snapNodes.every((n, i) => n && n === document.querySelector(`.comic-page-frame[data-page-idx="${i}"]`));
+    $('btnDetachSolo').click();
+    const backSoloSame = snapNodes.every((n, i) => n && n === document.querySelector(`.comic-page-frame[data-page-idx="${i}"]`));
+    results.persistentDomNodes = duoNodesSame && partyNodesSame && backSoloSame;
+
+    // (1) Raw [0, 1] bubble coordinates preserved without clamping (0.01, 0.99)
+    openComicReader('duo', 0);
+    const edgeBubble = addPanelBubble(0, 0.01, 0.99, '边角坐标测试');
+    renderBubbles(0);
+    const pinEl = document.querySelector(`.panel-pin[data-pin-id="${edgeBubble.id}"]`);
+    results.rawCoordsPreserved = (edgeBubble.normX === 0.01 && edgeBubble.normY === 0.99 && !!pinEl && pinEl.classList.contains('flip-up'));
+
+    // (2) Detached / free-read users are NOT force-jumped by simulated partner/leader sync
+    state.duoSync = 'follow';
+    state.duoLeaderId = 'partner';
+    state.duoPartnerPage = 1;
+    state.duoDetached = false;
+    goToPage(3, true, { userInitiated: true }); // user detaches at page 4 (idx 3)
+    const duoDetachedBefore = state.duoDetached;
+    $('btnSimPartnerTurn').click();
+    const duoNotForced = (state.currentPage === 3 && duoDetachedBefore === true);
+
+    openComicReader('party', 2);
+    state.partySync = 'lead';
+    state.partyDetached = false;
+    goToPage(0, true, { userInitiated: true }); // user detaches at page 1 (idx 0)
+    const partyDetachedBefore = state.partyDetached;
+    $('btnSimLeaderTurn').click();
+    const partyNotForced = (state.currentPage === 0 && partyDetachedBefore === true);
+    results.detachedNotForceJumped = duoNotForced && partyNotForced;
+
+    // (3) Switching chapter strictly isolates previous chapter's bubbles
+    openComicReader('party', 0);
+    const ch12PinsBefore = document.querySelectorAll('.panel-pin').length;
+    $('btnSimHostChapter').click(); // switches room to ch 13
+    const ch13PinsAfter = document.querySelectorAll('.panel-pin').length;
+    results.chapterBubbleIsolated = (ch12PinsBefore > 0 && state.currentChapterId === 13 && ch13PinsAfter === 0);
+
+    const out = document.createElement('pre');
+    out.id = 'selftestResult';
+    out.textContent = JSON.stringify(results);
+    document.body.appendChild(out);
+  }
 })();
 </script>
 </body>
