@@ -860,6 +860,7 @@ class _PartyCreateDialogState extends State<PartyCreateDialog> {
               children: [
                 Expanded(
                   child: _ModeOptionTile(
+                    key: const ValueKey('party_create_mode_host_only'),
                     title: '房主控场',
                     subtitle: '成员暂停自动暂离',
                     selected: _controlMode == 'HOST_ONLY',
@@ -870,6 +871,7 @@ class _PartyCreateDialogState extends State<PartyCreateDialog> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: _ModeOptionTile(
+                    key: const ValueKey('party_create_mode_co_control'),
                     title: '自由协同',
                     subtitle: '全员可同步暂停',
                     selected: _controlMode == 'CO_CONTROL',
@@ -888,6 +890,7 @@ class _PartyCreateDialogState extends State<PartyCreateDialog> {
           child: const Text('取消'),
         ),
         FilledButton(
+          key: const ValueKey('party_create_submit_btn'),
           style: FilledButton.styleFrom(
             backgroundColor: party.accent,
             foregroundColor: tokens.textOnAccent,
@@ -917,6 +920,7 @@ class _ModeOptionTile extends StatelessWidget {
   final VoidCallback onTap;
 
   const _ModeOptionTile({
+    super.key,
     required this.title,
     required this.subtitle,
     required this.selected,

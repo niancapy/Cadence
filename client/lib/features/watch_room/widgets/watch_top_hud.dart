@@ -7,6 +7,7 @@ import '../../../theme/material_compat.dart';
 class WatchTopHud extends StatelessWidget {
   final SyncSessionController session;
   final SharedMediaDescriptor? currentMedia;
+  final String? displayControlMode;
   final int pokeCooldownSeconds;
   final bool bubblesHidden;
   final VoidCallback onBack;
@@ -17,11 +18,13 @@ class WatchTopHud extends StatelessWidget {
   final VoidCallback onCopyCode;
   final VoidCallback onOpenMembers;
   final VoidCallback onToggleBubbles;
+  final VoidCallback? onToggleControlMode;
 
   const WatchTopHud({
     super.key,
     required this.session,
     required this.currentMedia,
+    this.displayControlMode,
     required this.pokeCooldownSeconds,
     required this.bubblesHidden,
     required this.onBack,
@@ -32,6 +35,7 @@ class WatchTopHud extends StatelessWidget {
     required this.onCopyCode,
     required this.onOpenMembers,
     required this.onToggleBubbles,
+    this.onToggleControlMode,
   });
 
   @override
@@ -319,16 +323,24 @@ class WatchTopHud extends StatelessWidget {
           ),
 
         // Control mode pill (Host can toggle; members see read-only status)
-        _HudCapsuleButton(
-          key: const ValueKey('watch_party_control_mode_btn'),
-          icon: session.controlMode == 'HOST_ONLY'
-              ? Icons.shield_rounded
-              : Icons.sync_alt_rounded,
-          iconColor: session.controlMode == 'HOST_ONLY'
-              ? tokens.semanticWarning
-              : party.accentSoft,
-          label: session.controlMode == 'HOST_ONLY' ? '房主控场' : '自由协同',
-          onTap: session.isHost ? session.toggleControlMode : null,
+        Builder(
+          builder: (context) {
+            final effectiveMode = displayControlMode ?? session.controlMode;
+            final isHostOnly = effectiveMode == 'HOST_ONLY';
+            return _HudCapsuleButton(
+              key: const ValueKey('watch_party_control_mode_btn'),
+              icon: isHostOnly
+                  ? Icons.shield_rounded
+                  : Icons.sync_alt_rounded,
+              iconColor: isHostOnly
+                  ? tokens.semanticWarning
+                  : party.accentSoft,
+              label: isHostOnly ? '房主控场' : '自由协同',
+              onTap: session.isHost
+                  ? (onToggleControlMode ?? session.toggleControlMode)
+                  : null,
+            );
+          },
         ),
 
         // Host-only manual room lock switch

@@ -3,13 +3,16 @@ import 'dart:convert';
 import 'package:cadence_client/core/player/local_history_store.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/sync/space_api_client.dart';
+import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
 import 'package:cadence_client/features/home/widgets/space_cards.dart';
+import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/sync/test_socket.dart';
 import '../test_helpers.dart';
 
 class _StubSpaceApiClient extends SpaceApiClient {
@@ -26,6 +29,7 @@ class _StubSpaceApiClient extends SpaceApiClient {
     required String nickname,
     String spaceName = '',
     int maxMembers = 8,
+    String? controlMode,
   }) async {
     return createResult!;
   }
@@ -312,6 +316,212 @@ void main() {
         find.byKey(const ValueKey('home_duo_copy_code_btn')),
         findsOneWidget,
       );
+    });
+
+    testWidgets(
+        'propagates HOST_ONLY initialControlMode from Party creation dialog into WatchPage and syncs ROOM_MODE once host connects',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final player = FakePlayer();
+      final localPlayer = createTestLocalPlayer(player: player);
+      late TestSocket socket;
+      final syncSession = SyncSessionController(
+        localPlayer: localPlayer,
+        createClient: (_) => socket = TestSocket(),
+      );
+      addTearDown(() async {
+        syncSession.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      final stubApi = _StubSpaceApiClient(
+        createResult: const SpaceCredentials(
+          serverBaseUrl: 'http://127.0.0.1:8080',
+          spaceId: 'room',
+          spaceName: '周末开黑放映厅',
+          mode: SessionMode.partyRoom,
+          deviceId: 'dev_host',
+          nickname: '念念',
+          token: 'tok_party',
+          inviteCode: '654321',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceTheme(SessionMode.solo),
+          home: HomeHubPage(
+            localPlayer: localPlayer,
+            syncSession: syncSession,
+            deviceId: 'dev_host',
+            apiClient: stubApi,
+            initialServerUrl: 'http://127.0.0.1:8080',
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open Party Room creation dialog, select HOST_ONLY explicitly, and submit
+      await tester.tap(find.byKey(const ValueKey('home_party_create_btn')));
+      await tester.pumpAndSettle();
+      await tester
+          .tap(find.byKey(const ValueKey('party_create_mode_host_only')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('party_create_submit_btn')));
+      await tester.pumpAndSettle();
+
+      // WatchPage receives initialControlMode == HOST_ONLY and shows 房主控场 immediately
+      final watchPage = tester.widget<WatchPage>(find.byType(WatchPage));
+      expect(watchPage.initialControlMode, 'HOST_ONLY');
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('watch_party_control_mode_btn')),
+          matching: find.text('房主控场'),
+        ),
+        findsOneWidget,
+      );
+      expect(socket.connected, isTrue);
+
+      // Server sends initial ROOM_SNAPSHOT defaulting to CO_CONTROL; host reconciles via ROOM_MODE
+      socket.receive('ROOM_SNAPSHOT', {
+        'space_kind': 'PARTY_ROOM',
+        'space_name': '周末开黑放映厅',
+        'control_mode': 'CO_CONTROL',
+        'host_device_id': 'dev_host',
+        'timekeeper_id': 'dev_host',
+        'is_locked': false,
+        'members': [
+          {
+            'device_id': 'dev_host',
+            'nickname': '念念',
+            'color_hex': '#4CC9B0',
+            'role': 'HOST',
+            'state': 'ONLINE',
+            'is_online': true,
+          },
+        ],
+      });
+      await tester.pump();
+
+      final roomModeEvents =
+          socket.sent.where((e) => e.$1 == 'ROOM_MODE').toList();
+      expect(roomModeEvents.length, 1);
+      expect(roomModeEvents.single.$2, {'control_mode': 'HOST_ONLY'});
+
+      // Server confirms ROOM_MODE echo
+      socket.receive('ROOM_MODE', {
+        'control_mode': 'HOST_ONLY',
+        'host_device_id': 'dev_host',
+        'timekeeper_id': 'dev_host',
+      });
+      await tester.pump();
+      expect(syncSession.controlMode, 'HOST_ONLY');
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('watch_party_control_mode_btn')),
+          matching: find.text('房主控场'),
+        ),
+        findsOneWidget,
+      );
+
+      syncSession.detachToSoloMode();
+      await tester.pump(const Duration(seconds: 4));
+    });
+
+    testWidgets(
+        'preserves CO_CONTROL initialControlMode without sending redundant ROOM_MODE',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final player = FakePlayer();
+      final localPlayer = createTestLocalPlayer(player: player);
+      late TestSocket socket;
+      final syncSession = SyncSessionController(
+        localPlayer: localPlayer,
+        createClient: (_) => socket = TestSocket(),
+      );
+      addTearDown(() async {
+        syncSession.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      final stubApi = _StubSpaceApiClient(
+        createResult: const SpaceCredentials(
+          serverBaseUrl: 'http://127.0.0.1:8080',
+          spaceId: 'room',
+          spaceName: '自由协同房',
+          mode: SessionMode.partyRoom,
+          deviceId: 'dev_host',
+          nickname: '念念',
+          token: 'tok_party',
+          inviteCode: '112233',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceTheme(SessionMode.solo),
+          home: HomeHubPage(
+            localPlayer: localPlayer,
+            syncSession: syncSession,
+            deviceId: 'dev_host',
+            apiClient: stubApi,
+            initialServerUrl: 'http://127.0.0.1:8080',
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('home_party_create_btn')));
+      await tester.pumpAndSettle();
+      await tester
+          .tap(find.byKey(const ValueKey('party_create_mode_co_control')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('party_create_submit_btn')));
+      await tester.pumpAndSettle();
+
+      final watchPage = tester.widget<WatchPage>(find.byType(WatchPage));
+      expect(watchPage.initialControlMode, 'CO_CONTROL');
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('watch_party_control_mode_btn')),
+          matching: find.text('自由协同'),
+        ),
+        findsOneWidget,
+      );
+
+      socket.receive('ROOM_SNAPSHOT', {
+        'space_kind': 'PARTY_ROOM',
+        'space_name': '自由协同房',
+        'control_mode': 'CO_CONTROL',
+        'host_device_id': 'dev_host',
+        'timekeeper_id': 'dev_host',
+        'is_locked': false,
+        'members': const [],
+      });
+      await tester.pump();
+      expect(
+        socket.sent.where((e) => e.$1 == 'ROOM_MODE'),
+        isEmpty,
+      );
+
+      syncSession.detachToSoloMode();
+      await tester.pump(const Duration(seconds: 4));
     });
   });
 }

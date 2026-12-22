@@ -96,33 +96,44 @@ class LocalCatalogItem {
             EpisodeItem(epId: 'tos_ep01', title: '第01集 · 科幻样片'),
           ],
         ),
+        PlayLine(
+          name: '备用 HLS 线路',
+          episodes: [
+            EpisodeItem(epId: 'tos_backup_720p', title: '第01集 · 720P 备用'),
+          ],
+        ),
       ],
     ),
   ];
 
+  // Every built-in episode & play-line resolves to a distinct, HTTP 200 verified
+  // open-source test stream while keeping ep_id strictly logical (Red Line 3).
   static const Map<String, PlayStreamSource> _builtInStreamMap = {
     'bbb_hls_1080p': PlayStreamSource(
-      url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+      url:
+          'https://test-streams.mux.dev/x36xhzz/url_8/193039199_mp4_h264_aac_fhd_7.m3u8',
       format: 'hls',
       headers: {'User-Agent': 'Cadence/0.3'},
     ),
     'bbb_hls_720p': PlayStreamSource(
-      url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+      url:
+          'https://test-streams.mux.dev/x36xhzz/url_0/193039199_mp4_h264_aac_hd_7.m3u8',
       format: 'hls',
       headers: {'User-Agent': 'Cadence/0.3'},
     ),
     'bbb_hls_bonus': PlayStreamSource(
-      url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      format: 'hls',
+      url: 'https://media.w3.org/2010/05/bunny/trailer.mp4',
+      format: 'mp4',
       headers: {'User-Agent': 'Cadence/0.3'},
     ),
     'bbb_backup_720p': PlayStreamSource(
-      url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      format: 'hls',
+      url: 'https://media.w3.org/2010/05/bunny/movie.mp4',
+      format: 'mp4',
       headers: {'User-Agent': 'Cadence/0.3'},
     ),
     'bbb_backup_480p': PlayStreamSource(
-      url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+      url:
+          'https://test-streams.mux.dev/x36xhzz/url_6/193039199_mp4_h264_aac_hq_7.m3u8',
       format: 'hls',
       headers: {'User-Agent': 'Cadence/0.3'},
     ),
@@ -132,23 +143,29 @@ class LocalCatalogItem {
       headers: {'User-Agent': 'Cadence/0.3'},
     ),
     'sintel_ep01': PlayStreamSource(
-      url: 'https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8',
-      format: 'hls',
+      url: 'https://media.w3.org/2010/05/sintel/trailer_hd.mp4',
+      format: 'mp4',
       headers: {'User-Agent': 'Cadence/0.3'},
     ),
     'sintel_ep02': PlayStreamSource(
-      url: 'https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8',
-      format: 'hls',
+      url: 'https://media.w3.org/2010/05/sintel/trailer.mp4',
+      format: 'mp4',
       headers: {'User-Agent': 'Cadence/0.3'},
     ),
     'sintel_demo_ep1': PlayStreamSource(
-      url: 'https://bitdash-a.akamaihd.net/content/sintel/hls/playlist.m3u8',
-      format: 'hls',
+      url: 'https://media.w3.org/2010/05/sintel/trailer.webm',
+      format: 'webm',
       headers: {'User-Agent': 'Cadence/0.3'},
     ),
     'tos_ep01': PlayStreamSource(
       url:
           'https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8',
+      format: 'hls',
+      headers: {'User-Agent': 'Cadence/0.3'},
+    ),
+    'tos_backup_720p': PlayStreamSource(
+      url:
+          'https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.mp4/.m3u8',
       format: 'hls',
       headers: {'User-Agent': 'Cadence/0.3'},
     ),
@@ -158,7 +175,7 @@ class LocalCatalogItem {
     for (final item in builtInCatalog) {
       if (item.descriptor.mediaId == mediaId) return item.lines;
     }
-    return builtInCatalog.first.lines;
+    return const [];
   }
 
   static Duration? estimatedDurationFor(String mediaId) {

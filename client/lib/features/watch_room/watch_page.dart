@@ -12,6 +12,7 @@ import '../../core/sync/space_api_client.dart';
 import '../../core/sync/sync_session_controller.dart';
 import '../../theme/cadence_theme.dart';
 import '../../theme/material_compat.dart';
+import '../home/widgets/plugin_hub_sheet.dart';
 import '../home/widgets/solo_hero_section.dart';
 import '../plugins/plugin_hub_controller.dart';
 import 'widgets/episode_selector_sheet.dart';
@@ -104,6 +105,12 @@ class WatchPage extends StatefulWidget {
   /// Optional descriptor targeted during initial load/retry.
   final SharedMediaDescriptor? pendingMedia;
 
+  /// Optional initial control mode (`HOST_ONLY` / `CO_CONTROL`) chosen when
+  /// creating a Party Room. Preserved immediately in the HUD and reconciled
+  /// with the server via `SyncSessionController.toggleControlMode` once the
+  /// host session connects.
+  final String? initialControlMode;
+
   /// Optional weak-network reconnect status message (shown as Z4 micro pill).
   final ValueListenable<String?>? reconnectStatus;
 
@@ -126,6 +133,7 @@ class WatchPage extends StatefulWidget {
     this.pluginHub,
     this.mediaResolveState,
     this.pendingMedia,
+    this.initialControlMode,
     this.reconnectStatus,
     this.onRetryMedia,
     this.videoSurfaceBuilder,
@@ -196,6 +204,8 @@ class _WatchPageState extends State<WatchPage>
   final List<Timer> _bubbleExpireTimers = [];
 
   List<PlayLine> _episodeLines = const [];
+  String? _desiredInitialControlMode;
+  bool _initialControlModeRequested = false;
 
   @override
   void initState() {
@@ -251,6 +261,12 @@ class _WatchPageState extends State<WatchPage>
     _bubbleSub = widget.syncSession.incomingBubbles.listen(_onIncomingBubble);
     widget.syncSession.addListener(_onSessionChanged);
     _bubbleFocusNode.addListener(_onBubbleFocusChanged);
+    final requestedMode = widget.initialControlMode;
+    if (widget.syncSession.isPartyRoom &&
+        (requestedMode == 'HOST_ONLY' || requestedMode == 'CO_CONTROL')) {
+      _desiredInitialControlMode = requestedMode;
+    }
+    _reconcileInitialControlMode();
     _syncOverlayTimers();
     final pending = widget.pendingMedia;
     if (pending != null && widget.syncSession.isSolo) {
@@ -281,7 +297,36 @@ class _WatchPageState extends State<WatchPage>
         _activeDrawer == _ActiveDrawer.episodes) {
       _activeDrawer = _ActiveDrawer.none;
     }
+    _reconcileInitialControlMode();
     _syncOverlayTimers();
+  }
+
+  void _reconcileInitialControlMode() {
+    final desired = _desiredInitialControlMode;
+    if (desired == null) return;
+    final session = widget.syncSession;
+    if (!session.isPartyRoom) {
+      _desiredInitialControlMode = null;
+      _initialControlModeRequested = false;
+      return;
+    }
+    if (session.isHost && session.controlMode == desired) {
+      _desiredInitialControlMode = null;
+      _initialControlModeRequested = false;
+      return;
+    }
+    if (session.isHost && !_initialControlModeRequested) {
+      _initialControlModeRequested = true;
+      // TODO(merge-codex): 主干合入 SpaceApiClient.createSpace(controlMode:) 后，
+      // 首个 ROOM_SNAPSHOT 会直接携带目标控场模式，此处自动收敛为空操作。
+      session.toggleControlMode();
+    }
+  }
+
+  void _handleToggleControlMode() {
+    _desiredInitialControlMode = null;
+    _initialControlModeRequested = false;
+    widget.syncSession.toggleControlMode();
   }
 
   void _syncOverlayTimers() {
@@ -576,9 +621,8 @@ class _WatchPageState extends State<WatchPage>
   }
 
   Future<void> _selectEpisode(int lineIndex, EpisodeItem ep) async {
-    final current = widget.localPlayer.currentMedia ??
-        widget.pendingMedia ??
-        LocalCatalogItem.builtInCatalog.first.descriptor;
+    final current = widget.localPlayer.currentMedia ?? widget.pendingMedia;
+    if (current == null) return;
     final next = SharedMediaDescriptor(
       pluginId: current.pluginId,
       repoUrl: current.repoUrl,
@@ -594,6 +638,41 @@ class _WatchPageState extends State<WatchPage>
     if (mounted && widget.localPlayer.currentMedia?.sameEpisode(next) == true) {
       _showLocalToast('已切换至 ${ep.title}');
     }
+  }
+
+  Future<void> _selectCatalogMedia(
+    SharedMediaDescriptor descriptor,
+    List<PlayLine> lines,
+  ) async {
+    setState(() {
+      _episodeLines = lines;
+      _activeDrawer = _ActiveDrawer.none;
+    });
+    await _loadMedia(descriptor);
+    if (mounted &&
+        widget.localPlayer.currentMedia?.sameEpisode(descriptor) == true) {
+      _showLocalToast('已选片：${descriptor.title}');
+    }
+  }
+
+  Future<void> _openPluginSearchSheet() async {
+    final hub = widget.pluginHub;
+    if (hub == null) return;
+    if (!widget.syncSession.canControlRoom) {
+      _showLocalToast('当前为房主控场模式，仅房主可切换房间剧集与线路');
+      return;
+    }
+    if (_activeDrawer != _ActiveDrawer.none) {
+      setState(() => _activeDrawer = _ActiveDrawer.none);
+    }
+    await showPluginHubSheet(
+      context,
+      pluginHub: hub,
+      onPlayEpisode: (descriptor, lines) {
+        if (!mounted) return;
+        unawaited(_selectCatalogMedia(descriptor, lines));
+      },
+    );
   }
 
   Future<void> _loadMedia(
@@ -683,14 +762,16 @@ class _WatchPageState extends State<WatchPage>
       final media = widget.localPlayer.currentMedia ?? initial;
       final hub = widget.pluginHub;
       final sameTitle = initial == null ||
-          (initial.mediaId == media!.mediaId &&
+          (media != null &&
+              initial.mediaId == media.mediaId &&
               initial.pluginId == media.pluginId &&
               initial.repoUrl == media.repoUrl);
-      if (widget.availableLines != null && sameTitle) {
+      if (media == null) {
+        _episodeLines = const [];
+      } else if (widget.availableLines != null && sameTitle) {
         _episodeLines = widget.availableLines!;
-      } else if (media == null || media.repoUrl.isEmpty) {
-        _episodeLines =
-            LocalCatalogItem.linesForMedia(media?.mediaId ?? 'bbb_demo');
+      } else if (media.repoUrl.isEmpty) {
+        _episodeLines = LocalCatalogItem.linesForMedia(media.mediaId);
       } else {
         final plugin = hub?.allPlugins
             .where((item) =>
@@ -949,6 +1030,13 @@ class _WatchPageState extends State<WatchPage>
               : null,
         };
         final reconnectMsg = _effectiveReconnectMessage(session);
+        final activeMedia = lp.currentMedia ?? widget.pendingMedia;
+        final showEmptyMediaGuide = activeMedia == null &&
+            failure == null &&
+            !resolveState.isLoading &&
+            !session.isWaitingRoomReady &&
+            errorMessage == null &&
+            _activeDrawer == _ActiveDrawer.none;
 
         return CadenceModeTheme(
           mode: session.mode,
@@ -1068,6 +1156,23 @@ class _WatchPageState extends State<WatchPage>
                                     ),
                                   ),
                                 ),
+
+                                // Z3: Empty-room media selection guide (above Z0 persistent Video surface)
+                                if (showEmptyMediaGuide)
+                                  Positioned.fill(
+                                    child: Center(
+                                      child: WatchEmptyMediaGuide(
+                                        mode: session.mode,
+                                        canControl: session.canControlRoom,
+                                        onOpenEpisodes: () =>
+                                            _openDrawer(_ActiveDrawer.episodes),
+                                        onOpenPluginSearch:
+                                            widget.pluginHub != null
+                                                ? _openPluginSearchSheet
+                                                : null,
+                                      ),
+                                    ),
+                                  ),
 
                                 // Z3: Top-Right Floating Bubbles (strictly above bottom 22% subtitle band)
                                 if (!session.isSolo && !_bubblesHidden)
@@ -1230,8 +1335,10 @@ class _WatchPageState extends State<WatchPage>
                                         ignoring: !_hudVisible,
                                         child: WatchTopHud(
                                           session: session,
-                                          currentMedia: lp.currentMedia ??
-                                              widget.pendingMedia,
+                                          currentMedia: activeMedia,
+                                          displayControlMode:
+                                              _desiredInitialControlMode ??
+                                                  session.controlMode,
                                           pokeCooldownSeconds:
                                               _pokeCooldownSeconds,
                                           bubblesHidden: _bubblesHidden,
@@ -1247,6 +1354,8 @@ class _WatchPageState extends State<WatchPage>
                                           onOpenMembers: _openMembersDialog,
                                           onToggleBubbles: () => setState(() =>
                                               _bubblesHidden = !_bubblesHidden),
+                                          onToggleControlMode:
+                                              _handleToggleControlMode,
                                         ),
                                       ),
                                     ),
@@ -1314,14 +1423,19 @@ class _WatchPageState extends State<WatchPage>
                                     child: MediaResolveErrorOverlay(
                                       message: errorMessage,
                                       isSolo: session.isSolo,
-                                      onRetry: () => unawaited(
-                                        _loadMedia(
-                                          failure?.media ?? resolveState.descriptor ??
-                                              lp.currentMedia ?? widget.pendingMedia ??
-                                              LocalCatalogItem.builtInCatalog.first.descriptor,
-                                          retry: true,
-                                        ),
-                                      ),
+                                      onRetry: () {
+                                        final retryTarget = failure?.media ??
+                                            resolveState.descriptor ??
+                                            activeMedia;
+                                        if (retryTarget != null) {
+                                          unawaited(
+                                            _loadMedia(
+                                              retryTarget,
+                                              retry: true,
+                                            ),
+                                          );
+                                        }
+                                      },
                                       onFallback: () {
                                         if (session.isSolo) {
                                           Navigator.of(context).maybePop();
@@ -1348,13 +1462,18 @@ class _WatchPageState extends State<WatchPage>
                                             _ActiveDrawer.episodes
                                         ? EpisodeSelectorPanel(
                                             lines: _episodeLines,
-                                            currentMedia: lp.currentMedia ??
-                                                widget.pendingMedia,
+                                            currentMedia: activeMedia,
                                             canControl: session.canControlRoom,
                                             onClose: () => setState(() =>
                                                 _activeDrawer =
                                                     _ActiveDrawer.none),
                                             onSelectEpisode: _selectEpisode,
+                                            onSelectCatalogMedia:
+                                                _selectCatalogMedia,
+                                            onOpenPluginSearch:
+                                                widget.pluginHub != null
+                                                    ? _openPluginSearchSheet
+                                                    : null,
                                           )
                                         : HotPromotePanel(
                                             initialServerUrl:
