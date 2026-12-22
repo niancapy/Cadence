@@ -1,7 +1,7 @@
 globalThis.manifest = {
   id: "mock_vod_demo",
   name: "公开测试流联调源",
-  version: "1.0.0",
+  version: "1.1.0",
   type: "video",
   author: "cadence"
 };
@@ -28,14 +28,15 @@ const DEMO_ITEMS = [
 ];
 
 globalThis.search = async function(keyword, page = 1) {
-  if (!keyword) return DEMO_ITEMS;
-  return DEMO_ITEMS.filter(item =>
-    item.title.toLowerCase().includes(keyword.toLowerCase())
-  );
+  if (page !== 1) return [];
+  return DEMO_ITEMS
+    .filter(item => !keyword || item.title.toLowerCase().includes(keyword.toLowerCase()))
+    .map(({ mediaId, title, cover, remark }) => ({ mediaId, title, cover, remark }));
 };
 
 globalThis.getDetail = async function(mediaId) {
-  const found = DEMO_ITEMS.find(x => x.mediaId === mediaId) || DEMO_ITEMS[0];
+  const found = DEMO_ITEMS.find(x => x.mediaId === mediaId);
+  if (!found) throw new Error("Media not found");
   return {
     title: found.title,
     cover: found.cover,
@@ -50,7 +51,8 @@ globalThis.getDetail = async function(mediaId) {
 };
 
 globalThis.getPlayUrl = async function(epId) {
-  const found = DEMO_ITEMS.find(x => epId.startsWith(x.mediaId)) || DEMO_ITEMS[0];
+  const found = DEMO_ITEMS.find(x => epId === x.mediaId + "_ep1");
+  if (!found) throw new Error("Episode not found");
   return {
     url: found.url,
     format: found.format,

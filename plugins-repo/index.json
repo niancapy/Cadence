@@ -4,19 +4,19 @@
   "plugins": [
     {
       "id": "mock_vod_demo",
-      "name": "公开测试流联调源 (HLS/MP4)",
-      "version": "1.0.0",
+      "name": "公开测试流联调源",
+      "version": "1.1.0",
       "type": "video",
       "script_url": "./examples/mock_vod_demo.js",
-      "description": "免配置站源，支持单人离线测试、单人播放中热升级双人/多人同步测试"
+      "description": "公开 HLS 测试流，播放需联网，支持独看和共看联调"
     },
     {
       "id": "maccms_v10_template",
-      "name": "苹果CMS V10 JSON 通用模板源",
-      "version": "1.0.0",
+      "name": "MacCMS V10 通用模板源",
+      "version": "2.0.0",
       "type": "video",
       "script_url": "./templates/maccms_v10_template.js",
-      "description": "替换 BASE_API_URL 即可快速接入标准 MacCMS V10 站点接口"
+      "description": "配置 BASE_API_URL 和 REFERER_URL 后接入 MacCMS V10，按逻辑集 ID 本地取流"
     }
   ]
 }

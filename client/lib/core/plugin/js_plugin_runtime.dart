@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -11,167 +13,216 @@ import 'plugin_models.dart';
 
 class JsPluginRuntime {
   final Dio _dio;
-  late final JavascriptRuntime _js;
+  final bool _ownsDio;
+  final SharedPreferencesAsync _storage;
+  QuickJsRuntime2? _js;
   PluginManifest? _manifest;
 
   PluginManifest? get manifest => _manifest;
 
-  JsPluginRuntime({Dio? dio})
-      : _dio = dio ??
+  JsPluginRuntime({Dio? dio, SharedPreferencesAsync? storage})
+      : _storage = storage ?? SharedPreferencesAsync(),
+        _ownsDio = dio == null,
+        _dio = dio ??
             Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 10),
               receiveTimeout: const Duration(seconds: 15),
-              responseType: ResponseType.plain,
-            )) {
-    _js = getJavascriptRuntime(xhr: false);
-    _injectHostSdk();
-  }
+            ));
 
-  void _injectHostSdk() {
-    _js.onMessage('cadence_host', (dynamic rawArgs) async {
-      final args = rawArgs is String
-          ? jsonDecode(rawArgs) as Map<String, dynamic>
-          : Map<String, dynamic>.from(rawArgs as Map);
-      final method = args['method'] as String;
-      final params = (args['params'] as Map?)?.cast<String, dynamic>() ?? {};
-
-      switch (method) {
-        case 'http.request':
-          return jsonEncode(await _handleHttp(params));
-        case 'html.xpath':
-          return jsonEncode(_handleXPath(params));
-        case 'crypto.md5':
-          final input = params['text']?.toString() ?? '';
-          return md5.convert(utf8.encode(input)).toString();
-        case 'crypto.base64Encode':
-          return base64Encode(utf8.encode(params['text']?.toString() ?? ''));
-        case 'crypto.base64Decode':
-          return utf8.decode(base64Decode(params['text']?.toString() ?? ''));
-        case 'storage.get':
-          final prefs = await SharedPreferences.getInstance();
-          final ns = _manifest?.id ?? 'default';
-          return prefs.getString('plugin_${ns}_${params['key']}') ?? '';
-        case 'storage.set':
-          final prefs = await SharedPreferences.getInstance();
-          final ns = _manifest?.id ?? 'default';
-          await prefs.setString(
-            'plugin_${ns}_${params['key']}',
-            params['value']?.toString() ?? '',
-          );
-          return 'ok';
-        default:
-          throw UnsupportedError('Unknown host SDK method: $method');
-      }
-    });
-
-    _js.evaluate('''
-      globalThis.__callHost = async function(method, params) {
-        const res = await sendMessage("cadence_host", JSON.stringify({ method, params }));
-        return res;
-      };
-      globalThis.sdk = {
-        http: {
-          async request(opts) {
-            const raw = await __callHost("http.request", opts);
-            return JSON.parse(raw);
-          },
-          async get(url, headers = {}) {
-            return this.request({ url, method: "GET", headers });
-          },
-          async post(url, body, headers = {}) {
-            return this.request({ url, method: "POST", body, headers });
-          }
-        },
-        html: {
-          async xpath(html, expr) {
-            const raw = await __callHost("html.xpath", { html, expr });
-            return JSON.parse(raw);
-          }
-        },
-        crypto: {
-          md5: (text) => __callHost("crypto.md5", { text }),
-          base64Encode: (text) => __callHost("crypto.base64Encode", { text }),
-          base64Decode: (text) => __callHost("crypto.base64Decode", { text }),
-        },
-        storage: {
-          get: (key) => __callHost("storage.get", { key }),
-          set: (key, value) => __callHost("storage.set", { key, value }),
-        }
-      };
-    ''');
-  }
-
-  Future<Map<String, dynamic>> _handleHttp(Map<String, dynamic> params) async {
-    final url = params['url'] as String;
-    final method = (params['method'] as String? ?? 'GET').toUpperCase();
-    final headers = ((params['headers'] as Map?) ?? const {})
-        .map((k, v) => MapEntry(k.toString(), v.toString()));
-    final query = (params['query'] as Map?)?.cast<String, dynamic>();
-    final body = params['body'];
-
-    final resp = await _dio.request<String>(
-      url,
-      data: body,
-      queryParameters: query,
-      options: Options(
-        method: method,
-        headers: headers,
-        validateStatus: (_) => true,
-      ),
+  Future<PluginManifest> loadPluginScript(String jsCode,
+      {String repoUrl = ''}) async {
+    _closeScript();
+    final js = QuickJsRuntime2(
+      memoryLimit: 64 * 1024 * 1024,
+      // The engine's default logger prints arbitrary plugin data, including URLs.
+      hostPromiseRejectionHandler: (error) =>
+          developer.log('Plugin promise rejected (${error.runtimeType})'),
     );
-    return {
-      'status': resp.statusCode ?? 0,
-      'body': resp.data ?? '',
-      'headers': resp.headers.map.map((k, v) => MapEntry(k, v.join(','))),
-    };
+    _js = js;
+    // QuickJS posts both evaluation and async bridge completions to this port.
+    js.port.listen((_) => js.executePendingJob());
+    try {
+      js.onMessage('cadence_host', (args) {
+        unawaited(_reply(js, args));
+      });
+      _evaluate(_sdk);
+      final raw = _evaluate('''
+        $jsCode
+        if (typeof globalThis.search !== 'function' ||
+            typeof globalThis.getDetail !== 'function' ||
+            typeof globalThis.getPlayUrl !== 'function') throw Error('Missing video exports');
+        JSON.stringify(globalThis.manifest);
+      ''');
+      final data = jsonDecode(raw.stringResult);
+      if (data is! Map<String, dynamic>) {
+        throw const FormatException('Invalid plugin manifest');
+      }
+      return _manifest = PluginManifest.video(data, repoUrl: repoUrl);
+    } finally {
+      if (_manifest == null) _closeScript();
+    }
   }
 
-  List<String> _handleXPath(Map<String, dynamic> params) {
-    final doc = html_parser.parse(params['html'] as String? ?? '');
-    final selector = HtmlXPath.node(doc);
-    final result = selector.query(params['expr'] as String);
-    return result.attrs.map((e) => e ?? '').toList();
+  JsEvalResult _evaluate(String code) {
+    final result = _js!.evaluate(code);
+    if (result.isError) {
+      throw const FormatException('Plugin script evaluation failed');
+    }
+    return result;
   }
 
-  Future<PluginManifest> loadPluginScript(String jsCode, {String repoUrl = ''}) async {
-    final evalRes = _js.evaluate('''
-      $jsCode
-      JSON.stringify(globalThis.manifest);
-    ''');
-    final manifestMap = jsonDecode(evalRes.stringResult) as Map<String, dynamic>;
-    final loaded = PluginManifest.fromJson(manifestMap, repoUrl: repoUrl);
-    _manifest = loaded;
-    return loaded;
+  // A late response after switching plugins must never enter the new context.
+  Future<void> _reply(QuickJsRuntime2 js, Map<String, dynamic> args) async {
+    final method = args['method'] as String;
+    final id = args['id'] as int;
+    String reply;
+    try {
+      final plugin = _manifest;
+      if (plugin == null) throw StateError('Plugin not loaded');
+      final value = await _handle(plugin, method, args['params']);
+      reply = jsonEncode({'value': value});
+    } on Exception catch (error) {
+      reply = jsonEncode({'error': '$method failed (${error.runtimeType})'});
+    } on TypeError {
+      reply = jsonEncode({'error': 'Invalid $method parameters'});
+    } on ArgumentError {
+      reply = jsonEncode({'error': 'Invalid $method arguments'});
+    } on StateError {
+      reply = jsonEncode({'error': '$method failed (StateError)'});
+    }
+    if (_js == js) _evaluate('__reply($id, $reply)');
+  }
+
+  Future<Object> _handle(
+      PluginManifest plugin, String method, Map<String, dynamic> params) async {
+    switch (method) {
+      case 'http.request':
+        final url = pluginHttpUri(params['url']);
+        final resp = await _dio.request<String>(
+          url.toString(),
+          data: params['body'],
+          queryParameters: params['query'] as Map<String, dynamic>?,
+          options: Options(
+            method: (params['method'] as String? ?? 'GET').toUpperCase(),
+            headers: pluginHeaders(params['headers']),
+            responseType: ResponseType.plain,
+            validateStatus: (_) => true,
+          ),
+        );
+        return {
+          'status': resp.statusCode,
+          'body': resp.data ?? '',
+          'headers': resp.headers.map.map((k, v) => MapEntry(k, v.join(','))),
+        };
+      case 'html.xpath':
+        final doc = html_parser.parse(params['html'] as String);
+        final result = HtmlXPath.node(doc).query(params['expr'] as String);
+        return result.attrs.map((e) => e ?? '').toList();
+      case 'crypto.md5':
+        return md5.convert(utf8.encode(params['text'] as String)).toString();
+      case 'crypto.base64Encode':
+        return base64Encode(utf8.encode(params['text'] as String));
+      case 'crypto.base64Decode':
+        return utf8.decode(base64Decode(params['text'] as String));
+      case 'storage.get':
+      case 'storage.set':
+        final key =
+            jsonEncode([plugin.repoUrl, plugin.id, params['key'] as String]);
+        if (method == 'storage.get') return await _storage.getString(key) ?? '';
+        await _storage.setString(key, params['value'] as String);
+        return 'ok';
+      default:
+        throw UnsupportedError('Unknown SDK method');
+    }
   }
 
   Future<List<MediaSearchItem>> search(String keyword, {int page = 1}) async {
-    final jsonStr = await _evalAsync('search(${jsonEncode(keyword)}, $page)');
-    final list = jsonDecode(jsonStr) as List;
-    return list
-        .map((e) => MediaSearchItem.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList();
+    return _call('search', [keyword, page], (data) {
+      return (data as List)
+          .map((item) => MediaSearchItem.fromJson(item))
+          .toList();
+    });
   }
 
   Future<MediaDetail> getDetail(String mediaId) async {
-    final jsonStr = await _evalAsync('getDetail(${jsonEncode(mediaId)})');
-    return MediaDetail.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>);
+    return _call('getDetail', [mediaId], (data) => MediaDetail.fromJson(data));
   }
 
   Future<PlayStreamSource> getPlayUrl(String epId) async {
-    final jsonStr = await _evalAsync('getPlayUrl(${jsonEncode(epId)})');
-    return PlayStreamSource.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>);
+    return _call('getPlayUrl', [logicalEpisodeId(epId)],
+        (data) => PlayStreamSource.fromJson(data));
   }
 
-  Future<String> _evalAsync(String callExpr) async {
-    final promiseRes = await _js.evaluateAsync('''
-      (async () => JSON.stringify(await globalThis.$callExpr))()
+  Future<T> _call<T>(
+      String method, List<Object> args, T Function(dynamic) parse) async {
+    if (_manifest == null) throw StateError('Plugin not loaded');
+    final result = _evaluate('''
+      (async () => JSON.stringify(await globalThis.$method(...${jsonEncode(args)})))()
     ''');
-    _js.executePendingJob();
-    final resolved = await _js.handlePromise(promiseRes);
-    return resolved.stringResult;
+    try {
+      final raw = await (result.rawResult as Future)
+          .timeout(const Duration(seconds: 30));
+      return parse(jsonDecode(raw as String));
+    } on TypeError {
+      throw FormatException('Invalid $method result');
+    } on JSError catch (error) {
+      throw StateError('$method failed: ${error.message}');
+    }
+  }
+
+  void _closeScript() {
+    final js = _js;
+    if (js == null) return;
+    _manifest = null;
+    _js = null;
+    JavascriptRuntime.channelFunctionsRegistered
+        .remove(js.getEngineInstanceId());
+    js.dispose();
   }
 
   void dispose() {
-    _js.dispose();
+    _closeScript();
+    if (_ownsDio) _dio.close(force: true);
   }
 }
+
+const _sdk = r'''
+  ((send) => {
+    delete globalThis.sendMessage;
+    delete globalThis.console;
+    delete globalThis.setTimeout;
+    let id = 0;
+    const pending = new Map();
+    const stringify = JSON.stringify;
+    Object.defineProperty(globalThis, '__reply', {value: (key, result) => {
+      if (!pending.has(key)) return;
+      const {resolve, reject} = pending.get(key);
+      pending.delete(key);
+      if (result.error) reject(new Error(result.error));
+      else resolve(result.value);
+    }});
+    function call(method, params) {
+      return new Promise((resolve, reject) => {
+        pending.set(++id, {resolve, reject});
+        send('cadence_host', stringify({id, method, params}));
+      });
+    }
+    globalThis.sdk = {
+      http: {
+        request: opts => call('http.request', opts),
+        get: (url, headers = {}) => call('http.request', {url, method: 'GET', headers}),
+        post: (url, body, headers = {}) => call('http.request', {url, method: 'POST', body, headers})
+      },
+      html: {xpath: (html, expr) => call('html.xpath', {html, expr})},
+      crypto: {
+        md5: text => call('crypto.md5', {text}),
+        base64Encode: text => call('crypto.base64Encode', {text}),
+        base64Decode: text => call('crypto.base64Decode', {text})
+      },
+      storage: {
+        get: key => call('storage.get', {key}),
+        set: (key, value) => call('storage.set', {key, value})
+      }
+    };
+  })(sendMessage);
+''';

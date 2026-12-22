@@ -4,14 +4,16 @@
 > **适用路径**：`client/lib/core/plugin/**, plugins-repo/**`
 
 ## 宿主与沙箱
-[JsPluginRuntime](../../../client/lib/core/plugin/js_plugin_runtime.dart) 加载单文件脚本，禁用内置 XHR，经 `cadence_host` 向 `globalThis.sdk` 注入异步能力。插件只负责本地媒体解析，房间与成员由[同步会话](player-sync-client.md)管理。
+[JsPluginRuntime](../../../client/lib/core/plugin/js_plugin_runtime.dart) 每次加载单文件脚本时重建 QuickJS 上下文，禁用内置 XHR，将 `cadence_host` 封装在 `globalThis.sdk` 内。宿主和仓库服务接受可选的 `dio` 与 `storage`（`SharedPreferencesAsync`）适配器。注入的 Dio 专供插件使用，调用者负责释放。插件只负责本地媒体解析，房间与成员由[同步会话](player-sync-client.md)管理。
 
 | 能力 | 接口与结果 |
 | --- | --- |
 | HTTP | `sdk.http.request` 接受 `url`、`method`、`headers`、`query`、`body`，返回 `status`、`body`、`headers`。`get(url, headers)`、`post(url, body, headers)` 为简写。 |
 | HTML | `sdk.html.xpath(html, expr)` 返回匹配的属性字符串列表。 |
 | 编码与摘要 | `sdk.crypto.md5(text)`、`base64Encode(text)`、`base64Decode(text)`。 |
-| 本地存储 | `sdk.storage.get(key)`、`set(key, value)` 读写字符串，加载清单后按 `manifest.id` 隔离。 |
+| 本地存储 | `sdk.storage.get(key)`、`set(key, value)` 读写字符串，加载清单后按仓库地址和 `manifest.id` 隔离。缺键返回空字符串，写入成功返回 `ok`。旧版拼接键可能碰撞，新命名空间从空值开始。 |
+
+SDK 调用失败会拒绝 Promise。加载失败清空当前清单。宿主校验视频导出、逻辑集 ID、HTTP(S) 地址与字符串请求头。非法数据抛出 `FormatException`。异步导出等待上限为 30 秒，QuickJS 内存上限为 64 MiB。同步脚本执行仍须信任仓库，异步超时无法中断同步死循环。
 
 ## 视频插件导出
 [索引](../../../plugins-repo/index.json)中的 `script_url` 相对索引地址解析。脚本在 `globalThis` 上声明 `manifest`（`id`、`name`、`version`、`type`），一期类型为 `video`，后续扩展 `audio`、`comic`、`novel`。异步函数与 [Dart 模型](../../../client/lib/core/plugin/plugin_models.dart) 对齐。
@@ -24,5 +26,11 @@
 
 ## 逻辑坐标与缺源对齐
 - 独看按搜索、详情、选集、解析顺序执行。共看时 `LOAD_MEDIA` 只传 `plugin_id`、`repo_url`、`media_id`、`line_index`、`ep_id`、`title`、`start_position_ms`。两端模型另有展示字段 `episode_title`，是否纳入正式契约待确认。
-- 各端按仓库和插件 ID 查找脚本。缺源时从受信仓库安装，核对清单后本地取流。安装失败、ID 不符或解析失败时不得发送 `CLIENT_READY`。
-- [演示源](../../../plugins-repo/examples/mock_vod_demo.js)依赖公网，首页与观看页的示例集 ID 尚需与脚本统一。[MacCMS 模板](../../../plugins-repo/templates/maccms_v10_template.js)使用占位域名，当前把直链当作 `epId`，接入共看前必须改用逻辑 ID。[应用入口](../../../client/lib/main.dart)仍返回固定示例流，订阅与缺源对齐待接入。
+- [仓库服务](../../../client/lib/core/plugin/plugin_repository_service.dart)的 `subscribe(repoUrl)` 由本机显式订阅或刷新 HTTPS 索引。脚本须同源，下载禁用重定向。索引包含重复 ID、缺失字段或无效地址时保留上次有效订阅。
+- `ensureInstalled(repoUrl: ..., pluginId: ...)` 按订阅快照、插件 ID、版本与脚本地址复用本机缓存，缺失时下载。每次加载均核对 ID、名称、版本与视频类型，核对通过才缓存。调用方负责对返回的运行时执行 `dispose()`。
+- 共看解析入口为 `PluginRepositoryService.resolve(SharedMediaDescriptor)`，可供播放器的解析回调使用。它拒绝未订阅仓库和直链集号，自动安装缺源、调用 `getPlayUrl` 并释放上下文。安装或解析失败时调用方不得发送 `CLIENT_READY`。[应用入口](../../../client/lib/main.dart)的回调接线由播放与同步模块负责。
+- [演示源](../../../plugins-repo/examples/mock_vod_demo.js) 1.1.0 使用 `bbb_demo_ep1`、`sintel_demo_ep1`，拒绝未知影片与集号。实际播放依赖公网。
+- [MacCMS 模板](../../../plugins-repo/templates/maccms_v10_template.js) 2.0.0 需配置站点与 Referer。集号格式为 `vod_id:原始线路下标:原始集下标`，下标从 0 起，在过滤无效条目前确定。界面的 `line_index` 可能与原始下标不同。每端取流时重新请求详情并查找该集，旧直链集号须重新选集。
+
+## 离线验证
+在根目录执行 `node --test plugins-repo/test/*.test.js`。在 `client/` 执行 `flutter test test/core/plugin`。测试用 CMake 和本机 C/C++ 工具链（Windows 用 Ninja）从已安装的 quickjs_engine 构建原生桥，或通过 `LIBQUICKJSC_TEST_PATH` 指定预构建库。测试向真实脚本注入固定响应和内存存储。
