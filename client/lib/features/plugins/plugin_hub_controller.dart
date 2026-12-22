@@ -996,11 +996,15 @@ class PluginHubController extends ChangeNotifier {
     final exists = _repositories.any((r) => r.repoUrl == repoUrl);
     if (!exists && !_subscribing.contains(repoUrl)) return;
 
+    Object? cleanupError;
     try {
       await (onUnsubscribeRepo ?? repositoryService.unsubscribe)(repoUrl);
     } catch (e) {
-      if (e is PluginHubException) rethrow;
-      throw PluginHubException(formatPluginError(e));
+      if ((await repositoryService.subscribedUrls()).contains(repoUrl)) {
+        if (e is PluginHubException) rethrow;
+        throw PluginHubException(formatPluginError(e));
+      }
+      cleanupError = e;
     }
 
     _repositories = _repositories.where((r) => r.repoUrl != repoUrl).toList();
@@ -1017,6 +1021,10 @@ class PluginHubController extends ChangeNotifier {
 
     _bumpCatalogRevision();
     notifyListeners();
+    if (cleanupError != null) {
+      throw PluginHubException(
+          '已退订，脚本缓存清理失败，请检查存储权限：${formatPluginError(cleanupError)}');
+    }
   }
 
   /// Performs a strictly READ-ONLY check across all subscribed repositories for

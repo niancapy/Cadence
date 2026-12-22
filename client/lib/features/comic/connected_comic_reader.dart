@@ -73,6 +73,7 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
       coverSinglePage: settings.singleCover,
       onLayoutChanged: _saveLayout,
       onSpreadLayout: (spread) => reader.spreadVisible = spread,
+      onRelayout: reader.relayout,
       onPositionRequested: (page, ratio) => reader.positionAt(
           ComicPosition(adapter.currentChapter.chapterId, page, ratio)),
       imageForPage: (index) => reader.images.image(reader.pages[index]),

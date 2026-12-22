@@ -8,6 +8,8 @@ import 'comic_models.dart';
 
 typedef ComicViewportRequest = ({int generation, ComicPosition position});
 
+enum ComicPositioning { target, relayout, applied }
+
 /// Owned by the reader. A room borrows its gesture and positioning callbacks.
 class LocalComicController extends ChangeNotifier {
   final LocalComicStore store;
@@ -80,7 +82,7 @@ class LocalComicController extends ChangeNotifier {
 
   ValueChanged<ComicViewportRequest>? onViewportRequested;
   ValueChanged<ComicPosition>? onGesture;
-  ValueChanged<bool>? onPositioning;
+  ValueChanged<ComicPositioning>? onPositioning;
 
   Future<bool> openChapter(ComicMedia media,
       {bool resume = false,
@@ -165,14 +167,24 @@ class LocalComicController extends ChangeNotifier {
     images.show(_pages, visiblePages);
   }
 
-  /// Remote movement, relayout, resume, and avatar or poke jumps use this path.
-  void positionAt(ComicPosition position) {
+  void positionAt(ComicPosition position) =>
+      _requestViewport(position, ComicPositioning.target);
+
+  void relayout() {
+    if (_current == null) {
+      notifyListeners();
+      return;
+    }
+    _requestViewport(_current!.position, ComicPositioning.relayout);
+  }
+
+  void _requestViewport(ComicPosition position, ComicPositioning phase) {
     if (_pages.isEmpty) return;
     _show(position);
     _moved = false;
     final request = (generation: ++_viewportGeneration, position: position);
     _request = request;
-    onPositioning?.call(true);
+    onPositioning?.call(phase);
     notifyListeners();
     final apply = onViewportRequested;
     if (apply == null) {
@@ -189,7 +201,7 @@ class LocalComicController extends ChangeNotifier {
     }
     _visible = _current;
     _request = null;
-    onPositioning?.call(false);
+    onPositioning?.call(ComicPositioning.applied);
     unawaited(flush());
     notifyListeners();
   }
@@ -249,11 +261,7 @@ class LocalComicController extends ChangeNotifier {
   Future<void> setPreferences(ComicPreferences preferences) async {
     await store.setPreferences(preferences);
     if (_closed) return;
-    if (_current != null) {
-      positionAt(_current!.position);
-    } else {
-      notifyListeners();
-    }
+    relayout();
   }
 
   void retryPage(int index) {

@@ -569,8 +569,8 @@ class ComicReaderBottomBar extends StatelessWidget {
                             : '回到$leaderName所在页（第 $leaderPage 页）',
                   ),
                 ),
-              )
-            else if (adapter.returnOriginPageIndex != null)
+              ),
+            if (adapter.returnOriginPageIndex != null)
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: FilledButton.tonalIcon(

@@ -11,18 +11,6 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-class _InMemoryPrefsAsync extends Fake implements SharedPreferencesAsync {
-  final Map<String, String> values = <String, String>{};
-
-  @override
-  Future<String?> getString(String key) async => values[key];
-
-  @override
-  Future<void> setString(String key, String value) async {
-    values[key] = value;
-  }
-}
-
 class _FailingWritePrefs extends Fake implements SharedPreferences {
   final Map<String, Object> _store;
   bool failWrites = true;
@@ -432,7 +420,7 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
           },
         ),
       );
-      final repoStorage = _InMemoryPrefsAsync();
+      final repoStorage = MemoryStorage();
       final repoService =
           PluginRepositoryService(dio: dio, storage: repoStorage);
       final events = <String>[];
@@ -536,7 +524,7 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
           },
         ),
       );
-      final repoStorage = _InMemoryPrefsAsync();
+      final repoStorage = MemoryStorage();
       final repoService =
           PluginRepositoryService(dio: dio, storage: repoStorage);
       final hub = PluginHubController(

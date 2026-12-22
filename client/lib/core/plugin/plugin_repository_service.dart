@@ -148,6 +148,16 @@ class PluginRepositoryService extends ChangeNotifier {
     }
   }
 
+  Future<Iterable<String>> _scriptKeys(Uri repo) async {
+    final prefix = 'plugin.script:[${jsonEncode(repo.toString())},';
+    return (await _storage.getKeys()).where((key) => key.startsWith(prefix));
+  }
+
+  Future<String?> _cachedScript(String key) async {
+    final source = await _storage.getString(key);
+    return source == '' ? null : source;
+  }
+
   /// Only an explicit subscription can authorize a repository for LOAD_MEDIA.
   Future<List<PluginManifest>> subscribe(String repoUrl) async {
     final repo = pluginHttpUri(repoUrl);
@@ -173,7 +183,7 @@ class PluginRepositoryService extends ChangeNotifier {
           if (next.manifest.type == 'comic' &&
               _cacheKey(old) != _cacheKey(next) &&
               await isPluginEnabled(next.manifest.id) &&
-              await _storage.getString(_cacheKey(old)) != null) {
+              await _cachedScript(_cacheKey(old)) != null) {
             replacements[next] = await _fetch(next.script);
           }
         }
@@ -187,8 +197,16 @@ class PluginRepositoryService extends ChangeNotifier {
         }
 
         checkGeneration();
-        if (replacements.isNotEmpty &&
-            await _storage.getString(key) != previous) {
+        final active = await _storage.getString(key);
+        if (active == null) {
+          // A failed unsubscribe may have left executable code under any version.
+          // Erase it before granting access, even when remove() still fails.
+          for (final orphan in await _scriptKeys(repo)) {
+            await _storage.setString(orphan, '');
+          }
+          checkGeneration();
+        }
+        if (replacements.isNotEmpty && active != previous) {
           throw ObsoletePluginUpdateError('刷新期间插件已变更，请重新刷新');
         }
         for (final replacement in replacements.entries) {
@@ -224,9 +242,8 @@ class PluginRepositoryService extends ChangeNotifier {
     await _serialized(() async {
       await _storage.remove('$_indexPrefix$repo');
       _changed(repo.toString(), null);
-      final prefix = 'plugin.script:[${jsonEncode(repo.toString())},';
-      for (final key in await _storage.getKeys()) {
-        if (key.startsWith(prefix)) await _storage.remove(key);
+      for (final key in await _scriptKeys(repo)) {
+        await _storage.remove(key);
       }
     });
   }
@@ -430,17 +447,21 @@ class PluginRepositoryService extends ChangeNotifier {
         return _load(manifest, data['source']);
       });
     }
+    final generation = registrationGeneration(repoUrl, pluginId);
     await _requireEnabled(pluginId);
     final repo = pluginHttpUri(repoUrl);
     final index = await _subscribedIndex(repo);
     final entry = _subscribedPlugin(repo, index, pluginId);
     checkType(entry.manifest);
     final key = _cacheKey(entry);
-    final cached = await _storage.getString(key);
+    final cached = await _cachedScript(key);
     final code = cached ?? await _fetch(entry.script);
     return _serialized(() async {
       await _requireEnabled(pluginId);
       final active = await _subscribedIndex(repo);
+      if (generation != registrationGeneration(repoUrl, pluginId)) {
+        throw StateError('Plugin changed during install');
+      }
       if (active != index) {
         final current = _parse(repo, active)[pluginId];
         if (current == null ||
@@ -481,6 +502,7 @@ class PluginRepositoryService extends ChangeNotifier {
       final installed = <_Entry>[
         for (final entry in entries.values)
           if (keys.contains(_cacheKey(entry)) &&
+              await _cachedScript(_cacheKey(entry)) != null &&
               await isPluginEnabled(entry.manifest.id))
             entry,
       ];

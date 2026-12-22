@@ -1,3 +1,4 @@
+import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/comic/comic_library.dart';
 import 'package:cadence_client/core/comic/comic_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -19,16 +20,28 @@ const script = 'https://repo.test/plugins/examples/mock_comic_demo.js';
 const local = PluginManifest.localRepoUrl;
 const demo = 'mock_comic_demo';
 
+class _CacheStorage extends MemoryStorage {
+  final failedRemovals = <String>{};
+
+  @override
+  Future<void> remove(String key) async {
+    if (failedRemovals.contains(key)) {
+      throw StateError('script removal failed');
+    }
+    await super.remove(key);
+  }
+}
+
 void main() {
   setUpAll(() => buildQuickJs(directory: 'comic_quickjs_test'));
 
-  late MemoryStorage storage;
+  late _CacheStorage storage;
   late PluginRepositoryService service;
   late Dio dio;
   late Map<String, String> files;
   late List<String> requests;
   setUp(() {
-    storage = MemoryStorage();
+    storage = _CacheStorage();
     dio = Dio();
     service = PluginRepositoryService(dio: dio, storage: storage);
     requests = [];
@@ -59,6 +72,68 @@ void main() {
           pluginId: demo,
           comicId: 'river',
           chapterId: 'river:2');
+
+  String onePage(String source) => source.replaceFirst(
+      'frames[chapterId].map', 'frames[chapterId].slice(0,1).map');
+
+  test('late same-version download cannot execute or replace the new script',
+      () async {
+    await service.subscribe(repo);
+    final old = '''
+      ${files[script]}
+      const getOldPages = globalThis.getChapterPages;
+      globalThis.getChapterPages = async (...args) => {
+        await sdk.storage.set("stale", "ran");
+        return getOldPages(...args);
+      };
+    ''';
+    dio.interceptors.insert(0,
+        InterceptorsWrapper(onRequest: (options, handler) async {
+      dio.interceptors.removeAt(0);
+      expect(options.uri.toString(), script);
+      await service.unsubscribe(repo);
+      files[script] = onePage(files[script]!);
+      await service.subscribe(repo);
+      expect(await pages(), hasLength(1));
+      handler.resolve(Response<String>(
+          requestOptions: options, statusCode: 200, data: old));
+    }));
+    await expectLater(pages(), throwsStateError);
+    expect(storage.values.containsValue('ran'), isFalse);
+    expect(storage.values.containsValue(old), isFalse);
+    expect(await pages(), hasLength(1));
+    expect(requests, [repo, repo, script]);
+  });
+
+  for (final restart in [false, true]) {
+    test(
+        'partial script deletion revokes the catalog and cache (restart $restart)',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final hub = PluginHubController(repositoryService: service);
+      addTearDown(hub.dispose);
+      await hub.subscribeRepository(repo);
+      expect(await pages(), hasLength(4));
+      storage.failedRemovals.add(storage.values.keys
+          .singleWhere((key) => key.startsWith('plugin.script:')));
+      await expectLater(
+          hub.removeRepository(repo),
+          throwsA(isA<PluginHubException>()
+              .having((e) => e.message, 'message', contains('清理'))));
+      expect(await service.listPlugins(), isEmpty);
+      expect(hub.repositories, isEmpty);
+      if (restart) {
+        service.dispose();
+        service = PluginRepositoryService(dio: dio, storage: storage);
+      }
+      requests.clear();
+      files[script] = onePage(files[script]!);
+      await service.subscribe(repo);
+      expect(await pages(), hasLength(1));
+      expect(await pages(), hasLength(1));
+      expect(requests, [repo, script]);
+    });
+  }
 
   for (final change in ['unsubscribe', 'resubscribe', 'toggle']) {
     test('updates ignore an obsolete check after $change', () async {

@@ -19,8 +19,8 @@
 - **防回环与请求头透传**：远端操作统一经过 `LocalPlayerController.runRemoteAction` 和 350 ms 冷却。`PlayStreamSource.headers` 原样传入 `Media.httpHeaders`。回归热切换、插件存储隔离和防盗链播放。
 - `JoinByCode` 覆盖并发抢位、落盘失败和重启续播。[消息结构](../../shared/protocol/protocol.v1.json) 与 [Go 类型](../../server/internal/hub/types.go)、[Dart 模型](../../client/lib/core/protocol/ws_models.dart) 同步审查兼容性与失败语义。
 
-- **授权覆盖整个阅读会话**。[仓库服务](../../client/lib/core/plugin/plugin_repository_service.dart)是登记和启停真源。发起房间装载、同话复用、取页、预取和重试均受当前登记约束。撤权或替换立即废弃旧代次及其请求头。同 ID 重装必须重新解析。
-- **展示数据独立失败**。[Room](../../server/internal/hub/room.go) 规范成员昵称，快照和广播共用安全展示值。[漫画协议解析](../../client/lib/core/sync/comic_protocol.dart)在单条气泡内处理无效展示字段。单条气泡不能改变跟随状态或中断快照恢复。
+- **授权覆盖整个阅读会话**。[仓库服务](../../client/lib/core/plugin/plugin_repository_service.dart)是登记和启停真源。发起房间装载、同话复用、取页、预取和重试均受当前登记约束。撤权或替换立即废弃旧代次及其请求头。同 ID 重装必须重新解析。下载后的执行与缓存写入受登记代次约束。退订以核心撤权为准，即使清理中断，重订也必须隔离残留脚本。
+- **展示数据独立失败**。[Room](../../server/internal/hub/room.go) 规范成员昵称，快照和广播共用安全展示值。[漫画协议解析](../../client/lib/core/sync/comic_protocol.dart)在单条气泡内处理无效展示字段。快照、状态广播和独立事件中，单条气泡均不能改变跟随状态或中断锚点与成员更新。
 
 ## 关键历史决策（防反复推翻）
 - 2026-12-22：三种模式共用本地播放器，按需挂载同步层，保障独看与退房不断流。双人和多人共用 `Room`，由 `SpaceKind` 隔离席位与票据策略。

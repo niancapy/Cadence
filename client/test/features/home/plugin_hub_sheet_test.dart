@@ -13,18 +13,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/plugin/test_runtime.dart';
 
-class _InMemoryPrefsAsync extends Fake implements SharedPreferencesAsync {
-  final Map<String, String> values = <String, String>{};
-
-  @override
-  Future<String?> getString(String key) async => values[key];
-
-  @override
-  Future<void> setString(String key, String value) async {
-    values[key] = value;
-  }
-}
-
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -42,7 +30,7 @@ void main() {
       });
 
       final dio = Dio();
-      final storage = _InMemoryPrefsAsync();
+      final storage = MemoryStorage();
       final repoService = PluginRepositoryService(dio: dio, storage: storage);
       final hub = PluginHubController(repositoryService: repoService);
       addTearDown(() {
@@ -156,7 +144,7 @@ void main() {
         ),
       );
 
-      final storage = _InMemoryPrefsAsync();
+      final storage = MemoryStorage();
       final repoService = PluginRepositoryService(dio: dio, storage: storage);
       final hub = PluginHubController(repositoryService: repoService);
       addTearDown(() {
@@ -217,7 +205,7 @@ void main() {
       });
 
       final dio = Dio();
-      final storage = _InMemoryPrefsAsync();
+      final storage = MemoryStorage();
       final repoService = PluginRepositoryService(dio: dio, storage: storage);
       final hub = PluginHubController(repositoryService: repoService);
       addTearDown(() {

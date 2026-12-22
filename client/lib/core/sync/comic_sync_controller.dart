@@ -219,12 +219,7 @@ class ComicSyncController {
     _mediaSeq = mediaSeq;
     _lastSeq = _stateSeq = seq;
     _anchor = next.position;
-    if (state != null) {
-      _applyState(state);
-      for (final pin in state.pins) {
-        _addPin(pin);
-      }
-    }
+    if (state != null) _applyState(state);
     if (_session.localComic == null) {
       _detach('请打开漫画阅读器后重试');
       return;
@@ -248,6 +243,12 @@ class ComicSyncController {
       _detach(_reader.error ?? '无法打开漫画，请检查订阅和源版本');
       return;
     }
+    // Snapshot pins arrive before the local chapter's page count is known.
+    _pins.removeWhere((pin, timer) {
+      if (pin.pageIndex < _reader.pages.length) return false;
+      timer.cancel();
+      return true;
+    });
     _ready = true;
     _session._comicChanged();
   }
@@ -267,7 +268,7 @@ class ComicSyncController {
     }
     switch (env.type) {
       case 'COMIC_SYNC_STATE':
-        final state = ComicSyncState.fromJson(data);
+        final state = ComicSyncState.fromJson(data, discardInvalidPins: true);
         if (state.anchor.chapterId != _media!.position.chapterId) return;
         final changed = _anchor != state.anchor;
         final becameLeader =
@@ -350,6 +351,19 @@ class ComicSyncController {
     if (switched) _cancelGesture();
     _positions.addAll(state.members);
     _anchor = state.anchor;
+    for (final pin in state.pins) {
+      if (_ready && pin.pageIndex >= _reader.pages.length) continue;
+      // A repeated state must not restart an existing bubble's lifetime.
+      if (_pins.keys.any((p) =>
+          p.senderId == pin.senderId &&
+          p.pageIndex == pin.pageIndex &&
+          p.normX == pin.normX &&
+          p.normY == pin.normY &&
+          p.text == pin.text)) {
+        continue;
+      }
+      _addPin(pin);
+    }
     if (leaderId.isNotEmpty &&
         _memberModes[leaderId] != ComicFollowMode.detached &&
         ((_session.members.isEmpty && _positions.containsKey(leaderId)) ||
@@ -422,12 +436,11 @@ class ComicSyncController {
   bool get inRemoteGuard => _positioningNow || _cooldown?.isActive == true;
   static const _interval = Duration(milliseconds: 180);
 
-  void _positioning(bool running) {
-    _positioningNow = running;
+  void _positioning(ComicPositioning phase) {
+    _positioningNow = phase != ComicPositioning.applied;
     _cooldown?.cancel();
-    if (running) {
-      _cancelGesture();
-    } else {
+    if (phase == ComicPositioning.target) _cancelGesture();
+    if (!_positioningNow) {
       _cooldown = Timer(const Duration(milliseconds: 350), _submit);
     }
   }

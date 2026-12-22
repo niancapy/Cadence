@@ -147,6 +147,53 @@ void main() {
   void move(int page, [double ratio = 0]) =>
       reader.onUserViewport(ComicPosition('river:2', page, ratio));
 
+  for (final frame in ['COMIC_SYNC_STATE', 'ROOM_SNAPSHOT']) {
+    testWidgets('$frame isolates stale pins from the new anchor and valid pins',
+        (tester) async {
+      await start(tester);
+      final pin = {
+        'media_seq': 7,
+        'chapter_id': 'river:2',
+        'page_index': 2,
+        'norm_x': 0,
+        'norm_y': 1,
+        'text': 'hello',
+        'sender_id': 'other',
+        'sender_name': 'reader.png',
+        'remaining_ms': 500
+      };
+      final update = {
+        ...state(page: 2),
+        'pins': [
+          {...pin, 'chapter_id': 'river:1'},
+          {...pin, 'remaining_ms': 0},
+          {...pin, 'media_seq': 6},
+          {...pin, 'text': null},
+          {...pin, 'page_index': 4},
+          pin,
+        ]
+      };
+      socket.receive(
+          frame,
+          frame == 'ROOM_SNAPSHOT'
+              ? {...snapshot(), 'comic_state': update}
+              : update,
+          seq: 11);
+      await tester.pump();
+      expect(session.isDetached, isFalse);
+      expect(socket.sent, isEmpty);
+      expect(comic.anchor!.pageIndex, 2);
+      expect(comic.members['other'], ComicPosition('river:2', 2, .35));
+      expect(comic.pins.single.text, 'hello');
+      await tick(tester, 250);
+      socket.receive('COMIC_SYNC_STATE', update, seq: 12);
+      await tester.pump();
+      expect(comic.pins, hasLength(1));
+      await tick(tester, 250);
+      expect(comic.pins, isEmpty);
+    });
+  }
+
   testWidgets('invalid pin metadata is isolated in snapshots and deltas',
       (tester) async {
     await start(tester);

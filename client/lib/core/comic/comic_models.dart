@@ -60,6 +60,11 @@ final _mediaFile = RegExp(
     r'\.(jpe?g|png|gif|webp|avif|bmp|svg|mp4|m3u8|webm|html?)\b',
     caseSensitive: false);
 
+final _repoIndex = RegExp(
+    r'^https://(?:[^/@:?#\s\u0085\\\[\]%]+|\[[0-9A-Fa-f:.]+\])'
+    r'(?::[0-9]+)?/[^?#\s\u0085\\]*\.json$');
+final _invalidRepoPath = RegExp(r'/\.{1,2}/|%(?!20|[89a-fA-F][a-fA-F0-9])');
+
 final _linkText = RegExp(
     r'//|\\|(?:data|javascript|file|blob|https?):|www\.|<script|[?&](?:sig|token|signature)=',
     caseSensitive: false);
@@ -166,20 +171,16 @@ class ComicMedia {
   void _validate() {
     comicId(book.pluginId);
     comicId(book.mediaId);
-    final uri = Uri.tryParse(book.repoUrl);
-    if (book.repoUrl != 'local://custom' &&
-        (uri == null ||
-            uri.scheme != 'https' ||
-            uri.host.isEmpty ||
-            uri.userInfo.isNotEmpty ||
-            !uri.path.endsWith('.json') ||
-            _mediaFile.hasMatch(uri.path) ||
-            !book.repoUrl.startsWith('https://') ||
-            RegExp(r'[\s?#\\]|%(?!20|[89a-fA-F][a-fA-F0-9])')
-                .hasMatch(book.repoUrl) ||
-            uri.hasQuery ||
-            uri.hasFragment)) {
-      throw const FormatException('漫画仓库地址无效');
+    final repo = book.repoUrl;
+    if (repo != 'local://custom') {
+      // Uri.parse normalizes dot segments and empty userinfo.
+      if (!_repoIndex.hasMatch(repo) || _invalidRepoPath.hasMatch(repo)) {
+        throw const FormatException('漫画仓库地址无效');
+      }
+      final uri = Uri.tryParse(repo);
+      if (uri == null || uri.port > 65535 || _mediaFile.hasMatch(uri.path)) {
+        throw const FormatException('漫画仓库地址无效');
+      }
     }
     comicText(title);
     comicText(chapterTitle);

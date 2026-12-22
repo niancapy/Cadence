@@ -76,6 +76,7 @@ class ComicReaderAdapter extends ChangeNotifier {
   final VoidCallback? onDetachToSolo;
   final Future<void> Function()? onStayOnPreviousChapterSolo;
   final ValueChanged<bool>? onSpreadLayout;
+  final VoidCallback? onRelayout;
   final void Function(int page, double ratio)? onPositionRequested;
   final VoidCallback? onOpenPluginSources;
 
@@ -138,6 +139,7 @@ class ComicReaderAdapter extends ChangeNotifier {
     this.onDetachToSolo,
     this.onStayOnPreviousChapterSolo,
     this.onSpreadLayout,
+    this.onRelayout,
     this.onPositionRequested,
     this.onOpenPluginSources,
   })  : _comic = comic,

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -89,7 +90,8 @@ var comicKey = regexp.MustCompile(`^[\pL\pN_][\pL\pN_.:-]*$`)
 var mediaFile = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|webp|avif|bmp|svg|mp4|m3u8|webm|html?)(\b|$)`)
 var linkText = regexp.MustCompile(`(?i)://|//|\\|(?:data|javascript|file|blob|https?):|www\.|<script|[?&](?:sig|token|signature)=`)
 
-var invalidRepo = regexp.MustCompile(`(?i)[\s?#\\]|%(?:[013-7][a-f0-9]|2[1-9a-f])`)
+var repoIndex = regexp.MustCompile(`^https://(?:[^/@:?#\\\[\]%]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?/[^?#\\]*\.json$`)
+var invalidRepo = regexp.MustCompile(`(?i)[\s\v\pZ\x{0085}\x{feff}]|/\.{1,2}/|%(?:[013-7][a-f0-9]|2[1-9a-f])`)
 
 func displayName(name string) string {
 	name = strings.TrimSpace(name)
@@ -118,7 +120,15 @@ func (m MediaDescriptor) validComic() bool {
 	if m.RepoURL == "local://custom" {
 		return true
 	}
+	if !repoIndex.MatchString(m.RepoURL) || invalidRepo.MatchString(m.RepoURL) {
+		return false
+	}
 	u, err := url.Parse(m.RepoURL)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
-		strings.HasPrefix(m.RepoURL, "https://") && !invalidRepo.MatchString(m.RepoURL) && strings.HasSuffix(u.Path, ".json") && !mediaFile.MatchString(u.Path)
+	if err != nil || mediaFile.MatchString(u.Path) {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		_, err = strconv.ParseUint(port, 10, 16)
+	}
+	return err == nil
 }

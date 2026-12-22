@@ -71,14 +71,18 @@ void main() {
 
   for (final mode in [SessionMode.duoPrivate, SessionMode.partyRoom]) {
     Future<
-        ({
-          LocalComicController reader,
-          TestSocket socket,
-          SyncSessionController session,
-          ComicMedia media,
-          ComicReaderAdapter adapter,
-          ComicHubController hub
-        })> openRoom(WidgetTester tester, {bool narrow = false}) async {
+            ({
+              LocalComicController reader,
+              TestSocket socket,
+              SyncSessionController session,
+              ComicMedia media,
+              ComicReaderAdapter adapter,
+              ComicHubController hub
+            })>
+        openRoom(WidgetTester tester,
+            {bool narrow = false,
+            bool dimensions = true,
+            bool freeRead = false}) async {
       tester.view.physicalSize =
           narrow ? const Size(390, 844) : const Size(1280, 800);
       tester.view.devicePixelRatio = 1;
@@ -97,8 +101,8 @@ void main() {
                   ComicPageSource(
                       index: i,
                       url: 'https://example.test/page',
-                      width: 200,
-                      height: 400),
+                      width: dimensions ? 200 : null,
+                      height: dimensions ? 400 : null),
               ],
           loadImage: (_) async => image.clone());
       if (narrow) {
@@ -162,6 +166,13 @@ void main() {
         'space_kind': mode.toSpaceKindString(),
         'media': media.toJson(),
         'members': [
+          if (freeRead)
+            {
+              'device_id': 'third',
+              'nickname': '丙',
+              'is_online': true,
+              'state': 'ONLINE'
+            },
           {
             'device_id': 'other',
             'nickname': '乙',
@@ -171,7 +182,7 @@ void main() {
         ],
         'comic_state': {
           'media_seq': 1,
-          'mode': 'VIEWPORT_FOLLOW',
+          'mode': freeRead ? 'FREE_READ' : 'VIEWPORT_FOLLOW',
           'leader_id': 'other',
           'anchor': {
             'chapter_id': 'river:1',
@@ -184,21 +195,21 @@ void main() {
               'chapter_id': 'river:1',
               'page_index': 2,
               'viewport_ratio': .4,
-              'mode': 'FOLLOWING'
+              'mode': freeRead ? 'FREE_READ' : 'FOLLOWING'
             },
             {
               'device_id': 'third',
               'chapter_id': 'river:1',
               'page_index': 2,
               'viewport_ratio': .4,
-              'mode': 'FOLLOWING'
+              'mode': freeRead ? 'FREE_READ' : 'FOLLOWING'
             },
             {
               'device_id': 'me',
               'chapter_id': 'river:1',
               'page_index': 0,
               'viewport_ratio': 0,
-              'mode': 'FOLLOWING'
+              'mode': freeRead ? 'FREE_READ' : 'FOLLOWING'
             },
           ],
         },
@@ -267,6 +278,54 @@ void main() {
       await tester.pumpAndSettle();
     });
     if (mode == SessionMode.duoPrivate) {
+      testWidgets(
+          'image dimensions arriving during real drags preserve the final takeover',
+          (tester) async {
+        final room = await openRoom(tester, dimensions: false);
+        await tester.pump(const Duration(milliseconds: 500));
+        for (var i = 0; i < 4; i++) {
+          await tester.timedDrag(
+              find.byKey(const ValueKey('comic_webtoon_canvas')),
+              const Offset(0, -350),
+              const Duration(milliseconds: 180));
+          await tester.pump(const Duration(milliseconds: 10));
+        }
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 750));
+        final offset = canvas(tester).position.pixels;
+        expect(room.reader.current!.position.pageIndex, 2);
+        expect(room.socket.sent.map((e) => e.$1), ['COMIC_PROGRESS']);
+        final sent = room.socket.sent.single.$2;
+        expect(sent['page_index'], 2);
+        // The evicted first page uses the 1000 px placeholder, then 1440 px and two gaps.
+        expect(sent['viewport_ratio'], closeTo((offset - 2448) / 1440, .0001));
+        await tester.pumpWidget(const SizedBox());
+      });
+
+      testWidgets('second zoom preserves a gesture made during cooldown',
+          (tester) async {
+        final room = await openRoom(tester);
+        await tester.pump(const Duration(milliseconds: 500));
+        room.adapter.setCanvasWidthScale(.9);
+        await tester.pumpAndSettle();
+        room.adapter.reportUserViewport(1, .7);
+        expect(room.session.comic.pendingLocalGesture,
+            ComicPosition('river:1', 1, .7));
+        room.adapter.setCanvasWidthScale(.7);
+        await tester.pump();
+        await tester.pump();
+        expect(room.reader.viewportRequest, isNull);
+        await tester.pump(const Duration(milliseconds: 349));
+        expect(room.socket.sent, isEmpty);
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(room.socket.sent.map((e) => e.$1), ['COMIC_PROGRESS']);
+        expect(room.socket.sent.single.$2['viewport_ratio'], .7);
+        expect(canvas(tester).position.pixels, closeTo(1717.6, .01));
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(room.socket.sent, hasLength(1));
+        await tester.pumpWidget(const SizedBox());
+      });
+
       testWidgets('80 small scroll steps reach takeover and committed history',
           (tester) async {
         final room = await openRoom(tester);
@@ -326,6 +385,33 @@ void main() {
       expect(canvas(tester).position.pixels, closeTo(1804, .01));
       await tester.pumpWidget(const SizedBox());
     });
+
+    if (mode == SessionMode.partyRoom) {
+      testWidgets(
+          'free readers can return to their page independently of resync',
+          (tester) async {
+        final room = await openRoom(tester, freeRead: true);
+        final member = room.adapter.syncState.members
+            .singleWhere((m) => m.deviceId == 'third');
+        room.adapter.jumpToMember(member);
+        await tester.pumpAndSettle();
+        expect(room.reader.current!.position.pageIndex, 2);
+        expect(room.adapter.returnOriginPageIndex, 1);
+        final origin = find.byKey(const ValueKey('comic_return_origin_btn'));
+        expect(find.byKey(const ValueKey('comic_return_to_leader_btn')),
+            findsOneWidget);
+        expect(origin, findsOneWidget);
+        await tester.tap(origin);
+        await tester.pumpAndSettle();
+        expect(room.session.comic.inRemoteGuard, isTrue);
+        expect(room.reader.current!.position, ComicPosition('river:1', 1, .25));
+        expect(canvas(tester).position.pixels, closeTo(1804, .01));
+        expect(room.adapter.syncState.followMode, ComicFollowMode.freeRead);
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(room.socket.sent, isEmpty);
+        await tester.pumpWidget(const SizedBox());
+      });
+    }
 
     testWidgets(
         '$mode programmatic member return restores canvas without a gesture',

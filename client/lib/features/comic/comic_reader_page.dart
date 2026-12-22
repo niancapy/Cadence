@@ -652,17 +652,19 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
   void _relayout() {
     final adapter = widget.adapter;
     if (_relayoutPending || adapter.viewportGeneration != null) return;
+    final context = adapter.readingContext;
     _relayoutPending = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _relayoutPending = false;
       if (!mounted ||
+          adapter.readingContext != context ||
           adapter.viewportGeneration != null ||
           adapter.pages.isEmpty) {
         return;
       }
-      final request = adapter.onPositionRequested;
+      final request = adapter.onRelayout;
       if (request != null) {
-        request(adapter.currentPageIndex, adapter.viewportRatio);
+        request();
       } else {
         jumpToPage(adapter.currentPageIndex, adapter.viewportRatio);
       }
