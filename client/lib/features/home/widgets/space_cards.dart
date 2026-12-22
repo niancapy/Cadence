@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
+import 'mihon_poster_card.dart';
 
 /// Persisted/session preview for a bound Private Duo space.
 @immutable
@@ -179,11 +180,10 @@ class PrivateDuoCard extends StatelessWidget {
 
     return Container(
       key: const ValueKey('home_private_duo_card'),
-      padding: EdgeInsets.all(isCompact ? 20 : 28),
+      padding: EdgeInsets.all(isCompact ? 18 : 24),
       decoration: BoxDecoration(
         color: colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: colorScheme.outlineVariant),
+        borderRadius: BorderRadius.circular(18),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -346,76 +346,141 @@ class _DuoResumeStrip extends StatelessWidget {
       children: [
         InkWell(
           onTap: busy ? null : onResume,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(14),
           child: Container(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: colorScheme.surfaceContainer,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(14),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: BoxDecoration(
-                        color: statusColor,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 7),
-                    Expanded(
-                      child: Text(
-                        statusLabel,
-                        style: theme.textTheme.labelMedium,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    if (bound.hasResumeMedia && !bound.isComic)
-                      Text(
-                        CadenceTypography.formatDuration(
-                          Duration(milliseconds: bound.lastPosMs),
-                        ),
-                        style: CadenceTypography.tabular(
-                          (theme.textTheme.labelMedium ?? const TextStyle())
-                              .copyWith(color: colorScheme.tertiary),
-                        ),
-                      ),
-                  ],
-                ),
                 if (bound.hasResumeMedia) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    bound.lastMediaTitle,
-                    style: theme.textTheme.titleSmall,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: SizedBox(
+                      width: 44,
+                      height: 64,
+                      child: bound.isComic
+                          ? DecoratedBox(
+                              decoration: const BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    Color(0xFF3A2730),
+                                    Color(0xFF674754),
+                                  ],
+                                ),
+                              ),
+                              child: Icon(
+                                Icons.auto_stories_outlined,
+                                size: 20,
+                                color: Colors.white.withValues(alpha: 0.72),
+                              ),
+                            )
+                          : VideoPosterArtwork(
+                              mediaId: bound.spaceId,
+                              showMonogram: true,
+                            ),
+                    ),
                   ),
-                  if (bound.lastEpisodeTitle.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      '上次看到：${bound.lastEpisodeTitle}',
-                      style: theme.textTheme.bodySmall,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                  if (!bound.isComic) ...[
-                    const SizedBox(height: 10),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(999),
-                      child: LinearProgressIndicator(
-                        value: progress,
-                        minHeight: 3,
-                        color: colorScheme.tertiary,
-                      ),
-                    ),
-                  ],
+                  const SizedBox(width: 12),
                 ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              color: statusColor,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              statusLabel,
+                              style: theme.textTheme.labelMedium,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (bound.hasResumeMedia)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: bound.isComic
+                                    ? colorScheme.tertiaryContainer
+                                    : colorScheme.primaryContainer,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                bound.isComic ? '漫画' : '影视',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                  color: bound.isComic
+                                      ? colorScheme.onTertiaryContainer
+                                      : colorScheme.onPrimaryContainer,
+                                ),
+                              ),
+                            ),
+                          if (bound.hasResumeMedia && !bound.isComic) ...[
+                            const SizedBox(width: 8),
+                            Text(
+                              CadenceTypography.formatDuration(
+                                Duration(milliseconds: bound.lastPosMs),
+                              ),
+                              style: CadenceTypography.tabular(
+                                (theme.textTheme.labelMedium ??
+                                        const TextStyle())
+                                    .copyWith(color: colorScheme.tertiary),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (bound.hasResumeMedia) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          bound.lastMediaTitle,
+                          style: theme.textTheme.titleSmall,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (bound.lastEpisodeTitle.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            '上次看到：${bound.lastEpisodeTitle}',
+                            style: theme.textTheme.bodySmall,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                        if (!bound.isComic) ...[
+                          const SizedBox(height: 8),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(999),
+                            child: LinearProgressIndicator(
+                              value: progress,
+                              minHeight: 3,
+                              color: colorScheme.tertiary,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ],
+                  ),
+                ),
               ],
             ),
           ),
@@ -517,11 +582,10 @@ class PartyRoomCard extends StatelessWidget {
 
     return Container(
       key: const ValueKey('home_party_room_card'),
-      padding: EdgeInsets.all(isCompact ? 20 : 28),
+      padding: EdgeInsets.all(isCompact ? 18 : 24),
       decoration: BoxDecoration(
         color: colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: colorScheme.outlineVariant),
+        borderRadius: BorderRadius.circular(18),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

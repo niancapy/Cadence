@@ -122,15 +122,15 @@ ColorScheme buildCadenceColorScheme({
       tertiaryContainer: const Color(0xFF3F2028),
       onTertiaryContainer: const Color(0xFFFCE4E9),
       surface: const Color(0xFF0F1115),
-      surfaceContainerLowest: const Color(0xFF0B0D10),
+      surfaceContainerLowest: const Color(0xFF0A0C0F),
       surfaceContainerLow: const Color(0xFF171A21),
       surfaceContainer: const Color(0xFF1E222B),
       surfaceContainerHigh: const Color(0xFF252A35),
-      surfaceContainerHighest: const Color(0xFF2D3340),
-      onSurface: const Color(0xFFF0F2F6),
-      onSurfaceVariant: const Color(0xFF97A0B0),
-      outline: const Color(0xFF454D5E),
-      outlineVariant: const Color(0xFF262B36),
+      surfaceContainerHighest: const Color(0xFF303645),
+      onSurface: const Color(0xFFF1F3F7),
+      onSurfaceVariant: const Color(0xFF9BA4B5),
+      outline: const Color(0xFF475063),
+      outlineVariant: const Color(0xFF272D39),
       error: const Color(0xFFF28B82),
       onError: const Color(0xFF420D0C),
       errorContainer: const Color(0xFF4A1D1D),
@@ -140,26 +140,26 @@ ColorScheme buildCadenceColorScheme({
   return base.copyWith(
     primary: const Color(0xFF2D436B),
     onPrimary: const Color(0xFFFFFFFF),
-    primaryContainer: const Color(0xFFE7ECF6),
-    onPrimaryContainer: const Color(0xFF1A2945),
-    secondary: const Color(0xFF2F6575),
+    primaryContainer: const Color(0xFFE5ECF8),
+    onPrimaryContainer: const Color(0xFF172744),
+    secondary: const Color(0xFF2B6474),
     onSecondary: const Color(0xFFFFFFFF),
-    secondaryContainer: const Color(0xFFE4F0F3),
-    onSecondaryContainer: const Color(0xFF143540),
+    secondaryContainer: const Color(0xFFE2F0F4),
+    onSecondaryContainer: const Color(0xFF12343F),
     tertiary: const Color(0xFF964F5E),
     onTertiary: const Color(0xFFFFFFFF),
-    tertiaryContainer: const Color(0xFFF6E7EA),
-    onTertiaryContainer: const Color(0xFF4A1D27),
+    tertiaryContainer: const Color(0xFFF7E7EB),
+    onTertiaryContainer: const Color(0xFF491B26),
     surface: const Color(0xFFF8F9FB),
     surfaceContainerLowest: const Color(0xFFFFFFFF),
     surfaceContainerLow: const Color(0xFFFFFFFF),
-    surfaceContainer: const Color(0xFFF1F3F7),
-    surfaceContainerHigh: const Color(0xFFE9ECF2),
-    surfaceContainerHighest: const Color(0xFFE1E5EE),
+    surfaceContainer: const Color(0xFFF0F3F8),
+    surfaceContainerHigh: const Color(0xFFE8ECF3),
+    surfaceContainerHighest: const Color(0xFFDFE4EE),
     onSurface: const Color(0xFF141820),
-    onSurfaceVariant: const Color(0xFF5D6675),
-    outline: const Color(0xFFBFC6D4),
-    outlineVariant: const Color(0xFFE4E8F0),
+    onSurfaceVariant: const Color(0xFF5B6474),
+    outline: const Color(0xFFBDC5D4),
+    outlineVariant: const Color(0xFFE6EAF1),
     error: const Color(0xFFC23B3B),
     onError: const Color(0xFFFFFFFF),
     errorContainer: const Color(0xFFFCEAEA),
@@ -861,7 +861,6 @@ ThemeData buildCadenceTheme(
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(tokens.radiusCard),
-        side: BorderSide(color: colorScheme.outlineVariant),
       ),
     ),
     dialogTheme: DialogThemeData(
@@ -869,10 +868,9 @@ ThemeData buildCadenceTheme(
           ? colorScheme.surfaceContainerHigh
           : colorScheme.surfaceContainerLowest,
       surfaceTintColor: Colors.transparent,
-      elevation: isDark ? 6 : 2,
+      elevation: isDark ? 6 : 3,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(tokens.radiusSheet),
-        side: BorderSide(color: colorScheme.outlineVariant),
       ),
     ),
     bottomSheetTheme: BottomSheetThemeData(
@@ -881,6 +879,8 @@ ThemeData buildCadenceTheme(
           : colorScheme.surfaceContainerLowest,
       surfaceTintColor: Colors.transparent,
       showDragHandle: true,
+      dragHandleColor: colorScheme.onSurfaceVariant.withValues(alpha: 0.32),
+      dragHandleSize: const Size(36, 4),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(
           top: Radius.circular(tokens.radiusSheet),
@@ -964,11 +964,11 @@ ThemeData buildCadenceTheme(
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(tokens.radiusControl),
-        borderSide: BorderSide(color: colorScheme.outlineVariant),
+        borderSide: BorderSide.none,
       ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(tokens.radiusControl),
-        borderSide: BorderSide(color: colorScheme.outlineVariant),
+        borderSide: BorderSide.none,
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(tokens.radiusControl),
@@ -980,7 +980,7 @@ ThemeData buildCadenceTheme(
       ),
     ),
     dividerTheme: DividerThemeData(
-      color: colorScheme.outlineVariant,
+      color: colorScheme.outlineVariant.withValues(alpha: isDark ? 0.55 : 0.72),
       thickness: 1,
       space: 1,
     ),
@@ -991,10 +991,12 @@ ThemeData buildCadenceTheme(
       ),
     ),
     chipTheme: ChipThemeData(
+      backgroundColor: colorScheme.surfaceContainer,
+      selectedColor: colorScheme.primaryContainer,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(tokens.radiusControl),
       ),
-      side: BorderSide(color: colorScheme.outlineVariant),
+      side: BorderSide.none,
     ),
   );
 }
@@ -1007,15 +1009,17 @@ ThemeData buildCadenceLightTheme([SessionMode mode = SessionMode.solo]) =>
 ThemeData buildCadenceDarkTheme([SessionMode mode = SessionMode.solo]) =>
     buildCadenceTheme(mode, brightness: Brightness.dark);
 
-/// Subtle interactive hover container for desktop mouse feedback (border accent
-/// + slight scale lift with 220ms `Curves.easeOutCubic`).
+/// Subtle interactive hover container for desktop mouse feedback using pure
+/// Material 3 tonal layering (gentle lift & soft shadow without hard borders).
 class CadenceHoverSurface extends StatefulWidget {
   final Widget child;
   final VoidCallback? onTap;
   final double borderRadius;
   final Color? backgroundColor;
+  final Color? hoverBackgroundColor;
   final Color? borderColor;
   final Color? hoverBorderColor;
+  final bool showBorder;
   final bool enableScale;
 
   const CadenceHoverSurface({
@@ -1024,8 +1028,10 @@ class CadenceHoverSurface extends StatefulWidget {
     this.onTap,
     this.borderRadius = 16,
     this.backgroundColor,
+    this.hoverBackgroundColor,
     this.borderColor,
     this.hoverBorderColor,
+    this.showBorder = false,
     this.enableScale = true,
   });
 
@@ -1041,9 +1047,16 @@ class _CadenceHoverSurfaceState extends State<CadenceHoverSurface> {
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bg = widget.backgroundColor ?? colorScheme.surfaceContainerLow;
-    final baseBorder = widget.borderColor ?? colorScheme.outlineVariant;
+    final activeBg = widget.hoverBackgroundColor ??
+        (isDark
+            ? colorScheme.surfaceContainer
+            : colorScheme.surfaceContainerLowest);
+    final baseBorder = widget.borderColor ??
+        (widget.showBorder ? colorScheme.outlineVariant : Colors.transparent);
     final activeBorder = widget.hoverBorderColor ??
-        colorScheme.primary.withValues(alpha: isDark ? 0.55 : 0.42);
+        (widget.showBorder
+            ? colorScheme.primary.withValues(alpha: isDark ? 0.45 : 0.34)
+            : colorScheme.outlineVariant.withValues(alpha: isDark ? 0.55 : 0.65));
     final radius = BorderRadius.circular(widget.borderRadius);
 
     return MouseRegion(
@@ -1054,7 +1067,7 @@ class _CadenceHoverSurfaceState extends State<CadenceHoverSurface> {
       onExit: (_) => setState(() => _hovered = false),
       child: AnimatedScale(
         scale: (_hovered && widget.enableScale && widget.onTap != null)
-            ? 1.012
+            ? 1.015
             : 1.0,
         duration: CadenceTokens.modeTransitionDuration,
         curve: CadenceTokens.modeTransitionCurve,
@@ -1062,20 +1075,22 @@ class _CadenceHoverSurfaceState extends State<CadenceHoverSurface> {
           duration: CadenceTokens.modeTransitionDuration,
           curve: CadenceTokens.modeTransitionCurve,
           decoration: BoxDecoration(
-            color: bg,
+            color: _hovered && widget.onTap != null ? activeBg : bg,
             borderRadius: radius,
-            border: Border.all(
-              color: _hovered && widget.onTap != null
-                  ? activeBorder
-                  : baseBorder,
-            ),
+            border: widget.showBorder || (_hovered && widget.onTap != null)
+                ? Border.all(
+                    color: _hovered && widget.onTap != null
+                        ? activeBorder
+                        : baseBorder,
+                  )
+                : null,
             boxShadow: _hovered && widget.onTap != null
                 ? [
                     BoxShadow(
                       color: Colors.black
-                          .withValues(alpha: isDark ? 0.28 : 0.06),
-                      blurRadius: 18,
-                      offset: const Offset(0, 6),
+                          .withValues(alpha: isDark ? 0.30 : 0.08),
+                      blurRadius: 20,
+                      offset: const Offset(0, 8),
                     ),
                   ]
                 : const [],
@@ -1095,6 +1110,30 @@ class _CadenceHoverSurfaceState extends State<CadenceHoverSurface> {
       ),
     );
   }
+}
+
+/// Translucent frosted Material 3 tonal surface colors for floating reader and
+/// co-read HUD capsules in both Light and Dark themes.
+abstract final class CadenceHudSurface {
+  static Color capsuleFill(ColorScheme scheme) =>
+      scheme.brightness == Brightness.dark
+          ? scheme.surfaceContainerLow.withValues(alpha: 0.90)
+          : scheme.surfaceContainerLowest.withValues(alpha: 0.92);
+
+  static Color subtleBorder(ColorScheme scheme) =>
+      scheme.outlineVariant.withValues(
+        alpha: scheme.brightness == Brightness.dark ? 0.55 : 0.65,
+      );
+
+  static List<BoxShadow> capsuleShadow(ColorScheme scheme) => [
+        BoxShadow(
+          color: Colors.black.withValues(
+            alpha: scheme.brightness == Brightness.dark ? 0.36 : 0.10,
+          ),
+          blurRadius: 18,
+          offset: const Offset(0, 6),
+        ),
+      ];
 }
 
 /// Smoothly interpolates `CadenceTokens` when switching session modes while

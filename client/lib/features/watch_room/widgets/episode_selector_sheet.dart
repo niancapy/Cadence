@@ -224,14 +224,7 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
                             color: isCurrent
                                 ? colorScheme.primaryContainer
                                 : colorScheme.surfaceContainerLow,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              side: BorderSide(
-                                color: isCurrent
-                                    ? colorScheme.primary.withValues(alpha: 0.5)
-                                    : colorScheme.outlineVariant,
-                              ),
-                            ),
+                            borderRadius: BorderRadius.circular(12),
                             clipBehavior: Clip.antiAlias,
                             child: InkWell(
                               key: ValueKey('episode_item_${ep.epId}'),
@@ -343,10 +336,7 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
         for (final item in widget.quickCatalog) ...[
           Material(
             color: colorScheme.surfaceContainerLow,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: BorderSide(color: colorScheme.outlineVariant),
-            ),
+            borderRadius: BorderRadius.circular(14),
             clipBehavior: Clip.antiAlias,
             child: ListTile(
               key: ValueKey('episode_catalog_item_${item.descriptor.mediaId}'),

@@ -178,8 +178,15 @@ class PluginHubPanel extends StatefulWidget {
   State<PluginHubPanel> createState() => _PluginHubPanelState();
 }
 
+enum _PluginHubSection { installed, search }
+
+enum _SourceTypeFilter { all, video, comic }
+
 class _PluginHubPanelState extends State<PluginHubPanel> {
   final _searchCtrl = TextEditingController();
+
+  late _PluginHubSection _activeSection;
+  _SourceTypeFilter _typeFilter = _SourceTypeFilter.all;
 
   /// Null means searching across all enabled plugins.
   PluginManifest? _selectedPlugin;
@@ -202,6 +209,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   @override
   void initState() {
     super.initState();
+    _activeSection = widget.isModal || widget.initialQuery.trim().isNotEmpty
+        ? _PluginHubSection.search
+        : _PluginHubSection.installed;
     _searchCtrl.text = widget.initialQuery;
     widget.pluginHub.addListener(_onHubChanged);
     _runSearch(widget.initialQuery);
@@ -653,10 +663,43 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                   ),
                 ),
               ],
-              const SizedBox(height: 24),
-              _buildSourcesSection(context),
-              const SizedBox(height: 32),
-              _buildSearchAndDetailSection(context),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<_PluginHubSection>(
+                  key: const ValueKey('plugin_hub_section_segmented'),
+                  showSelectedIcon: false,
+                  style: const ButtonStyle(
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  segments: const [
+                    ButtonSegment(
+                      value: _PluginHubSection.installed,
+                      icon: Icon(Icons.extension_outlined, size: 17),
+                      label: Text(
+                        '已安装片源',
+                        key: ValueKey('plugin_tab_installed'),
+                      ),
+                    ),
+                    ButtonSegment(
+                      value: _PluginHubSection.search,
+                      icon: Icon(Icons.search_rounded, size: 17),
+                      label: Text(
+                        '聚合搜索',
+                        key: ValueKey('plugin_tab_search'),
+                      ),
+                    ),
+                  ],
+                  selected: {_activeSection},
+                  onSelectionChanged: (sel) =>
+                      setState(() => _activeSection = sel.first),
+                ),
+              ),
+              const SizedBox(height: 20),
+              if (_activeSection == _PluginHubSection.installed)
+                _buildSourcesSection(context)
+              else
+                _buildSearchAndDetailSection(context),
             ],
           ),
         ),
@@ -800,13 +843,54 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     );
   }
 
+  bool _matchesTypeFilter(String type) {
+    return switch (_typeFilter) {
+      _SourceTypeFilter.all => true,
+      _SourceTypeFilter.video => type != 'comic',
+      _SourceTypeFilter.comic => type == 'comic',
+    };
+  }
+
+  bool _hasPendingUpdate(PluginManifest plugin) {
+    return widget.pluginHub.availableUpdates.any(
+      (u) => u.current?.id == plugin.id && u.repoUrl == plugin.repoUrl,
+    );
+  }
+
+  Widget _buildTypePill(BuildContext context, String type) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final isComic = type == 'comic';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: isComic
+            ? colorScheme.tertiaryContainer
+            : colorScheme.primaryContainer,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        isComic ? '漫画' : '影视',
+        style: theme.textTheme.labelSmall?.copyWith(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w600,
+          color: isComic
+              ? colorScheme.onTertiaryContainer
+              : colorScheme.onPrimaryContainer,
+        ),
+      ),
+    );
+  }
+
   Widget _buildSourcesSection(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final tokens = context.cadence;
     final repos = widget.pluginHub.repositories;
-    final locals = widget.pluginHub.localPlugins;
+    final locals = widget.pluginHub.localPlugins
+        .where((l) => _matchesTypeFilter(l.manifest.type))
+        .toList();
     final builtIn = PluginHubController.builtInDemoManifest;
+    final showBuiltIn = _matchesTypeFilter(builtIn.type);
     final builtInEnabled = widget.pluginHub.isPluginEnabled(builtIn);
     final enabledCount = widget.pluginHub.enabledPlugins.length;
     final totalCount = widget.pluginHub.allPlugins.length;
@@ -816,8 +900,24 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
       children: [
         Row(
           children: [
-            Text('已安装片源', style: theme.textTheme.titleMedium),
-            const SizedBox(width: 10),
+            Wrap(
+              spacing: 6,
+              children: [
+                for (final item in const [
+                  (_SourceTypeFilter.all, '全部'),
+                  (_SourceTypeFilter.video, '影视'),
+                  (_SourceTypeFilter.comic, '漫画'),
+                ])
+                  ChoiceChip(
+                    selected: _typeFilter == item.$1,
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    label: Text(item.$2),
+                    onSelected: (_) => setState(() => _typeFilter = item.$1),
+                  ),
+              ],
+            ),
+            const Spacer(),
             Text(
               '已启用 $enabledCount / $totalCount',
               style: CadenceTypography.tabular(
@@ -829,118 +929,105 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
         const SizedBox(height: 12),
         Material(
           color: colorScheme.surfaceContainerLow,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: colorScheme.outlineVariant),
-          ),
+          borderRadius: BorderRadius.circular(16),
           clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
-              // Built-in demo source row with native M3 Switch
-              ListTile(
-                key: const ValueKey('plugin_builtin_demo_card'),
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 18, vertical: 6),
-                leading: Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    color: builtInEnabled
-                        ? colorScheme.primaryContainer
-                        : colorScheme.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(
-                    Icons.video_library_outlined,
-                    size: 19,
-                    color: builtInEnabled
-                        ? colorScheme.onPrimaryContainer
-                        : colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                title: Text(
-                  '内置示例片库',
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    color: builtInEnabled
-                        ? colorScheme.onSurface
-                        : colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                subtitle: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 6.5,
-                      height: 6.5,
-                      decoration: BoxDecoration(
-                        color: builtInEnabled
-                            ? tokens.semanticSuccess
-                            : colorScheme.outline,
-                        shape: BoxShape.circle,
-                      ),
+              // Built-in demo source row (Mihon Extension row style)
+              if (showBuiltIn)
+                ListTile(
+                  key: const ValueKey('plugin_builtin_demo_card'),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  leading: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: builtInEnabled
+                          ? colorScheme.primaryContainer
+                          : colorScheme.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(10),
                     ),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        builtInEnabled ? '3 部精选示例影片 · 就绪' : '已停用，不参与搜索',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                    child: Icon(
+                      Icons.movie_outlined,
+                      size: 20,
+                      color: builtInEnabled
+                          ? colorScheme.onPrimaryContainer
+                          : colorScheme.onSurfaceVariant,
                     ),
-                  ],
-                ),
-                trailing: Switch(
-                  key: ValueKey(
-                    'plugin_switch_${builtIn.repoUrl}_${builtIn.id}',
                   ),
-                  value: builtInEnabled,
-                  onChanged: (v) => _togglePlugin(builtIn, v),
+                  title: Text(
+                    '内置示例片库',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: builtInEnabled
+                          ? colorScheme.onSurface
+                          : colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  subtitle: Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Row(
+                      children: [
+                        _buildTypePill(context, 'video'),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            builtInEnabled ? '3 部精选示例影片' : '已停用',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  trailing: Switch(
+                    key: ValueKey(
+                      'plugin_switch_${builtIn.repoUrl}_${builtIn.id}',
+                    ),
+                    value: builtInEnabled,
+                    onChanged: (v) => _togglePlugin(builtIn, v),
+                  ),
                 ),
-              ),
               // Locally imported JS plugins
-              for (final local in locals) ...[
-                const Divider(height: 1),
-                _buildLocalPluginRow(context, local),
+              for (var i = 0; i < locals.length; i++) ...[
+                if (showBuiltIn || i > 0)
+                  const Divider(height: 1, indent: 68, endIndent: 16),
+                _buildLocalPluginRow(context, locals[i]),
               ],
               // Subscribed HTTPS repositories and their per-source switches
               for (final repo in repos) ...[
                 const Divider(height: 1),
                 Padding(
                   key: ValueKey('plugin_repo_card_${repo.repoUrl}'),
-                  padding: const EdgeInsets.fromLTRB(18, 12, 10, 12),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 8, 8),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
                         children: [
-                          Container(
-                            width: 38,
-                            height: 38,
-                            decoration: BoxDecoration(
-                              color: colorScheme.secondaryContainer,
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Icon(
-                              Icons.rss_feed_rounded,
-                              size: 19,
-                              color: colorScheme.onSecondaryContainer,
-                            ),
+                          Icon(
+                            Icons.rss_feed_rounded,
+                            size: 16,
+                            color: colorScheme.primary,
                           ),
-                          const SizedBox(width: 14),
+                          const SizedBox(width: 8),
                           Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                            child: Row(
                               children: [
-                                Text(
-                                  _displayRepoHost(repo.repoUrl),
-                                  style: theme.textTheme.titleSmall,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                Flexible(
+                                  child: Text(
+                                    _displayRepoHost(repo.repoUrl),
+                                    style: theme.textTheme.labelLarge?.copyWith(
+                                      color: colorScheme.primary,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
                                 ),
-                                const SizedBox(height: 2),
+                                const SizedBox(width: 8),
                                 Text(
                                   '${repo.plugins.length} 个片源',
-                                  style: theme.textTheme.bodySmall,
+                                  style: theme.textTheme.labelSmall,
                                 ),
                               ],
                             ),
@@ -948,33 +1035,32 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                           IconButton(
                             tooltip: '刷新订阅',
                             constraints: const BoxConstraints(
-                              minWidth: 48,
-                              minHeight: 48,
+                              minWidth: 44,
+                              minHeight: 44,
                             ),
-                            onPressed: widget.pluginHub.isSubscribing(repo.repoUrl)
-                                ? null
-                                : () => _refreshRepo(repo.repoUrl),
-                            icon: const Icon(Icons.refresh_rounded, size: 19),
+                            onPressed:
+                                widget.pluginHub.isSubscribing(repo.repoUrl)
+                                    ? null
+                                    : () => _refreshRepo(repo.repoUrl),
+                            icon: const Icon(Icons.refresh_rounded, size: 18),
                           ),
                           IconButton(
                             tooltip: '移除订阅',
                             constraints: const BoxConstraints(
-                              minWidth: 48,
-                              minHeight: 48,
+                              minWidth: 44,
+                              minHeight: 44,
                             ),
                             onPressed: () => _removeRepo(repo.repoUrl),
                             icon: const Icon(
                               Icons.delete_outline_rounded,
-                              size: 19,
+                              size: 18,
                             ),
                           ),
                         ],
                       ),
-                      if (repo.plugins.isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        for (final plugin in repo.plugins)
-                          _buildRepoPluginRow(context, plugin),
-                      ],
+                      for (final plugin in repo.plugins
+                          .where((p) => _matchesTypeFilter(p.type)))
+                        _buildRepoPluginRow(context, plugin),
                     ],
                   ),
                 ),
@@ -989,27 +1075,31 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   Widget _buildLocalPluginRow(BuildContext context, LocalPluginRecord local) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final tokens = context.cadence;
     final plugin = local.manifest;
     final enabled = widget.pluginHub.isPluginEnabled(plugin);
+    final isComic = plugin.type == 'comic';
 
     return ListTile(
       key: ValueKey('plugin_local_card_${plugin.id}'),
-      contentPadding: const EdgeInsets.fromLTRB(18, 6, 12, 6),
+      contentPadding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
       leading: Container(
-        width: 38,
-        height: 38,
+        width: 40,
+        height: 40,
         decoration: BoxDecoration(
           color: enabled
-              ? colorScheme.tertiaryContainer
+              ? (isComic
+                  ? colorScheme.tertiaryContainer
+                  : colorScheme.primaryContainer)
               : colorScheme.surfaceContainerHigh,
           borderRadius: BorderRadius.circular(10),
         ),
         child: Icon(
-          Icons.extension_outlined,
-          size: 19,
+          isComic ? Icons.auto_stories_outlined : Icons.extension_outlined,
+          size: 20,
           color: enabled
-              ? colorScheme.onTertiaryContainer
+              ? (isComic
+                  ? colorScheme.onTertiaryContainer
+                  : colorScheme.onPrimaryContainer)
               : colorScheme.onSurfaceVariant,
         ),
       ),
@@ -1018,44 +1108,41 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: theme.textTheme.titleSmall?.copyWith(
-          color:
-              enabled ? colorScheme.onSurface : colorScheme.onSurfaceVariant,
+          color: enabled ? colorScheme.onSurface : colorScheme.onSurfaceVariant,
         ),
       ),
-      subtitle: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 6.5,
-            height: 6.5,
-            decoration: BoxDecoration(
-              color: enabled ? tokens.semanticSuccess : colorScheme.outline,
-              shape: BoxShape.circle,
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 3),
+        child: Row(
+          children: [
+            _buildTypePill(context, plugin.type),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                'v${plugin.version} · 本地导入${enabled ? '' : ' · 已停用'}',
+                style: CadenceTypography.tabular(
+                  theme.textTheme.bodySmall ?? const TextStyle(),
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-          ),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              "${plugin.type == 'comic' ? '漫画' : '视频'} · 本地导入 · ${enabled ? 'v${plugin.version}' : '已停用'}",
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          IconButton(
-            tooltip: '移除本地片源',
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            onPressed: () => _removeLocalPlugin(plugin.id),
-            icon: const Icon(Icons.delete_outline_rounded, size: 19),
-          ),
           Switch(
             key: ValueKey('plugin_switch_${plugin.repoUrl}_${plugin.id}'),
             value: enabled,
             onChanged: (v) => _togglePlugin(plugin, v),
+          ),
+          IconButton(
+            tooltip: '移除本地片源',
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            onPressed: () => _removeLocalPlugin(plugin.id),
+            icon: const Icon(Icons.delete_outline_rounded, size: 18),
           ),
         ],
       ),
@@ -1066,41 +1153,79 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final enabled = widget.pluginHub.isPluginEnabled(plugin);
+    final isComic = plugin.type == 'comic';
+    final hasUpdate = _hasPendingUpdate(plugin);
 
-    return Padding(
-      padding: const EdgeInsets.only(left: 52, right: 6, top: 2, bottom: 2),
-      child: Row(
+    return ListTile(
+      contentPadding: const EdgeInsets.fromLTRB(4, 2, 4, 2),
+      leading: Container(
+        width: 38,
+        height: 38,
+        decoration: BoxDecoration(
+          color: enabled
+              ? (isComic
+                  ? colorScheme.tertiaryContainer
+                  : colorScheme.secondaryContainer)
+              : colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Icon(
+          isComic ? Icons.auto_stories_outlined : Icons.extension_outlined,
+          size: 19,
+          color: enabled
+              ? (isComic
+                  ? colorScheme.onTertiaryContainer
+                  : colorScheme.onSecondaryContainer)
+              : colorScheme.onSurfaceVariant,
+        ),
+      ),
+      title: Row(
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  plugin.name,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: enabled
-                        ? colorScheme.onSurface
-                        : colorScheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w500,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  "${plugin.type == 'comic' ? '漫画' : '视频'} · v${plugin.version}${enabled ? '' : ' · 已停用'}",
-                  style: CadenceTypography.tabular(
-                    theme.textTheme.bodySmall ?? const TextStyle(),
-                  ),
-                ),
-              ],
+          Flexible(
+            child: Text(
+              plugin.name,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: enabled
+                    ? colorScheme.onSurface
+                    : colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w500,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
           ),
-          Switch(
-            key: ValueKey('plugin_switch_${plugin.repoUrl}_${plugin.id}'),
-            value: enabled,
-            onChanged: (v) => _togglePlugin(plugin, v),
-          ),
+          if (hasUpdate) ...[
+            const SizedBox(width: 6),
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(
+                color: colorScheme.tertiary,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ],
         ],
+      ),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 2),
+        child: Row(
+          children: [
+            _buildTypePill(context, plugin.type),
+            const SizedBox(width: 8),
+            Text(
+              'v${plugin.version}${enabled ? '' : ' · 已停用'}',
+              style: CadenceTypography.tabular(
+                theme.textTheme.bodySmall ?? const TextStyle(),
+              ),
+            ),
+          ],
+        ),
+      ),
+      trailing: Switch(
+        key: ValueKey('plugin_switch_${plugin.repoUrl}_${plugin.id}'),
+        value: enabled,
+        onChanged: (v) => _togglePlugin(plugin, v),
       ),
     );
   }
@@ -1303,10 +1428,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     return Material(
       key: const ValueKey('plugin_hub_results'),
       color: colorScheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: colorScheme.outlineVariant),
-      ),
+      borderRadius: BorderRadius.circular(16),
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
@@ -1361,7 +1483,6 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
       decoration: BoxDecoration(
         color: colorScheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: colorScheme.outlineVariant),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

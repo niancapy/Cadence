@@ -233,6 +233,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      // Switch to 聚合搜索 segment inside Mihon-style Sources view
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester.pumpAndSettle();
+
       // Unmatched keyword renders clean empty search state
       await tester.enterText(
         find.byKey(const ValueKey('plugin_hub_search_input')),
@@ -316,13 +320,17 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Initially enabled -> built-in movies are listed in search results
+      // Switch to 聚合搜索 -> built-in movies are listed in search results
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
         findsOneWidget,
       );
 
-      // Toggle built-in demo Switch OFF
+      // Switch back to 已安装片源 and toggle built-in demo Switch OFF
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_installed')));
+      await tester.pumpAndSettle();
       final toggleFinder = find.byKey(
         const ValueKey('plugin_switch__mock_vod_demo'),
       );
@@ -334,6 +342,8 @@ void main() {
         hub.isPluginEnabled(PluginHubController.builtInDemoManifest),
         isFalse,
       );
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
         findsNothing,
@@ -344,7 +354,11 @@ void main() {
       );
 
       // Toggle back ON -> results immediately restored
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_installed')));
+      await tester.pumpAndSettle();
       await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
@@ -488,6 +502,9 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
           ),
         ),
       );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
       await tester.pumpAndSettle();
 
       // Healthy result renders normally; no full-page error; soft banner visible

@@ -1,5 +1,5 @@
-import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
+import '../../home/widgets/mihon_poster_card.dart';
 import '../comic_ui_models.dart';
 
 /// Restrained gallery-grade low-saturation palettes for offline comic covers.
@@ -126,168 +126,48 @@ class ComicCoverArtwork extends StatelessWidget {
   }
 }
 
-/// Mihon-inspired clean 2:3 comic bookshelf card:
-/// - `12px` radius + `1px` `outlineVariant` border
+/// Mihon-inspired clean 2:3 comic bookshelf card built on [MihonPosterCard]:
+/// - `12px` radius with pure tonal surface (zero heavy border)
 /// - Restrained top-left unread badge (`unreadCount > 0` only; hidden at 0)
+/// - Optional subtle `漫画` type micro-badge in mixed "全部" view
 /// - Soft bottom gradient scrim for clean 2-line title, zero external clutter
-/// - Desktop hover lift + quick-resume icon button
-class ComicCoverCard extends StatefulWidget {
+/// - Desktop hover lift + quick-resume & co-read micro buttons
+class ComicCoverCard extends StatelessWidget {
   final ComicShelfEntry comic;
   final VoidCallback onOpenDetail;
   final VoidCallback? onQuickResume;
+  final VoidCallback? onCoRead;
   final bool showDesktopQuickResume;
+  final bool showTypeBadge;
 
   const ComicCoverCard({
     super.key,
     required this.comic,
     required this.onOpenDetail,
     this.onQuickResume,
+    this.onCoRead,
     this.showDesktopQuickResume = true,
+    this.showTypeBadge = false,
   });
 
   @override
-  State<ComicCoverCard> createState() => _ComicCoverCardState();
-}
-
-class _ComicCoverCardState extends State<ComicCoverCard> {
-  bool _hovered = false;
-
-  @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final unread = widget.comic.unreadCount;
-
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: CadenceHoverSurface(
-        key: ValueKey('comic_shelf_card_${widget.comic.mediaId}'),
-        onTap: widget.onOpenDetail,
-        borderRadius: 12,
-        backgroundColor: colorScheme.surfaceContainer,
-        child: AspectRatio(
-          aspectRatio: 2 / 3,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              ComicCoverArtwork(comic: widget.comic),
-              if (unread > 0)
-                Positioned(
-                  top: 8,
-                  left: 8,
-                  child: Container(
-                    key: ValueKey('comic_unread_badge_${widget.comic.mediaId}'),
-                    height: 20,
-                    constraints: const BoxConstraints(minWidth: 22),
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    decoration: BoxDecoration(
-                      color: colorScheme.primary,
-                      borderRadius: BorderRadius.circular(6),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.22),
-                          blurRadius: 6,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      '$unread',
-                      style: CadenceTypography.tabular(
-                        TextStyle(
-                          color: colorScheme.onPrimary,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          height: 1.0,
-                          fontFamilyFallback: CadenceTypography.fontFallback,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: IgnorePointer(
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(10, 28, 10, 10),
-                    decoration: const BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.bottomCenter,
-                        end: Alignment.topCenter,
-                        stops: [0.0, 0.58, 1.0],
-                        colors: [
-                          Color(0xD60C0E13),
-                          Color(0x700C0E13),
-                          Color(0x000C0E13),
-                        ],
-                      ),
-                    ),
-                    child: Text(
-                      widget.comic.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Color(0xFFF6F7FA),
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        height: 1.26,
-                        fontFamilyFallback: CadenceTypography.fontFallback,
-                        shadows: [
-                          Shadow(
-                            color: Color(0x59000000),
-                            blurRadius: 3,
-                            offset: Offset(0, 1),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              if (widget.showDesktopQuickResume && widget.onQuickResume != null)
-                Positioned(
-                  right: 8,
-                  bottom: 8,
-                  child: AnimatedOpacity(
-                    opacity: _hovered ? 1.0 : 0.0,
-                    duration: const Duration(milliseconds: 180),
-                    curve: CadenceTokens.modeTransitionCurve,
-                    child: IgnorePointer(
-                      ignoring: !_hovered,
-                      child: Tooltip(
-                        message: widget.comic.hasProgress ? '继续阅读' : '开始阅读',
-                        child: Material(
-                          color: colorScheme.primary,
-                          shape: const CircleBorder(),
-                          elevation: 2,
-                          child: InkWell(
-                            key: ValueKey(
-                              'comic_quick_resume_${widget.comic.mediaId}',
-                            ),
-                            customBorder: const CircleBorder(),
-                            onTap: widget.onQuickResume,
-                            child: SizedBox(
-                              width: 30,
-                              height: 30,
-                              child: Icon(
-                                Icons.play_arrow_rounded,
-                                size: 18,
-                                color: colorScheme.onPrimary,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
+    final unread = comic.unreadCount;
+    return MihonPosterCard(
+      key: ValueKey('comic_shelf_card_${comic.mediaId}'),
+      artwork: ComicCoverArtwork(comic: comic),
+      title: comic.title,
+      onTap: onOpenDetail,
+      topLeftBadge: unread > 0 ? '$unread' : null,
+      topLeftBadgeKey:
+          unread > 0 ? ValueKey('comic_unread_badge_${comic.mediaId}') : null,
+      mediaTypeBadge: showTypeBadge ? '漫画' : null,
+      enableDesktopHoverActions: showDesktopQuickResume,
+      onQuickAction: onQuickResume,
+      quickActionKey: ValueKey('comic_quick_resume_${comic.mediaId}'),
+      quickActionTooltip: comic.hasProgress ? '继续阅读' : '开始阅读',
+      onCoWatch: onCoRead,
+      coWatchTooltip: '一起看',
     );
   }
 }

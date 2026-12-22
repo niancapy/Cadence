@@ -65,100 +65,120 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
       builder: (context, constraints) {
         final isCompact = constraints.maxWidth < 680;
         final showSeekButtons = constraints.maxWidth >= 520;
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // Slim progress bar that expands subtly on hover/drag while
-            // offering a comfortable 36dp touch target for finger scrubbing.
-            MouseRegion(
-              onEnter: (_) => setState(() => _sliderHovered = true),
-              onExit: (_) => setState(() => _sliderHovered = false),
-              child: SliderTheme(
-                data: SliderTheme.of(context).copyWith(
-                  trackHeight: activeSlider ? 4.8 : 3.0,
-                  activeTrackColor: Colors.white,
-                  inactiveTrackColor: Colors.white.withValues(alpha: 0.26),
-                  thumbColor: Colors.white,
-                  overlayColor: Colors.white.withValues(alpha: 0.16),
-                  thumbShape: RoundSliderThumbShape(
-                    enabledThumbRadius: activeSlider ? 6.5 : 5.0,
+        return Container(
+          padding: EdgeInsets.fromLTRB(
+            isCompact ? 10 : 14,
+            4,
+            isCompact ? 10 : 14,
+            isCompact ? 8 : 6,
+          ),
+          decoration: BoxDecoration(
+            color: const Color(0xB80E1118),
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: tokens.videoHudBorder),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.34),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Slim progress bar that expands subtly on hover/drag while
+              // offering a comfortable 36dp touch target for finger scrubbing.
+              MouseRegion(
+                onEnter: (_) => setState(() => _sliderHovered = true),
+                onExit: (_) => setState(() => _sliderHovered = false),
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: activeSlider ? 4.8 : 3.0,
+                    activeTrackColor: Colors.white,
+                    inactiveTrackColor: Colors.white.withValues(alpha: 0.26),
+                    thumbColor: Colors.white,
+                    overlayColor: Colors.white.withValues(alpha: 0.16),
+                    thumbShape: RoundSliderThumbShape(
+                      enabledThumbRadius: activeSlider ? 6.5 : 5.0,
+                    ),
+                    overlayShape: const RoundSliderOverlayShape(
+                      overlayRadius: 16,
+                    ),
                   ),
-                  overlayShape: const RoundSliderOverlayShape(
-                    overlayRadius: 16,
-                  ),
-                ),
-                child: SizedBox(
-                  height: 36,
-                  child: Slider(
-                    value: currentMs,
-                    min: 0,
-                    max: maxMs,
-                    onChangeStart: (v) {
-                      widget.onUserInteraction();
-                      setState(() => _draggingMs = v);
-                    },
-                    onChanged: (v) {
-                      widget.onUserInteraction();
-                      setState(() => _draggingMs = v);
-                    },
-                    onChangeEnd: (v) {
-                      setState(() => _draggingMs = null);
-                      widget.onSeek(Duration(milliseconds: v.round()));
-                    },
+                  child: SizedBox(
+                    height: 36,
+                    child: Slider(
+                      value: currentMs,
+                      min: 0,
+                      max: maxMs,
+                      onChangeStart: (v) {
+                        widget.onUserInteraction();
+                        setState(() => _draggingMs = v);
+                      },
+                      onChanged: (v) {
+                        widget.onUserInteraction();
+                        setState(() => _draggingMs = v);
+                      },
+                      onChangeEnd: (v) {
+                        setState(() => _draggingMs = null);
+                        widget.onSeek(Duration(milliseconds: v.round()));
+                      },
+                    ),
                   ),
                 ),
               ),
-            ),
-            if (isCompact)
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _buildLeftControls(
-                          tokens,
-                          displayPos,
-                          showSeekButtons: showSeekButtons,
-                          flexibleTime: true,
+              if (isCompact)
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _buildLeftControls(
+                            tokens,
+                            displayPos,
+                            showSeekButtons: showSeekButtons,
+                            flexibleTime: true,
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 4),
-                      _buildRightControls(context, tokens),
+                        const SizedBox(width: 4),
+                        _buildRightControls(context, tokens),
+                      ],
+                    ),
+                    if (widget.mode != SessionMode.solo) ...[
+                      const SizedBox(height: 6),
+                      _buildBubbleInput(tokens),
                     ],
-                  ),
-                  if (widget.mode != SessionMode.solo) ...[
-                    const SizedBox(height: 6),
-                    _buildBubbleInput(tokens),
                   ],
-                ],
-              )
-            else
-              Row(
-                children: [
-                  _buildLeftControls(
-                    tokens,
-                    displayPos,
-                    showSeekButtons: true,
-                  ),
-                  const SizedBox(width: 12),
-                  if (widget.mode != SessionMode.solo)
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.center,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 420),
-                          child: _buildBubbleInput(tokens),
+                )
+              else
+                Row(
+                  children: [
+                    _buildLeftControls(
+                      tokens,
+                      displayPos,
+                      showSeekButtons: true,
+                    ),
+                    const SizedBox(width: 12),
+                    if (widget.mode != SessionMode.solo)
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.center,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 420),
+                            child: _buildBubbleInput(tokens),
+                          ),
                         ),
-                      ),
-                    )
-                  else
-                    const Spacer(),
-                  const SizedBox(width: 12),
-                  _buildRightControls(context, tokens),
-                ],
-              ),
-          ],
+                      )
+                    else
+                      const Spacer(),
+                    const SizedBox(width: 12),
+                    _buildRightControls(context, tokens),
+                  ],
+                ),
+            ],
+          ),
         );
       },
     );

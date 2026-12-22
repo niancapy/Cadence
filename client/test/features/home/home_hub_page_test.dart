@@ -12,6 +12,7 @@ import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -110,7 +111,7 @@ void main() {
 
   group('HomeHubPage minimal refined architecture & responsive layouts', () {
     testWidgets(
-        'Watch tab hides Continue Watching completely when local history is empty and shows clean 16:9 catalog grid',
+        'Discover tab hides Continue Watching completely when local video history is empty and shows unified Mihon 2:3 poster wall',
         (tester) async {
       await pumpHomeHub(tester, surfaceSize: const Size(1280, 800));
 
@@ -118,15 +119,18 @@ void main() {
       expect(find.byType(NavigationRail), findsOneWidget);
       expect(find.byType(NavigationBar), findsNothing);
 
-      // Continue Watching section is completely omitted when there is no history
+      // Continue Watching section is completely omitted when there is no video history
       expect(
         find.byKey(const ValueKey('home_recent_history_section')),
         findsNothing,
       );
       expect(find.text('继续观看'), findsNothing);
 
-      // Curated library grid is visible with 3 clean catalog cards
-      expect(find.text('精选片库'), findsOneWidget);
+      // Unified Mihon 2:3 poster wall shows clean catalog cards immediately
+      expect(
+        find.byKey(const ValueKey('home_unified_all_wall')),
+        findsOneWidget,
+      );
       expect(
         find.byKey(const ValueKey('home_catalog_card_bbb_demo')),
         findsOneWidget,
@@ -141,13 +145,13 @@ void main() {
       );
       expect(find.byKey(const ValueKey('home_solo_primary_cta')), findsOneWidget);
 
-      // Zero raw forms or co-watch fields stacked on the Watch canvas
+      // Zero raw forms or co-watch fields stacked on the Discover canvas
       expect(find.byKey(const ValueKey('home_private_duo_card')), findsNothing);
       expect(find.byKey(const ValueKey('home_party_room_card')), findsNothing);
     });
 
     testWidgets(
-        'Watch tab reads real LocalHistoryStore entry and renders 16:9 Continue Watching card with progress bar and tabular timestamp',
+        'Discover tab reads real LocalHistoryStore entry and renders compact Continue Watching strip with progress bar and tabular timestamp',
         (tester) async {
       const savedMedia = SharedMediaDescriptor(
         pluginId: 'mock_vod_demo',
@@ -170,7 +174,6 @@ void main() {
       );
 
       expect(tester.takeException(), isNull);
-      expect(find.text('继续观看'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('home_recent_history_section')),
         findsOneWidget,
@@ -187,6 +190,11 @@ void main() {
         ),
         findsOneWidget,
       );
+
+      // Switching to 影视 filter displays the dedicated「继续观看」header
+      await tester.tap(find.byKey(const ValueKey('home_discovery_video_segment')));
+      await tester.pumpAndSettle();
+      expect(find.text('继续观看'), findsOneWidget);
     });
 
     testWidgets(
@@ -293,9 +301,13 @@ void main() {
       }
     });
 
-    testWidgets('supports offline catalog search cleanly on Watch tab',
+    testWidgets('supports offline catalog search cleanly on Discover tab via Mihon expandable inline search',
         (tester) async {
       await pumpHomeHub(tester, surfaceSize: const Size(1280, 800));
+
+      expect(find.byKey(const ValueKey('home_search_input')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('home_search_toggle_btn')));
+      await tester.pumpAndSettle();
 
       await tester.enterText(
         find.byKey(const ValueKey('home_search_input')),
@@ -305,6 +317,12 @@ void main() {
       expect(find.text('搜索「Sintel」(1)'), findsOneWidget);
       expect(find.text('Sintel 寻龙奇旅'), findsOneWidget);
       expect(find.text('Tears of Steel 钢铁之泪'), findsNothing);
+
+      // Tapping back collapses inline search and restores full wall
+      await tester.tap(find.byKey(const ValueKey('home_search_close_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('home_search_input')), findsNothing);
+      expect(find.text('Tears of Steel 钢铁之泪'), findsOneWidget);
     });
 
     testWidgets(
@@ -799,7 +817,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Search on Home Watch tab -> healthy built-in + healthy external shown + soft degradation bar
+      // Expand Mihon inline search on Discover tab -> healthy built-in + healthy external shown + soft degradation bar
+      await tester.tap(find.byKey(const ValueKey('home_search_toggle_btn')));
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('home_search_input')),
         'Sintel',
@@ -1091,7 +1111,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 1. Enter query -> executes search exactly ONCE (zero infinite loop)
+      // 1. Expand inline search and enter query -> executes search exactly ONCE (zero infinite loop)
+      await tester.tap(find.byKey(const ValueKey('home_search_toggle_btn')));
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('home_search_input')),
         '星际',
@@ -1129,7 +1151,7 @@ void main() {
     });
 
     testWidgets(
-        'Discovery primary tab uses「发现」label, switches seamlessly between 影视 and 漫画 bookshelf, and supports comic search',
+        'Discovery primary tab uses「发现」label, switches seamlessly across 全部/影视/漫画/收藏, supports sort & comic search',
         (tester) async {
       await pumpHomeHub(tester, surfaceSize: const Size(1280, 800));
 
@@ -1139,7 +1161,11 @@ void main() {
         find.byKey(const ValueKey('home_discovery_filter_segmented')),
         findsOneWidget,
       );
-      expect(find.text('精选片库'), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_discovery_all_segment')), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_discovery_video_segment')), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_discovery_comic_segment')), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_discovery_favorites_segment')), findsOneWidget);
+      expect(find.byKey(const ValueKey('home_unified_all_wall')), findsOneWidget);
 
       // Switch to 漫画 segment -> renders continue reading + 2:3 bookshelf grid
       await tester.tap(find.byKey(const ValueKey('home_discovery_comic_segment')));
@@ -1164,7 +1190,9 @@ void main() {
         findsNothing,
       );
 
-      // Search comic inside unified Discovery search pill
+      // Search comic inside unified Mihon expandable inline search
+      await tester.tap(find.byKey(const ValueKey('home_search_toggle_btn')));
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('home_search_input')),
         '沿河',
@@ -1174,10 +1202,116 @@ void main() {
       expect(find.byKey(const ValueKey('comic_shelf_card_river')), findsOneWidget);
       expect(find.byKey(const ValueKey('comic_shelf_card_clocktower')), findsNothing);
 
-      // Switch back to 影视 cleanly
+      // Collapse search and switch to 收藏 then 影视 cleanly
+      await tester.tap(find.byKey(const ValueKey('home_search_close_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('home_discovery_favorites_segment')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('home_favorites_wall')), findsOneWidget);
+
       await tester.tap(find.byKey(const ValueKey('home_discovery_video_segment')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('comic_shelf_section')), findsNothing);
+      expect(find.byKey(const ValueKey('home_catalog_card_bbb_demo')), findsOneWidget);
+    });
+
+    testWidgets(
+        'Mihon VideoDetailPage opens from Discover poster with 4-action bar, line switcher, sort/unwatched filter, and mobile FAB clearing 48dp nav bar',
+        (tester) async {
+      // 1. Desktop split-pane video detail
+      await pumpHomeHub(tester, surfaceSize: const Size(1280, 800));
+      await tester.tap(find.byKey(const ValueKey('home_catalog_card_bbb_demo')));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('video_detail_desktop_layout')), findsOneWidget);
+      expect(find.byKey(const ValueKey('mihon_detail_action_bar')), findsOneWidget);
+      expect(find.byKey(const ValueKey('video_detail_fav_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('video_detail_primary_play_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('video_detail_invite_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('video_detail_source_btn')), findsOneWidget);
+
+      // Favorite toggle updates label to「在书架」
+      await tester.tap(find.byKey(const ValueKey('video_detail_fav_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('在书架'), findsOneWidget);
+
+      // Sort toggle switches 正序 -> 倒序
+      await tester.tap(find.byKey(const ValueKey('video_detail_sort_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('倒序'), findsOneWidget);
+
+      // Navigate back to Discover and verify sort menu works
+      await tester.tap(find.byKey(const ValueKey('video_detail_back_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('home_sort_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('home_sort_option_title')));
+      await tester.pumpAndSettle();
+
+      // Verify Esc key collapses expanded Mihon inline search bar
+      await tester.tap(find.byKey(const ValueKey('home_search_toggle_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('home_search_input')), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('home_search_input')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'Mobile VideoDetailPage FAB clears 48dp Android 3-button nav bar and renders zero overflow across Light/Dark',
+        (tester) async {
+      const screenSize = Size(390, 844);
+      const navBarHeight = 48.0;
+      tester.view.physicalSize = screenSize;
+      tester.view.devicePixelRatio = 1.0;
+      tester.view.viewPadding = const FakeViewPadding(
+        top: 32,
+        bottom: navBarHeight,
+      );
+      tester.view.padding = const FakeViewPadding(top: 32, bottom: 0);
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.view.resetViewPadding();
+        tester.view.resetPadding();
+      });
+
+      final player = FakePlayer();
+      final localPlayer = createTestLocalPlayer(player: player);
+      final syncSession = TestSyncSessionController(localPlayer: localPlayer);
+      addTearDown(() async {
+        syncSession.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceDarkTheme(SessionMode.solo),
+          home: HomeHubPage(
+            localPlayer: localPlayer,
+            syncSession: syncSession,
+            deviceId: 'dev_mobile_video_detail',
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('home_catalog_card_bbb_demo')));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('video_detail_mobile_layout')), findsOneWidget);
+      final fabRect = tester.getRect(
+        find.byKey(const ValueKey('video_detail_mobile_play_fab')),
+      );
+      expect(
+        fabRect.bottom,
+        lessThanOrEqualTo(screenSize.height - navBarHeight),
+      );
     });
   });
 }

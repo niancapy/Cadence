@@ -1293,5 +1293,79 @@ void main() {
       expect(find.byKey(const ValueKey('comic_page_failed_0')), findsNothing);
       expect(find.text('重试加载成功'), findsOneWidget);
     });
+
+    testWidgets(
+        'Mihon ComicDetailPage 4-action bar, unread-only filter, sort toggle, and grouped Reader Settings tabs work cleanly',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final comic = buildSampleComic();
+      final hub = ComicHubController(initialComics: [comic]);
+      addTearDown(hub.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: ComicDetailPage(
+            comic: comic,
+            hubController: hub,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 4-action Mihon bar present: 在书架 / 继续 / 一起看 / 来源
+      expect(find.byKey(const ValueKey('mihon_detail_action_bar')), findsOneWidget);
+      expect(find.byKey(const ValueKey('comic_detail_fav_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('comic_detail_primary_read_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('comic_detail_invite_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('comic_detail_source_btn')), findsOneWidget);
+
+      // Filter to 未读 -> read chapters (clocktower:1, clocktower:2) disappear
+      expect(find.byKey(const ValueKey('comic_chapter_row_clocktower:2')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('comic_detail_filter_unread')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('comic_chapter_row_clocktower:2')), findsNothing);
+      expect(find.byKey(const ValueKey('comic_chapter_row_clocktower:5')), findsOneWidget);
+
+      // Restore 全部 and toggle sort 正序
+      await tester.tap(find.byKey(const ValueKey('comic_detail_filter_all')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('comic_chapter_row_clocktower:2')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('comic_detail_sort_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('正序'), findsOneWidget);
+
+      // Open Reader via primary action and test Mihon grouped settings tabs (阅读 · 画面 · 同看)
+      final adapter = ComicReaderAdapter(comic: comic);
+      addTearDown(adapter.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceDarkTheme(SessionMode.solo),
+          home: ComicReaderPage(adapter: adapter),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('comic_bottom_settings_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('comic_settings_group_tabs')), findsOneWidget);
+      expect(find.byKey(const ValueKey('comic_settings_mode_segmented')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('comic_settings_tab_display')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('comic_paper_warmSepia')), findsOneWidget);
+      expect(find.byKey(const ValueKey('comic_settings_corner_badge_switch')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('comic_settings_tab_coread')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('comic_promote_duo_btn')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

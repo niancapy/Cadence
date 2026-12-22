@@ -88,7 +88,7 @@ class _ComicPinBubbleLayerState extends State<ComicPinBubbleLayer> {
     required double maxCardWidth,
   }) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final colorScheme = theme.colorScheme;
     final accent = CadenceTypography.memberColorFor(bubble.colorHex);
     final isCollapsed = _collapsedIds.contains(bubble.id);
 
@@ -161,9 +161,7 @@ class _ComicPinBubbleLayerState extends State<ComicPinBubbleLayer> {
         ? (height - ay).clamp(edgeMargin, math.max(edgeMargin, height - 64.0))
         : null;
 
-    final surfaceColor = isDark
-        ? const Color(0xD9171A21) // semi-transparent frosted dark
-        : const Color(0xDBFFFFFF); // semi-transparent frosted light
+    final surfaceColor = CadenceHudSurface.capsuleFill(colorScheme);
 
     return Positioned(
       left: left,
@@ -180,20 +178,14 @@ class _ComicPinBubbleLayerState extends State<ComicPinBubbleLayer> {
             maxHeight: math.max(64.0, height - edgeMargin * 2),
           ),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
             decoration: BoxDecoration(
               color: surfaceColor,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(14),
               border: Border.all(
-                color: accent.withValues(alpha: 0.45),
+                color: accent.withValues(alpha: 0.36),
               ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.12),
-                  blurRadius: 14,
-                  offset: const Offset(0, 4),
-                ),
-              ],
+              boxShadow: CadenceHudSurface.capsuleShadow(colorScheme),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -294,11 +286,13 @@ class _ComicPinComposerCardState extends State<ComicPinComposerCard> {
         padding: EdgeInsets.fromLTRB(16, 8, 16, 16 + extraBottom),
         child: Material(
           key: const ValueKey('comic_pin_composer_card'),
-          color: colorScheme.surfaceContainerLow,
+          color: CadenceHudSurface.capsuleFill(colorScheme),
           elevation: 6,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: colorScheme.outlineVariant),
+            borderRadius: BorderRadius.circular(20),
+            side: BorderSide(
+              color: CadenceHudSurface.subtleBorder(colorScheme),
+            ),
           ),
           child: Padding(
             padding: const EdgeInsets.all(14),

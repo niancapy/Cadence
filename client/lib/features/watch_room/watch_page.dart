@@ -1070,7 +1070,7 @@ class _WatchPageState extends State<WatchPage>
                             final isWideOverlay = constraints.maxWidth >= 680;
                             final sideDrawerWidth =
                                 (constraints.maxWidth * 0.44)
-                                    .clamp(300.0, 360.0);
+                                    .clamp(300.0, 340.0);
                             final bottomDrawerHeight =
                                 (constraints.maxHeight * 0.62).clamp(
                               260.0,

@@ -398,7 +398,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                           duration: CadenceTokens.modeTransitionDuration,
                           curve: CadenceTokens.modeTransitionCurve,
                           padding: EdgeInsets.only(
-                            right: showDesktopDrawer ? 320 : 0,
+                            right: showDesktopDrawer ? 340 : 0,
                           ),
                           child: _persistentCanvas,
                         ),
@@ -409,7 +409,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                           adapter.showCornerPageBadge &&
                           adapter.pages.isNotEmpty)
                         Positioned(
-                          right: showDesktopDrawer ? 334 : 14,
+                          right: showDesktopDrawer ? 354 : 14,
                           bottom: 12 +
                               cadenceExtraBottomClearance(
                                 themedCtx,
@@ -443,7 +443,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                       // Party Room right-edge member avatar page rail
                       if (sync.isParty && sync.members.isNotEmpty)
                         Positioned(
-                          right: showDesktopDrawer ? 330 : 10,
+                          right: showDesktopDrawer ? 350 : 10,
                           top: 0,
                           bottom: 0,
                           child: Center(
@@ -464,7 +464,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                       Positioned(
                         top: 0,
                         left: 0,
-                        right: showDesktopDrawer ? 320 : 0,
+                        right: showDesktopDrawer ? 340 : 0,
                         child: ComicReaderTopHudColumn(
                           adapter: adapter,
                           hudVisible: _hudVisible,
@@ -487,7 +487,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                       if (_pendingPinAnchor == null)
                         Positioned(
                           left: 0,
-                          right: showDesktopDrawer ? 320 : 0,
+                          right: showDesktopDrawer ? 340 : 0,
                           bottom: 0,
                           child: ComicReaderBottomBar(
                             adapter: adapter,
@@ -512,6 +512,9 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                             onOpenSettings: () => unawaited(
                               _openDrawer(ComicReaderDrawerKind.settings),
                             ),
+                            onOpenSpace: () => unawaited(
+                              _openDrawer(ComicReaderDrawerKind.space),
+                            ),
                           ),
                         ),
 
@@ -519,7 +522,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                       if (_pendingPinAnchor != null)
                         Positioned(
                           left: 0,
-                          right: showDesktopDrawer ? 320 : 0,
+                          right: showDesktopDrawer ? 340 : 0,
                           bottom: 0,
                           child: ComicPinComposerCard(
                             pageIndex: _pendingPinAnchor!.pageIndex,
@@ -535,7 +538,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                       // Graceful missing-plugin / load-error / offline overlay
                       if (adapter.overlayError != null)
                         Positioned.fill(
-                          right: showDesktopDrawer ? 320 : 0,
+                          right: showDesktopDrawer ? 340 : 0,
                           child: ComicReaderErrorOverlay(
                             error: adapter.overlayError!,
                             onRetry: () =>
@@ -545,13 +548,13 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                           ),
                         ),
 
-                      // Desktop non-blocking right side drawer (320dp)
+                      // Desktop non-blocking right side drawer (340dp)
                       if (showDesktopDrawer)
                         Positioned(
                           top: 0,
                           bottom: 0,
                           right: 0,
-                          width: 320,
+                          width: 340,
                           child: ComicReaderDrawerContent(
                             kind: _desktopDrawer,
                             adapter: adapter,

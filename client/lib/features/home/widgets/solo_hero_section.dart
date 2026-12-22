@@ -4,7 +4,21 @@ import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../plugins/plugin_hub_controller.dart';
 import '../solo_history_controller.dart';
+import 'mihon_poster_card.dart';
 import 'plugin_hub_sheet.dart';
+
+/// Sort options shared across the unified Discovery wall.
+enum DiscoverySortOrder {
+  recent,
+  title,
+  updated;
+
+  String get label => switch (this) {
+        DiscoverySortOrder.recent => '最近阅读 / 观看',
+        DiscoverySortOrder.title => '标题',
+        DiscoverySortOrder.updated => '最近更新',
+      };
+}
 
 /// Built-in local demo media catalog so Solo viewing works immediately offline
 /// without any relay server or external plugin download.
@@ -12,14 +26,20 @@ class LocalCatalogItem {
   final SharedMediaDescriptor descriptor;
   final String sourceLabel;
   final String subtitle;
+  final String year;
+  final List<String> tags;
   final Duration duration;
+  final int updatedAtMs;
   final List<PlayLine> lines;
 
   const LocalCatalogItem({
     required this.descriptor,
     required this.sourceLabel,
     required this.subtitle,
+    this.year = '2026',
+    this.tags = const [],
     required this.duration,
+    this.updatedAtMs = 0,
     required this.lines,
   });
 
@@ -38,8 +58,11 @@ class LocalCatalogItem {
         episodeTitle: '第01集 · 1080P 正片',
       ),
       sourceLabel: '内置片库',
-      subtitle: 'Blender 开源动画短片',
+      subtitle: 'Blender 开源动画短片，描绘清晨草地上温柔大兔与顽皮松鼠之间的轻松日常。',
+      year: '2008',
+      tags: ['动画', '治愈', '1080P'],
       duration: Duration(minutes: 9, seconds: 56),
+      updatedAtMs: 1766188800000,
       lines: [
         PlayLine(
           name: '超清线路',
@@ -69,8 +92,11 @@ class LocalCatalogItem {
         episodeTitle: '第01集 · 剧场版',
       ),
       sourceLabel: '内置片库',
-      subtitle: '奇幻冒险动画短片',
+      subtitle: '奇幻冒险动画短片，少女踏上跨越风雪与荒原的旅途，寻找失散的小幼龙。',
+      year: '2010',
+      tags: ['奇幻', '冒险', '剧场版'],
       duration: Duration(minutes: 14, seconds: 48),
+      updatedAtMs: 1766016000000,
       lines: [
         PlayLine(
           name: '原画线路',
@@ -92,8 +118,11 @@ class LocalCatalogItem {
         episodeTitle: '第01集 · 科幻样片',
       ),
       sourceLabel: '内置片库',
-      subtitle: '实拍科幻特效短片',
+      subtitle: '实拍科幻特效短片，在近未来阿姆斯特丹展开关于记忆重塑与救赎的实验。',
+      year: '2012',
+      tags: ['科幻', '实拍', '特效'],
       duration: Duration(minutes: 12, seconds: 14),
+      updatedAtMs: 1765756800000,
       lines: [
         PlayLine(
           name: '原画线路',
@@ -229,25 +258,10 @@ class LocalCatalogItem {
       _builtInStreamMap[epId];
 }
 
-/// Curated subtle cinema cover palettes (low saturation, refined in light & dark).
-const List<(Color, Color, IconData)> _kCoverArtPalettes = [
-  (Color(0xFF222E44), Color(0xFF394E72), Icons.movie_creation_outlined),
-  (Color(0xFF20383F), Color(0xFF385E68), Icons.auto_awesome_outlined),
-  (Color(0xFF382834), Color(0xFF5D4353), Icons.local_movies_outlined),
-];
-
-(Color, Color, IconData) _paletteForMediaId(String mediaId, int fallbackIndex) {
-  return switch (mediaId) {
-    'bbb_demo' => _kCoverArtPalettes[0],
-    'sintel_demo' => _kCoverArtPalettes[1],
-    'tos_demo' => _kCoverArtPalettes[2],
-    _ => _kCoverArtPalettes[fallbackIndex % _kCoverArtPalettes.length],
-  };
-}
-
-/// Minimal, gallery-grade Watch view:
-/// - Continue Watching (shown ONLY when local history exists; completely hidden when empty)
-/// - Curated 16:9 library grid (strictly 1-line title + 1-line minimal sub-info)
+/// Mihon-grade Watch discovery section using unified 2:3 posters and compact
+/// horizontal Continue Watching strip:
+/// - Continue Watching (compact horizontal strip, shown ONLY when history exists)
+/// - Unified 2:3 Mihon poster grid (responsive 3–7 columns)
 /// - Clean inline search results when searching
 class SoloHeroSection extends StatelessWidget {
   final SharedMediaDescriptor? savedSoloMedia;
@@ -261,7 +275,11 @@ class SoloHeroSection extends StatelessWidget {
   final bool showPartialFailureBanner;
   final String? searchError;
   final String? detailError;
+  final DiscoverySortOrder sortOrder;
+  final bool showTypeBadge;
   final ValueChanged<SharedMediaDescriptor> onPlaySolo;
+  final ValueChanged<LocalCatalogItem>? onOpenVideoDetail;
+  final ValueChanged<LocalCatalogItem>? onCoWatchVideo;
   final ValueChanged<PluginSearchHit>? onOpenExternalHit;
   final VoidCallback onClearSearch;
   final VoidCallback? onRetrySearch;
@@ -282,7 +300,11 @@ class SoloHeroSection extends StatelessWidget {
     this.showPartialFailureBanner = false,
     this.searchError,
     this.detailError,
+    this.sortOrder = DiscoverySortOrder.recent,
+    this.showTypeBadge = false,
     required this.onPlaySolo,
+    this.onOpenVideoDetail,
+    this.onCoWatchVideo,
     this.onOpenExternalHit,
     required this.onClearSearch,
     this.onRetrySearch,
@@ -291,15 +313,38 @@ class SoloHeroSection extends StatelessWidget {
     this.onOpenPluginTab,
   });
 
+  List<LocalCatalogItem> _sortCatalog(List<LocalCatalogItem> source) {
+    final list = List<LocalCatalogItem>.from(source);
+    final historyOrder = <String, int>{
+      for (var i = 0; i < recentHistory.length; i++)
+        recentHistory[i].descriptor.mediaId: i,
+    };
+    switch (sortOrder) {
+      case DiscoverySortOrder.recent:
+        list.sort((a, b) {
+          final ra = historyOrder[a.descriptor.mediaId] ?? 9999;
+          final rb = historyOrder[b.descriptor.mediaId] ?? 9999;
+          return ra.compareTo(rb);
+        });
+      case DiscoverySortOrder.title:
+        list.sort((a, b) => a.descriptor.title.compareTo(b.descriptor.title));
+      case DiscoverySortOrder.updated:
+        list.sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
+    }
+    return list;
+  }
+
   List<LocalCatalogItem> get _filteredCatalog {
     if (!builtInEnabled) return const [];
     final q = searchQuery.trim().toLowerCase();
-    if (q.isEmpty) return LocalCatalogItem.builtInCatalog;
-    return LocalCatalogItem.builtInCatalog.where((item) {
-      return item.descriptor.title.toLowerCase().contains(q) ||
-          item.descriptor.episodeTitle.toLowerCase().contains(q) ||
-          item.subtitle.toLowerCase().contains(q);
-    }).toList();
+    final matches = q.isEmpty
+        ? LocalCatalogItem.builtInCatalog
+        : LocalCatalogItem.builtInCatalog.where((item) {
+            return item.descriptor.title.toLowerCase().contains(q) ||
+                item.descriptor.episodeTitle.toLowerCase().contains(q) ||
+                item.subtitle.toLowerCase().contains(q);
+          }).toList();
+    return _sortCatalog(matches);
   }
 
   @override
@@ -312,21 +357,31 @@ class SoloHeroSection extends StatelessWidget {
     }
 
     final hasHistory = recentHistory.isNotEmpty;
+    final catalog = _sortCatalog(LocalCatalogItem.builtInCatalog);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (hasHistory) ...[
-          Text('继续观看', style: theme.textTheme.titleMedium),
-          const SizedBox(height: 16),
-          _buildContinueWatchingGrid(context),
-          const SizedBox(height: 36),
+          Row(
+            children: [
+              Text('继续观看', style: theme.textTheme.titleSmall),
+              const Spacer(),
+              Text(
+                '${recentHistory.length} 部',
+                style: CadenceTypography.tabular(
+                  theme.textTheme.labelSmall ?? const TextStyle(),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _buildContinueWatchingStrip(context),
+          const SizedBox(height: 22),
         ],
-        Text('精选片库', style: theme.textTheme.titleMedium),
-        const SizedBox(height: 16),
         _buildCatalogGrid(
           context,
-          items: LocalCatalogItem.builtInCatalog,
+          items: catalog,
           attachPrimaryKey: !hasHistory,
         ),
       ],
@@ -348,7 +403,7 @@ class SoloHeroSection extends StatelessWidget {
             Expanded(
               child: Text(
                 '搜索「$query」($totalCount)',
-                style: theme.textTheme.titleMedium,
+                style: theme.textTheme.titleSmall,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -356,14 +411,14 @@ class SoloHeroSection extends StatelessWidget {
             TextButton(
               onPressed: onClearSearch,
               style: TextButton.styleFrom(
-                minimumSize: const Size(48, 48),
+                minimumSize: const Size(48, 44),
               ),
               child: const Text('清除'),
             ),
           ],
         ),
         if (detailError != null) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Container(
             key: const ValueKey('home_detail_error_banner'),
             width: double.infinity,
@@ -407,19 +462,19 @@ class SoloHeroSection extends StatelessWidget {
           ),
         ],
         if (showPartialFailureBanner && partialFailureCount > 0) ...[
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           PartialSearchFailureBanner(
             failedCount: partialFailureCount,
             onRetry: onRetrySearch ?? () {},
             onDismiss: onDismissPartialFailure ?? () {},
           ),
         ],
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
         if (searchError != null)
           Container(
             key: const ValueKey('home_search_error_banner'),
             width: double.infinity,
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               color: colorScheme.errorContainer,
               borderRadius: BorderRadius.circular(14),
@@ -453,27 +508,26 @@ class SoloHeroSection extends StatelessWidget {
           Container(
             key: const ValueKey('home_empty_search_state'),
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 36),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
             decoration: BoxDecoration(
               color: colorScheme.surfaceContainerLow,
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: colorScheme.outlineVariant),
             ),
             child: Column(
               children: [
                 Icon(
                   Icons.layers_clear_outlined,
-                  size: 32,
+                  size: 30,
                   color: colorScheme.onSurfaceVariant,
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 Text(
                   '当前未启用任何片源',
                   style: theme.textTheme.titleSmall,
                 ),
                 if (onOpenPluginTab != null) ...[
-                  const SizedBox(height: 16),
-                  OutlinedButton(
+                  const SizedBox(height: 14),
+                  FilledButton.tonal(
                     onPressed: onOpenPluginTab,
                     child: const Text('前往片源开启'),
                   ),
@@ -496,27 +550,26 @@ class SoloHeroSection extends StatelessWidget {
           Container(
             key: const ValueKey('home_empty_search_state'),
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 36),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
             decoration: BoxDecoration(
               color: colorScheme.surfaceContainerLow,
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: colorScheme.outlineVariant),
             ),
             child: Column(
               children: [
                 Icon(
                   Icons.search_off_rounded,
-                  size: 32,
+                  size: 30,
                   color: colorScheme.onSurfaceVariant,
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 Text(
                   '片库中未找到「$query」',
                   style: theme.textTheme.titleSmall,
                 ),
                 if (onOpenPluginTab != null) ...[
-                  const SizedBox(height: 16),
-                  OutlinedButton(
+                  const SizedBox(height: 14),
+                  FilledButton.tonal(
                     onPressed: onOpenPluginTab,
                     child: const Text('前往片源搜索'),
                   ),
@@ -532,26 +585,23 @@ class SoloHeroSection extends StatelessWidget {
               attachPrimaryKey: false,
             ),
           if (externalHits.isNotEmpty) ...[
-            if (builtInResults.isNotEmpty) const SizedBox(height: 20),
+            if (builtInResults.isNotEmpty) const SizedBox(height: 18),
             Material(
               key: const ValueKey('home_external_search_results'),
               color: colorScheme.surfaceContainerLow,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-                side: BorderSide(color: colorScheme.outlineVariant),
-              ),
+              borderRadius: BorderRadius.circular(16),
               clipBehavior: Clip.antiAlias,
               child: Column(
                 children: [
                   for (int i = 0; i < externalHits.length; i++) ...[
-                    if (i > 0) const Divider(height: 1),
+                    if (i > 0) const Divider(height: 1, indent: 16, endIndent: 16),
                     ListTile(
                       key: ValueKey(
                         'home_external_hit_${externalHits[i].plugin.id}_${externalHits[i].item.mediaId}',
                       ),
                       contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 4,
+                        horizontal: 16,
+                        vertical: 2,
                       ),
                       onTap: onOpenExternalHit != null
                           ? () => onOpenExternalHit!(externalHits[i])
@@ -580,7 +630,7 @@ class SoloHeroSection extends StatelessWidget {
             ),
           ],
           if (externalSearching) ...[
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             const Center(
               child: SizedBox(
                 width: 18,
@@ -594,33 +644,27 @@ class SoloHeroSection extends StatelessWidget {
     );
   }
 
-  Widget _buildContinueWatchingGrid(BuildContext context) {
-    final visible = recentHistory.take(3).toList();
-    return LayoutBuilder(
+  Widget _buildContinueWatchingStrip(BuildContext context) {
+    final visible = recentHistory.take(6).toList();
+    return SizedBox(
       key: const ValueKey('home_recent_history_section'),
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final columns = width >= 720 ? 3 : (width >= 480 ? 2 : 1);
-        const gap = 20.0;
-        final cardWidth = (width - gap * (columns - 1)) / columns;
-
-        return Wrap(
-          spacing: gap,
-          runSpacing: gap,
-          children: [
-            for (int i = 0; i < visible.length; i++)
-              SizedBox(
-                width: cardWidth,
-                child: _ContinueWatchingCard(
-                  entry: visible[i],
-                  paletteIndex: i,
-                  isPrimaryCta: i == 0,
-                  onTap: () => onPlaySolo(visible[i].descriptor),
-                ),
-              ),
-          ],
-        );
-      },
+      height: 78,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: visible.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 12),
+        itemBuilder: (context, i) {
+          return SizedBox(
+            width: 248,
+            child: _ContinueWatchingCard(
+              entry: visible[i],
+              paletteIndex: i,
+              isPrimaryCta: i == 0,
+              onTap: () => onPlaySolo(visible[i].descriptor),
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -632,8 +676,9 @@ class SoloHeroSection extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        final columns = width >= 720 ? 3 : (width >= 480 ? 2 : 1);
-        const gap = 20.0;
+        final isDesktop = width >= 820;
+        final columns = mihonGridColumnCount(width);
+        final gap = isDesktop ? 16.0 : 10.0;
         final cardWidth = (width - gap * (columns - 1)) / columns;
 
         return Wrap(
@@ -647,7 +692,22 @@ class SoloHeroSection extends StatelessWidget {
                   item: items[i],
                   paletteIndex: i,
                   isPrimaryCta: attachPrimaryKey && i == 0,
-                  onTap: () => onPlaySolo(items[i].descriptor),
+                  isDesktop: isDesktop,
+                  showTypeBadge: showTypeBadge,
+                  hasHistory: recentHistory.any(
+                    (h) => h.descriptor.mediaId == items[i].descriptor.mediaId,
+                  ),
+                  onTap: () {
+                    if (onOpenVideoDetail != null) {
+                      onOpenVideoDetail!(items[i]);
+                    } else {
+                      onPlaySolo(items[i].descriptor);
+                    }
+                  },
+                  onQuickPlay: () => onPlaySolo(items[i].descriptor),
+                  onCoWatch: onCoWatchVideo == null
+                      ? null
+                      : () => onCoWatchVideo!(items[i]),
                 ),
               ),
           ],
@@ -672,12 +732,7 @@ class _ContinueWatchingCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
     final media = entry.descriptor;
-    final (startColor, endColor, artIcon) =
-        _paletteForMediaId(media.mediaId, paletteIndex);
-
     final posStr = CadenceTypography.formatDuration(
       Duration(milliseconds: media.startPositionMs),
     );
@@ -688,121 +743,17 @@ class _ContinueWatchingCard extends StatelessWidget {
         : null;
     final timeBadge = totalStr != null ? '$posStr / $totalStr' : posStr;
 
-    final card = CadenceHoverSurface(
+    final card = MihonContinueCard(
       key: ValueKey('home_history_item_${media.epId}'),
-      onTap: onTap,
-      borderRadius: 16,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          AspectRatio(
-            aspectRatio: 16 / 9,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [startColor, endColor],
-                ),
-              ),
-              child: Stack(
-                children: [
-                  Center(
-                    child: Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.34),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.28),
-                        ),
-                      ),
-                      child: const Icon(
-                        Icons.play_arrow_rounded,
-                        color: Colors.white,
-                        size: 24,
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    top: 12,
-                    left: 12,
-                    child: Icon(
-                      artIcon,
-                      size: 16,
-                      color: Colors.white.withValues(alpha: 0.35),
-                    ),
-                  ),
-                  Positioned(
-                    right: 10,
-                    bottom: 10,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.54),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        timeBadge,
-                        style: CadenceTypography.tabular(
-                          const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
-                            fontFamilyFallback: CadenceTypography.fontFallback,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    child: LinearProgressIndicator(
-                      value: entry.progressFraction,
-                      minHeight: 3,
-                      backgroundColor: Colors.white.withValues(alpha: 0.22),
-                      valueColor: const AlwaysStoppedAnimation<Color>(
-                        Colors.white,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  media.title.isNotEmpty ? media.title : media.mediaId,
-                  style: theme.textTheme.titleSmall,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  media.episodeTitle.isNotEmpty
-                      ? media.episodeTitle
-                      : '继续播放',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-        ],
+      thumbnail: VideoPosterArtwork(
+        mediaId: media.mediaId,
+        paletteIndex: paletteIndex,
+        showMonogram: false,
       ),
+      title: media.title.isNotEmpty ? media.title : media.mediaId,
+      subtitle: timeBadge,
+      progress: entry.progressFraction,
+      onTap: onTap,
     );
 
     if (!isPrimaryCta) return card;
@@ -817,118 +768,50 @@ class _CatalogPosterCard extends StatelessWidget {
   final LocalCatalogItem item;
   final int paletteIndex;
   final bool isPrimaryCta;
+  final bool isDesktop;
+  final bool showTypeBadge;
+  final bool hasHistory;
   final VoidCallback onTap;
+  final VoidCallback onQuickPlay;
+  final VoidCallback? onCoWatch;
 
   const _CatalogPosterCard({
     required this.item,
     required this.paletteIndex,
     required this.isPrimaryCta,
+    required this.isDesktop,
+    required this.showTypeBadge,
+    required this.hasHistory,
     required this.onTap,
+    required this.onQuickPlay,
+    this.onCoWatch,
   });
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final (startColor, endColor, artIcon) =
-        _paletteForMediaId(item.descriptor.mediaId, paletteIndex);
     final epCount = item.totalEpisodeCount;
-    final lineCount = item.lines.length;
-    final metaLine = '$epCount 集 · $lineCount 条线路';
+    final badge = hasHistory
+        ? '续播'
+        : epCount > 1
+            ? '$epCount 集'
+            : null;
 
-    final card = CadenceHoverSurface(
+    final card = MihonPosterCard(
       key: ValueKey('home_catalog_card_${item.descriptor.mediaId}'),
-      onTap: onTap,
-      borderRadius: 16,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          AspectRatio(
-            aspectRatio: 16 / 9,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [startColor, endColor],
-                ),
-              ),
-              child: Stack(
-                children: [
-                  Center(
-                    child: Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.14),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.24),
-                        ),
-                      ),
-                      child: Icon(
-                        artIcon,
-                        size: 21,
-                        color: Colors.white.withValues(alpha: 0.92),
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    right: 10,
-                    bottom: 10,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.45),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        CadenceTypography.formatDuration(item.duration),
-                        style: CadenceTypography.tabular(
-                          const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
-                            fontFamilyFallback: CadenceTypography.fontFallback,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.descriptor.title,
-                  style: theme.textTheme.titleSmall,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  metaLine,
-                  style: CadenceTypography.tabular(
-                    (theme.textTheme.bodySmall ?? const TextStyle()).copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-        ],
+      artwork: VideoPosterArtwork(
+        mediaId: item.descriptor.mediaId,
+        paletteIndex: paletteIndex,
       ),
+      title: item.descriptor.title,
+      onTap: onTap,
+      topLeftBadge: badge,
+      topLeftBadgeTonal: !hasHistory,
+      mediaTypeBadge: showTypeBadge ? '影视' : null,
+      enableDesktopHoverActions: isDesktop,
+      onQuickAction: onQuickPlay,
+      quickActionTooltip: hasHistory ? '继续观看' : '开始播放',
+      onCoWatch: onCoWatch,
+      coWatchTooltip: '一起看',
     );
 
     if (!isPrimaryCta) return card;

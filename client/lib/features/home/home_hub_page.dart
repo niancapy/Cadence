@@ -22,10 +22,13 @@ import '../comic/connected_comic_reader.dart';
 import '../comic/comic_reader_adapter.dart';
 import '../comic/comic_reader_page.dart';
 import '../comic/comic_ui_models.dart';
+import '../comic/widgets/comic_cover_art.dart';
 import '../comic/widgets/comic_shelf_section.dart';
 import '../plugins/plugin_hub_controller.dart';
 import '../watch_room/watch_page.dart';
 import 'solo_history_controller.dart';
+import 'video_detail_page.dart';
+import 'widgets/mihon_poster_card.dart';
 import 'widgets/plugin_hub_sheet.dart';
 import 'widgets/solo_hero_section.dart';
 import 'widgets/space_cards.dart';
@@ -33,7 +36,7 @@ import 'widgets/space_cards.dart';
 enum _HomeTab { discover, together, sources, settings }
 
 /// Media category filter inside the unified「发现」view.
-enum DiscoveryMediaFilter { video, comic }
+enum DiscoveryMediaFilter { all, video, comic, favorites }
 
 class HomeHubPage extends StatefulWidget {
   final LocalPlayerController localPlayer;
@@ -51,7 +54,7 @@ class HomeHubPage extends StatefulWidget {
   /// Optional comic bookshelf & search controller (Wave 5/6 integration hook).
   final ComicHubController? comicHub;
 
-  /// Initial segment shown inside the unified「发现」tab (`影视` by default).
+  /// Initial segment shown inside the unified「发现」tab (`全部` by default).
   final DiscoveryMediaFilter initialDiscoveryFilter;
 
   /// Optional override when opening a comic's detail page.
@@ -82,7 +85,7 @@ class HomeHubPage extends StatefulWidget {
     this.videoSurfaceBuilder,
     this.themeController,
     this.comicHub,
-    this.initialDiscoveryFilter = DiscoveryMediaFilter.video,
+    this.initialDiscoveryFilter = DiscoveryMediaFilter.all,
     this.onOpenComicDetail,
     this.onOpenComicReader,
     this.comicCanvasBuilder,
@@ -95,6 +98,9 @@ class HomeHubPage extends StatefulWidget {
 class _HomeHubPageState extends State<HomeHubPage> {
   static const _serverUrlPrefKey = 'cadence_sync_server_url_v1';
   static const _nicknamePrefKey = 'cadence_sync_nickname_v1';
+  static const _favoriteVideosPrefKey = 'cadence_favorite_videos_v1';
+  static const _defaultReadingModePrefKey = 'cadence_default_reading_mode_v1';
+  static const _defaultCornerBadgePrefKey = 'cadence_default_corner_badge_v1';
 
   late final SpaceApiClient _api;
   late final SoloHistoryController _historyController;
@@ -103,11 +109,13 @@ class _HomeHubPageState extends State<HomeHubPage> {
   ComicHubController? _ownedComicHub;
   late final ComicHubController _comicHub;
   final _searchCtrl = TextEditingController();
+  final _searchFocusNode = FocusNode(debugLabel: 'home_inline_search');
 
   late String _serverUrl;
   String _nickname = '念念';
   SharedMediaDescriptor? _savedSoloMedia;
   List<SoloHistoryEntry> _recentHistory = const [];
+  Set<String> _favoriteVideoIds = <String>{};
   DuoSpaceSummary? _boundDuo;
   SpaceCredentials? _lastDuoCreds;
   SpaceCredentials? _lastPartyCreds;
@@ -117,6 +125,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
   String? _partyError;
   _HomeTab _activeTab = _HomeTab.discover;
   late DiscoveryMediaFilter _discoveryFilter;
+  DiscoverySortOrder _sortOrder = DiscoverySortOrder.recent;
+  bool _searchExpanded = false;
+  ComicReadingMode _preferredReadingMode = ComicReadingMode.webtoon;
+  bool _preferredCornerBadge = true;
 
   // Multi-source Home search state (external/local plugins + partial/all failures)
   int _lastObservedCatalogRevision = 0;
@@ -181,14 +193,40 @@ class _HomeHubPageState extends State<HomeHubPage> {
     if (currentRevision != _lastObservedCatalogRevision) {
       _lastObservedCatalogRevision = currentRevision;
       if (_searchCtrl.text.trim().isNotEmpty) {
-        if (_discoveryFilter == DiscoveryMediaFilter.comic) {
-          unawaited(_comicHub.search(_searchCtrl.text));
-        } else {
-          unawaited(_runHomeAggregatedSearch(_searchCtrl.text));
-        }
+        _triggerSearchForActiveFilter(_searchCtrl.text);
       }
     }
     setState(() {});
+  }
+
+  void _triggerSearchForActiveFilter(String query) {
+    switch (_discoveryFilter) {
+      case DiscoveryMediaFilter.comic:
+        unawaited(_comicHub.search(query));
+      case DiscoveryMediaFilter.video:
+        unawaited(_runHomeAggregatedSearch(query));
+      case DiscoveryMediaFilter.all:
+      case DiscoveryMediaFilter.favorites:
+        unawaited(_runHomeAggregatedSearch(query));
+        unawaited(_comicHub.search(query));
+    }
+  }
+
+  void _expandSearch() {
+    setState(() => _searchExpanded = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocusNode.requestFocus();
+    });
+  }
+
+  void _collapseSearch({bool clear = true}) {
+    if (clear && _searchCtrl.text.isNotEmpty) {
+      _searchCtrl.clear();
+      unawaited(_runHomeAggregatedSearch(''));
+      unawaited(_comicHub.search(''));
+    }
+    _searchFocusNode.unfocus();
+    setState(() => _searchExpanded = false);
   }
 
   Future<void> _runHomeAggregatedSearch(String rawQuery) async {
@@ -294,18 +332,80 @@ class _HomeHubPageState extends State<HomeHubPage> {
     if (!mounted) return;
     final storedServer = prefs.getString(_serverUrlPrefKey);
     final storedNick = prefs.getString(_nicknamePrefKey);
-    if ((storedServer != null && widget.initialServerUrl == null) ||
-        (storedNick != null && storedNick.isNotEmpty)) {
-      setState(() {
-        if (storedServer != null && widget.initialServerUrl == null) {
-          _serverUrl = storedServer;
-        }
-        if (storedNick != null && storedNick.isNotEmpty) {
-          _nickname = storedNick;
-        }
-      });
-    }
+    final storedFavVideos = prefs.getStringList(_favoriteVideosPrefKey);
+    final storedReadingMode = prefs.getString(_defaultReadingModePrefKey);
+    final storedCornerBadge = prefs.getBool(_defaultCornerBadgePrefKey);
+    setState(() {
+      if (storedServer != null && widget.initialServerUrl == null) {
+        _serverUrl = storedServer;
+      }
+      if (storedNick != null && storedNick.isNotEmpty) {
+        _nickname = storedNick;
+      }
+      if (storedFavVideos != null) {
+        _favoriteVideoIds = storedFavVideos.toSet();
+      }
+      if (storedReadingMode != null) {
+        _preferredReadingMode = ComicReadingMode.values
+                .where((m) => m.name == storedReadingMode)
+                .firstOrNull ??
+            ComicReadingMode.webtoon;
+      }
+      if (storedCornerBadge != null) {
+        _preferredCornerBadge = storedCornerBadge;
+      }
+    });
     await _refreshDuo(widget.initialServerUrl ?? storedServer);
+  }
+
+  Future<void> _toggleVideoFavorite(String mediaId) async {
+    final next = Set<String>.from(_favoriteVideoIds);
+    if (!next.remove(mediaId)) {
+      next.add(mediaId);
+    }
+    setState(() => _favoriteVideoIds = next);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_favoriteVideosPrefKey, next.toList());
+  }
+
+  Future<void> _setPreferredReadingMode(ComicReadingMode mode) async {
+    setState(() => _preferredReadingMode = mode);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_defaultReadingModePrefKey, mode.name);
+  }
+
+  Future<void> _setPreferredCornerBadge(bool show) async {
+    setState(() => _preferredCornerBadge = show);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_defaultCornerBadgePrefKey, show);
+  }
+
+  Future<void> _openVideoDetail(LocalCatalogItem item) async {
+    final lastEntry = _recentHistory
+        .where((e) => e.descriptor.mediaId == item.descriptor.mediaId)
+        .firstOrNull;
+    final watchedEpIds = _recentHistory
+        .where((e) => e.descriptor.mediaId == item.descriptor.mediaId)
+        .map((e) => e.descriptor.epId)
+        .toSet();
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => VideoDetailPage(
+          item: item,
+          initialFavorited: _favoriteVideoIds.contains(item.descriptor.mediaId),
+          lastWatchedEpId: lastEntry?.descriptor.epId,
+          watchedEpIds: watchedEpIds,
+          onToggleFavorite: () =>
+              unawaited(_toggleVideoFavorite(item.descriptor.mediaId)),
+          onPlayEpisode: (desc, lines) {
+            unawaited(_openSolo(desc, lines: lines));
+          },
+          onCoWatch: (desc, lines) {
+            unawaited(_openSolo(desc, lines: lines));
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> _persistNicknameIfChanged(String candidate) async {
@@ -756,6 +856,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     _pluginHub.removeListener(_onDependencyChanged);
     _ownedPluginHub?.dispose();
     _ownedComicHub?.dispose();
+    _searchFocusNode.dispose();
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -1114,43 +1215,184 @@ class _HomeHubPageState extends State<HomeHubPage> {
     };
   }
 
-  Widget _buildDiscoveryFilterSegment(BuildContext context) {
-    return SegmentedButton<DiscoveryMediaFilter>(
-      key: const ValueKey('home_discovery_filter_segmented'),
-      showSelectedIcon: false,
-      style: const ButtonStyle(
-        visualDensity: VisualDensity.compact,
-        tapTargetSize: MaterialTapTargetSize.padded,
+  Widget _buildDiscoveryFilterRow(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    const filters = [
+      (
+        filter: DiscoveryMediaFilter.all,
+        label: '全部',
+        key: ValueKey('home_discovery_all_segment'),
       ),
-      segments: const [
-        ButtonSegment<DiscoveryMediaFilter>(
-          value: DiscoveryMediaFilter.video,
-          label: Text(
-            '影视',
-            key: ValueKey('home_discovery_video_segment'),
+      (
+        filter: DiscoveryMediaFilter.video,
+        label: '影视',
+        key: ValueKey('home_discovery_video_segment'),
+      ),
+      (
+        filter: DiscoveryMediaFilter.comic,
+        label: '漫画',
+        key: ValueKey('home_discovery_comic_segment'),
+      ),
+      (
+        filter: DiscoveryMediaFilter.favorites,
+        label: '收藏',
+        key: ValueKey('home_discovery_favorites_segment'),
+      ),
+    ];
+
+    return SingleChildScrollView(
+      key: const ValueKey('home_discovery_filter_segmented'),
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (var i = 0; i < filters.length; i++) ...[
+            if (i > 0) const SizedBox(width: 8),
+            Builder(
+              builder: (context) {
+                final item = filters[i];
+                final selected = _discoveryFilter == item.filter;
+                return Material(
+                  color: selected
+                      ? colorScheme.primaryContainer
+                      : colorScheme.surfaceContainer,
+                  borderRadius: BorderRadius.circular(999),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    key: item.key,
+                    onTap: () {
+                      if (selected) return;
+                      setState(() => _discoveryFilter = item.filter);
+                      if (_searchCtrl.text.trim().isNotEmpty) {
+                        _triggerSearchForActiveFilter(_searchCtrl.text);
+                      }
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 7,
+                      ),
+                      child: Text(
+                        item.label,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: selected
+                              ? colorScheme.onPrimaryContainer
+                              : colorScheme.onSurfaceVariant,
+                          fontWeight:
+                              selected ? FontWeight.w600 : FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSortMenuButton(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return PopupMenuButton<DiscoverySortOrder>(
+      key: const ValueKey('home_sort_btn'),
+      tooltip: '排序方式：${_sortOrder.label}',
+      initialValue: _sortOrder,
+      onSelected: (order) => setState(() => _sortOrder = order),
+      itemBuilder: (_) => [
+        for (final order in DiscoverySortOrder.values)
+          PopupMenuItem<DiscoverySortOrder>(
+            key: ValueKey('home_sort_option_${order.name}'),
+            value: order,
+            child: Row(
+              children: [
+                Icon(
+                  _sortOrder == order
+                      ? Icons.check_rounded
+                      : Icons.sort_rounded,
+                  size: 17,
+                  color: _sortOrder == order
+                      ? colorScheme.primary
+                      : colorScheme.onSurfaceVariant.withValues(alpha: 0.45),
+                ),
+                const SizedBox(width: 10),
+                Text(order.label),
+              ],
+            ),
           ),
-        ),
-        ButtonSegment<DiscoveryMediaFilter>(
-          value: DiscoveryMediaFilter.comic,
-          label: Text(
-            '漫画',
-            key: ValueKey('home_discovery_comic_segment'),
-          ),
-        ),
       ],
-      selected: {_discoveryFilter},
-      onSelectionChanged: (selection) {
-        final next = selection.first;
-        if (next == _discoveryFilter) return;
-        setState(() => _discoveryFilter = next);
-        if (_searchCtrl.text.trim().isNotEmpty) {
-          if (next == DiscoveryMediaFilter.comic) {
-            unawaited(_comicHub.search(_searchCtrl.text));
-          } else {
-            unawaited(_runHomeAggregatedSearch(_searchCtrl.text));
-          }
-        }
-      },
+      child: const SizedBox(
+        width: 48,
+        height: 48,
+        child: Center(
+          child: Icon(Icons.sort_rounded, size: 21),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDiscoverTopBar(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    return AnimatedSwitcher(
+      duration: CadenceTokens.modeTransitionDuration,
+      switchInCurve: CadenceTokens.modeTransitionCurve,
+      switchOutCurve: CadenceTokens.modeTransitionCurve,
+      child: _searchExpanded
+          ? Row(
+              key: const ValueKey('home_inline_search_bar'),
+              children: [
+                IconButton(
+                  key: const ValueKey('home_search_close_btn'),
+                  tooltip: '收起搜索',
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  onPressed: () => _collapseSearch(clear: true),
+                  icon: const Icon(Icons.arrow_back_rounded, size: 21),
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Focus(
+                    onKeyEvent: (node, event) {
+                      if (event is KeyDownEvent &&
+                          event.logicalKey == LogicalKeyboardKey.escape) {
+                        _collapseSearch(clear: true);
+                        return KeyEventResult.handled;
+                      }
+                      return KeyEventResult.ignored;
+                    },
+                    child: _buildSearchPill(context),
+                  ),
+                ),
+              ],
+            )
+          : Row(
+              key: const ValueKey('home_default_top_bar'),
+              children: [
+                Text('发现', style: theme.textTheme.headlineSmall),
+                const Spacer(),
+                IconButton(
+                  key: const ValueKey('home_search_toggle_btn'),
+                  tooltip: '搜索影视与漫画',
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  onPressed: _expandSearch,
+                  icon: Icon(
+                    Icons.search_rounded,
+                    size: 22,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+                _buildSortMenuButton(context),
+                _buildThemeToggleButton(context),
+              ],
+            ),
     );
   }
 
@@ -1159,10 +1401,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
     required bool isDesktop,
     required bool isCompactLandscape,
   }) {
-    final theme = Theme.of(context);
-    final horizontalPad = isDesktop ? 36.0 : 20.0;
-    final topPad = isCompactLandscape ? 16.0 : 28.0;
-    final bottomPad = isCompactLandscape ? 20.0 : 36.0;
+    final horizontalPad = isDesktop ? 28.0 : 14.0;
+    final topPad = isCompactLandscape ? 8.0 : 12.0;
+    final bottomPad = isCompactLandscape ? 20.0 : 32.0;
     final builtInEnabled =
         _pluginHub.isPluginEnabled(PluginHubController.builtInDemoManifest);
     final hasAnyEnabled = _pluginHub.enabledVideoPlugins.isNotEmpty;
@@ -1172,54 +1413,21 @@ class _HomeHubPageState extends State<HomeHubPage> {
           EdgeInsets.fromLTRB(horizontalPad, topPad, horizontalPad, bottomPad),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1080),
+          constraints: const BoxConstraints(maxWidth: 1320),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final wideHeader = constraints.maxWidth >= 680;
-                  if (wideHeader) {
-                    return Row(
-                      children: [
-                        Text('发现', style: theme.textTheme.headlineSmall),
-                        const SizedBox(width: 16),
-                        _buildDiscoveryFilterSegment(context),
-                        const SizedBox(width: 20),
-                        Expanded(
-                          child: Align(
-                            alignment: Alignment.centerRight,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 380),
-                              child: _buildSearchPill(context),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        _buildThemeToggleButton(context),
-                      ],
-                    );
-                  }
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          Text('发现', style: theme.textTheme.headlineSmall),
-                          const SizedBox(width: 12),
-                          _buildDiscoveryFilterSegment(context),
-                          const Spacer(),
-                          _buildThemeToggleButton(context),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                      _buildSearchPill(context),
-                    ],
-                  );
-                },
-              ),
-              SizedBox(height: isCompactLandscape ? 20 : 28),
-              if (_discoveryFilter == DiscoveryMediaFilter.video)
+              _buildDiscoverTopBar(context),
+              const SizedBox(height: 8),
+              _buildDiscoveryFilterRow(context),
+              SizedBox(height: isCompactLandscape ? 12 : 16),
+              if (_discoveryFilter == DiscoveryMediaFilter.all)
+                _buildUnifiedAllWall(
+                  context,
+                  builtInEnabled: builtInEnabled,
+                  hasAnyEnabled: hasAnyEnabled,
+                )
+              else if (_discoveryFilter == DiscoveryMediaFilter.video)
                 SoloHeroSection(
                   savedSoloMedia: _savedSoloMedia,
                   recentHistory: _recentHistory,
@@ -1233,14 +1441,14 @@ class _HomeHubPageState extends State<HomeHubPage> {
                       !_homePartialBannerDismissed,
                   searchError: _homeSearchError,
                   detailError: _homeDetailError,
+                  sortOrder: _sortOrder,
                   onPlaySolo: (desc) => _openSolo(desc),
+                  onOpenVideoDetail: (item) =>
+                      unawaited(_openVideoDetail(item)),
+                  onCoWatchVideo: (item) => _openSolo(item.descriptor),
                   onOpenExternalHit: (hit) =>
                       unawaited(_openExternalHitFromHome(hit)),
-                  onClearSearch: () {
-                    _searchCtrl.clear();
-                    unawaited(_runHomeAggregatedSearch(''));
-                    setState(() {});
-                  },
+                  onClearSearch: () => _collapseSearch(clear: true),
                   onRetrySearch: () =>
                       unawaited(_runHomeAggregatedSearch(_searchCtrl.text)),
                   onDismissPartialFailure: () =>
@@ -1250,20 +1458,22 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   onOpenPluginTab: () =>
                       setState(() => _activeTab = _HomeTab.sources),
                 )
-              else
+              else if (_discoveryFilter == DiscoveryMediaFilter.comic)
                 ComicShelfSection(
                   controller: _comicHub,
                   searchQuery: _searchCtrl.text,
+                  sortOrder: _sortOrder,
                   onOpenDetail: (comic) => unawaited(_openComicDetail(comic)),
                   onQuickResume: (comic) => unawaited(_openComicReader(comic)),
-                  onClearSearch: () {
-                    _searchCtrl.clear();
-                    unawaited(_comicHub.search(''));
-                    setState(() {});
-                  },
+                  onCoRead: (comic) => unawaited(
+                    _openComicReader(comic, initialMode: SessionMode.duoPrivate),
+                  ),
+                  onClearSearch: () => _collapseSearch(clear: true),
                   onOpenSourcesTab: () =>
                       setState(() => _activeTab = _HomeTab.sources),
-                ),
+                )
+              else
+                _buildFavoritesWall(context),
             ],
           ),
         ),
@@ -1271,32 +1481,472 @@ class _HomeHubPageState extends State<HomeHubPage> {
     );
   }
 
+  Widget _buildUnifiedAllWall(
+    BuildContext context, {
+    required bool builtInEnabled,
+    required bool hasAnyEnabled,
+  }) {
+    final query = _searchCtrl.text.trim();
+    if (query.isNotEmpty) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SoloHeroSection(
+            savedSoloMedia: _savedSoloMedia,
+            recentHistory: _recentHistory,
+            searchQuery: query,
+            builtInEnabled: builtInEnabled,
+            hasAnyEnabledSources: hasAnyEnabled,
+            externalSearching: _homeExternalSearching,
+            externalHits: _homeExternalHits,
+            partialFailureCount: _homePartialFailures.length,
+            showPartialFailureBanner:
+                _homePartialFailures.isNotEmpty && !_homePartialBannerDismissed,
+            searchError: _homeSearchError,
+            detailError: _homeDetailError,
+            sortOrder: _sortOrder,
+            showTypeBadge: true,
+            onPlaySolo: (desc) => _openSolo(desc),
+            onOpenVideoDetail: (item) => unawaited(_openVideoDetail(item)),
+            onCoWatchVideo: (item) => _openSolo(item.descriptor),
+            onOpenExternalHit: (hit) =>
+                unawaited(_openExternalHitFromHome(hit)),
+            onClearSearch: () => _collapseSearch(clear: true),
+            onRetrySearch: () => _triggerSearchForActiveFilter(query),
+            onDismissPartialFailure: () =>
+                setState(() => _homePartialBannerDismissed = true),
+            onDismissDetailError: () => setState(() => _homeDetailError = null),
+            onOpenPluginTab: () =>
+                setState(() => _activeTab = _HomeTab.sources),
+          ),
+          AnimatedBuilder(
+            animation: _comicHub,
+            builder: (context, _) {
+              final comicHits = _comicHub.resultsForQuery(query);
+              if (comicHits.isEmpty) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(top: 22),
+                child: ComicShelfSection(
+                  controller: _comicHub,
+                  searchQuery: query,
+                  sortOrder: _sortOrder,
+                  showTypeBadge: true,
+                  onOpenDetail: (comic) => unawaited(_openComicDetail(comic)),
+                  onQuickResume: (comic) => unawaited(_openComicReader(comic)),
+                  onCoRead: (comic) => unawaited(
+                    _openComicReader(comic, initialMode: SessionMode.duoPrivate),
+                  ),
+                  onClearSearch: () => _collapseSearch(clear: true),
+                  onOpenSourcesTab: () =>
+                      setState(() => _activeTab = _HomeTab.sources),
+                ),
+              );
+            },
+          ),
+        ],
+      );
+    }
+
+    return AnimatedBuilder(
+      animation: _comicHub,
+      builder: (context, _) {
+        final theme = Theme.of(context);
+        final videoHistory = _recentHistory;
+        final comicHistory = _comicHub.continueReadingComics;
+        final hasVideoHistory = videoHistory.isNotEmpty;
+        final hasComicHistory = comicHistory.isNotEmpty;
+
+        final videos = List<LocalCatalogItem>.from(
+          LocalCatalogItem.builtInCatalog,
+        );
+        final comics = List<ComicShelfEntry>.from(_comicHub.allComics);
+
+        // Sort videos & comics according to active sortOrder
+        final historyOrder = <String, int>{
+          for (var i = 0; i < videoHistory.length; i++)
+            videoHistory[i].descriptor.mediaId: i,
+        };
+        int latestComicMs(ComicShelfEntry c) {
+          var maxMs = 0;
+          for (final ch in c.chapters) {
+            final ms = ch.updatedAtMs ?? 0;
+            if (ms > maxMs) maxMs = ms;
+          }
+          return maxMs;
+        }
+
+        final entries = <({
+          String title,
+          int updatedMs,
+          int recentRank,
+          LocalCatalogItem? video,
+          ComicShelfEntry? comic,
+        })>[
+          for (var i = 0; i < videos.length; i++)
+            (
+              title: videos[i].descriptor.title,
+              updatedMs: videos[i].updatedAtMs,
+              recentRank: historyOrder[videos[i].descriptor.mediaId] ?? (100 + i),
+              video: videos[i],
+              comic: null,
+            ),
+          for (var i = 0; i < comics.length; i++)
+            (
+              title: comics[i].title,
+              updatedMs: latestComicMs(comics[i]),
+              recentRank: comics[i].hasProgress ? (50 + i) : (200 + i),
+              video: null,
+              comic: comics[i],
+            ),
+        ];
+
+        switch (_sortOrder) {
+          case DiscoverySortOrder.recent:
+            entries.sort((a, b) => a.recentRank.compareTo(b.recentRank));
+          case DiscoverySortOrder.title:
+            entries.sort((a, b) => a.title.compareTo(b.title));
+          case DiscoverySortOrder.updated:
+            entries.sort((a, b) => b.updatedMs.compareTo(a.updatedMs));
+        }
+
+        var attachedPrimaryCta = hasVideoHistory;
+
+        return Column(
+          key: const ValueKey('home_unified_all_wall'),
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (hasVideoHistory || hasComicHistory) ...[
+              Row(
+                children: [
+                  Text(
+                    hasVideoHistory && hasComicHistory
+                        ? '继续看 / 继续读'
+                        : hasVideoHistory
+                            ? '继续观看'
+                            : '继续阅读',
+                    style: theme.textTheme.titleSmall,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                key: hasVideoHistory
+                    ? const ValueKey('home_recent_history_section')
+                    : const ValueKey('comic_continue_reading_section'),
+                height: 78,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    for (var i = 0; i < videoHistory.length; i++) ...[
+                      if (i > 0) const SizedBox(width: 12),
+                      SizedBox(
+                        width: 248,
+                        child: _buildVideoContinueTile(
+                          videoHistory[i],
+                          paletteIndex: i,
+                          isPrimaryCta: i == 0,
+                          showTypeBadge: true,
+                        ),
+                      ),
+                    ],
+                    for (var i = 0; i < comicHistory.length; i++) ...[
+                      if (hasVideoHistory || i > 0) const SizedBox(width: 12),
+                      SizedBox(
+                        width: 248,
+                        child: _buildComicContinueTile(
+                          comicHistory[i],
+                          showTypeBadge: true,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 20),
+            ],
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.maxWidth;
+                final isDesktop = width >= 820;
+                final columns = mihonGridColumnCount(width);
+                final gap = isDesktop ? 16.0 : 10.0;
+                final cardWidth = (width - gap * (columns - 1)) / columns;
+
+                return Wrap(
+                  spacing: gap,
+                  runSpacing: gap,
+                  children: [
+                    for (var i = 0; i < entries.length; i++)
+                      SizedBox(
+                        width: cardWidth,
+                        child: entries[i].video != null
+                            ? Builder(
+                                builder: (context) {
+                                  final item = entries[i].video!;
+                                  final hasHist = videoHistory.any(
+                                    (h) =>
+                                        h.descriptor.mediaId ==
+                                        item.descriptor.mediaId,
+                                  );
+                                  final epCount = item.totalEpisodeCount;
+                                  final card = MihonPosterCard(
+                                    key: ValueKey(
+                                      'home_catalog_card_${item.descriptor.mediaId}',
+                                    ),
+                                    artwork: VideoPosterArtwork(
+                                      mediaId: item.descriptor.mediaId,
+                                      paletteIndex: i,
+                                    ),
+                                    title: item.descriptor.title,
+                                    onTap: () =>
+                                        unawaited(_openVideoDetail(item)),
+                                    topLeftBadge: hasHist
+                                        ? '续播'
+                                        : epCount > 1
+                                            ? '$epCount 集'
+                                            : null,
+                                    topLeftBadgeTonal: !hasHist,
+                                    mediaTypeBadge: '影视',
+                                    enableDesktopHoverActions: isDesktop,
+                                    onQuickAction: () =>
+                                        _openSolo(item.descriptor),
+                                    quickActionTooltip:
+                                        hasHist ? '继续观看' : '开始播放',
+                                    onCoWatch: () =>
+                                        _openSolo(item.descriptor),
+                                    coWatchTooltip: '一起看',
+                                  );
+                                  if (!attachedPrimaryCta) {
+                                    attachedPrimaryCta = true;
+                                    return KeyedSubtree(
+                                      key: const ValueKey(
+                                        'home_solo_primary_cta',
+                                      ),
+                                      child: card,
+                                    );
+                                  }
+                                  return card;
+                                },
+                              )
+                            : ComicCoverCard(
+                                comic: entries[i].comic!,
+                                showDesktopQuickResume: isDesktop,
+                                showTypeBadge: true,
+                                onOpenDetail: () => unawaited(
+                                  _openComicDetail(entries[i].comic!),
+                                ),
+                                onQuickResume: () => unawaited(
+                                  _openComicReader(entries[i].comic!),
+                                ),
+                                onCoRead: () => unawaited(
+                                  _openComicReader(
+                                    entries[i].comic!,
+                                    initialMode: SessionMode.duoPrivate,
+                                  ),
+                                ),
+                              ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildVideoContinueTile(
+    SoloHistoryEntry entry, {
+    required int paletteIndex,
+    required bool isPrimaryCta,
+    bool showTypeBadge = false,
+  }) {
+    final media = entry.descriptor;
+    final posStr = CadenceTypography.formatDuration(
+      Duration(milliseconds: media.startPositionMs),
+    );
+    final totalStr = entry.estimatedDurationMs > 0
+        ? CadenceTypography.formatDuration(
+            Duration(milliseconds: entry.estimatedDurationMs),
+          )
+        : null;
+    final timeBadge = totalStr != null ? '$posStr / $totalStr' : posStr;
+    final card = MihonContinueCard(
+      key: ValueKey('home_history_item_${media.epId}'),
+      thumbnail: VideoPosterArtwork(
+        mediaId: media.mediaId,
+        paletteIndex: paletteIndex,
+        showMonogram: false,
+      ),
+      title: media.title.isNotEmpty ? media.title : media.mediaId,
+      subtitle: timeBadge,
+      badgeLabel: showTypeBadge ? '影视' : null,
+      progress: entry.progressFraction,
+      onTap: () => _openSolo(media),
+    );
+    if (!isPrimaryCta) return card;
+    return KeyedSubtree(
+      key: const ValueKey('home_solo_primary_cta'),
+      child: card,
+    );
+  }
+
+  Widget _buildComicContinueTile(
+    ComicShelfEntry comic, {
+    bool showTypeBadge = false,
+  }) {
+    final chapterTitle = comic.resumeChapter?.title ?? '继续阅读';
+    final pageText = comic.lastPageTotal > 0
+        ? '${comic.lastPageIndex + 1}/${comic.lastPageTotal} 页'
+        : '第 ${comic.lastPageIndex + 1} 页';
+    return MihonContinueCard(
+      key: ValueKey('comic_continue_card_${comic.mediaId}'),
+      thumbnail: ComicCoverArtwork(comic: comic, showMonogram: false),
+      title: comic.title,
+      subtitle: '$chapterTitle · $pageText',
+      badgeLabel: showTypeBadge ? '漫画' : null,
+      progress: comic.resumeProgressFraction,
+      onTap: () => unawaited(_openComicReader(comic)),
+    );
+  }
+
+  Widget _buildFavoritesWall(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _comicHub,
+      builder: (context, _) {
+        final theme = Theme.of(context);
+        final colorScheme = theme.colorScheme;
+        final q = _searchCtrl.text.trim().toLowerCase();
+        final favVideos = LocalCatalogItem.builtInCatalog.where((v) {
+          if (!_favoriteVideoIds.contains(v.descriptor.mediaId)) return false;
+          if (q.isEmpty) return true;
+          return v.descriptor.title.toLowerCase().contains(q);
+        }).toList();
+        final favComics = _comicHub.shelfComics.where((c) {
+          if (q.isEmpty) return true;
+          return c.title.toLowerCase().contains(q) ||
+              c.author.toLowerCase().contains(q);
+        }).toList();
+
+        if (favVideos.isEmpty && favComics.isEmpty) {
+          return Center(
+            child: Container(
+              key: const ValueKey('home_empty_favorites_state'),
+              constraints: const BoxConstraints(maxWidth: 400),
+              margin: const EdgeInsets.symmetric(vertical: 40),
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+              decoration: BoxDecoration(
+                color: colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.favorite_outline_rounded,
+                    size: 32,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(height: 12),
+                  Text('书架收藏还是空的', style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 6),
+                  Text(
+                    '在影视或漫画详情页点按「收藏」即可固定到这里',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        return LayoutBuilder(
+          key: const ValueKey('home_favorites_wall'),
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            final isDesktop = width >= 820;
+            final columns = mihonGridColumnCount(width);
+            final gap = isDesktop ? 16.0 : 10.0;
+            final cardWidth = (width - gap * (columns - 1)) / columns;
+
+            return Wrap(
+              spacing: gap,
+              runSpacing: gap,
+              children: [
+                for (var i = 0; i < favVideos.length; i++)
+                  SizedBox(
+                    width: cardWidth,
+                    child: MihonPosterCard(
+                      key: ValueKey(
+                        'home_fav_video_${favVideos[i].descriptor.mediaId}',
+                      ),
+                      artwork: VideoPosterArtwork(
+                        mediaId: favVideos[i].descriptor.mediaId,
+                        paletteIndex: i,
+                      ),
+                      title: favVideos[i].descriptor.title,
+                      topLeftBadge: favVideos[i].totalEpisodeCount > 1
+                          ? '${favVideos[i].totalEpisodeCount} 集'
+                          : null,
+                      topLeftBadgeTonal: true,
+                      mediaTypeBadge: '影视',
+                      enableDesktopHoverActions: isDesktop,
+                      onTap: () => unawaited(_openVideoDetail(favVideos[i])),
+                      onQuickAction: () => _openSolo(favVideos[i].descriptor),
+                      onCoWatch: () => _openSolo(favVideos[i].descriptor),
+                    ),
+                  ),
+                for (final comic in favComics)
+                  SizedBox(
+                    width: cardWidth,
+                    child: ComicCoverCard(
+                      comic: comic,
+                      showDesktopQuickResume: isDesktop,
+                      showTypeBadge: true,
+                      onOpenDetail: () => unawaited(_openComicDetail(comic)),
+                      onQuickResume: () => unawaited(_openComicReader(comic)),
+                      onCoRead: () => unawaited(
+                        _openComicReader(
+                          comic,
+                          initialMode: SessionMode.duoPrivate,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   Widget _buildSearchPill(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final isComic = _discoveryFilter == DiscoveryMediaFilter.comic;
+    final hint = switch (_discoveryFilter) {
+      DiscoveryMediaFilter.comic => '搜索漫画书名、作者…',
+      DiscoveryMediaFilter.video => '搜索影片…',
+      DiscoveryMediaFilter.all => '搜索影视与漫画…',
+      DiscoveryMediaFilter.favorites => '过滤我的收藏…',
+    };
     return TextField(
       key: const ValueKey('home_search_input'),
       controller: _searchCtrl,
+      focusNode: _searchFocusNode,
       onChanged: (value) {
         setState(() {});
-        if (isComic) {
-          unawaited(_comicHub.search(value));
-        } else {
-          unawaited(_runHomeAggregatedSearch(value));
-        }
+        _triggerSearchForActiveFilter(value);
       },
       onSubmitted: (value) {
         if (value.trim().isNotEmpty) {
-          if (isComic) {
-            unawaited(_comicHub.search(value));
-          } else {
-            unawaited(_runHomeAggregatedSearch(value));
-          }
+          _triggerSearchForActiveFilter(value);
           setState(() {});
         }
       },
       decoration: InputDecoration(
-        hintText: isComic ? '搜索漫画书名、作者…' : '搜索影片…',
+        hintText: hint,
         filled: true,
         fillColor: colorScheme.surfaceContainer,
         prefixIcon: Icon(
@@ -1311,22 +1961,19 @@ class _HomeHubPageState extends State<HomeHubPage> {
                 icon: const Icon(Icons.close_rounded, size: 18),
                 onPressed: () {
                   _searchCtrl.clear();
-                  if (isComic) {
-                    unawaited(_comicHub.search(''));
-                  } else {
-                    unawaited(_runHomeAggregatedSearch(''));
-                  }
+                  unawaited(_runHomeAggregatedSearch(''));
+                  unawaited(_comicHub.search(''));
                   setState(() {});
                 },
               )
             : null,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(999),
-          borderSide: BorderSide(color: colorScheme.outlineVariant),
+          borderSide: BorderSide.none,
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(999),
-          borderSide: BorderSide(color: colorScheme.outlineVariant),
+          borderSide: BorderSide.none,
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(999),
@@ -1334,7 +1981,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
         ),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 16,
-          vertical: 12,
+          vertical: 11,
         ),
       ),
     );
@@ -1448,8 +2095,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
         (theme.brightness == Brightness.dark
             ? ThemeMode.dark
             : ThemeMode.light);
-    final horizontalPad = isDesktop ? 36.0 : 20.0;
-    final topPad = isCompactLandscape ? 16.0 : 28.0;
+    final horizontalPad = isDesktop ? 28.0 : 16.0;
+    final topPad = isCompactLandscape ? 10.0 : 16.0;
     final bottomPad = isCompactLandscape ? 20.0 : 36.0;
 
     return SingleChildScrollView(
@@ -1457,7 +2104,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           EdgeInsets.fromLTRB(horizontalPad, topPad, horizontalPad, bottomPad),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
+          constraints: const BoxConstraints(maxWidth: 680),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1468,22 +2115,28 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   _buildThemeToggleButton(context),
                 ],
               ),
-              const SizedBox(height: 28),
-              Text('外观', style: theme.textTheme.titleSmall),
-              const SizedBox(height: 10),
+              const SizedBox(height: 22),
+              Padding(
+                padding: const EdgeInsets.only(left: 4, bottom: 8),
+                child: Text(
+                  '外观',
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: colorScheme.primary,
+                  ),
+                ),
+              ),
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.all(18),
+                padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
                   color: colorScheme.surfaceContainerLow,
                   borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: colorScheme.outlineVariant),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text('主题模式', style: theme.textTheme.bodyMedium),
-                    const SizedBox(height: 14),
+                    const SizedBox(height: 12),
                     SizedBox(
                       width: double.infinity,
                       child: SegmentedButton<ThemeMode>(
@@ -1519,22 +2172,95 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   ],
                 ),
               ),
-              const SizedBox(height: 28),
-              Text('同看服务', style: theme.textTheme.titleSmall),
-              const SizedBox(height: 10),
+              const SizedBox(height: 24),
+              Padding(
+                padding: const EdgeInsets.only(left: 4, bottom: 8),
+                child: Text(
+                  '阅读与播放',
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: colorScheme.primary,
+                  ),
+                ),
+              ),
               Material(
                 color: colorScheme.surfaceContainerLow,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: BorderSide(color: colorScheme.outlineVariant),
+                borderRadius: BorderRadius.circular(16),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('默认阅读方式', style: theme.textTheme.bodyMedium),
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            width: double.infinity,
+                            child: SegmentedButton<ComicReadingMode>(
+                              key: const ValueKey(
+                                'settings_reading_mode_segmented',
+                              ),
+                              showSelectedIcon: false,
+                              segments: const [
+                                ButtonSegment(
+                                  value: ComicReadingMode.webtoon,
+                                  label: Text('条漫'),
+                                ),
+                                ButtonSegment(
+                                  value: ComicReadingMode.singlePage,
+                                  label: Text('单页'),
+                                ),
+                                ButtonSegment(
+                                  value: ComicReadingMode.doublePage,
+                                  label: Text('双页'),
+                                ),
+                              ],
+                              selected: {_preferredReadingMode},
+                              onSelectionChanged: (sel) => unawaited(
+                                _setPreferredReadingMode(sel.first),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
+                    SwitchListTile(
+                      key: const ValueKey('settings_corner_badge_switch'),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 2,
+                      ),
+                      secondary: const Icon(Icons.pin_outlined),
+                      title: const Text('沉浸态显示角落页码微标'),
+                      subtitle: const Text('收起 HUD 时在角落保留轻淡页码'),
+                      value: _preferredCornerBadge,
+                      onChanged: (v) => unawaited(_setPreferredCornerBadge(v)),
+                    ),
+                  ],
                 ),
+              ),
+              const SizedBox(height: 24),
+              Padding(
+                padding: const EdgeInsets.only(left: 4, bottom: 8),
+                child: Text(
+                  '同看服务',
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: colorScheme.primary,
+                  ),
+                ),
+              ),
+              Material(
+                color: colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(16),
                 clipBehavior: Clip.antiAlias,
                 child: Column(
                   children: [
                     ListTile(
                       onTap: _openSyncSettings,
                       contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 18,
+                        horizontal: 16,
                         vertical: 4,
                       ),
                       leading: const Icon(Icons.person_outline_rounded),
@@ -1542,11 +2268,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
                       subtitle: Text(_nickname),
                       trailing: const Icon(Icons.chevron_right_rounded),
                     ),
-                    const Divider(height: 1),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
                     ListTile(
                       onTap: _openSyncSettings,
                       contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 18,
+                        horizontal: 16,
                         vertical: 4,
                       ),
                       leading: const Icon(Icons.dns_outlined),
@@ -1561,21 +2287,25 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   ],
                 ),
               ),
-              const SizedBox(height: 28),
-              Text('关于', style: theme.textTheme.titleSmall),
-              const SizedBox(height: 10),
+              const SizedBox(height: 24),
+              Padding(
+                padding: const EdgeInsets.only(left: 4, bottom: 8),
+                child: Text(
+                  '关于',
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: colorScheme.primary,
+                  ),
+                ),
+              ),
               Material(
                 color: colorScheme.surfaceContainerLow,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: BorderSide(color: colorScheme.outlineVariant),
-                ),
+                borderRadius: BorderRadius.circular(16),
                 clipBehavior: Clip.antiAlias,
                 child: Column(
                   children: [
                     ListTile(
                       contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 18,
+                        horizontal: 16,
                         vertical: 6,
                       ),
                       leading: Container(
@@ -1592,7 +2322,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                         ),
                       ),
                       title: const Text('Cadence'),
-                      subtitle: const Text('跨端同步观影播放器'),
+                      subtitle: const Text('跨端同步影音与漫画播放器'),
                       trailing: Text(
                         'v0.3',
                         style: CadenceTypography.tabular(
@@ -1600,10 +2330,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
                         ),
                       ),
                     ),
-                    const Divider(height: 1),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
                     ListTile(
                       contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 18,
+                        horizontal: 16,
                         vertical: 2,
                       ),
                       title: const Text('设备标识'),
