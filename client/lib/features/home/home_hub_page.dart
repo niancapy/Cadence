@@ -14,6 +14,12 @@ import '../../../core/sync/space_api_client.dart';
 import '../../../core/sync/sync_session_controller.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
+import '../comic/comic_detail_page.dart';
+import '../comic/comic_hub_controller.dart';
+import '../comic/comic_reader_adapter.dart';
+import '../comic/comic_reader_page.dart';
+import '../comic/comic_ui_models.dart';
+import '../comic/widgets/comic_shelf_section.dart';
 import '../plugins/plugin_hub_controller.dart';
 import '../watch_room/watch_page.dart';
 import 'solo_history_controller.dart';
@@ -21,7 +27,10 @@ import 'widgets/plugin_hub_sheet.dart';
 import 'widgets/solo_hero_section.dart';
 import 'widgets/space_cards.dart';
 
-enum _HomeTab { watch, together, sources, settings }
+enum _HomeTab { discover, together, sources, settings }
+
+/// Media category filter inside the unified「发现」view.
+enum DiscoveryMediaFilter { video, comic }
 
 class HomeHubPage extends StatefulWidget {
   final LocalPlayerController localPlayer;
@@ -36,6 +45,26 @@ class HomeHubPage extends StatefulWidget {
   final WidgetBuilder? videoSurfaceBuilder;
   final CadenceThemeController? themeController;
 
+  /// Optional comic bookshelf & search controller (Wave 5/6 integration hook).
+  final ComicHubController? comicHub;
+
+  /// Initial segment shown inside the unified「发现」tab (`影视` by default).
+  final DiscoveryMediaFilter initialDiscoveryFilter;
+
+  /// Optional override when opening a comic's detail page.
+  final ValueChanged<ComicShelfEntry>? onOpenComicDetail;
+
+  /// Optional override when jumping straight into the comic reader.
+  final void Function(
+    ComicShelfEntry comic, {
+    ComicChapterItem? chapter,
+    int? pageIndex,
+  })? onOpenComicReader;
+
+  /// Optional custom comic reader canvas builder passed through to
+  /// [ComicReaderPage] (supports Red Line 1 tests and integration hooks).
+  final WidgetBuilder? comicCanvasBuilder;
+
   const HomeHubPage({
     super.key,
     required this.localPlayer,
@@ -49,6 +78,11 @@ class HomeHubPage extends StatefulWidget {
     this.initialServerUrl,
     this.videoSurfaceBuilder,
     this.themeController,
+    this.comicHub,
+    this.initialDiscoveryFilter = DiscoveryMediaFilter.video,
+    this.onOpenComicDetail,
+    this.onOpenComicReader,
+    this.comicCanvasBuilder,
   });
 
   @override
@@ -63,6 +97,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
   late final SoloHistoryController _historyController;
   PluginHubController? _ownedPluginHub;
   late final PluginHubController _pluginHub;
+  ComicHubController? _ownedComicHub;
+  late final ComicHubController _comicHub;
   final _searchCtrl = TextEditingController();
 
   late String _serverUrl;
@@ -76,7 +112,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
   bool _busy = false;
   String? _duoError;
   String? _partyError;
-  _HomeTab _activeTab = _HomeTab.watch;
+  _HomeTab _activeTab = _HomeTab.discover;
+  late DiscoveryMediaFilter _discoveryFilter;
 
   // Multi-source Home search state (external/local plugins + partial/all failures)
   int _lastObservedCatalogRevision = 0;
@@ -91,6 +128,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
   @override
   void initState() {
     super.initState();
+    _discoveryFilter = widget.initialDiscoveryFilter;
     _serverUrl = widget.initialServerUrl ?? AppConfig.defaultServerUrl;
     _api = widget.apiClient ??
         SpaceApiClient(credentialsStore: widget.syncSession.credentialsStore);
@@ -108,6 +146,12 @@ class _HomeHubPageState extends State<HomeHubPage> {
       );
       _pluginHub = _ownedPluginHub!;
       unawaited(_pluginHub.loadSavedRepositories());
+    }
+    if (widget.comicHub != null) {
+      _comicHub = widget.comicHub!;
+    } else {
+      _ownedComicHub = ComicHubController();
+      _comicHub = _ownedComicHub!;
     }
     _lastObservedCatalogRevision = _pluginHub.catalogRevision;
     _pluginHub.addListener(_onDependencyChanged);
@@ -637,8 +681,77 @@ class _HomeHubPageState extends State<HomeHubPage> {
     widget.themeController?.removeListener(_onDependencyChanged);
     _pluginHub.removeListener(_onDependencyChanged);
     _ownedPluginHub?.dispose();
+    _ownedComicHub?.dispose();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _openComicDetail(ComicShelfEntry comic) async {
+    if (widget.onOpenComicDetail != null) {
+      widget.onOpenComicDetail!(comic);
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ComicDetailPage(
+          comic: comic,
+          hubController: _comicHub,
+          readerCanvasBuilder: widget.comicCanvasBuilder,
+          serverBaseUrl: _serverUrl,
+          nickname: _nickname,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openComicReader(
+    ComicShelfEntry comic, {
+    ComicChapterItem? chapter,
+    int? pageIndex,
+  }) async {
+    final targetChapter = chapter ?? comic.resumeChapter;
+    if (widget.onOpenComicReader != null) {
+      widget.onOpenComicReader!(
+        comic,
+        chapter: targetChapter,
+        pageIndex: pageIndex ?? comic.lastPageIndex,
+      );
+      return;
+    }
+    if (targetChapter == null) {
+      await _openComicDetail(comic);
+      return;
+    }
+    final adapter = ComicReaderAdapter(
+      comic: comic,
+      initialChapter: targetChapter,
+      initialPageIndex: pageIndex ?? comic.lastPageIndex,
+      onUserViewportChanged: (chId, pageIdx, ratio) {
+        _comicHub.recordReadingProgress(
+          comic: comic,
+          chapterId: chId,
+          pageIndex: pageIdx,
+          pageTotal: targetChapter.pageCount ?? 4,
+          viewportRatio: ratio,
+          markChapterRead: pageIdx >= ((targetChapter.pageCount ?? 4) - 1),
+        );
+      },
+    );
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ComicReaderPage(
+          adapter: adapter,
+          serverBaseUrl: _serverUrl,
+          nickname: _nickname,
+          canvasSurfaceBuilder: widget.comicCanvasBuilder,
+          onOpenSources: () {
+            Navigator.of(context).maybePop();
+            setState(() => _activeTab = _HomeTab.sources);
+          },
+        ),
+      ),
+    );
+    adapter.dispose();
   }
 
   @override
@@ -717,9 +830,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
             ),
       destinations: const [
         NavigationRailDestination(
-          icon: Icon(Icons.movie_outlined),
-          selectedIcon: Icon(Icons.movie_rounded),
-          label: Text('观影'),
+          icon: Icon(Icons.explore_outlined),
+          selectedIcon: Icon(Icons.explore_rounded),
+          label: Text('发现'),
         ),
         NavigationRailDestination(
           icon: Icon(Icons.people_outline_rounded),
@@ -760,9 +873,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
           setState(() => _activeTab = _HomeTab.values[i]),
       destinations: const [
         NavigationDestination(
-          icon: Icon(Icons.movie_outlined),
-          selectedIcon: Icon(Icons.movie_rounded),
-          label: '观影',
+          icon: Icon(Icons.explore_outlined),
+          selectedIcon: Icon(Icons.explore_rounded),
+          label: '发现',
         ),
         NavigationDestination(
           icon: Icon(Icons.people_outline_rounded),
@@ -866,7 +979,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     required bool hasServerUrl,
   }) {
     return switch (_activeTab) {
-      _HomeTab.watch => _buildWatchTab(
+      _HomeTab.discover => _buildDiscoverTab(
           context,
           isDesktop: isDesktop,
           isCompactLandscape: isCompactLandscape,
@@ -893,7 +1006,47 @@ class _HomeHubPageState extends State<HomeHubPage> {
     };
   }
 
-  Widget _buildWatchTab(
+  Widget _buildDiscoveryFilterSegment(BuildContext context) {
+    return SegmentedButton<DiscoveryMediaFilter>(
+      key: const ValueKey('home_discovery_filter_segmented'),
+      showSelectedIcon: false,
+      style: const ButtonStyle(
+        visualDensity: VisualDensity.compact,
+        tapTargetSize: MaterialTapTargetSize.padded,
+      ),
+      segments: const [
+        ButtonSegment<DiscoveryMediaFilter>(
+          value: DiscoveryMediaFilter.video,
+          label: Text(
+            '影视',
+            key: ValueKey('home_discovery_video_segment'),
+          ),
+        ),
+        ButtonSegment<DiscoveryMediaFilter>(
+          value: DiscoveryMediaFilter.comic,
+          label: Text(
+            '漫画',
+            key: ValueKey('home_discovery_comic_segment'),
+          ),
+        ),
+      ],
+      selected: {_discoveryFilter},
+      onSelectionChanged: (selection) {
+        final next = selection.first;
+        if (next == _discoveryFilter) return;
+        setState(() => _discoveryFilter = next);
+        if (_searchCtrl.text.trim().isNotEmpty) {
+          if (next == DiscoveryMediaFilter.comic) {
+            unawaited(_comicHub.search(_searchCtrl.text));
+          } else {
+            unawaited(_runHomeAggregatedSearch(_searchCtrl.text));
+          }
+        }
+      },
+    );
+  }
+
+  Widget _buildDiscoverTab(
     BuildContext context, {
     required bool isDesktop,
     required bool isCompactLandscape,
@@ -907,7 +1060,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
     final hasAnyEnabled = _pluginHub.enabledPlugins.isNotEmpty;
 
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(horizontalPad, topPad, horizontalPad, bottomPad),
+      padding:
+          EdgeInsets.fromLTRB(horizontalPad, topPad, horizontalPad, bottomPad),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 1080),
@@ -916,22 +1070,24 @@ class _HomeHubPageState extends State<HomeHubPage> {
             children: [
               LayoutBuilder(
                 builder: (context, constraints) {
-                  final wideHeader = constraints.maxWidth >= 600;
+                  final wideHeader = constraints.maxWidth >= 680;
                   if (wideHeader) {
                     return Row(
                       children: [
-                        Text('观影', style: theme.textTheme.headlineSmall),
-                        const SizedBox(width: 24),
+                        Text('发现', style: theme.textTheme.headlineSmall),
+                        const SizedBox(width: 16),
+                        _buildDiscoveryFilterSegment(context),
+                        const SizedBox(width: 20),
                         Expanded(
                           child: Align(
-                            alignment: Alignment.center,
+                            alignment: Alignment.centerRight,
                             child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 420),
+                              constraints: const BoxConstraints(maxWidth: 380),
                               child: _buildSearchPill(context),
                             ),
                           ),
                         ),
-                        const SizedBox(width: 16),
+                        const SizedBox(width: 12),
                         _buildThemeToggleButton(context),
                       ],
                     );
@@ -941,49 +1097,66 @@ class _HomeHubPageState extends State<HomeHubPage> {
                     children: [
                       Row(
                         children: [
-                          Text('观影', style: theme.textTheme.headlineSmall),
+                          Text('发现', style: theme.textTheme.headlineSmall),
+                          const SizedBox(width: 12),
+                          _buildDiscoveryFilterSegment(context),
                           const Spacer(),
                           _buildThemeToggleButton(context),
                         ],
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 14),
                       _buildSearchPill(context),
                     ],
                   );
                 },
               ),
-              SizedBox(height: isCompactLandscape ? 20 : 32),
-              SoloHeroSection(
-                savedSoloMedia: _savedSoloMedia,
-                recentHistory: _recentHistory,
-                searchQuery: _searchCtrl.text,
-                builtInEnabled: builtInEnabled,
-                hasAnyEnabledSources: hasAnyEnabled,
-                externalSearching: _homeExternalSearching,
-                externalHits: _homeExternalHits,
-                partialFailureCount: _homePartialFailures.length,
-                showPartialFailureBanner:
-                    _homePartialFailures.isNotEmpty &&
-                    !_homePartialBannerDismissed,
-                searchError: _homeSearchError,
-                detailError: _homeDetailError,
-                onPlaySolo: (desc) => _openSolo(desc),
-                onOpenExternalHit: (hit) =>
-                    unawaited(_openExternalHitFromHome(hit)),
-                onClearSearch: () {
-                  _searchCtrl.clear();
-                  unawaited(_runHomeAggregatedSearch(''));
-                  setState(() {});
-                },
-                onRetrySearch: () =>
-                    unawaited(_runHomeAggregatedSearch(_searchCtrl.text)),
-                onDismissPartialFailure: () =>
-                    setState(() => _homePartialBannerDismissed = true),
-                onDismissDetailError: () =>
-                    setState(() => _homeDetailError = null),
-                onOpenPluginTab: () =>
-                    setState(() => _activeTab = _HomeTab.sources),
-              ),
+              SizedBox(height: isCompactLandscape ? 20 : 28),
+              if (_discoveryFilter == DiscoveryMediaFilter.video)
+                SoloHeroSection(
+                  savedSoloMedia: _savedSoloMedia,
+                  recentHistory: _recentHistory,
+                  searchQuery: _searchCtrl.text,
+                  builtInEnabled: builtInEnabled,
+                  hasAnyEnabledSources: hasAnyEnabled,
+                  externalSearching: _homeExternalSearching,
+                  externalHits: _homeExternalHits,
+                  partialFailureCount: _homePartialFailures.length,
+                  showPartialFailureBanner:
+                      _homePartialFailures.isNotEmpty &&
+                      !_homePartialBannerDismissed,
+                  searchError: _homeSearchError,
+                  detailError: _homeDetailError,
+                  onPlaySolo: (desc) => _openSolo(desc),
+                  onOpenExternalHit: (hit) =>
+                      unawaited(_openExternalHitFromHome(hit)),
+                  onClearSearch: () {
+                    _searchCtrl.clear();
+                    unawaited(_runHomeAggregatedSearch(''));
+                    setState(() {});
+                  },
+                  onRetrySearch: () =>
+                      unawaited(_runHomeAggregatedSearch(_searchCtrl.text)),
+                  onDismissPartialFailure: () =>
+                      setState(() => _homePartialBannerDismissed = true),
+                  onDismissDetailError: () =>
+                      setState(() => _homeDetailError = null),
+                  onOpenPluginTab: () =>
+                      setState(() => _activeTab = _HomeTab.sources),
+                )
+              else
+                ComicShelfSection(
+                  controller: _comicHub,
+                  searchQuery: _searchCtrl.text,
+                  onOpenDetail: (comic) => unawaited(_openComicDetail(comic)),
+                  onQuickResume: (comic) => unawaited(_openComicReader(comic)),
+                  onClearSearch: () {
+                    _searchCtrl.clear();
+                    unawaited(_comicHub.search(''));
+                    setState(() {});
+                  },
+                  onOpenSourcesTab: () =>
+                      setState(() => _activeTab = _HomeTab.sources),
+                ),
             ],
           ),
         ),
@@ -993,21 +1166,30 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   Widget _buildSearchPill(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final isComic = _discoveryFilter == DiscoveryMediaFilter.comic;
     return TextField(
       key: const ValueKey('home_search_input'),
       controller: _searchCtrl,
       onChanged: (value) {
         setState(() {});
-        unawaited(_runHomeAggregatedSearch(value));
+        if (isComic) {
+          unawaited(_comicHub.search(value));
+        } else {
+          unawaited(_runHomeAggregatedSearch(value));
+        }
       },
       onSubmitted: (value) {
         if (value.trim().isNotEmpty) {
-          unawaited(_runHomeAggregatedSearch(value));
+          if (isComic) {
+            unawaited(_comicHub.search(value));
+          } else {
+            unawaited(_runHomeAggregatedSearch(value));
+          }
           setState(() {});
         }
       },
       decoration: InputDecoration(
-        hintText: '搜索影片…',
+        hintText: isComic ? '搜索漫画书名、作者…' : '搜索影片…',
         filled: true,
         fillColor: colorScheme.surfaceContainer,
         prefixIcon: Icon(
@@ -1022,7 +1204,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
                 icon: const Icon(Icons.close_rounded, size: 18),
                 onPressed: () {
                   _searchCtrl.clear();
-                  unawaited(_runHomeAggregatedSearch(''));
+                  if (isComic) {
+                    unawaited(_comicHub.search(''));
+                  } else {
+                    unawaited(_runHomeAggregatedSearch(''));
+                  }
                   setState(() {});
                 },
               )

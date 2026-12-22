@@ -1,0 +1,1125 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/services.dart';
+
+import '../../../theme/cadence_theme.dart';
+import '../../../theme/material_compat.dart';
+import 'comic_reader_adapter.dart';
+import 'comic_ui_models.dart';
+import 'widgets/comic_pin_bubble_layer.dart';
+import 'widgets/comic_reader_hud.dart';
+
+class _ComicTurnPageIntent extends Intent {
+  final int delta; // -1 prev, +1 next
+  const _ComicTurnPageIntent(this.delta);
+}
+
+class _ComicToggleHudIntent extends Intent {
+  const _ComicToggleHudIntent();
+}
+
+class _ComicToggleChaptersIntent extends Intent {
+  const _ComicToggleChaptersIntent();
+}
+
+class _ComicToggleBubblesIntent extends Intent {
+  const _ComicToggleBubblesIntent();
+}
+
+class _ComicPokeIntent extends Intent {
+  const _ComicPokeIntent();
+}
+
+class _ComicEscapeIntent extends Intent {
+  const _ComicEscapeIntent();
+}
+
+class _ComicGuardedAction<T extends Intent> extends Action<T> {
+  final bool Function() isAllowed;
+  final void Function(T intent) onInvoke;
+
+  _ComicGuardedAction({
+    required this.isAllowed,
+    required this.onInvoke,
+  });
+
+  @override
+  bool isEnabled(T intent) => isAllowed();
+
+  @override
+  Object? invoke(T intent) {
+    onInvoke(intent);
+    return null;
+  }
+}
+
+/// Three-mode immersive Cadence Comic Reader (`条漫 / 单页 / 双页对开`).
+///
+/// Strictly enforces **Red Line 1**: the reading canvas subtree is created once
+/// in `initState` with a stable [ValueKey] and remains mounted without rebuild
+/// or disposal across Solo ↔ Duo ↔ Party hot-promote/detach, Light ↔ Dark
+/// theme changes, desktop side-drawer toggles, and viewport resizes.
+class ComicReaderPage extends StatefulWidget {
+  final ComicReaderAdapter adapter;
+  final String serverBaseUrl;
+  final String nickname;
+  final VoidCallback? onOpenSources;
+
+  /// Optional custom canvas surface builder (useful for integration hooks and
+  /// Red Line 1 lifecycle tracking tests).
+  final WidgetBuilder? canvasSurfaceBuilder;
+
+  const ComicReaderPage({
+    super.key,
+    required this.adapter,
+    this.serverBaseUrl = '',
+    this.nickname = '念念',
+    this.onOpenSources,
+    this.canvasSurfaceBuilder,
+  });
+
+  @override
+  State<ComicReaderPage> createState() => _ComicReaderPageState();
+}
+
+class _ComicReaderPageState extends State<ComicReaderPage> {
+  final FocusNode _readerFocusNode = FocusNode(debugLabel: 'comic_reader_root');
+  final FocusNode _pinInputFocusNode =
+      FocusNode(debugLabel: 'comic_pin_input');
+  final GlobalKey<_PersistentComicCanvasState> _canvasKey =
+      GlobalKey<_PersistentComicCanvasState>();
+
+  late final Widget _persistentCanvas;
+
+  bool _hudVisible = true;
+  bool _pinPlacementMode = false;
+  ComicReaderDrawerKind _desktopDrawer = ComicReaderDrawerKind.none;
+  ({int pageIndex, double normX, double normY})? _pendingPinAnchor;
+
+  @override
+  void initState() {
+    super.initState();
+    // RED LINE 1: Construct the reader canvas ONCE so mode hot-promote/detach,
+    // Light/Dark theme toggles, and drawer switches never destroy/recreate it.
+    if (widget.canvasSurfaceBuilder != null) {
+      _persistentCanvas = Builder(
+        key: const ValueKey('cadence_persistent_comic_canvas'),
+        builder: widget.canvasSurfaceBuilder!,
+      );
+    } else {
+      _persistentCanvas = _PersistentComicCanvas(
+        key: _canvasKey,
+        adapter: widget.adapter,
+        isPinPlacementActive: () => _pinPlacementMode,
+        onToggleHud: _toggleHud,
+        onRequestPinComposer: _openPinComposer,
+      );
+    }
+    widget.adapter.addListener(_onAdapterChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.adapter.removeListener(_onAdapterChanged);
+    _readerFocusNode.dispose();
+    _pinInputFocusNode.dispose();
+    super.dispose();
+  }
+
+  void _onAdapterChanged() {
+    if (!mounted) return;
+    setState(() {});
+  }
+
+  bool _isTextInputFocused() {
+    if (_pinInputFocusNode.hasFocus) return true;
+    final primary = FocusManager.instance.primaryFocus;
+    final ctx = primary?.context;
+    if (ctx == null) return false;
+    if (ctx.widget is EditableText) return true;
+    return ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  void _toggleHud() {
+    setState(() => _hudVisible = !_hudVisible);
+  }
+
+  void _openPinComposer(int pageIndex, double normX, double normY) {
+    setState(() {
+      _pinPlacementMode = false;
+      _pendingPinAnchor = (pageIndex: pageIndex, normX: normX, normY: normY);
+      _hudVisible = true;
+    });
+  }
+
+  Future<void> _submitPin(String text) async {
+    final anchor = _pendingPinAnchor;
+    if (anchor == null) return;
+    await widget.adapter.sendPinBubble(
+      pageIndex: anchor.pageIndex,
+      normX: anchor.normX,
+      normY: anchor.normY,
+      text: text,
+    );
+    if (mounted) {
+      setState(() => _pendingPinAnchor = null);
+    }
+  }
+
+  void _handleEscape() {
+    if (_pendingPinAnchor != null) {
+      setState(() => _pendingPinAnchor = null);
+      return;
+    }
+    if (_pinPlacementMode) {
+      setState(() => _pinPlacementMode = false);
+      return;
+    }
+    if (_desktopDrawer != ComicReaderDrawerKind.none) {
+      setState(() => _desktopDrawer = ComicReaderDrawerKind.none);
+      return;
+    }
+    if (!_hudVisible) {
+      setState(() => _hudVisible = true);
+    }
+  }
+
+  void _stepPage(int delta) {
+    final total = widget.adapter.pages.length;
+    if (total <= 0) return;
+    final step = widget.adapter.readingMode == ComicReadingMode.doublePage &&
+            MediaQuery.sizeOf(context).width >= 900
+        ? 2
+        : 1;
+    final target = (widget.adapter.currentPageIndex + delta * step)
+        .clamp(0, total - 1);
+    _jumpToPage(target);
+  }
+
+  void _jumpToPage(int pageIndex) {
+    widget.adapter.reportUserViewport(pageIndex, 0.0);
+    _canvasKey.currentState?.jumpToPage(pageIndex);
+  }
+
+  void _cycleReadingMode() {
+    final next = switch (widget.adapter.readingMode) {
+      ComicReadingMode.webtoon => ComicReadingMode.singlePage,
+      ComicReadingMode.singlePage => ComicReadingMode.doublePage,
+      ComicReadingMode.doublePage => ComicReadingMode.webtoon,
+    };
+    widget.adapter.setReadingMode(next);
+  }
+
+  Future<void> _openDrawer(ComicReaderDrawerKind kind) async {
+    final width = MediaQuery.sizeOf(context).width;
+    if (width >= 900) {
+      setState(() {
+        _desktopDrawer =
+            _desktopDrawer == kind ? ComicReaderDrawerKind.none : kind;
+      });
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetCtx) {
+        final height = MediaQuery.sizeOf(sheetCtx).height;
+        return SizedBox(
+          height: math.min(height * 0.68, 560),
+          child: AnimatedBuilder(
+            animation: widget.adapter,
+            builder: (context, _) => ComicReaderDrawerContent(
+              kind: kind,
+              adapter: widget.adapter,
+              isSideDrawer: false,
+              isWideViewport: false,
+              serverBaseUrl: widget.serverBaseUrl,
+              nickname: widget.nickname,
+              onClose: () => Navigator.of(sheetCtx).pop(),
+              onSelectChapter: (chapter) {
+                Navigator.of(sheetCtx).pop();
+                unawaited(widget.adapter.openChapter(chapter));
+              },
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final adapter = widget.adapter;
+    final sync = adapter.syncState;
+
+    return CadenceModeTheme(
+      mode: sync.mode,
+      child: Builder(
+        builder: (themedCtx) {
+          final colorScheme = Theme.of(themedCtx).colorScheme;
+          final paperBg = adapter.paperTheme.resolveBackgroundColor(colorScheme);
+          final size = MediaQuery.sizeOf(themedCtx);
+          final isDesktop = size.width >= 900;
+          final showDesktopDrawer =
+              isDesktop && _desktopDrawer != ComicReaderDrawerKind.none;
+
+          final horizontalPrevDelta =
+              adapter.direction == ComicReadingDirection.rtl &&
+                      adapter.readingMode != ComicReadingMode.webtoon
+                  ? 1
+                  : -1;
+          final horizontalNextDelta = -horizontalPrevDelta;
+
+          return Shortcuts(
+            shortcuts: <ShortcutActivator, Intent>{
+              const SingleActivator(LogicalKeyboardKey.arrowRight):
+                  _ComicTurnPageIntent(horizontalNextDelta),
+              const SingleActivator(LogicalKeyboardKey.keyD):
+                  _ComicTurnPageIntent(horizontalNextDelta),
+              const SingleActivator(LogicalKeyboardKey.arrowLeft):
+                  _ComicTurnPageIntent(horizontalPrevDelta),
+              const SingleActivator(LogicalKeyboardKey.keyA):
+                  _ComicTurnPageIntent(horizontalPrevDelta),
+              const SingleActivator(LogicalKeyboardKey.arrowDown):
+                  const _ComicTurnPageIntent(1),
+              const SingleActivator(LogicalKeyboardKey.keyJ):
+                  const _ComicTurnPageIntent(1),
+              const SingleActivator(LogicalKeyboardKey.space):
+                  const _ComicTurnPageIntent(1),
+              const SingleActivator(LogicalKeyboardKey.arrowUp):
+                  const _ComicTurnPageIntent(-1),
+              const SingleActivator(LogicalKeyboardKey.keyK):
+                  const _ComicTurnPageIntent(-1),
+              const SingleActivator(LogicalKeyboardKey.keyF):
+                  const _ComicToggleHudIntent(),
+              const SingleActivator(LogicalKeyboardKey.keyC):
+                  const _ComicToggleChaptersIntent(),
+              const SingleActivator(LogicalKeyboardKey.keyB):
+                  const _ComicToggleBubblesIntent(),
+              const SingleActivator(LogicalKeyboardKey.keyP):
+                  const _ComicPokeIntent(),
+              const SingleActivator(LogicalKeyboardKey.escape):
+                  const _ComicEscapeIntent(),
+            },
+            child: Actions(
+              actions: <Type, Action<Intent>>{
+                _ComicTurnPageIntent: _ComicGuardedAction<_ComicTurnPageIntent>(
+                  isAllowed: () => !_isTextInputFocused(),
+                  onInvoke: (intent) => _stepPage(intent.delta),
+                ),
+                _ComicToggleHudIntent:
+                    _ComicGuardedAction<_ComicToggleHudIntent>(
+                  isAllowed: () => !_isTextInputFocused(),
+                  onInvoke: (_) => _toggleHud(),
+                ),
+                _ComicToggleChaptersIntent:
+                    _ComicGuardedAction<_ComicToggleChaptersIntent>(
+                  isAllowed: () => !_isTextInputFocused(),
+                  onInvoke: (_) =>
+                      unawaited(_openDrawer(ComicReaderDrawerKind.chapters)),
+                ),
+                _ComicToggleBubblesIntent:
+                    _ComicGuardedAction<_ComicToggleBubblesIntent>(
+                  isAllowed: () => !_isTextInputFocused(),
+                  onInvoke: (_) => adapter.cycleBubbleFilter(),
+                ),
+                _ComicPokeIntent: _ComicGuardedAction<_ComicPokeIntent>(
+                  isAllowed: () => !_isTextInputFocused() && sync.isDuo,
+                  onInvoke: (_) => adapter.sendDuoPoke(),
+                ),
+                _ComicEscapeIntent: _ComicGuardedAction<_ComicEscapeIntent>(
+                  isAllowed: () => true,
+                  onInvoke: (_) {
+                    if (_pinInputFocusNode.hasFocus) {
+                      _pinInputFocusNode.unfocus();
+                    }
+                    _handleEscape();
+                  },
+                ),
+              },
+              child: Focus(
+                focusNode: _readerFocusNode,
+                autofocus: true,
+                child: Scaffold(
+                  key: const ValueKey('comic_reader_page'),
+                  backgroundColor: paperBg,
+                  body: Stack(
+                    children: [
+                      // RED LINE 1: Persistent reader canvas stays in this exact
+                      // tree position across mode/theme/drawer/layout transitions.
+                      Positioned.fill(
+                        child: AnimatedPadding(
+                          duration: CadenceTokens.modeTransitionDuration,
+                          curve: CadenceTokens.modeTransitionCurve,
+                          padding: EdgeInsets.only(
+                            right: showDesktopDrawer ? 320 : 0,
+                          ),
+                          child: _persistentCanvas,
+                        ),
+                      ),
+
+                      // Minimal corner page micro badge when HUD is hidden
+                      if (!_hudVisible &&
+                          adapter.showCornerPageBadge &&
+                          adapter.pages.isNotEmpty)
+                        Positioned(
+                          right: showDesktopDrawer ? 334 : 14,
+                          bottom: 12 +
+                              cadenceExtraBottomClearance(
+                                themedCtx,
+                                includeKeyboard: false,
+                              ),
+                          child: IgnorePointer(
+                            child: Container(
+                              key: const ValueKey('comic_corner_page_badge'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.45),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '${adapter.currentPageIndex + 1} / ${adapter.pages.length}',
+                                style: CadenceTypography.tabular(
+                                  const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+
+                      // Party Room right-edge member avatar page rail
+                      if (sync.isParty && sync.members.isNotEmpty)
+                        Positioned(
+                          right: showDesktopDrawer ? 330 : 10,
+                          top: 0,
+                          bottom: 0,
+                          child: Center(
+                            child: ComicPartyAvatarRail(
+                              adapter: adapter,
+                              onJumpToMember: (member) {
+                                adapter.jumpToMember(member);
+                                _canvasKey.currentState
+                                    ?.jumpToPage(member.pageIndex);
+                              },
+                            ),
+                          ),
+                        ),
+
+                      // Unified top SafeArea vertical HUD column (zero overlap)
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: showDesktopDrawer ? 320 : 0,
+                        child: ComicReaderTopHudColumn(
+                          adapter: adapter,
+                          hudVisible: _hudVisible,
+                          pinPlacementActive: _pinPlacementMode,
+                          onBack: () => Navigator.of(themedCtx).maybePop(),
+                          onTogglePinPlacement: () => setState(
+                            () => _pinPlacementMode = !_pinPlacementMode,
+                          ),
+                          onOpenChapters: () => unawaited(
+                            _openDrawer(ComicReaderDrawerKind.chapters),
+                          ),
+                          onOpenSettings: () => unawaited(
+                            _openDrawer(ComicReaderDrawerKind.settings),
+                          ),
+                          onOpenSpace: () => unawaited(
+                            _openDrawer(ComicReaderDrawerKind.space),
+                          ),
+                        ),
+                      ),
+
+                      // Bottom reader controls (SafeArea + 48dp nav bar clear)
+                      if (_pendingPinAnchor == null)
+                        Positioned(
+                          left: 0,
+                          right: showDesktopDrawer ? 320 : 0,
+                          bottom: 0,
+                          child: ComicReaderBottomBar(
+                            adapter: adapter,
+                            hudVisible: _hudVisible,
+                            onSeekPage: _jumpToPage,
+                            onPreviousChapter: () {
+                              final prev = adapter.previousChapter;
+                              if (prev != null) {
+                                unawaited(adapter.openChapter(prev));
+                              }
+                            },
+                            onNextChapter: () {
+                              final next = adapter.nextChapter;
+                              if (next != null) {
+                                unawaited(adapter.openChapter(next));
+                              }
+                            },
+                            onOpenChapters: () => unawaited(
+                              _openDrawer(ComicReaderDrawerKind.chapters),
+                            ),
+                            onCycleReadingMode: _cycleReadingMode,
+                            onOpenSettings: () => unawaited(
+                              _openDrawer(ComicReaderDrawerKind.settings),
+                            ),
+                          ),
+                        ),
+
+                      // Pin bubble composer card
+                      if (_pendingPinAnchor != null)
+                        Positioned(
+                          left: 0,
+                          right: showDesktopDrawer ? 320 : 0,
+                          bottom: 0,
+                          child: ComicPinComposerCard(
+                            pageIndex: _pendingPinAnchor!.pageIndex,
+                            normX: _pendingPinAnchor!.normX,
+                            normY: _pendingPinAnchor!.normY,
+                            focusNode: _pinInputFocusNode,
+                            onSubmit: _submitPin,
+                            onCancel: () =>
+                                setState(() => _pendingPinAnchor = null),
+                          ),
+                        ),
+
+                      // Graceful missing-plugin / load-error / offline overlay
+                      if (adapter.overlayError != null)
+                        Positioned.fill(
+                          right: showDesktopDrawer ? 320 : 0,
+                          child: ComicReaderErrorOverlay(
+                            error: adapter.overlayError!,
+                            onRetry: () =>
+                                unawaited(adapter.retryCurrentChapter()),
+                            onOpenSources:
+                                widget.onOpenSources ?? adapter.onOpenPluginSources,
+                          ),
+                        ),
+
+                      // Desktop non-blocking right side drawer (320dp)
+                      if (showDesktopDrawer)
+                        Positioned(
+                          top: 0,
+                          bottom: 0,
+                          right: 0,
+                          width: 320,
+                          child: ComicReaderDrawerContent(
+                            kind: _desktopDrawer,
+                            adapter: adapter,
+                            isSideDrawer: true,
+                            isWideViewport: true,
+                            serverBaseUrl: widget.serverBaseUrl,
+                            nickname: widget.nickname,
+                            onClose: () => setState(
+                              () => _desktopDrawer = ComicReaderDrawerKind.none,
+                            ),
+                            onSelectChapter: (chapter) {
+                              unawaited(adapter.openChapter(chapter));
+                            },
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Persistent internal reading canvas widget that owns the ScrollController and
+/// PageController across mode/theme/drawer transitions.
+class _PersistentComicCanvas extends StatefulWidget {
+  final ComicReaderAdapter adapter;
+  final bool Function() isPinPlacementActive;
+  final VoidCallback onToggleHud;
+  final void Function(int pageIndex, double normX, double normY)
+      onRequestPinComposer;
+
+  const _PersistentComicCanvas({
+    super.key,
+    required this.adapter,
+    required this.isPinPlacementActive,
+    required this.onToggleHud,
+    required this.onRequestPinComposer,
+  });
+
+  @override
+  State<_PersistentComicCanvas> createState() => _PersistentComicCanvasState();
+}
+
+class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
+  final ScrollController _webtoonScrollCtrl = ScrollController();
+  late PageController _pageController;
+
+  @override
+  void initState() {
+    super.initState();
+    _pageController =
+        PageController(initialPage: widget.adapter.currentPageIndex);
+    widget.adapter.addListener(_onAdapterUpdated);
+  }
+
+  @override
+  void dispose() {
+    widget.adapter.removeListener(_onAdapterUpdated);
+    _webtoonScrollCtrl.dispose();
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  void _onAdapterUpdated() {
+    if (mounted) setState(() {});
+  }
+
+  void jumpToPage(int pageIndex) {
+    final adapter = widget.adapter;
+    if (adapter.readingMode == ComicReadingMode.webtoon) {
+      if (_webtoonScrollCtrl.hasClients && adapter.pages.isNotEmpty) {
+        final maxExtent = _webtoonScrollCtrl.position.maxScrollExtent;
+        final ratio = adapter.pages.length <= 1
+            ? 0.0
+            : pageIndex / (adapter.pages.length - 1);
+        _webtoonScrollCtrl.jumpTo((maxExtent * ratio).clamp(0.0, maxExtent));
+      }
+      return;
+    }
+
+    if (!_pageController.hasClients) return;
+    final targetSlot = _slotForPage(pageIndex);
+    _pageController.jumpToPage(targetSlot);
+  }
+
+  int _slotForPage(int pageIndex) {
+    final adapter = widget.adapter;
+    final isWide = MediaQuery.sizeOf(context).width >= 900;
+    if (adapter.readingMode == ComicReadingMode.doublePage && isWide) {
+      final spreads = _buildDoublePageSpreads(
+        adapter.pages,
+        coverSinglePage: adapter.coverSinglePage,
+      );
+      for (var i = 0; i < spreads.length; i++) {
+        if (spreads[i].any((p) => p.index == pageIndex)) return i;
+      }
+      return 0;
+    }
+    return pageIndex.clamp(0, math.max(0, adapter.pages.length - 1));
+  }
+
+  List<List<ComicPageImage>> _buildDoublePageSpreads(
+    List<ComicPageImage> pages, {
+    required bool coverSinglePage,
+  }) {
+    if (pages.isEmpty) return const [];
+    final spreads = <List<ComicPageImage>>[];
+    var i = 0;
+    if (coverSinglePage) {
+      spreads.add([pages[0]]);
+      i = 1;
+    }
+    while (i < pages.length) {
+      if (i + 1 < pages.length) {
+        spreads.add([pages[i], pages[i + 1]]);
+        i += 2;
+      } else {
+        spreads.add([pages[i]]);
+        i += 1;
+      }
+    }
+    return spreads;
+  }
+
+  void _handleTapOnCanvas(TapUpDetails details, BoxConstraints constraints) {
+    final adapter = widget.adapter;
+    final dx = details.localPosition.dx;
+    final width = constraints.maxWidth;
+    if (adapter.readingMode == ComicReadingMode.webtoon) {
+      widget.onToggleHud();
+      return;
+    }
+    if (dx < width * 0.32) {
+      final delta = adapter.direction == ComicReadingDirection.rtl ? 1 : -1;
+      _stepPaginated(delta);
+    } else if (dx > width * 0.68) {
+      final delta = adapter.direction == ComicReadingDirection.rtl ? -1 : 1;
+      _stepPaginated(delta);
+    } else {
+      widget.onToggleHud();
+    }
+  }
+
+  void _stepPaginated(int delta) {
+    final adapter = widget.adapter;
+    if (adapter.pages.isEmpty) return;
+    final isDouble = adapter.readingMode == ComicReadingMode.doublePage &&
+        MediaQuery.sizeOf(context).width >= 900;
+    final nextPage =
+        (adapter.currentPageIndex + (isDouble ? delta * 2 : delta))
+            .clamp(0, adapter.pages.length - 1);
+    adapter.reportUserViewport(nextPage, 0.0);
+    jumpToPage(nextPage);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final adapter = widget.adapter;
+    if (adapter.isLoadingChapter) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (adapter.pages.isEmpty) {
+      return Center(
+        child: Text(
+          '当前章节暂无页面',
+          style: Theme.of(context).textTheme.bodyMedium,
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isWide = constraints.maxWidth >= 900;
+        final effectiveMode =
+            adapter.readingMode == ComicReadingMode.doublePage && !isWide
+                ? ComicReadingMode.singlePage
+                : adapter.readingMode;
+
+        return switch (effectiveMode) {
+          ComicReadingMode.webtoon => _buildWebtoonCanvas(context, constraints),
+          ComicReadingMode.singlePage =>
+            _buildSinglePageCanvas(context, constraints),
+          ComicReadingMode.doublePage =>
+            _buildDoublePageCanvas(context, constraints),
+        };
+      },
+    );
+  }
+
+  Widget _buildWebtoonCanvas(
+    BuildContext context,
+    BoxConstraints constraints,
+  ) {
+    final adapter = widget.adapter;
+    final isWide = constraints.maxWidth >= 900;
+    final maxWidth = isWide
+        ? (720.0 * adapter.canvasWidthScale)
+            .clamp(420.0, constraints.maxWidth - 32)
+        : constraints.maxWidth;
+
+    return GestureDetector(
+      key: const ValueKey('comic_webtoon_canvas'),
+      behavior: HitTestBehavior.translucent,
+      onTapUp: (d) => _handleTapOnCanvas(d, constraints),
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (notification is ScrollUpdateNotification &&
+              _webtoonScrollCtrl.hasClients &&
+              adapter.pages.length > 1) {
+            final maxExtent = _webtoonScrollCtrl.position.maxScrollExtent;
+            if (maxExtent > 0) {
+              final fraction =
+                  (_webtoonScrollCtrl.offset / maxExtent).clamp(0.0, 1.0);
+              final pageIdx =
+                  (fraction * (adapter.pages.length - 1)).round();
+              adapter.reportUserViewport(pageIdx, fraction);
+            }
+          }
+          return false;
+        },
+        child: ListView.separated(
+          controller: _webtoonScrollCtrl,
+          padding: const EdgeInsets.symmetric(vertical: 72),
+          itemCount: adapter.pages.length,
+          separatorBuilder: (_, __) => const SizedBox(height: 4),
+          itemBuilder: (context, index) {
+            final page = adapter.pages[index];
+            return Center(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxWidth),
+                child: _ComicPageTile(
+                  page: page,
+                  adapter: adapter,
+                  isPinPlacementActive: widget.isPinPlacementActive,
+                  onRequestPinComposer: widget.onRequestPinComposer,
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSinglePageCanvas(
+    BuildContext context,
+    BoxConstraints constraints,
+  ) {
+    final adapter = widget.adapter;
+    return GestureDetector(
+      key: const ValueKey('comic_single_page_canvas'),
+      behavior: HitTestBehavior.translucent,
+      onTapUp: (d) => _handleTapOnCanvas(d, constraints),
+      child: PageView.builder(
+        controller: _pageController,
+        reverse: adapter.direction == ComicReadingDirection.rtl,
+        itemCount: adapter.pages.length,
+        onPageChanged: (index) => adapter.reportUserViewport(index, 0.0),
+        itemBuilder: (context, index) {
+          final page = adapter.pages[index];
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 64),
+              child: _ComicPageTile(
+                page: page,
+                adapter: adapter,
+                fitHeight: true,
+                isPinPlacementActive: widget.isPinPlacementActive,
+                onRequestPinComposer: widget.onRequestPinComposer,
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildDoublePageCanvas(
+    BuildContext context,
+    BoxConstraints constraints,
+  ) {
+    final adapter = widget.adapter;
+    final spreads = _buildDoublePageSpreads(
+      adapter.pages,
+      coverSinglePage: adapter.coverSinglePage,
+    );
+
+    return GestureDetector(
+      key: const ValueKey('comic_double_page_canvas'),
+      behavior: HitTestBehavior.translucent,
+      onTapUp: (d) => _handleTapOnCanvas(d, constraints),
+      child: PageView.builder(
+        controller: _pageController,
+        reverse: adapter.direction == ComicReadingDirection.rtl,
+        itemCount: spreads.length,
+        onPageChanged: (slot) {
+          if (slot >= 0 && slot < spreads.length) {
+            adapter.reportUserViewport(spreads[slot].first.index, 0.0);
+          }
+        },
+        itemBuilder: (context, slot) {
+          final pair = spreads[slot];
+          final ordered = adapter.direction == ComicReadingDirection.rtl
+              ? pair.reversed.toList()
+              : pair;
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 64),
+              child: Row(
+                key: ValueKey('comic_double_spread_$slot'),
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < ordered.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 4),
+                    Flexible(
+                      child: _ComicPageTile(
+                        page: ordered[i],
+                        adapter: adapter,
+                        fitHeight: true,
+                        isPinPlacementActive: widget.isPinPlacementActive,
+                        onRequestPinComposer: widget.onRequestPinComposer,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Renders one comic page with independent loading/error states, pin placement
+/// hit-testing, and [ComicPinBubbleLayer].
+class _ComicPageTile extends StatelessWidget {
+  final ComicPageImage page;
+  final ComicReaderAdapter adapter;
+  final bool fitHeight;
+  final bool Function() isPinPlacementActive;
+  final void Function(int pageIndex, double normX, double normY)
+      onRequestPinComposer;
+
+  const _ComicPageTile({
+    required this.page,
+    required this.adapter,
+    required this.isPinPlacementActive,
+    required this.onRequestPinComposer,
+    this.fitHeight = false,
+  });
+
+  void _emitPinAtLocalPosition(Offset localPosition, Size boxSize) {
+    if (boxSize.width <= 0 || boxSize.height <= 0) return;
+    final normX = (localPosition.dx / boxSize.width).clamp(0.0, 1.0);
+    final normY = (localPosition.dy / boxSize.height).clamp(0.0, 1.0);
+    onRequestPinComposer(page.index, normX, normY);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final bubbles = adapter.bubblesForPage(page.index);
+
+    final Widget pageContent;
+    if (page.isLoading) {
+      pageContent = DecoratedBox(
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainer,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '第 ${page.index + 1} 页',
+                style: CadenceTypography.tabular(
+                  theme.textTheme.labelSmall ?? const TextStyle(),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    } else if (page.isFailed) {
+      pageContent = DecoratedBox(
+        key: ValueKey('comic_page_failed_${page.index}'),
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: colorScheme.outlineVariant),
+        ),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.broken_image_outlined,
+                  size: 30,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '第 ${page.index + 1} 页加载失败',
+                  style: theme.textTheme.titleSmall,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  page.errorMessage ?? '该页图源暂时受限，可尝试重试或切换线路',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                FilledButton.tonal(
+                  key: ValueKey('comic_page_retry_btn_${page.index}'),
+                  onPressed: () => adapter.retrySinglePage(page.index),
+                  child: const Text('重新加载此页'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } else {
+      pageContent = _buildDemoOrNetworkArtwork(context);
+    }
+
+    if (!fitHeight && (page.isLoading || page.isFailed)) {
+      return SizedBox(
+        width: double.infinity,
+        height: 220,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: pageContent,
+        ),
+      );
+    }
+
+    return AspectRatio(
+      aspectRatio: page.aspectRatio,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final boxSize = constraints.biggest;
+          return GestureDetector(
+            key: ValueKey('comic_page_surface_${page.index}'),
+            behavior: HitTestBehavior.translucent,
+            onLongPressStart: adapter.syncState.isSolo
+                ? null
+                : (details) =>
+                    _emitPinAtLocalPosition(details.localPosition, boxSize),
+            onTapUp: (details) {
+              if (!adapter.syncState.isSolo && isPinPlacementActive()) {
+                _emitPinAtLocalPosition(details.localPosition, boxSize);
+              }
+            },
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  pageContent,
+                  if (bubbles.isNotEmpty) ComicPinBubbleLayer(bubbles: bubbles),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildDemoOrNetworkArtwork(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final isDarkPaper = adapter.paperTheme.isDarkSurface(colorScheme);
+    final cardBg = isDarkPaper
+        ? const Color(0xFF1A1D24)
+        : const Color(0xFFFFFFFF);
+    final lineInk = isDarkPaper
+        ? const Color(0xFF343B4B)
+        : const Color(0xFFD9DEE8);
+    final textInk = isDarkPaper
+        ? const Color(0xFFE5E8F0)
+        : const Color(0xFF1C222D);
+
+    final demoPanel = DecoratedBox(
+      decoration: BoxDecoration(
+        color: cardBg,
+        border: Border.all(color: lineInk),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Text(
+                  'P.${(page.index + 1).toString().padLeft(2, '0')}',
+                  style: CadenceTypography.tabular(
+                    (theme.textTheme.labelMedium ?? const TextStyle()).copyWith(
+                      color: colorScheme.primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    page.panelTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Expanded(
+              flex: 5,
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: lineInk, width: 1.4),
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: isDarkPaper
+                        ? const [Color(0xFF222836), Color(0xFF191D26)]
+                        : const [Color(0xFFF3F6FA), Color(0xFFE7EDF6)],
+                  ),
+                ),
+                padding: const EdgeInsets.all(14),
+                alignment: Alignment.bottomLeft,
+                child: Text(
+                  page.panelCaption.isNotEmpty
+                      ? page.panelCaption
+                      : '第 ${page.index + 1} 页分镜画面',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: textInk,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Expanded(
+              flex: 3,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: lineInk, width: 1.2),
+                        color: isDarkPaper
+                            ? const Color(0xFF20242E)
+                            : const Color(0xFFF8F9FC),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: lineInk, width: 1.2),
+                        color: isDarkPaper
+                            ? const Color(0xFF1E2430)
+                            : const Color(0xFFF1F4F9),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final url = page.url.trim();
+    if (url.isEmpty ||
+        (!url.startsWith('http://') && !url.startsWith('https://'))) {
+      return demoPanel;
+    }
+
+    return Image.network(
+      url,
+      headers: page.headers.isEmpty ? null : page.headers,
+      fit: BoxFit.contain,
+      errorBuilder: (_, __, ___) => demoPanel,
+      loadingBuilder: (context, child, progress) {
+        if (progress == null) return child;
+        return demoPanel;
+      },
+    );
+  }
+}

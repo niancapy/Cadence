@@ -1,0 +1,648 @@
+import 'dart:async';
+
+import '../../core/protocol/ws_models.dart';
+import '../../theme/cadence_theme.dart';
+import '../../theme/material_compat.dart';
+import 'comic_ui_models.dart';
+
+typedef LoadChapterPagesCallback = Future<List<ComicPageImage>> Function(
+  ComicShelfEntry comic,
+  ComicChapterItem chapter,
+);
+
+typedef RetryComicPageCallback = Future<ComicPageImage> Function(
+  ComicShelfEntry comic,
+  ComicChapterItem chapter,
+  int pageIndex,
+);
+
+typedef UserViewportChangedCallback = void Function(
+  String chapterId,
+  int pageIndex,
+  double viewportRatio,
+);
+
+typedef ViewportAppliedCallback = void Function(
+  int operationGeneration,
+  String chapterId,
+  int pageIndex,
+  double viewportRatio,
+);
+
+typedef SendPinBubbleCallback = Future<ComicPinBubble?> Function({
+  required String chapterId,
+  required int pageIndex,
+  required double normX,
+  required double normY,
+  required String text,
+});
+
+typedef PromoteComicCoReadCallback = Future<void> Function({
+  required SessionMode targetMode,
+  required String serverUrl,
+  required String nickname,
+  required int maxMembers,
+});
+
+/// Decoupled state & action adapter powering [ComicReaderPage].
+///
+/// Wave 5/6 integration can inject Track C's `LocalComicController` and
+/// `ComicSyncController` through the optional callbacks and state mutators,
+/// while keeping offline standalone reading and Widget tests zero-dependency.
+class ComicReaderAdapter extends ChangeNotifier {
+  final LoadChapterPagesCallback? onLoadChapterPages;
+  final RetryComicPageCallback? onRetryPage;
+  final UserViewportChangedCallback? onUserViewportChanged;
+  final ViewportAppliedCallback? onViewportApplied;
+  final Future<void> Function(ComicFollowMode mode)? onRequestFollowMode;
+  final SendPinBubbleCallback? onSendPinBubble;
+  final VoidCallback? onSendPoke;
+  final VoidCallback? onReturnToLeader;
+  final ValueChanged<ComicMemberPosition>? onJumpToMember;
+  final PromoteComicCoReadCallback? onPromoteToCoRead;
+  final VoidCallback? onDetachToSolo;
+  final VoidCallback? onStayOnPreviousChapterSolo;
+  final VoidCallback? onOpenPluginSources;
+
+  ComicShelfEntry _comic;
+  ComicChapterItem _currentChapter;
+  List<ComicPageImage> _pages;
+  int _currentPageIndex;
+  double _viewportRatio;
+  ComicReadingMode _readingMode;
+  ComicReadingDirection _direction;
+  ComicPaperTheme _paperTheme;
+  bool _coverSinglePage;
+  double _canvasWidthScale;
+  bool _showCornerPageBadge;
+  ComicBubbleFilter _bubbleFilter;
+  ComicReaderOverlayError? _overlayError;
+  bool _loadingChapter = false;
+
+  ComicSyncSnapshot _syncState;
+  String? _pokeNotice;
+  int _pokeCooldownSeconds = 0;
+  Timer? _pokeCooldownTimer;
+  Timer? _pokeNoticeTimer;
+  int? _returnOriginPageIndex;
+  int _nextBubbleSeq = 1;
+
+  ComicReaderAdapter({
+    required ComicShelfEntry comic,
+    ComicChapterItem? initialChapter,
+    int? initialPageIndex,
+    double initialViewportRatio = 0.0,
+    ComicReadingMode? initialReadingMode,
+    ComicReadingDirection initialDirection = ComicReadingDirection.ltr,
+    ComicPaperTheme initialPaperTheme = ComicPaperTheme.followTheme,
+    bool coverSinglePage = true,
+    double canvasWidthScale = 1.0,
+    bool showCornerPageBadge = true,
+    ComicSyncSnapshot initialSyncState = const ComicSyncSnapshot(),
+    List<ComicPageImage>? initialPages,
+    ComicReaderOverlayError? initialOverlayError,
+    this.onLoadChapterPages,
+    this.onRetryPage,
+    this.onUserViewportChanged,
+    this.onViewportApplied,
+    this.onRequestFollowMode,
+    this.onSendPinBubble,
+    this.onSendPoke,
+    this.onReturnToLeader,
+    this.onJumpToMember,
+    this.onPromoteToCoRead,
+    this.onDetachToSolo,
+    this.onStayOnPreviousChapterSolo,
+    this.onOpenPluginSources,
+  })  : _comic = comic,
+        _currentChapter = initialChapter ??
+            comic.resumeChapter ??
+            const ComicChapterItem(
+              chapterId: 'chapter:1',
+              title: '第 01 话',
+              index: 0,
+              pageCount: 4,
+            ),
+        _currentPageIndex = initialPageIndex ?? comic.lastPageIndex,
+        _viewportRatio = initialViewportRatio,
+        _readingMode = initialReadingMode ?? comic.defaultMode,
+        _direction = initialDirection,
+        _paperTheme = initialPaperTheme,
+        _coverSinglePage = coverSinglePage,
+        _canvasWidthScale = canvasWidthScale.clamp(0.7, 1.25),
+        _showCornerPageBadge = showCornerPageBadge,
+        _bubbleFilter = ComicBubbleFilter.all,
+        _syncState = initialSyncState,
+        _overlayError = initialOverlayError,
+        _pages = const [] {
+    _pages = initialPages ?? buildDemoPages(_comic, _currentChapter);
+    if (_pages.isNotEmpty) {
+      _currentPageIndex = _currentPageIndex.clamp(0, _pages.length - 1);
+    } else {
+      _currentPageIndex = 0;
+    }
+  }
+
+  ComicShelfEntry get comic => _comic;
+  ComicChapterItem get currentChapter => _currentChapter;
+  List<ComicPageImage> get pages => _pages;
+  int get currentPageIndex => _currentPageIndex;
+  double get viewportRatio => _viewportRatio;
+  ComicReadingMode get readingMode => _readingMode;
+  ComicReadingDirection get direction => _direction;
+  ComicPaperTheme get paperTheme => _paperTheme;
+  bool get coverSinglePage => _coverSinglePage;
+  double get canvasWidthScale => _canvasWidthScale;
+  bool get showCornerPageBadge => _showCornerPageBadge;
+  ComicBubbleFilter get bubbleFilter => _bubbleFilter;
+  ComicReaderOverlayError? get overlayError => _overlayError;
+  bool get isLoadingChapter => _loadingChapter;
+  ComicSyncSnapshot get syncState => _syncState;
+  String? get pokeNotice => _pokeNotice;
+  int get pokeCooldownSeconds => _pokeCooldownSeconds;
+  int? get returnOriginPageIndex => _returnOriginPageIndex;
+
+  /// Ordered chapters sorted ascending by [ComicChapterItem.index] for
+  /// predictable previous/next navigation.
+  List<ComicChapterItem> get orderedChapters {
+    final sorted = List<ComicChapterItem>.from(_comic.chapters)
+      ..sort((a, b) => a.index.compareTo(b.index));
+    return sorted;
+  }
+
+  int get _currentOrderedIndex => orderedChapters
+      .indexWhere((c) => c.chapterId == _currentChapter.chapterId);
+
+  ComicChapterItem? get previousChapter {
+    final idx = _currentOrderedIndex;
+    if (idx <= 0) return null;
+    return orderedChapters[idx - 1];
+  }
+
+  ComicChapterItem? get nextChapter {
+    final idx = _currentOrderedIndex;
+    final list = orderedChapters;
+    if (idx < 0 || idx >= list.length - 1) return null;
+    return list[idx + 1];
+  }
+
+  /// Strictly isolates bubbles by current `chapterId` and [pageIndex],
+  /// guaranteeing previous-chapter bubbles never bleed into a new chapter.
+  List<ComicPinBubble> bubblesForPage(int pageIndex) {
+    if (_bubbleFilter == ComicBubbleFilter.hidden) return const [];
+    return _syncState.bubbles.where((b) {
+      if (b.chapterId != _currentChapter.chapterId) return false;
+      if (b.pageIndex != pageIndex) return false;
+      if (_bubbleFilter == ComicBubbleFilter.hostOnly && !b.isHost) {
+        return false;
+      }
+      return true;
+    }).toList(growable: false);
+  }
+
+  void setReadingMode(ComicReadingMode mode) {
+    if (_readingMode == mode) return;
+    _readingMode = mode;
+    notifyListeners();
+  }
+
+  void setDirection(ComicReadingDirection dir) {
+    if (_direction == dir) return;
+    _direction = dir;
+    notifyListeners();
+  }
+
+  void setPaperTheme(ComicPaperTheme theme) {
+    if (_paperTheme == theme) return;
+    _paperTheme = theme;
+    notifyListeners();
+  }
+
+  void setCoverSinglePage(bool enabled) {
+    if (_coverSinglePage == enabled) return;
+    _coverSinglePage = enabled;
+    notifyListeners();
+  }
+
+  void setCanvasWidthScale(double scale) {
+    final clamped = scale.clamp(0.7, 1.25);
+    if ((_canvasWidthScale - clamped).abs() < 0.005) return;
+    _canvasWidthScale = clamped;
+    notifyListeners();
+  }
+
+  void setShowCornerPageBadge(bool show) {
+    if (_showCornerPageBadge == show) return;
+    _showCornerPageBadge = show;
+    notifyListeners();
+  }
+
+  void cycleBubbleFilter() {
+    _bubbleFilter = _bubbleFilter.next;
+    notifyListeners();
+  }
+
+  void setOverlayError(ComicReaderOverlayError? error) {
+    _overlayError = error;
+    notifyListeners();
+  }
+
+  void updateSyncState(ComicSyncSnapshot snapshot) {
+    _syncState = snapshot;
+    notifyListeners();
+  }
+
+  void reportUserViewport(int pageIndex, double viewportRatio) {
+    if (_pages.isEmpty) return;
+    final safePage = pageIndex.clamp(0, _pages.length - 1);
+    final safeRatio = viewportRatio.clamp(0.0, 1.0);
+    final changed =
+        safePage != _currentPageIndex || (safeRatio - _viewportRatio).abs() > 0.01;
+    _currentPageIndex = safePage;
+    _viewportRatio = safeRatio;
+
+    // Mark current chapter read in local comic metadata when reaching last page
+    if (safePage >= _pages.length - 1 &&
+        !_comic.readChapterIds.contains(_currentChapter.chapterId)) {
+      _comic = _comic.copyWith(
+        readChapterIds: Set<String>.unmodifiable({
+          ..._comic.readChapterIds,
+          _currentChapter.chapterId,
+        }),
+      );
+    }
+
+    // In Party viewportFollow mode, manual navigation away from leader enters
+    // detached state without forcing viewport back.
+    if (_syncState.isParty &&
+        _syncState.followMode == ComicFollowMode.viewportFollow &&
+        _syncState.leaderId.isNotEmpty &&
+        _syncState.leaderId != _syncState.myDeviceId &&
+        safePage != _syncState.anchorPageIndex &&
+        !_syncState.isDetached) {
+      _syncState = _syncState.copyWith(isDetached: true);
+    }
+
+    // Update self position in member rail
+    if (!_syncState.isSolo && _syncState.members.isNotEmpty) {
+      final updatedMembers = _syncState.members.map((m) {
+        if (m.deviceId == _syncState.myDeviceId) {
+          return ComicMemberPosition(
+            deviceId: m.deviceId,
+            nickname: m.nickname,
+            colorHex: m.colorHex,
+            chapterId: _currentChapter.chapterId,
+            pageIndex: safePage,
+            viewportRatio: safeRatio,
+            isHost: m.isHost,
+            isOnline: m.isOnline,
+            isDetached: _syncState.isDetached,
+            latestComment: m.latestComment,
+          );
+        }
+        return m;
+      }).toList(growable: false);
+      _syncState = _syncState.copyWith(members: updatedMembers);
+    }
+
+    if (changed) {
+      onUserViewportChanged?.call(_currentChapter.chapterId, safePage, safeRatio);
+      notifyListeners();
+    }
+  }
+
+  void reportViewportApplied(int operationGeneration) {
+    onViewportApplied?.call(
+      operationGeneration,
+      _currentChapter.chapterId,
+      _currentPageIndex,
+      _viewportRatio,
+    );
+  }
+
+  Future<void> openChapter(
+    ComicChapterItem chapter, {
+    int initialPage = 0,
+    bool clearChapterNotice = true,
+  }) async {
+    _loadingChapter = true;
+    _overlayError = null;
+    _returnOriginPageIndex = null;
+    notifyListeners();
+
+    try {
+      final loaded = onLoadChapterPages != null
+          ? await onLoadChapterPages!(_comic, chapter)
+          : buildDemoPages(_comic, chapter);
+      _currentChapter = chapter;
+      _pages = loaded;
+      _currentPageIndex =
+          loaded.isEmpty ? 0 : initialPage.clamp(0, loaded.length - 1);
+      _viewportRatio = 0.0;
+      _loadingChapter = false;
+
+      // Clear previous chapter's bubbles when switching chapters
+      final retainedBubbles = _syncState.bubbles
+          .where((b) => b.chapterId == chapter.chapterId)
+          .toList(growable: false);
+      _syncState = _syncState.copyWith(
+        bubbles: retainedBubbles,
+        clearChapterSwitchNotice: clearChapterNotice,
+      );
+      notifyListeners();
+    } catch (e) {
+      _loadingChapter = false;
+      _overlayError = ComicReaderOverlayError(
+        kind: ComicOverlayErrorKind.loadFailed,
+        title: '章节加载失败',
+        message: '未能读取「${chapter.title}」的页面，请重试或检查来源状态（$e）',
+        canRetry: true,
+        canOpenSources: true,
+      );
+      notifyListeners();
+    }
+  }
+
+  Future<void> retryCurrentChapter() =>
+      openChapter(_currentChapter, initialPage: _currentPageIndex);
+
+  Future<void> retrySinglePage(int pageIndex) async {
+    if (pageIndex < 0 || pageIndex >= _pages.length) return;
+    final current = _pages[pageIndex];
+    final nextPages = List<ComicPageImage>.from(_pages);
+    nextPages[pageIndex] =
+        current.copyWith(isLoading: true, isFailed: false, clearError: true);
+    _pages = List<ComicPageImage>.unmodifiable(nextPages);
+    notifyListeners();
+
+    try {
+      final reloaded = onRetryPage != null
+          ? await onRetryPage!(_comic, _currentChapter, pageIndex)
+          : current.copyWith(
+              isLoading: false,
+              isFailed: false,
+              clearError: true,
+            );
+      final after = List<ComicPageImage>.from(_pages);
+      if (pageIndex < after.length) {
+        after[pageIndex] = reloaded;
+        _pages = List<ComicPageImage>.unmodifiable(after);
+      }
+    } catch (e) {
+      final after = List<ComicPageImage>.from(_pages);
+      if (pageIndex < after.length) {
+        after[pageIndex] = current.copyWith(
+          isLoading: false,
+          isFailed: true,
+          errorMessage: '该页图源暂时受限，可尝试重试或切换线路',
+        );
+        _pages = List<ComicPageImage>.unmodifiable(after);
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> requestFollowMode(ComicFollowMode mode) async {
+    if (onRequestFollowMode != null) {
+      await onRequestFollowMode!(mode);
+      return;
+    }
+    _syncState = _syncState.copyWith(
+      followMode: mode,
+      isDetached: mode == ComicFollowMode.freeRead ? _syncState.isDetached : false,
+    );
+    notifyListeners();
+  }
+
+  /// Sends a pinned bubble preserving raw `[0.0, 1.0]` normalized coordinates.
+  Future<ComicPinBubble?> sendPinBubble({
+    required int pageIndex,
+    required double normX,
+    required double normY,
+    required String text,
+  }) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return null;
+    if (onSendPinBubble != null) {
+      final created = await onSendPinBubble!(
+        chapterId: _currentChapter.chapterId,
+        pageIndex: pageIndex,
+        normX: normX,
+        normY: normY,
+        text: trimmed,
+      );
+      if (created != null) {
+        _syncState = _syncState.copyWith(
+          bubbles: [..._syncState.bubbles, created],
+        );
+        notifyListeners();
+      }
+      return created;
+    }
+    final localBubble = ComicPinBubble(
+      id: 'pin_${_nextBubbleSeq++}',
+      chapterId: _currentChapter.chapterId,
+      pageIndex: pageIndex,
+      normX: normX,
+      normY: normY,
+      text: trimmed,
+      senderId: _syncState.myDeviceId,
+      senderName: '我',
+      colorHex: _syncState.isDuo ? '#964F5E' : '#2F6575',
+      isHost: _syncState.isHost,
+    );
+    _syncState = _syncState.copyWith(
+      bubbles: [..._syncState.bubbles, localBubble],
+    );
+    notifyListeners();
+    return localBubble;
+  }
+
+  void sendDuoPoke() {
+    if (_pokeCooldownSeconds > 0) return;
+    onSendPoke?.call();
+    final partnerName = _syncState.partnerMember?.nickname ?? '伴侣';
+    final partnerPage = (_syncState.partnerMember?.pageIndex ?? _currentPageIndex) + 1;
+    _pokeNotice = '已轻戳 $partnerName（在第 $partnerPage 页）';
+    _pokeCooldownSeconds = 3;
+    _pokeCooldownTimer?.cancel();
+    _pokeCooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (_pokeCooldownSeconds <= 1) {
+        _pokeCooldownSeconds = 0;
+        timer.cancel();
+      } else {
+        _pokeCooldownSeconds--;
+      }
+      notifyListeners();
+    });
+    _pokeNoticeTimer?.cancel();
+    _pokeNoticeTimer = Timer(const Duration(seconds: 3), () {
+      _pokeNotice = null;
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  void receivePartnerPoke(String partnerName, int partnerPageIndex) {
+    _pokeNotice = '$partnerName 戳了你一下（在第 ${partnerPageIndex + 1} 页）';
+    _pokeNoticeTimer?.cancel();
+    _pokeNoticeTimer = Timer(const Duration(seconds: 3), () {
+      _pokeNotice = null;
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  void returnToLeader() {
+    onReturnToLeader?.call();
+    final leaderPage = _syncState.leaderMember?.pageIndex ?? _syncState.anchorPageIndex;
+    if (_pages.isNotEmpty) {
+      _currentPageIndex = leaderPage.clamp(0, _pages.length - 1);
+      _viewportRatio = _syncState.anchorViewportRatio.clamp(0.0, 1.0);
+    }
+    _syncState = _syncState.copyWith(
+      isDetached: false,
+      followMode: ComicFollowMode.viewportFollow,
+    );
+    _returnOriginPageIndex = null;
+    notifyListeners();
+  }
+
+  void jumpToMember(ComicMemberPosition member) {
+    if (_currentPageIndex != member.pageIndex) {
+      _returnOriginPageIndex = _currentPageIndex;
+    }
+    onJumpToMember?.call(member);
+    if (_pages.isNotEmpty) {
+      _currentPageIndex = member.pageIndex.clamp(0, _pages.length - 1);
+      _viewportRatio = member.viewportRatio.clamp(0.0, 1.0);
+    }
+    notifyListeners();
+  }
+
+  void returnToOriginPage() {
+    final origin = _returnOriginPageIndex;
+    if (origin == null || _pages.isEmpty) return;
+    _currentPageIndex = origin.clamp(0, _pages.length - 1);
+    _returnOriginPageIndex = null;
+    notifyListeners();
+  }
+
+  Future<void> promoteToCoRead({
+    required SessionMode targetMode,
+    required String serverUrl,
+    required String nickname,
+    required int maxMembers,
+  }) async {
+    if (onPromoteToCoRead != null) {
+      await onPromoteToCoRead!(
+        targetMode: targetMode,
+        serverUrl: serverUrl,
+        nickname: nickname,
+        maxMembers: maxMembers,
+      );
+      return;
+    }
+    final isDuo = targetMode == SessionMode.duoPrivate;
+    _syncState = ComicSyncSnapshot(
+      mode: targetMode,
+      spaceName: isDuo ? '我们的双人漫画室' : '好友共读房',
+      inviteCode: isDuo ? '482910' : '619304',
+      isLocked: isDuo,
+      controlMode: 'CO_CONTROL',
+      myDeviceId: 'dev_me',
+      hostDeviceId: 'dev_me',
+      leaderId: 'dev_me',
+      followMode: isDuo
+          ? ComicFollowMode.viewportFollow
+          : ComicFollowMode.freeRead,
+      anchorChapterId: _currentChapter.chapterId,
+      anchorPageIndex: _currentPageIndex,
+      anchorViewportRatio: _viewportRatio,
+      members: [
+        ComicMemberPosition(
+          deviceId: 'dev_me',
+          nickname: nickname.isEmpty ? '我' : nickname,
+          colorHex: isDuo ? '#964F5E' : '#2F6575',
+          chapterId: _currentChapter.chapterId,
+          pageIndex: _currentPageIndex,
+          viewportRatio: _viewportRatio,
+          isHost: true,
+        ),
+        if (isDuo)
+          ComicMemberPosition(
+            deviceId: 'dev_partner',
+            nickname: '小葵',
+            colorHex: '#C97D6E',
+            chapterId: _currentChapter.chapterId,
+            pageIndex: _currentPageIndex,
+          ),
+      ],
+    );
+    notifyListeners();
+  }
+
+  void detachToSolo() {
+    onDetachToSolo?.call();
+    _returnOriginPageIndex = null;
+    _syncState = const ComicSyncSnapshot(mode: SessionMode.solo);
+    notifyListeners();
+  }
+
+  /// Triggered when the room switches chapter and the user chooses to stay on
+  /// the old chapter by hot-detaching back to Solo mode.
+  Future<void> stayOnPreviousChapterSolo() async {
+    final notice = _syncState.chapterSwitchNotice;
+    onStayOnPreviousChapterSolo?.call();
+    _syncState = const ComicSyncSnapshot(mode: SessionMode.solo);
+    if (notice != null) {
+      ComicChapterItem? prevChapter;
+      for (final ch in _comic.chapters) {
+        if (ch.chapterId == notice.previousChapterId) {
+          prevChapter = ch;
+          break;
+        }
+      }
+      if (prevChapter != null) {
+        await openChapter(
+          prevChapter,
+          initialPage: notice.previousPageIndex,
+          clearChapterNotice: true,
+        );
+        return;
+      }
+    }
+    notifyListeners();
+  }
+
+  /// Generates clean offline demo pages so standalone reading & Widget tests
+  /// display rich, structured storyboard panels with zero network calls.
+  static List<ComicPageImage> buildDemoPages(
+    ComicShelfEntry comic,
+    ComicChapterItem chapter,
+  ) {
+    final count = (chapter.pageCount ?? 4).clamp(1, 24);
+    const captions = [
+      '午后的光斜过钟楼石阶，风铃轻响。',
+      '泛黄的修缮手册摊开在长椅上，折角还留着铅笔批注。',
+      '云影从屋檐滑落，远处的海面泛起细碎银光。',
+      '“走吧，趁日落之前去看看最高的观景窗。”',
+    ];
+    return List<ComicPageImage>.generate(count, (i) {
+      return ComicPageImage(
+        index: i,
+        width: 900,
+        height: 1280,
+        panelTitle: '${comic.title} · ${chapter.title}',
+        panelCaption: captions[i % captions.length],
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _pokeCooldownTimer?.cancel();
+    _pokeNoticeTimer?.cancel();
+    super.dispose();
+  }
+}
