@@ -19,14 +19,14 @@ test-server:
 	go -C server mod verify
 	go -C server vet ./...
 	go -C server build ./...
-	go -C server test ./...
+	go -C server test -race ./...
 
 test-plugins: validate-json
 	node scripts/check-plugin-syntax.mjs
 	node --test plugins-repo/test/*.test.js
 
 test-client: client-get
-	cd client && $(FLUTTER) analyze --no-pub --no-fatal-infos
+	cd client && $(FLUTTER) analyze --no-pub
 	cd client && $(FLUTTER) test --no-pub
 
 e2e-smoke:

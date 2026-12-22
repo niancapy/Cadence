@@ -4,8 +4,8 @@
 
 ## 环境与验证（改动后必须实跑，红灯不得宣称完成）
 - 运行环境：Go 1.23、Flutter stable、Node.js（CI 插件测试用 24，服务端 E2E 用 26），验证用隔离数据，严禁连生产库。
-- 统一入口：在根目录执行 `make verify`。验收须覆盖 Go 模块校验、vet、构建与 `-race` 测试，JSON/JS 校验与插件契约测试，真实服务端 Duo/Party E2E，严格 `flutter analyze`、`flutter test` 和 `node scripts/rule-index.mjs check`。
-- 若当前分支的 `Makefile` 尚未覆盖竞态检测或严格分析，分别在 `server/` 补跑 `go test -race ./...`、在 `client/` 补跑 `flutter analyze --no-pub`。
+- 在根目录执行 `make verify`。依次在 `server/` 运行 `go mod verify`、`go vet ./...`、`go build ./...`、`go test -race ./...`，在根目录校验两份 JSON、全部插件 JS 语法，运行 Node 插件契约测试与真实服务端 Duo/Party E2E。
+- 随后在 `client/` 执行 `flutter pub get`、严格的 `flutter analyze --no-pub`、`flutter test --no-pub`，最后在根目录执行 `node scripts/rule-index.mjs check`。
 - 本机 Windows 跨盘构建 Android 时，使用含 `javac` 的 JDK 21，设置 `GRADLE_OPTS=-Dorg.gradle.project.kotlin.incremental=false`（见 `LESSONS.md`）。
 - 规则变更后依次执行 `node scripts/rule-index.mjs write`、`node scripts/rule-index.mjs check`。
 - 增量/定向：在 `server/` 执行 `go test ./internal/hub`，在根目录执行 `node --check plugins-repo/examples/mock_vod_demo.js`。
