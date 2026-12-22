@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cadence_client/core/plugin/js_plugin_runtime.dart';
@@ -188,10 +189,172 @@ void main() {
     });
 
     test(
+        'disabled plugins stay off across restarts and explain blocked playback',
+        () async {
+      await service.subscribe(repo);
+      expect(await service.isPluginEnabled('mock_vod_demo'), isTrue);
+      await service.setPluginEnabled('mock_vod_demo', false);
+      await service.setPluginEnabled('maccms_v10_template', false);
+      final reopened = PluginRepositoryService(dio: dio, storage: storage);
+      expect(await reopened.isPluginEnabled('mock_vod_demo'), isFalse);
+      final result = await reopened.searchAcrossEnabledPlugins('test');
+      expect(result.items, isEmpty);
+      expect(result.failures, isEmpty);
+      await expectLater(
+          reopened.resolve(media),
+          throwsA(isA<StateError>()
+              .having((e) => e.message, 'message', contains('已禁用'))));
+      expect(requests, [repo]);
+      await reopened.setPluginEnabled('mock_vod_demo', true);
+      expect((await reopened.resolve(media)).format, 'hls');
+    });
+
+    test('local imports validate before replacement and reopen offline',
+        () async {
+      const script = '''
+        function search(key) { return [{mediaId: '42', title: key}]; }
+        function getDetail() { return {title: 'Local'}; }
+        function getPlayUrl() { return {url: 'https://cdn.test/a.mp4', headers: {Referer: 'local'}}; }
+      ''';
+      final local = await service.importLocalPlugin(
+          id: 'my.source-1',
+          name: 'Local',
+          version: '1.0.0',
+          sourceCode: script);
+      expect(local.isLocalCustom, isTrue);
+      for (final invalid in [
+        '',
+        '  ',
+        'function (',
+        script.replaceFirst('search', 'other'),
+        script.replaceFirst('getDetail', 'detail'),
+        script.replaceFirst('getPlayUrl', 'play'),
+        fixture
+      ]) {
+        await expectLater(
+            service.importLocalPlugin(
+                id: 'my.source-1',
+                name: 'Local',
+                version: '1.0.0',
+                sourceCode: invalid),
+            throwsFormatException);
+      }
+      for (final id in ['', '../bad', 'http://cdn', 'bad id', 'movie.mp4']) {
+        await expectLater(
+            service.importLocalPlugin(
+                id: id, name: 'Local', version: '1.0.0', sourceCode: script),
+            throwsFormatException);
+      }
+      final reopened = PluginRepositoryService(dio: dio, storage: storage);
+      final hit =
+          (await reopened.searchAcrossEnabledPlugins('hello')).items.single;
+      expect(hit.plugin.isLocalCustom, isTrue);
+      expect(hit.plugin.id, 'my.source-1');
+      expect(hit.item.title, 'hello');
+      final stream = await reopened.resolve(SharedMediaDescriptor.fromJson({
+        ...media.toJson(),
+        'repo_url': local.repoUrl,
+        'plugin_id': local.id
+      }));
+      expect(stream.headers, {'Referer': 'local'});
+      expect(await reopened.checkForUpdates(), isEmpty);
+      expect(requests, isEmpty);
+    });
+
+    test('aggregate search retains successful sources and attributes failures',
+        () async {
+      await service.subscribe(repo);
+      await service.importLocalPlugin(
+          id: 'a', name: 'Test', version: '1.0.0', sourceCode: fixture);
+      final result = await service.searchAcrossEnabledPlugins('Sintel');
+      expect(result.items.map((hit) => hit.item.mediaId),
+          unorderedEquals(['sintel_demo', '42']));
+      expect(
+          result.items
+              .singleWhere((hit) => hit.item.mediaId == 'sintel_demo')
+              .plugin
+              .repoUrl,
+          repo);
+      expect(result.failures.single.pluginId, 'maccms_v10_template');
+      expect(result.failures.single.error, isA<StateError>());
+    });
+
+    testWidgets('a stalled script download is reported after the deadline',
+        (tester) async {
+      await tester.runAsync(() => service.subscribe(repo));
+      await service.setPluginEnabled('mock_vod_demo', false);
+      dio.interceptors.clear();
+      dio.interceptors
+          .add(InterceptorsWrapper(onRequest: (options, handler) {}));
+      final search = service.searchAcrossEnabledPlugins('test');
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 31));
+      final result = await search;
+      expect(result.failures.single.pluginId, 'maccms_v10_template');
+      expect(result.failures.single.error, isA<TimeoutException>());
+    });
+
+    test(
+        'concurrent upgrades in one subscription retain both verified versions',
+        () async {
+      await service.subscribe(repo);
+      await service.resolve(media);
+      (await service.ensureInstalled(
+              repoUrl: repo, pluginId: 'maccms_v10_template'))
+          .dispose();
+      files[repo] = files[repo]!
+          .replaceFirst('1.2.0', '1.3.0')
+          .replaceFirst('2.1.0', '2.2.0');
+      files[demo] = files[demo]!.replaceFirst('1.2.0', '1.3.0');
+      files[template] = files[template]!.replaceFirst('2.1.0', '2.2.0');
+      await Future.wait([
+        service.updatePlugin('mock_vod_demo'),
+        service.updatePlugin('maccms_v10_template'),
+      ]);
+      expect((await service.listPlugins()).map((p) => p.version),
+          ['1.3.0', '2.2.0']);
+    });
+
+    test(
+        'updates compare installed versions numerically and commit only verified scripts',
+        () async {
+      await service.subscribe(repo);
+      await service.resolve(media);
+      final oldIndex = files[repo]!;
+      final oldScript = files[demo]!;
+      files[repo] = oldIndex
+          .replaceFirst('1.2.0', '1.10.0')
+          .replaceFirst('2.1.0', '3.0.0');
+      final updates = await service.checkForUpdates();
+      expect(updates.single.pluginId, 'mock_vod_demo');
+      expect(updates.single.currentVersion, '1.2.0');
+      expect(updates.single.latestVersion, '1.10.0');
+      await expectLater(
+          service.updatePlugin('mock_vod_demo'), throwsFormatException);
+      expect((await service.resolve(media)).headers['User-Agent'],
+          'Mozilla/5.0 (Cadence Client)');
+      files[demo] = oldScript
+          .replaceFirst('1.2.0', '1.10.0')
+          .replaceFirst('Cadence Client', 'Updated');
+      await service.updatePlugin('mock_vod_demo');
+      files[repo] = oldIndex;
+      expect(await service.checkForUpdates(), isEmpty);
+      files.clear();
+      final reopened = PluginRepositoryService(dio: dio, storage: storage);
+      expect((await reopened.resolve(media)).headers['User-Agent'],
+          'Mozilla/5.0 (Updated)');
+      expect(
+          (await reopened.listPlugins())
+              .singleWhere((m) => m.id == 'maccms_v10_template')
+              .version,
+          '2.1.0');
+    });
+
+    test(
         'LOAD_MEDIA installs a missing demo and reopens the validated version offline',
         () async {
       final available = await service.subscribe(repo);
-      expect(available.map((m) => m.version), ['1.2.0', '2.0.0']);
+      expect(available.map((m) => m.version), ['1.2.0', '2.1.0']);
       expect(available.first.repoUrl, repo);
       final stream = await service.resolve(media);
       expect(stream.toJson(), {

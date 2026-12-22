@@ -9,6 +9,11 @@ class MemoryStorage extends Fake implements SharedPreferencesAsync {
   final values = <String, String>{};
 
   @override
+  Future<Set<String>> getKeys({Set<String>? allowList}) async => values.keys
+      .where((key) => allowList == null || allowList.contains(key))
+      .toSet();
+
+  @override
   Future<String?> getString(String key) async => values[key];
 
   @override
