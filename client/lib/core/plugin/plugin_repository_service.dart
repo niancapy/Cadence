@@ -49,6 +49,9 @@ class PluginRepositoryService {
   static const _indexPrefix = 'plugin.index:';
   static const _localPrefix = 'plugin.local:';
   static Completer<void>? _pendingChange;
+  static int _nextGeneration = 0;
+  static final _pendingSubscriptions = <Uri, int>{};
+  bool _subscriptionsBlocked = false;
   final Dio _dio;
   final SharedPreferencesAsync _storage;
   final bool _ownsDio;
@@ -124,14 +127,32 @@ class PluginRepositoryService {
     if (repo.scheme != 'https' || repo.hasFragment) {
       throw const FormatException('Expected HTTPS repository index');
     }
-    final index = await _fetch(repo);
-    final entries = _parse(repo, index);
-    await _serialized(() => _storage.setString('$_indexPrefix$repo', index));
-    return entries.values.map((entry) => entry.manifest).toList();
+    if (_subscriptionsBlocked) throw RepositoryNotSubscribedError();
+    final generation = _pendingSubscriptions[repo] = ++_nextGeneration;
+    try {
+      final index = await _fetch(repo);
+      final entries = _parse(repo, index);
+      await _serialized(() async {
+        if (_subscriptionsBlocked ||
+            _pendingSubscriptions[repo] != generation) {
+          throw RepositoryNotSubscribedError();
+        }
+        await _storage.setString('$_indexPrefix$repo', index);
+      });
+      if (_pendingSubscriptions[repo] != generation) {
+        throw RepositoryNotSubscribedError();
+      }
+      return entries.values.map((entry) => entry.manifest).toList();
+    } finally {
+      if (_pendingSubscriptions[repo] == generation) {
+        _pendingSubscriptions.remove(repo);
+      }
+    }
   }
 
   Future<void> unsubscribe(String repoUrl) async {
     final repo = pluginHttpUri(repoUrl);
+    _pendingSubscriptions.remove(repo);
     await _serialized(() async {
       await _storage.remove('$_indexPrefix$repo');
       final prefix = 'plugin.script:[${jsonEncode(repo.toString())},';
@@ -139,6 +160,20 @@ class PluginRepositoryService {
         if (key.startsWith(prefix)) await _storage.remove(key);
       }
     });
+  }
+
+  // Keep the damaged catalog intact until the user explicitly resets it.
+  void quarantineSubscriptions() {
+    _subscriptionsBlocked = true;
+  }
+
+  Future<void> resetSubscriptions() async {
+    for (final key in await _storage.getKeys()) {
+      if (key.startsWith(_indexPrefix)) {
+        await unsubscribe(key.substring(_indexPrefix.length));
+      }
+    }
+    _subscriptionsBlocked = false;
   }
 
   Future<void> removeLocalPlugin(String pluginId) =>
@@ -155,6 +190,7 @@ class PluginRepositoryService {
   }
 
   Future<String> _subscribedIndex(Uri repo) async {
+    if (_subscriptionsBlocked) throw RepositoryNotSubscribedError();
     final index = await _storage.getString('$_indexPrefix$repo');
     if (index == null) throw RepositoryNotSubscribedError();
     return index;
@@ -202,7 +238,7 @@ class PluginRepositoryService {
     final plugins = <PluginManifest>[];
     final keys = (await _storage.getKeys()).toList()..sort();
     for (final key in keys) {
-      if (key.startsWith(_indexPrefix)) {
+      if (!_subscriptionsBlocked && key.startsWith(_indexPrefix)) {
         final repo = pluginHttpUri(key.substring(_indexPrefix.length));
         final index = await _storage.getString(key);
         if (index == null) continue;
@@ -218,23 +254,45 @@ class PluginRepositoryService {
     return plugins;
   }
 
+  Future<Map<String, dynamic>> _localRegistration(String pluginId) async {
+    final raw = await _storage.getString('$_localPrefix$pluginId');
+    if (raw == null) throw StateError('请先在本机导入插件「$pluginId」');
+    return jsonDecode(raw) as Map<String, dynamic>;
+  }
+
+  _Entry _subscribedPlugin(Uri repo, String index, String pluginId) {
+    final entry = _parse(repo, index)[pluginId];
+    if (entry == null) throw StateError('Plugin not in subscribed index');
+    return entry;
+  }
+
+  /// Reusing an open player needs fresh authorization but no script execution.
+  Future<void> checkPlaybackAuthorization(SharedMediaDescriptor media) =>
+      _serialized(() async {
+        await _requireEnabled(media.pluginId);
+        if (media.repoUrl == PluginManifest.localRepoUrl) {
+          _localManifest(
+              media.pluginId, await _localRegistration(media.pluginId));
+        } else {
+          final repo = pluginHttpUri(media.repoUrl);
+          _subscribedPlugin(repo, await _subscribedIndex(repo), media.pluginId);
+        }
+      });
+
   /// The caller owns the returned runtime and must dispose it.
   Future<JsPluginRuntime> ensureInstalled(
       {required String repoUrl, required String pluginId}) async {
     if (repoUrl == PluginManifest.localRepoUrl) {
       return _serialized(() async {
         await _requireEnabled(pluginId);
-        final raw = await _storage.getString('$_localPrefix$pluginId');
-        if (raw == null) throw StateError('请先在本机导入插件「$pluginId」');
-        final data = jsonDecode(raw);
+        final data = await _localRegistration(pluginId);
         return _load(_localManifest(pluginId, data), data['source']);
       });
     }
     await _requireEnabled(pluginId);
     final repo = pluginHttpUri(repoUrl);
     final index = await _subscribedIndex(repo);
-    final entry = _parse(repo, index)[pluginId];
-    if (entry == null) throw StateError('Plugin not in subscribed index');
+    final entry = _subscribedPlugin(repo, index, pluginId);
     final key = _cacheKey(entry);
     final cached = await _storage.getString(key);
     final code = cached ?? await _fetch(entry.script);
@@ -268,6 +326,7 @@ class PluginRepositoryService {
   }
 
   Future<List<PluginUpdateInfo>> checkForUpdates() async {
+    if (_subscriptionsBlocked) throw RepositoryNotSubscribedError();
     final keys = await _storage.getKeys();
     final updates = <PluginUpdateInfo>[];
     for (final key in keys.where((key) => key.startsWith(_indexPrefix))) {
@@ -275,14 +334,20 @@ class PluginRepositoryService {
       final index = await _storage.getString(key);
       if (index == null) continue;
       final entries = _parse(repo, index);
-      final installed =
-          entries.values.where((e) => keys.contains(_cacheKey(e)));
+      final installed = <_Entry>[
+        for (final entry in entries.values)
+          if (keys.contains(_cacheKey(entry)) &&
+              await isPluginEnabled(entry.manifest.id))
+            entry,
+      ];
       if (installed.isEmpty) continue;
       final latest = _parse(repo, await _fetch(repo));
       for (final entry in installed) {
         final current = entry.manifest;
         final next = latest[current.id]?.manifest;
-        if (next != null && _isNewer(next.version, current.version)) {
+        if (next != null &&
+            _isNewer(next.version, current.version) &&
+            await isPluginEnabled(current.id)) {
           updates.add(PluginUpdateInfo(current: current, latest: next));
         }
       }
@@ -303,7 +368,10 @@ class PluginRepositoryService {
     final repo = pluginHttpUri(current.repoUrl);
     final latest = _parse(repo, await _fetch(repo))[pluginId];
     if (latest == null) throw StateError('Plugin not in latest index');
-    if (!_isNewer(latest.manifest.version, current.version)) return current;
+    if (!_isNewer(latest.manifest.version, current.version)) {
+      throw StateError(
+          '远端版本 ${latest.manifest.version} 不高于已安装版本 ${current.version}，请重新检查更新');
+    }
     final code = await _fetch(latest.script);
 
     // Publish just the verified entry, leaving other plugins pinned.

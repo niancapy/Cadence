@@ -548,8 +548,8 @@ class SyncSessionController extends ChangeNotifier {
 
     await localPlayer.runRemoteAction(() async {
       final diff = (localPlayer.currentPositionMs - posMs).abs();
-      if (diff >= _deadzoneMs) {
-        await localPlayer.player.seek(Duration(milliseconds: posMs));
+      if (action == 'SEEK' || diff >= _deadzoneMs) {
+        await localPlayer.seekTo(Duration(milliseconds: posMs));
       }
       if (generation != _generation) return;
       await localPlayer.player.setRate(localPlayer.baseSpeed);

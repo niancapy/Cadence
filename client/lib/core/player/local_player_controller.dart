@@ -189,10 +189,16 @@ class LocalPlayerController extends ChangeNotifier {
     }
     if (id != _openId) return;
     final reuse = !solo && currentMedia?.sameEpisode(descriptor) == true;
-    // Built-in episodes have no repository and use the local catalog.
-    final resolve = descriptor.repoUrl.isEmpty
-        ? resolveStream
-        : repository?.resolve ?? resolveStream;
+    // Only the hub can resolve legacy coordinates with no repository URL.
+    final sourceRepository = descriptor.repoUrl.isEmpty ? null : repository;
+    final resolve = sourceRepository?.resolve ?? resolveStream;
+    if (reuse) {
+      if (sourceRepository != null) {
+        await sourceRepository.checkPlaybackAuthorization(descriptor);
+      } else {
+        await resolve(descriptor);
+      }
+    }
     final source = reuse ? null : await resolve(descriptor);
     if (id != _openId) return;
     await runRemoteAction(() async {
@@ -242,9 +248,13 @@ class LocalPlayerController extends ChangeNotifier {
     }
   }
 
-  Future<void> seekByUser(Duration target) async {
+  Future<void> seekTo(Duration target) {
     if (_outputSeek != null) _outputSeek = () => target;
-    await _runGuarded(() => player.seek(target));
+    return player.seek(target);
+  }
+
+  Future<void> seekByUser(Duration target) async {
+    await _runGuarded(() => seekTo(target));
     onUserSeek?.call(target.inMilliseconds);
     await _persistLocalProgress(positionMs: target.inMilliseconds);
   }

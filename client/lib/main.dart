@@ -68,12 +68,8 @@ PluginHubController createPluginHub(PluginRepositoryService repository) {
           ),
       ],
     ),
-    onApplyUpdates: (updates) async {
-      for (final update in updates) {
-        await repository.updatePlugin(update.latest.id,
-            repoUrl: update.repoUrl);
-      }
-    },
+    onApplyUpdates: (update) =>
+        repository.updatePlugin(update.latest.id, repoUrl: update.repoUrl),
     onSearchPlugin: (plugin, keyword) async {
       if (PluginHubController.isBuiltInPlugin(plugin)) {
         return LocalCatalogItem.searchBuiltIn(keyword);

@@ -55,6 +55,16 @@ void main() {
     });
   });
 
+  test('reusing an episode without a repository URL respects the hub switch',
+      () async {
+    final media = LocalCatalogItem.builtInCatalog.first.descriptor;
+    session.attachSpace(_duo);
+    expect(await socket.exchange('LOAD_MEDIA', media.toJson()), 'CLIENT_READY');
+    await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
+    expect(await socket.exchange('LOAD_MEDIA', media.toJson()), 'PEER_STATUS');
+    expect(session.mediaError?.cause, PluginDisabledError);
+  });
+
   testWidgets(
       'Duo card on Together tab restores the saved episode and reconnects as the original device',
       (tester) async {

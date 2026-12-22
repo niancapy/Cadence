@@ -27,7 +27,7 @@ SDK 调用失败会拒绝 Promise。加载失败清空当前清单。宿主校�
 | `getPlayUrl(epId)` | `url`、`format`、`headers`。只交给本机播放器，原样传递 `Referer`、`User-Agent` 等请求头。 |
 
 ## 插件管理
-[应用入口的 createPluginHub](../../../client/lib/main.dart) 将插件中心、独看和共看接入同一份仓库服务。内置片库在本机查找，其他片源的搜索和详情通过 `ensureInstalled` 获取运行时，用完立即释放。插件中心从本地脚本的 `manifest.version` 字符串字面量读取版本，由仓库服务校验脚本声明与登记信息。更新检查只读，用户确认后逐项按仓库和 ID 升级。
+[应用入口的 createPluginHub](../../../client/lib/main.dart) 将插件中心、独看和共看接入同一份仓库服务。内置片库在本机查找，其他片源的搜索和详情通过 `ensureInstalled` 获取运行时，用完立即释放。插件中心从本地脚本的 `manifest.version` 字符串字面量读取版本，由仓库服务校验脚本声明与登记信息。本地导入或订阅成功后若界面清单保存失败，先撤销核心登记再回滚列表。订阅清单损坏时暂停仓库授权，保留原文并禁止写入。显式重置会撤销所有旧仓库并清理对应脚本缓存。
 
 [PluginRepositoryService](../../../client/lib/core/plugin/plugin_repository_service.dart) 的下列方法均异步执行。仓库地址和插件 ID 共同确定脚本来源，调用方应保留搜索命中的 `plugin.repoUrl` 和 `plugin.id`。
 
@@ -38,15 +38,15 @@ SDK 调用失败会拒绝 Promise。加载失败清空当前清单。宿主校�
 | `importLocalPlugin(id:, name:, version:, sourceCode:)` | 在 QuickJS 校验可信脚本。ID 允许字母、数字、下划线、短横线和分段用的点，禁止媒体直链标识。脚本可省略清单，已有清单须与输入匹配。通过后一次写入清单和脚本，返回 `isLocalCustom == true` 的清单。同 ID 再导入可替换本地版本，校验失败保留原件。 |
 | `unsubscribe(repoUrl)` | 先撤销仓库授权，再清理该仓库各版本的脚本缓存。后续安装和共看解析抛出 `RepositoryNotSubscribedError`。 |
 | `removeLocalPlugin(pluginId)` | 删除本地清单和脚本，后续点播提示重新导入。两种移除操作均保留 SDK 用户数据和按 ID 记录的启停偏好。 |
-| `checkForUpdates()` | 只读检查当前快照已有缓存的插件，按仓库重取 HTTPS 索引，按点分数字逐段比较版本。返回 `List<PluginUpdateInfo>`，含 `current`、`latest` 两份清单。索引请求或校验失败向调用方报错。 |
-| `updatePlugin(pluginId, repoUrl: ...)` | 同 ID 出现在多个订阅时需指定仓库。每次升级重新下载脚本，通过 QuickJS 和清单校验后写入独立版本缓存，再一次写回索引切换所选条目。失败保留原版本，重试时重新验证下载内容。 |
+| `checkForUpdates()` | 只读检查当前快照已有缓存且已启用的插件，按仓库重取 HTTPS 索引，按点分数字逐段比较版本。返回 `List<PluginUpdateInfo>`，含 `current`、`latest` 两份清单。索引请求或校验失败向调用方报错。 |
+| `updatePlugin(pluginId, repoUrl: ...)` | 同 ID 出现在多个订阅时需指定仓库。每次升级重新下载脚本，通过 QuickJS 和清单校验后写入独立版本缓存，再一次写回索引切换所选条目。远端版本不再高于当前版本时拒绝升级。成功返回实际安装的清单。批量操作仅持久化成功项的实际版本，失败项显示原因并可单独重试。 |
 | `searchAcrossEnabledPlugins(keyword)` | 并行搜索已启用的订阅插件和本地插件。返回 `PluginSearchResult`，`items` 中每项含 `plugin` 和 `item`，`failures` 中每个 `PluginSearchFailure` 含 `plugin` 和 `error`。单源脚本下载和异步搜索分别限时 30 秒，失败保留其他源的结果。 |
 
 本地插件使用独立的 `local://custom` 命名空间。共看时各端须自行导入相同 ID 的可信脚本，缺失时提示本机导入。脚本和 SDK 存储只在本机使用。
 
 ## 逻辑坐标与缺源对齐
 - 独看按搜索、详情、选集、解析顺序执行。共看时 `LOAD_MEDIA` 只传 `plugin_id`、`repo_url`、`media_id`、`line_index`、`ep_id`、`title`、`start_position_ms` 和可选展示字段 `episode_title`。解析和热升级发送前均按[服务端规则](sync-server.md)检查三个逻辑标识，拦截空值和直链。
-- [仓库服务](../../../client/lib/core/plugin/plugin_repository_service.dart)的 `subscribe(repoUrl)` 由本机显式订阅或刷新 HTTPS 索引。脚本须同源，下载禁用重定向。索引包含重复 ID、缺失字段或无效地址时保留上次有效订阅。
+- [仓库服务](../../../client/lib/core/plugin/plugin_repository_service.dart)的 `subscribe(repoUrl)` 由本机显式订阅或刷新 HTTPS 索引。同一规范化仓库地址只接受最新订阅请求的响应，退订立即作废在途请求，写盘前在串行区内复核请求代数。脚本须同源，下载禁用重定向。索引包含重复 ID、缺失字段或无效地址时保留上次有效订阅。
 - `ensureInstalled(repoUrl: ..., pluginId: ...)` 统一检查启用状态。`local://custom` 核对本机登记 ID，远端仓库按订阅快照、插件 ID、版本与脚本地址复用本机缓存，缺失时下载。安装和升级均在执行下载的脚本前复核授权。调用方负责对返回的运行时执行 `dispose()`。
 - [播放与同步](player-sync-client.md)通过 `PluginRepositoryService.resolve(SharedMediaDescriptor)` 自动安装已订阅的缺失插件、调用 `getPlayUrl` 并释放上下文。未订阅时抛出 `RepositoryNotSubscribedError`（兼容 `StateError`），订阅须由本机明确发起。安装或解析失败时会话上报暂离，只有成功定位和暂停后才可发送 `CLIENT_READY`。注入方负责释放仓库服务。
 - [演示源](../../../plugins-repo/examples/mock_vod_demo.js) 1.2.0 保留 `bbb_demo_ep1`、`sintel_demo_ep1` 首集坐标。Big Buck Bunny 主线 3 集、备用线 2 集，Sintel 正片与制作花絮共 2 集，Tears of Steel 1 集。8 个逻辑集号各自解析到独立的公网流，播放格式以 `getPlayUrl` 返回的 `format` 为准。未知影片与集号会报错。已订阅的客户端需刷新仓库索引以获取新版本。

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cadence_client/core/player/local_player_controller.dart';
 import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
@@ -63,6 +65,12 @@ class _FullPreferences extends Fake implements SharedPreferences {
 
   @override
   Future<bool> setString(String key, String value) async => false;
+}
+
+class _ThrowingPreferences extends _FullPreferences {
+  @override
+  Future<bool> setString(String key, String value) async =>
+      throw StateError('disk full');
 }
 
 void main() {
@@ -150,6 +158,189 @@ void main() {
     dio.close(force: true);
   });
 
+  test('unsubscribing during refresh invalidates the late index and UI write',
+      () async {
+    final hub = createPluginHub(repository);
+    addTearDown(hub.dispose);
+    await hub.subscribeRepository(repo);
+    await repository.resolve(episode);
+    final started = Completer<void>();
+    final resume = Completer<void>();
+    dio.interceptors.insert(0,
+        InterceptorsWrapper(onRequest: (options, handler) async {
+      started.complete();
+      await resume.future;
+      handler.next(options);
+    }));
+    final refresh =
+        hub.subscribeRepository('https://EXAMPLE.org:443/index.json');
+    await started.future;
+    expect(hub.isSubscribing(repo), isTrue);
+    await expectLater(
+        hub.subscribeRepository(repo),
+        throwsA(isA<PluginHubException>()
+            .having((e) => e.message, 'already refreshing', contains('正在刷新'))));
+    await hub.removeRepository(repo);
+    resume.complete();
+    await expectLater(
+        refresh,
+        throwsA(isA<PluginHubException>()
+            .having((e) => e.message, 'revoked', contains('订阅'))));
+    expect(hub.repositories, isEmpty);
+    expect(hub.isSubscribing(repo), isFalse);
+    await hub.loadSavedRepositories();
+    expect(hub.repositories, isEmpty);
+    await expectLater(repository.resolve(episode),
+        throwsA(isA<RepositoryNotSubscribedError>()));
+  });
+
+  test('a newer subscription supersedes an older in-flight index', () async {
+    final started = Completer<void>();
+    final resume = Completer<void>();
+    dio.interceptors.insert(0,
+        InterceptorsWrapper(onRequest: (options, handler) async {
+      if (started.isCompleted) return handler.next(options);
+      started.complete();
+      await resume.future;
+      handler.resolve(Response(
+          requestOptions: options, statusCode: 200, data: '{"plugins":[]}'));
+    }));
+    final old = repository.subscribe('https://EXAMPLE.org:443/index.json');
+    await started.future;
+    await repository.subscribe(repo);
+    resume.complete();
+    await expectLater(old, throwsA(isA<RepositoryNotSubscribedError>()));
+    expect((await repository.listPlugins()).single.id, 'demo');
+  });
+
+  test('thrown preference errors revoke subscriptions before propagating',
+      () async {
+    final hub = PluginHubController(
+      repositoryService: repository,
+      onUnsubscribeRepo: repository.unsubscribe,
+      prefsProvider: () async => _ThrowingPreferences(),
+    );
+    addTearDown(hub.dispose);
+    await expectLater(
+        hub.subscribeRepository(repo),
+        throwsA(isA<PluginHubException>()
+            .having((e) => e.message, 'write', contains('disk full'))));
+    await expectLater(repository.resolve(episode),
+        throwsA(isA<RepositoryNotSubscribedError>()));
+    expect(hub.repositories, isEmpty);
+  });
+
+  test('failed subscription persistence revokes the real repository', () async {
+    final hub = PluginHubController(
+      repositoryService: repository,
+      onUnsubscribeRepo: repository.unsubscribe,
+      prefsProvider: () async => _FullPreferences(),
+    );
+    addTearDown(hub.dispose);
+    await expectLater(
+        hub.subscribeRepository(repo),
+        throwsA(isA<PluginHubException>()
+            .having((e) => e.message, 'write', contains('保存订阅'))));
+    expect(hub.repositories, isEmpty);
+    await expectLater(repository.resolve(episode),
+        throwsA(isA<RepositoryNotSubscribedError>()));
+    expect(requests, [repo]);
+  });
+
+  test('failed local persistence revokes the real QuickJS registration',
+      () async {
+    final wired = createPluginHub(repository);
+    addTearDown(wired.dispose);
+    final hub = PluginHubController(
+      repositoryService: repository,
+      onImportLocalPlugin: wired.onImportLocalPlugin,
+      onRemoveLocalPlugin: wired.onRemoveLocalPlugin,
+      prefsProvider: () async => _FullPreferences(),
+    );
+    addTearDown(hub.dispose);
+    await expectLater(
+        hub.importLocalPlugin(id: 'demo', name: 'Demo', code: '''
+      globalThis.manifest = {id:"demo",name:"Demo",version:"1",type:"video"};
+      async function search() {}
+      async function getDetail() {}
+      async function getPlayUrl() { return {url:"https://cdn.test/a.mp4",format:"mp4"}; }
+    '''),
+        throwsA(isA<PluginHubException>()
+            .having((e) => e.message, 'write', contains('保存本地'))));
+    expect(hub.localPlugins, isEmpty);
+    final media = SharedMediaDescriptor.fromJson(
+        {...coordinates, 'repo_url': 'local://custom'});
+    await expectLater(
+        repository.resolve(media),
+        throwsA(isA<StateError>()
+            .having((e) => e.message, 'revoked', contains('本机导入'))));
+  });
+
+  test('corrupt subscription JSON blocks authorization and writes until reset',
+      () async {
+    const key = 'cadence_subscribed_plugin_repos_v1';
+    SharedPreferences.setMockInitialValues({key: '[broken'});
+    await repository.subscribe(repo);
+    final hub = createPluginHub(repository);
+    addTearDown(hub.dispose);
+    await hub.loadSavedRepositories();
+    expect(hub.hasCorruptedReposStorage, isTrue);
+    await expectLater(
+        hub.subscribeRepository(repo),
+        throwsA(isA<PluginHubException>()
+            .having((e) => e.message, 'corruption', contains('损坏'))));
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(key), '[broken');
+    await expectLater(repository.resolve(episode),
+        throwsA(isA<RepositoryNotSubscribedError>()));
+    expect(requests, [repo]);
+    await hub.resetCorruptedReposStorage();
+    expect(prefs.getString(key), isNull);
+    await expectLater(repository.resolve(episode),
+        throwsA(isA<RepositoryNotSubscribedError>()));
+    await hub.subscribeRepository(repo);
+    expect((await repository.resolve(episode)).headers, headers);
+  });
+
+  for (final revoke in ['disable', 'unsubscribe']) {
+    test('same-episode LOAD_MEDIA rechecks authorization after $revoke',
+        () async {
+      start();
+      addTearDown(finish);
+      final hub = createPluginHub(repository);
+      addTearDown(hub.dispose);
+      final plugin = (await hub.subscribeRepository(repo)).single;
+      session.attachSpace(room);
+      expect(await socket.exchange('LOAD_MEDIA', coordinates), 'CLIENT_READY');
+      if (revoke == 'disable') {
+        await hub.setPluginEnabled(plugin, false);
+      } else {
+        await hub.removeRepository(repo);
+      }
+      expect(await socket.exchange('LOAD_MEDIA', coordinates), 'PEER_STATUS');
+      expect(
+          session.mediaError?.cause,
+          revoke == 'disable'
+              ? PluginDisabledError
+              : RepositoryNotSubscribedError);
+      expect(socket.sent.map((event) => event.$1),
+          ['CLIENT_READY', 'PEER_STATUS']);
+      expect(platform.opened, hasLength(1));
+      expect(requests, [repo, script]);
+    });
+  }
+
+  test('disabled cached entries are excluded from update checks', () async {
+    final hub = createPluginHub(repository);
+    addTearDown(hub.dispose);
+    final plugin = (await hub.subscribeRepository(repo)).single;
+    await repository.resolve(episode);
+    await hub.setPluginEnabled(plugin, false);
+    version = '2';
+    expect((await hub.checkForUpdates()).updates, isEmpty);
+    expect(requests, [repo, script]);
+  });
+
   test('hub disable blocks cached LOAD_MEDIA until re-enabled', () async {
     start();
     addTearDown(finish);
@@ -217,6 +408,8 @@ void main() {
   });
 
   test('hub local import and removal share the room registration', () async {
+    start();
+    addTearDown(finish);
     final hub = createPluginHub(repository);
     addTearDown(hub.dispose);
     final plugin =
@@ -234,7 +427,11 @@ void main() {
     expect(hit.item.title, 'Demo');
     expect((await hub.getDetail(plugin, hit.item.mediaId)).title, 'series');
     expect((await hub.resolveStream(media)).url, 'https://cdn.test/ep1.mp4');
+    session.attachSpace(room);
+    expect(await socket.exchange('LOAD_MEDIA', media.toJson()), 'CLIENT_READY');
     await hub.removeLocalPlugin('demo');
+    expect(await socket.exchange('LOAD_MEDIA', media.toJson()), 'PEER_STATUS');
+    expect(session.mediaError?.cause, StateError);
     await expectLater(
         repository.resolve(media),
         throwsA(isA<StateError>().having(

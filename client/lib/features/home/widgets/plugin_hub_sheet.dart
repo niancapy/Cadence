@@ -183,7 +183,6 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
 
   /// Null means searching across all enabled plugins.
   PluginManifest? _selectedPlugin;
-  bool _refreshing = false;
   String? _statusNotice;
   bool _statusIsError = false;
 
@@ -358,13 +357,19 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     }
   }
 
-  Future<void> _resetCorruptedLocalStorage() async {
+  Future<void> _resetCorruptedStorage({required bool repositories}) async {
     try {
-      await widget.pluginHub.resetCorruptedLocalPluginsStorage();
+      if (repositories) {
+        await widget.pluginHub.resetCorruptedReposStorage();
+      } else {
+        await widget.pluginHub.resetCorruptedLocalPluginsStorage();
+      }
       if (mounted) {
         setState(() {
           _statusIsError = false;
-          _statusNotice = '已重置损坏的本地片源清单，现在可以重新导入';
+          _statusNotice = repositories
+              ? '已撤销旧订阅，现在可以重新添加仓库'
+              : '已重置损坏的本地片源清单，现在可以重新导入';
         });
       }
     } on PluginHubException catch (e) {
@@ -379,7 +384,6 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
 
   Future<void> _refreshRepo(String repoUrl) async {
     setState(() {
-      _refreshing = true;
       _statusNotice = null;
     });
     try {
@@ -396,8 +400,6 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
           _statusNotice = e.message;
         });
       }
-    } finally {
-      if (mounted) setState(() => _refreshing = false);
     }
   }
 
@@ -597,10 +599,15 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                   ),
                 ),
               ],
-              if (widget.pluginHub.hasCorruptedLocalPluginsStorage) ...[
+              for (final repositories in [
+                if (widget.pluginHub.hasCorruptedReposStorage) true,
+                if (widget.pluginHub.hasCorruptedLocalPluginsStorage) false,
+              ]) ...[
                 const SizedBox(height: 16),
                 Container(
-                  key: const ValueKey('plugin_corrupted_storage_banner'),
+                  key: ValueKey(repositories
+                      ? 'plugin_corrupted_repos_banner'
+                      : 'plugin_corrupted_storage_banner'),
                   width: double.infinity,
                   padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
                   decoration: BoxDecoration(
@@ -617,8 +624,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          widget.pluginHub.localPluginsStorageError ??
-                              '本机自定义片源清单已损坏，未自动清空原始数据',
+                          repositories
+                              ? '订阅清单已损坏，已暂停仓库授权。重置将撤销所有旧订阅。'
+                              : widget.pluginHub.localPluginsStorageError!,
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: colorScheme.onErrorContainer,
                           ),
@@ -626,10 +634,12 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                       ),
                       const SizedBox(width: 8),
                       TextButton(
-                        key: const ValueKey(
-                          'plugin_reset_corrupted_storage_btn',
+                        key: ValueKey(repositories
+                            ? 'plugin_reset_corrupted_repos_btn'
+                            : 'plugin_reset_corrupted_storage_btn'),
+                        onPressed: () => _resetCorruptedStorage(
+                          repositories: repositories,
                         ),
-                        onPressed: _resetCorruptedLocalStorage,
                         child: Text(
                           '重置清单',
                           style: TextStyle(color: colorScheme.onErrorContainer),
@@ -658,7 +668,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
 
     final checkUpdatesBtn = TextButton.icon(
       key: const ValueKey('plugin_check_updates_btn'),
-      onPressed: checking ? null : _handleCheckUpdates,
+      onPressed: checking || widget.pluginHub.hasCorruptedReposStorage
+          ? null
+          : _handleCheckUpdates,
       style: TextButton.styleFrom(
         minimumSize: const Size(48, 48),
       ),
@@ -694,7 +706,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
 
     final addSubBtn = FilledButton.tonalIcon(
       key: const ValueKey('plugin_open_subscribe_btn'),
-      onPressed: _openAddSubscriptionDialog,
+      onPressed: widget.pluginHub.hasCorruptedReposStorage
+          ? null
+          : _openAddSubscriptionDialog,
       style: FilledButton.styleFrom(
         minimumSize: const Size(48, 48),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -933,7 +947,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                               minWidth: 48,
                               minHeight: 48,
                             ),
-                            onPressed: _refreshing
+                            onPressed: widget.pluginHub.isSubscribing(repo.repoUrl)
                                 ? null
                                 : () => _refreshRepo(repo.repoUrl),
                             icon: const Icon(Icons.refresh_rounded, size: 19),

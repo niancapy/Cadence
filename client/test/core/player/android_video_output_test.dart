@@ -1,11 +1,14 @@
 import 'dart:async';
 
 import 'package:cadence_client/core/player/local_player_controller.dart';
+import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../sync/test_socket.dart';
 import 'test_player.dart';
 
 class _Streams extends Fake implements PlayerStream {
@@ -45,6 +48,11 @@ class _AndroidPlayer extends Fake implements NativePlayer {
     await seekReply?.future;
     if (reportPosition) state = state.copyWith(position: duration);
     stream.completions.add(false);
+  }
+
+  @override
+  Future<void> setRate(double rate, {bool synchronized = true}) async {
+    state = state.copyWith(rate: rate);
   }
 
   @override
@@ -202,6 +210,36 @@ void main() {
     expect(local.isPlaying, isTrue);
     expect(seeks, [25000, 0]);
     local.dispose();
+  });
+
+  test('explicit remote SEEK at zero replaces the pending EGL resume target',
+      () async {
+    start(TargetPlatform.android);
+    addTearDown(local.dispose);
+    final socket = TestSocket();
+    final session =
+        SyncSessionController(localPlayer: local, createClient: (_) => socket);
+    addTearDown(session.dispose);
+    local.currentMedia = episode.copyWith(startPositionMs: 10000);
+    session.attachSpace(const SpaceCredentials(
+      serverBaseUrl: 'https://relay.test',
+      spaceId: 'room',
+      spaceName: 'Test',
+      mode: SessionMode.duoPrivate,
+      deviceId: 'me',
+      nickname: '我',
+      token: '',
+    ));
+    native.log(gpuFailure);
+    await pumpEventQueue();
+    socket.receive('PLAY_STATE',
+        {'action': 'SEEK', 'position_ms': 0, 'is_playing': false});
+    await pumpEventQueue();
+    await native.onConfigured!('yes');
+    await pumpEventQueue();
+    expect(native.writes, [...recovery, 'seek=0', 'seek=0']);
+    expect(local.currentPositionMs, 0);
+    expect(socket.sent, isEmpty);
   });
 
   test('a remote seek and pause supersede the pending user position', () async {

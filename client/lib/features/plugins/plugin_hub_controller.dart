@@ -256,8 +256,8 @@ typedef RepoUnsubscribeBridge = Future<void> Function(String repoUrl);
 typedef PluginUpdateCheckBridge = Future<PluginUpdateCheckResult> Function(
   List<SubscribedRepoRecord> repositories,
 );
-typedef PluginUpdateApplyBridge = Future<void> Function(
-  List<PluginUpdateItem> updates,
+typedef PluginUpdateApplyBridge = Future<PluginManifest> Function(
+  PluginUpdateItem update,
 );
 typedef LocalPluginImportBridge = Future<PluginManifest> Function({
   required String id,
@@ -320,8 +320,7 @@ class PluginHubController extends ChangeNotifier {
   final Set<String> _disabledPlugins = <String>{};
   final Set<String> _verifiedRemotePlugins = <String>{};
   List<PluginUpdateItem> _availableUpdates = const [];
-  final Map<String, SubscribedRepoRecord> _pendingRepoUpdates =
-      <String, SubscribedRepoRecord>{};
+  final _subscribing = <String>{};
   bool _checkingUpdates = false;
   bool _applyingUpdates = false;
   bool _loaded = false;
@@ -385,6 +384,8 @@ class PluginHubController extends ChangeNotifier {
 
   bool get hasCorruptedReposStorage => _reposStorageCorrupted;
 
+  bool isSubscribing(String repoUrl) => _subscribing.contains(repoUrl);
+
   String? get reposStorageError => _reposStorageError;
 
   /// All available video plugins: built-in demo, locally imported, then repos.
@@ -432,7 +433,7 @@ class PluginHubController extends ChangeNotifier {
     _reposStorageCorrupted = false;
     _reposStorageError = null;
     final rawRepos = prefs.getString(_reposStorageKey);
-    if (rawRepos == null || rawRepos.isEmpty) {
+    if (rawRepos == null) {
       _repositories = const [];
     } else {
       try {
@@ -440,17 +441,18 @@ class PluginHubController extends ChangeNotifier {
         if (decoded is! List) {
           throw const FormatException('Invalid repositories JSON root');
         }
-        _repositories = decoded
-            .map((e) {
-              if (e is! Map) {
-                throw const FormatException('Invalid repository record');
-              }
-              return SubscribedRepoRecord.fromJson(
-                Map<String, dynamic>.from(e),
-              );
-            })
-            .where((r) => r.repoUrl.isNotEmpty)
-            .toList();
+        _repositories = decoded.map((e) {
+          if (e is! Map<String, dynamic> || e['plugins'] is! List) {
+            throw const FormatException('Invalid repository record');
+          }
+          final record = SubscribedRepoRecord.fromJson(e);
+          final uri = pluginHttpUri(record.repoUrl);
+          if (uri.scheme != 'https' || uri.hasFragment ||
+              (e['plugins'] as List).length != record.plugins.length) {
+            throw const FormatException('Invalid repository record');
+          }
+          return record;
+        }).toList();
       } on FormatException {
         _repositories = const [];
         _reposStorageCorrupted = true;
@@ -460,6 +462,11 @@ class PluginHubController extends ChangeNotifier {
         _reposStorageCorrupted = true;
         _reposStorageError = '本机订阅仓库记录已损坏，未自动清空原始数据';
       }
+    }
+
+    if (_reposStorageCorrupted) {
+      repositoryService.quarantineSubscriptions();
+      _availableUpdates = const [];
     }
 
     _localPluginsStorageCorrupted = false;
@@ -527,7 +534,27 @@ class PluginHubController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> resetCorruptedReposStorage() async {
+    if (!_reposStorageCorrupted) return;
+    final prefs = await _prefsProvider();
+    await repositoryService.resetSubscriptions();
+    if (!await prefs.remove(_reposStorageKey)) {
+      throw const PluginHubException('重置损坏的订阅清单失败，请检查存储权限后重试');
+    }
+    _reposStorageCorrupted = false;
+    _reposStorageError = null;
+    _verifiedRemotePlugins.clear();
+    _availableUpdates = const [];
+    _bumpCatalogRevision();
+    notifyListeners();
+  }
+
+  void _requireHealthyRepos() {
+    if (_reposStorageCorrupted) throw PluginHubException(_reposStorageError!);
+  }
+
   Future<void> _persistRepositories() async {
+    _requireHealthyRepos();
     final prefs = await _prefsProvider();
     final saved = await prefs.setString(
       _reposStorageKey,
@@ -608,6 +635,11 @@ class PluginHubController extends ChangeNotifier {
       throw PluginHubException(formatPluginError(e));
     }
 
+    if (!enabled) {
+      _availableUpdates = _availableUpdates
+          .where((item) => isPluginEnabled(item.latest))
+          .toList();
+    }
     _bumpCatalogRevision();
     notifyListeners();
   }
@@ -687,9 +719,9 @@ class PluginHubController extends ChangeNotifier {
     final trimmedId = id.trim();
     final trimmedCode = code.trim();
 
-    final prevLocalPlugins = List<LocalPluginRecord>.from(_localPlugins);
-    final prevDisabled = Set<String>.from(_disabledPlugins);
-
+    final oldKey = pluginKey(localPluginRepoUrl, trimmedId);
+    final wasDisabled = _disabledPlugins.contains(oldKey);
+    PluginManifest? registered;
     try {
       final manifest = onImportLocalPlugin != null
           ? await onImportLocalPlugin!(
@@ -705,6 +737,7 @@ class PluginHubController extends ChangeNotifier {
               repoUrl: localPluginRepoUrl,
             );
 
+      if (onImportLocalPlugin != null) registered = manifest;
       if (manifest.id != trimmedId) {
         throw PluginHubException(
           '脚本内声明的 manifest.id（${manifest.id}）与填写的片源标识（$trimmedId）不一致，已拒绝导入',
@@ -730,19 +763,25 @@ class PluginHubController extends ChangeNotifier {
         record,
         ..._localPlugins.where((item) => item.manifest.id != trimmedId),
       ];
-      _disabledPlugins.remove(
-        pluginKey(normalizedManifest.repoUrl, normalizedManifest.id),
-      );
+      if (_disabledPlugins.remove(oldKey)) await _persistDisabledPlugins();
       await _persistLocalPlugins();
-      await _persistDisabledPlugins();
       _bumpCatalogRevision();
       notifyListeners();
       return normalizedManifest;
     } catch (e) {
-      _localPlugins = prevLocalPlugins;
-      _disabledPlugins
-        ..clear()
-        ..addAll(prevDisabled);
+      try {
+        if (registered != null) {
+          if (onRemoveLocalPlugin != null) {
+            await onRemoveLocalPlugin!(registered);
+          } else {
+            await repositoryService.removeLocalPlugin(registered.id);
+          }
+        }
+      } finally {
+        _localPlugins =
+            _localPlugins.where((p) => p.manifest.id != trimmedId).toList();
+        if (wasDisabled) _disabledPlugins.add(oldKey);
+      }
       if (e is PluginHubException) rethrow;
       throw PluginHubException(formatPluginError(e));
     }
@@ -792,6 +831,7 @@ class PluginHubController extends ChangeNotifier {
   /// Validates and subscribes an HTTPS repository `index.json` via
   /// `PluginRepositoryService.subscribe`.
   Future<List<PluginManifest>> subscribeRepository(String rawUrl) async {
+    _requireHealthyRepos();
     final trimmed = rawUrl.trim();
     if (trimmed.isEmpty) {
       throw const PluginHubException('请输入 HTTPS 插件仓库 index.json 地址');
@@ -807,15 +847,16 @@ class PluginHubController extends ChangeNotifier {
       throw const PluginHubException('仓库地址不得包含凭证或 # 片段');
     }
 
-    final prevRepos = List<SubscribedRepoRecord>.from(_repositories);
-    final prevPending =
-        Map<String, SubscribedRepoRecord>.from(_pendingRepoUpdates);
-    final prevUpdates = List<PluginUpdateItem>.from(_availableUpdates);
-
+    final normalizedUrl = parsed.toString();
+    if (!_subscribing.add(normalizedUrl)) {
+      throw const PluginHubException('该仓库正在刷新，请稍后重试');
+    }
+    notifyListeners();
+    final previous = _repositories.where((r) => r.repoUrl == normalizedUrl);
+    SubscribedRepoRecord? record;
     try {
-      final manifests = await repositoryService.subscribe(trimmed);
-      final normalizedUrl = parsed.toString();
-      final record = SubscribedRepoRecord(
+      final manifests = await repositoryService.subscribe(normalizedUrl);
+      record = SubscribedRepoRecord(
         repoUrl: normalizedUrl,
         plugins: manifests,
         subscribedAtMs: DateTime.now().millisecondsSinceEpoch,
@@ -824,24 +865,33 @@ class PluginHubController extends ChangeNotifier {
         record,
         ..._repositories.where((r) => r.repoUrl != normalizedUrl),
       ];
-      _pendingRepoUpdates.remove(normalizedUrl);
+      await _persistRepositories();
+      if (!_repositories.contains(record)) throw RepositoryNotSubscribedError();
       _availableUpdates = _availableUpdates
           .where((item) => item.repoUrl != normalizedUrl)
           .toList();
-      await _persistRepositories();
-      _reposStorageCorrupted = false;
-      _reposStorageError = null;
       _bumpCatalogRevision();
-      notifyListeners();
       return manifests;
     } catch (e) {
-      _repositories = prevRepos;
-      _pendingRepoUpdates
-        ..clear()
-        ..addAll(prevPending);
-      _availableUpdates = prevUpdates;
+      // A rejected network response never owned a registration to roll back.
+      if (record != null && _repositories.contains(record)) {
+        try {
+          final revoke = onUnsubscribeRepo ?? repositoryService.unsubscribe;
+          await revoke(normalizedUrl);
+        } finally {
+          if (_repositories.contains(record)) {
+            _repositories = [
+              ...previous,
+              ..._repositories.where((item) => item != record),
+            ];
+          }
+        }
+      }
       if (e is PluginHubException) rethrow;
       throw PluginHubException(formatPluginError(e));
+    } finally {
+      _subscribing.remove(normalizedUrl);
+      notifyListeners();
     }
   }
 
@@ -850,28 +900,23 @@ class PluginHubController extends ChangeNotifier {
   /// on failure.
   Future<void> removeRepository(String repoUrl) async {
     final exists = _repositories.any((r) => r.repoUrl == repoUrl);
-    if (!exists) return;
+    if (!exists && !_subscribing.contains(repoUrl)) return;
 
-    if (onUnsubscribeRepo != null) {
-      try {
-        await onUnsubscribeRepo!(repoUrl);
-      } catch (e) {
-        if (e is PluginHubException) rethrow;
-        throw PluginHubException(formatPluginError(e));
-      }
+    try {
+      await (onUnsubscribeRepo ?? repositoryService.unsubscribe)(repoUrl);
+    } catch (e) {
+      if (e is PluginHubException) rethrow;
+      throw PluginHubException(formatPluginError(e));
     }
 
     final prevRepos = List<SubscribedRepoRecord>.from(_repositories);
     final prevVerified = Set<String>.from(_verifiedRemotePlugins);
     final prevDisabled = Set<String>.from(_disabledPlugins);
-    final prevPending =
-        Map<String, SubscribedRepoRecord>.from(_pendingRepoUpdates);
     final prevUpdates = List<PluginUpdateItem>.from(_availableUpdates);
 
     _repositories = _repositories.where((r) => r.repoUrl != repoUrl).toList();
     _verifiedRemotePlugins.removeWhere((k) => k.startsWith('$repoUrl::'));
     _disabledPlugins.removeWhere((k) => k.startsWith('$repoUrl::'));
-    _pendingRepoUpdates.remove(repoUrl);
     _availableUpdates =
         _availableUpdates.where((item) => item.repoUrl != repoUrl).toList();
     try {
@@ -885,9 +930,6 @@ class PluginHubController extends ChangeNotifier {
       _disabledPlugins
         ..clear()
         ..addAll(prevDisabled);
-      _pendingRepoUpdates
-        ..clear()
-        ..addAll(prevPending);
       _availableUpdates = prevUpdates;
       if (e is PluginHubException) rethrow;
       throw PluginHubException(formatPluginError(e));
@@ -901,6 +943,7 @@ class PluginHubController extends ChangeNotifier {
   /// version updates or newly added plugins. Never invokes
   /// `PluginRepositoryService.subscribe` or mutates active persisted indexes.
   Future<PluginUpdateCheckResult> checkForUpdates() async {
+    _requireHealthyRepos();
     if (_checkingUpdates) {
       return PluginUpdateCheckResult(updates: _availableUpdates);
     }
@@ -916,14 +959,12 @@ class PluginHubController extends ChangeNotifier {
 
       if (_repositories.isEmpty) {
         _availableUpdates = const [];
-        _pendingRepoUpdates.clear();
         notifyListeners();
         return const PluginUpdateCheckResult();
       }
 
       final foundUpdates = <PluginUpdateItem>[];
       final failedRepos = <String>[];
-      final pending = <String, SubscribedRepoRecord>{};
 
       final ownsClient = _readOnlyDio == null;
       final client = _readOnlyDio ??
@@ -942,11 +983,10 @@ class PluginHubController extends ChangeNotifier {
             final currentById = {
               for (final p in repo.plugins) p.id: p,
             };
-            var repoChanged = false;
             for (final latest in latestManifests) {
+              if (!isPluginEnabled(latest)) continue;
               final current = currentById[latest.id];
               if (current == null || current.version != latest.version) {
-                repoChanged = true;
                 foundUpdates.add(
                   PluginUpdateItem(
                     repoUrl: repo.repoUrl,
@@ -956,13 +996,6 @@ class PluginHubController extends ChangeNotifier {
                 );
               }
             }
-            if (repoChanged) {
-              pending[repo.repoUrl] = SubscribedRepoRecord(
-                repoUrl: repo.repoUrl,
-                plugins: latestManifests,
-                subscribedAtMs: DateTime.now().millisecondsSinceEpoch,
-              );
-            }
           } catch (_) {
             failedRepos.add(repo.repoUrl);
           }
@@ -971,9 +1004,6 @@ class PluginHubController extends ChangeNotifier {
         if (ownsClient) client.close(force: true);
       }
 
-      _pendingRepoUpdates
-        ..clear()
-        ..addAll(pending);
       _availableUpdates = List.unmodifiable(foundUpdates);
       notifyListeners();
       return PluginUpdateCheckResult(
@@ -1036,70 +1066,60 @@ class PluginHubController extends ChangeNotifier {
   /// Applies pending updates discovered by [checkForUpdates] only after explicit
   /// user confirmation.
   Future<int> applyAvailableUpdates() async {
+    _requireHealthyRepos();
     if (_availableUpdates.isEmpty || _applyingUpdates) return 0;
     _applyingUpdates = true;
     notifyListeners();
 
-    final prevRepos = List<SubscribedRepoRecord>.from(_repositories);
+    final candidates = _availableUpdates;
     try {
-      final appliedCount = _availableUpdates.length;
-      if (onApplyUpdates != null) {
-        await onApplyUpdates!(_availableUpdates);
-        if (_pendingRepoUpdates.isNotEmpty) {
-          _repositories = _repositories.map((repo) {
-            return _pendingRepoUpdates[repo.repoUrl] ?? repo;
-          }).toList();
-        } else {
-          final byRepo = <String, Map<String, PluginManifest>>{};
-          for (final item in _availableUpdates) {
-            byRepo.putIfAbsent(item.repoUrl, () => {})[item.latest.id] =
-                item.latest;
-          }
-          _repositories = _repositories.map((repo) {
-            final repoPatch = byRepo[repo.repoUrl];
-            if (repoPatch == null) return repo;
-            final updated = <PluginManifest>[
-              for (final p in repo.plugins) repoPatch[p.id] ?? p,
-              for (final entry in repoPatch.entries)
-                if (!repo.plugins.any((p) => p.id == entry.key)) entry.value,
-            ];
-            return SubscribedRepoRecord(
-              repoUrl: repo.repoUrl,
-              plugins: updated,
-              subscribedAtMs: DateTime.now().millisecondsSinceEpoch,
-            );
-          }).toList();
+      final apply = onApplyUpdates;
+      if (apply == null) {
+        for (final url in candidates.map((item) => item.repoUrl).toSet()) {
+          await subscribeRepository(url);
         }
-      } else {
-        // Commit the updated index into PluginRepositoryService only now that
-        // the user explicitly confirmed applying updates.
-        final targetRepos = {
-          for (final item in _availableUpdates) item.repoUrl,
-        };
-        final committed = <String, SubscribedRepoRecord>{};
-        for (final repoUrl in targetRepos) {
-          final latestManifests = await repositoryService.subscribe(repoUrl);
-          committed[repoUrl] = SubscribedRepoRecord(
-            repoUrl: repoUrl,
-            plugins: latestManifests,
-            subscribedAtMs: DateTime.now().millisecondsSinceEpoch,
-          );
-        }
-        _repositories = _repositories.map((repo) {
-          return committed[repo.repoUrl] ?? repo;
-        }).toList();
+        return candidates.length;
       }
 
-      await _persistRepositories();
-      _pendingRepoUpdates.clear();
-      _availableUpdates = const [];
-      _bumpCatalogRevision();
-      notifyListeners();
-      return appliedCount;
-    } catch (e) {
-      _repositories = prevRepos;
-      if (e is PluginHubException) rethrow;
-      throw PluginHubException(formatPluginError(e));
+      final installed = <String, PluginManifest>{};
+      final failures = <String>[];
+      for (final item in candidates) {
+        final key = pluginKey(item.repoUrl, item.latest.id);
+        try {
+          installed[key] = await apply(item);
+        } on Exception catch (error) {
+          failures.add('${item.latest.id}：${formatPluginError(error)}');
+        } on StateError catch (error) {
+          failures.add('${item.latest.id}：${formatPluginError(error)}');
+        }
+      }
+
+      if (installed.isNotEmpty) {
+        _repositories = [
+          for (final repo in _repositories)
+            SubscribedRepoRecord(
+              repoUrl: repo.repoUrl,
+              subscribedAtMs: repo.subscribedAtMs,
+              plugins: [
+                for (final p in repo.plugins)
+                  installed[pluginKey(repo.repoUrl, p.id)] ?? p,
+              ],
+            ),
+        ];
+        _availableUpdates = _availableUpdates
+            .where((item) =>
+                !installed.containsKey(pluginKey(item.repoUrl, item.latest.id)))
+            .toList();
+        _bumpCatalogRevision();
+        await _persistRepositories();
+      }
+      if (failures.isNotEmpty) {
+        throw PluginHubException([
+          for (final p in installed.values) '已更新 ${p.id} 至 v${p.version}',
+          for (final failure in failures) '更新失败 $failure',
+        ].join('\n'));
+      }
+      return installed.length;
     } finally {
       _applyingUpdates = false;
       notifyListeners();
@@ -1297,6 +1317,9 @@ class PluginHubController extends ChangeNotifier {
 
     // Built-in offline demo source (zero server / zero subscription required)
     if (effectiveRepo.isEmpty && descriptor.pluginId == builtInDemoManifest.id) {
+      if (!isPluginEnabled(builtInDemoManifest)) {
+        throw PluginDisabledError(descriptor.pluginId);
+      }
       resolveState.value = MediaResolveState(
         phase: MediaResolvePhase.resolvingStream,
         descriptor: descriptor,

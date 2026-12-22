@@ -14,7 +14,7 @@
 
 仅在 Android 原生播放器上，`LocalPlayerController` 从 `stream.log` 捕获首条 `vo/gpu` 或其子模块的 `EGL_BAD_ATTRIBUTE`、`Could not create EGL context` 或 `Failed initializing any suitable GPU context`。此时开始观察 mpv 的 `vo`。首次通知和 Surface 重挂后插件写回 `gpu` 时，依次设置 `vo=mediacodec_embed`、`hwdec=mediacodec`、`vid=1`，在原 `Player` 上重新启用视频轨。Surface 分离时的 `null` 和降级自身产生的通知均跳过。控制器释放时注销监听。
 
-若首次降级前已完成续播或同步定位，视频轨失效可能让进度归零。降级时先记下当前进度，进度已归零时使用本集起点。等待 `vo-configured=yes` 期间，同集新定位优先。用户拖动直接更新目标，包括显式跳回零点。远端操作直接调用 `Player.seek`，控制器利用 `media_kit` 1.2.6 每次定位发出的 `completed=false` 区分定位与单纯暂停或调速，优先记录操作完成时的新进度。若位置通知晚到，输出就绪时再读一次。远端命令仍在执行或新进度尚未上报时，交由该命令完成定位，跳过旧目标。
+若首次降级前已完成续播或同步定位，视频轨失效可能让进度归零。降级时先记下当前进度，进度已归零时使用本集起点。等待 `vo-configured=yes` 期间，同集新定位优先。用户拖动直接更新目标，包括显式跳回零点。远端显式 `SEEK` 与用户拖动都通过 `seekTo` 更新待恢复目标，即使原始进度为零也会执行跳转。其他远端操作中，控制器利用 `media_kit` 1.2.6 每次定位发出的 `completed=false` 区分定位与单纯暂停或调速，优先记录操作完成时的新进度。若位置通知晚到，输出就绪时再读一次。远端命令仍在执行或新进度尚未上报时，交由该命令完成定位，跳过旧目标。
 
 输出就绪后，恢复定位最多执行一次，沿用播放器当前的播放或暂停状态。内部定位经过 `runRemoteAction`，在执行期间及最后一个重叠操作结束后 350 ms 内抑制回发，只有用户主动定位才调用 `onUserSeek`。换片或后续 Surface 重挂时跳过旧起点。模拟器上首次定位可能落在目标之后的关键帧。
 
@@ -29,7 +29,7 @@
 
 ## 热升级与热卸载
 1. `attachSpace` 按需创建双人或多人连接。热升级发起端收到首个 `ROOM_SNAPSHOT` 时，以当前集和此刻的播放位置构造 `LOAD_MEDIA.start_position_ms`。可选展示字段 `episode_title` 为空时省略。普通加入采用快照的 `position_ms`，暂停态定位后保持暂停。
-2. [SharedMediaDescriptor.sameEpisode](../../../client/lib/core/protocol/ws_models.dart) 同时比较仓库、插件、媒体、线路和集 ID。相同坐标复用原流，其余重新解析。换片或加入正在播放的房间时，定位暂停成功才发 `CLIENT_READY`，等待 `PLAY_AT` 定时起播。等待时长超过 15 秒或解析异常时提示重试并上报暂离。
+2. [SharedMediaDescriptor.sameEpisode](../../../client/lib/core/protocol/ws_models.dart) 同时比较仓库、插件、媒体、线路和集 ID。相同坐标复用原流前，仓库服务复核插件开关和订阅索引中的登记，或本地脚本是否仍存在。撤权时上报暂离，跳过 `CLIENT_READY`。其余坐标重新解析。换片或加入正在播放的房间时，定位暂停成功才发 `CLIENT_READY`，等待 `PLAY_AT` 定时起播。等待时长超过 15 秒或解析异常时提示重试并上报暂离。
 3. `HOST_ONLY` 下普通成员暂停时进入 `DETACHED`，只影响本机。`RESYNC_ME` 请求单播追平。暂时断线走重连，主动退出走 `detachToSoloMode`，取消订阅、连接和播放定时器，恢复基速并继续独看。退出、新快照或换片会使旧的异步准备结果失效。
 
 应用启动时，`SpaceApiClient` 与会话共用一份凭证存储，插件中心与会话共用一份 `PluginRepositoryService`。独看首播、切集与远端换片都在本机解析。内置片库用空 `repo_url` 标识，优先使用本地目录，即使订阅仓库含有同名插件也能独看。

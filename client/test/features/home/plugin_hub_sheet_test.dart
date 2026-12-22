@@ -11,6 +11,8 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/plugin/test_runtime.dart';
+
 class _InMemoryPrefsAsync extends Fake implements SharedPreferencesAsync {
   final Map<String, String> values = <String, String>{};
 
@@ -586,7 +588,7 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
             ],
           );
         },
-        onApplyUpdates: (_) async {},
+        onApplyUpdates: (update) async => update.latest,
       );
       addTearDown(hub.dispose);
 
@@ -640,8 +642,11 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
 
       SharedPreferences.setMockInitialValues({
         'cadence_local_plugins_v1': '{invalid-json',
+        'cadence_subscribed_plugin_repos_v1': '[invalid-json',
       });
-      final hub = PluginHubController();
+      final repository = PluginRepositoryService(storage: MemoryStorage());
+      addTearDown(repository.dispose);
+      final hub = PluginHubController(repositoryService: repository);
       await hub.loadSavedRepositories();
       addTearDown(hub.dispose);
 
@@ -664,6 +669,14 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
         findsOneWidget,
       );
       final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('cadence_local_plugins_v1'), '{invalid-json');
+      expect(prefs.getString('cadence_subscribed_plugin_repos_v1'), '[invalid-json');
+      final subscribe = find.byKey(const ValueKey('plugin_open_subscribe_btn'));
+      expect(tester.widget<FilledButton>(subscribe).onPressed, isNull);
+      await tester.tap(find.byKey(const ValueKey('plugin_reset_corrupted_repos_btn')));
+      await tester.pumpAndSettle();
+      expect(prefs.getString('cadence_subscribed_plugin_repos_v1'), isNull);
+      expect(tester.widget<FilledButton>(subscribe).onPressed, isNotNull);
       expect(prefs.getString('cadence_local_plugins_v1'), '{invalid-json');
 
       // Explicit reset clears the banner

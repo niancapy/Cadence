@@ -604,8 +604,9 @@ async function getPlayUrl(epId) { return { url: 'https://example.test/a.m3u8', f
             ),
           ],
         ),
-        onApplyUpdates: (_) async {
+        onApplyUpdates: (update) async {
           applied = true;
+          return update.latest;
         },
       );
       addTearDown(hub.dispose);

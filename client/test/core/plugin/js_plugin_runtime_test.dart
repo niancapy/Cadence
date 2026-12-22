@@ -5,8 +5,11 @@ import 'dart:io';
 import 'package:cadence_client/core/plugin/js_plugin_runtime.dart';
 import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
+import 'package:cadence_client/main.dart' show createPluginHub;
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'test_runtime.dart';
 
@@ -429,6 +432,49 @@ void main() {
       final result = await search;
       expect(result.failures.single.pluginId, 'maccms_v10_template');
       expect(result.failures.single.error, isA<TimeoutException>());
+    });
+
+    test(
+        'batch persists the actual advanced version and rejects a reverted candidate',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final hub = createPluginHub(service);
+      addTearDown(hub.dispose);
+      await hub.subscribeRepository(repo);
+      await service.resolve(media);
+      (await service.ensureInstalled(
+              repoUrl: repo, pluginId: 'maccms_v10_template'))
+          .dispose();
+      final original = files[repo]!;
+      files[repo] = original
+          .replaceFirst('1.2.0', '1.3.0')
+          .replaceFirst('2.1.0', '2.2.0');
+      final candidates = await hub.checkForUpdates();
+      expect(
+          candidates.updates.map((u) => u.latest.version), ['1.3.0', '2.2.0']);
+      files[repo] = original.replaceFirst('1.2.0', '1.4.0');
+      files[demo] = files[demo]!.replaceFirst('1.2.0', '1.4.0');
+      await expectLater(
+          hub.applyAvailableUpdates(),
+          throwsA(isA<PluginHubException>()
+              .having((e) => e.message, 'installed', contains('1.4.0'))
+              .having(
+                  (e) => e.message, 'failed', contains('maccms_v10_template'))
+              .having((e) => e.message, 'reason', contains('版本'))));
+      expect(hub.availableUpdates.single.latest.id, 'maccms_v10_template');
+      expect((await service.listPlugins()).map((p) => p.version),
+          ['1.4.0', '2.1.0']);
+      final restored = createPluginHub(service);
+      addTearDown(restored.dispose);
+      await restored.loadSavedRepositories();
+      expect(restored.repositories.single.plugins.map((p) => p.version),
+          ['1.4.0', '2.1.0']);
+      files[repo] = files[repo]!.replaceFirst('2.1.0', '2.3.0');
+      files[template] = files[template]!.replaceFirst('2.1.0', '2.3.0');
+      expect(await hub.applyAvailableUpdates(), 1);
+      expect(hub.availableUpdates, isEmpty);
+      expect(hub.repositories.single.plugins.map((p) => p.version),
+          ['1.4.0', '2.3.0']);
     });
 
     test(
