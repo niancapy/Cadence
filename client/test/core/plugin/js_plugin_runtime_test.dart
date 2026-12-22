@@ -1,5 +1,5 @@
-import 'dart:convert';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:cadence_client/core/plugin/js_plugin_runtime.dart';
@@ -9,6 +9,16 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'test_runtime.dart';
+
+class _FailingIndexStorage extends MemoryStorage {
+  @override
+  Future<void> setString(String key, String value) async {
+    if (key.startsWith('plugin.index:')) {
+      throw const FileSystemException('write failed');
+    }
+    await super.setString(key, value);
+  }
+}
 
 const fixture = '''
   globalThis.manifest = {id: 'a', name: 'Test', version: '1.0.0', type: 'video'};
@@ -209,6 +219,133 @@ void main() {
       expect((await reopened.resolve(media)).format, 'hls');
     });
 
+    test(
+        'the registration key owns storage even if a stored local record is swapped',
+        () async {
+      final local = await service.importLocalPlugin(
+          id: 'a', name: 'Test', version: '1.0.0', sourceCode: fixture);
+      final registered =
+          await service.ensureInstalled(repoUrl: local.repoUrl, pluginId: 'a');
+      addTearDown(registered.dispose);
+      await registered.search('private');
+      final original = Map.of(storage.values);
+      await expectLater(
+          service.importLocalPlugin(
+              id: 'b', name: 'Test', version: '1.0.0', sourceCode: fixture),
+          throwsFormatException);
+      expect(storage.values, original);
+      storage.values['plugin.local:b'] = storage.values['plugin.local:a']!;
+      await expectLater(
+          service.ensureInstalled(repoUrl: local.repoUrl, pluginId: 'b'),
+          throwsFormatException);
+      expect((await registered.search('private')).single.title, 'saved');
+    });
+
+    test('standalone code cannot reuse a registered plugin storage key',
+        () async {
+      final local = await service.importLocalPlugin(
+          id: 'a', name: 'Test', version: '1.0.0', sourceCode: fixture);
+      final registered =
+          await service.ensureInstalled(repoUrl: local.repoUrl, pluginId: 'a');
+      addTearDown(registered.dispose);
+      await registered.search('private');
+      await runtime.loadPluginScript(fixture.replaceFirst("'saved'", "'other'"),
+          repoUrl: local.repoUrl);
+      expect((await runtime.search('private')).single.title, '');
+      expect((await registered.search('private')).single.title, 'saved');
+    });
+
+    test('disabling during download rejects the script before evaluation',
+        () async {
+      await service.subscribe(repo);
+      files[demo] = 'invalid syntax!';
+      dio.interceptors.insert(0,
+          InterceptorsWrapper(onRequest: (options, handler) async {
+        await service.setPluginEnabled('mock_vod_demo', false);
+        handler.next(options);
+      }));
+      await expectLater(
+          service.resolve(media), throwsA(isA<PluginDisabledError>()));
+      expect(storage.values.keys.where((k) => k.startsWith('plugin.script:')),
+          isEmpty);
+    });
+
+    test(
+        'unsubscribe revokes cached room playback across restarts and deletes all versions',
+        () async {
+      await service.subscribe(repo);
+      await service.resolve(media);
+      files[repo] = files[repo]!.replaceFirst('1.2.0', '1.3.0');
+      files[demo] = files[demo]!.replaceFirst('1.2.0', '1.3.0');
+      await service.updatePlugin(media.pluginId);
+      const otherRepo = 'https://repo.test/plugins/index.json.bak';
+      files[otherRepo] = files[repo]!;
+      await service.subscribe(otherRepo);
+      final other = SharedMediaDescriptor.fromJson(
+          {...media.toJson(), 'repo_url': otherRepo});
+      await service.resolve(other);
+      await service.unsubscribe(repo);
+      final reopened = PluginRepositoryService(dio: dio, storage: storage);
+      requests.clear();
+      files.clear();
+      await expectLater(reopened.resolve(media),
+          throwsA(isA<RepositoryNotSubscribedError>()));
+      await expectLater(
+          reopened.ensureInstalled(repoUrl: repo, pluginId: media.pluginId),
+          throwsA(isA<RepositoryNotSubscribedError>()));
+      expect((await reopened.resolve(other)).format, 'hls');
+      expect((await reopened.listPlugins()).map((m) => m.repoUrl),
+          [otherRepo, otherRepo]);
+      expect(storage.values.keys.where((k) => k.startsWith('plugin.script:')),
+          ['plugin.script:["$otherRepo","mock_vod_demo","1.3.0","$demo"]']);
+      expect(requests, isEmpty);
+    });
+
+    test('an in-flight update cannot reinstall after unsubscribe', () async {
+      await service.subscribe(repo);
+      await service.resolve(media);
+      files[repo] = files[repo]!.replaceFirst('1.2.0', '1.3.0');
+      files[demo] = 'invalid syntax!';
+      dio.interceptors.insert(0,
+          InterceptorsWrapper(onRequest: (options, handler) async {
+        if (options.uri.toString() == demo) await service.unsubscribe(repo);
+        handler.next(options);
+      }));
+      await expectLater(service.updatePlugin(media.pluginId),
+          throwsA(isA<RepositoryNotSubscribedError>()));
+      expect(await service.listPlugins(), isEmpty);
+      expect(storage.values.keys.where((k) => k.startsWith('plugin.script:')),
+          isEmpty);
+    });
+
+    test(
+        'local playback requires an enabled installation for both solo and room requests',
+        () async {
+      final local = await service.importLocalPlugin(
+          id: 'a', name: 'Test', version: '1.0.0', sourceCode: fixture);
+      expect(local.repoUrl, 'local://custom');
+      final request = SharedMediaDescriptor.fromJson(
+          {...media.toJson(), 'repo_url': 'local://custom', 'plugin_id': 'a'});
+      final solo =
+          await service.ensureInstalled(repoUrl: local.repoUrl, pluginId: 'a');
+      addTearDown(solo.dispose);
+      expect(
+          (await solo.getPlayUrl(request.epId)).url, 'https://cdn.test/a.mp4');
+      expect((await service.resolve(request)).url, 'https://cdn.test/a.mp4');
+      await service.setPluginEnabled('a', false);
+      await expectLater(
+          service.resolve(request), throwsA(isA<PluginDisabledError>()));
+      await service.setPluginEnabled('a', true);
+      await service.removeLocalPlugin('a');
+      final reopened = PluginRepositoryService(dio: dio, storage: storage);
+      await expectLater(
+          reopened.resolve(request),
+          throwsA(isA<StateError>()
+              .having((e) => e.message, 'message', contains('导入插件「a」'))));
+      expect(await reopened.listPlugins(), isEmpty);
+      expect(requests, isEmpty);
+    });
+
     test('local imports validate before replacement and reopen offline',
         () async {
       const script = '''
@@ -313,6 +450,40 @@ void main() {
       ]);
       expect((await service.listPlugins()).map((p) => p.version),
           ['1.3.0', '2.2.0']);
+    });
+
+    test(
+        'update checks are read-only and a broken release cannot activate a stale cached copy',
+        () async {
+      await service.subscribe(repo);
+      await service.resolve(media);
+      final newer = files[demo]!
+          .replaceFirst('1.2.0', '1.3.0')
+          .replaceFirst('Cadence Client', 'Updated');
+      files[repo] = files[repo]!.replaceFirst('1.2.0', '1.3.0');
+      final failing = _FailingIndexStorage()..values.addAll(storage.values);
+      final updating = PluginRepositoryService(dio: dio, storage: failing);
+      expect((await updating.checkForUpdates()).single.latestVersion, '1.3.0');
+      expect(requests, [repo, demo, repo]);
+      expect(failing.values, storage.values);
+      files[demo] = newer;
+      await expectLater(updating.updatePlugin(media.pluginId),
+          throwsA(isA<FileSystemException>()));
+      final afterFailure = Map.of(failing.values);
+      for (final broken in [
+        'function (',
+        newer.replaceFirst('mock_vod_demo', 'other')
+      ]) {
+        files[demo] = broken;
+        await expectLater(
+            updating.updatePlugin('mock_vod_demo'), throwsFormatException);
+        expect(failing.values, afterFailure);
+      }
+      files.clear();
+      final offline = PluginRepositoryService(dio: dio, storage: failing);
+      expect((await offline.listPlugins()).first.version, '1.2.0');
+      expect((await offline.resolve(media)).headers['User-Agent'],
+          'Mozilla/5.0 (Cadence Client)');
     });
 
     test(

@@ -11,7 +11,9 @@
 | HTTP | `sdk.http.request` 接受 `url`、`method`、`headers`、`query`、`body`，返回 `status`、`body`、`headers`。`get(url, headers)`、`post(url, body, headers)` 为简写。 |
 | HTML | `sdk.html.xpath(html, expr)` 返回匹配的属性字符串列表。 |
 | 编码与摘要 | `sdk.crypto.md5(text)`、`base64Encode(text)`、`base64Decode(text)`。 |
-| 本地存储 | `sdk.storage.get(key)`、`set(key, value)` 读写字符串，加载清单后按仓库地址和 `manifest.id` 隔离。缺键返回空字符串，写入成功返回 `ok`。旧版拼接键可能碰撞，新命名空间从空值开始。 |
+| 本地存储 | `sdk.storage.get(key)`、`set(key, value)` 读写字符串。宿主按登记的仓库地址和插件 ID 隔离。缺键返回空字符串，写入成功返回 `ok`。 |
+
+`loadPluginScript` 接受可选的宿主清单 `registration`。仓库服务传入订阅或导入时登记的身份，运行时先核对脚本声明的 ID、名称、版本、类型，再开放 SDK。清单不一致时抛出 `FormatException` 并关闭上下文。直接加载且省略 `registration` 的独立脚本使用单独的存储空间，从空值开始。已登记插件沿用原存储键。
 
 SDK 调用失败会拒绝 Promise。加载失败清空当前清单。宿主校验视频导出、逻辑集 ID、HTTP(S) 地址与字符串请求头。非法数据抛出 `FormatException`。异步导出等待上限为 30 秒，QuickJS 内存上限为 64 MiB。同步脚本执行仍须信任仓库，异步超时无法中断同步死循环。
 
@@ -32,8 +34,10 @@ SDK 调用失败会拒绝 Promise。加载失败清空当前清单。宿主校�
 | `listPlugins()` | 返回已订阅索引内的所有清单和本地导入清单，包含禁用和待下载的插件。 |
 | `setPluginEnabled(pluginId, enabled)`、`isPluginEnabled(pluginId)` | 按 ID 跨仓库持久化开关，默认启用。禁用后聚合搜索跳过该 ID，显式安装和共看解析抛出带启用提示的 `PluginDisabledError`（兼容 `StateError`）。 |
 | `importLocalPlugin(id:, name:, version:, sourceCode:)` | 在 QuickJS 校验可信脚本。ID 允许字母、数字、下划线、短横线和分段用的点，禁止媒体直链标识。脚本可省略清单，已有清单须与输入匹配。通过后一次写入清单和脚本，返回 `isLocalCustom == true` 的清单。同 ID 再导入可替换本地版本，校验失败保留原件。 |
-| `checkForUpdates()` | 对当前订阅快照已有缓存的插件，按仓库重取 HTTPS 索引，按点分数字逐段比较版本。返回 `List<PluginUpdateInfo>`，含 `current`、`latest` 两份清单。检查期间保留原订阅，索引请求或校验失败向调用方报错。 |
-| `updatePlugin(pluginId, repoUrl: ...)` | 同 ID 出现在多个订阅时需指定仓库。重新检查索引，下载并核验新版后仅替换所选条目，返回生效的清单。失败保留原版本。 |
+| `unsubscribe(repoUrl)` | 先撤销仓库授权，再清理该仓库各版本的脚本缓存。后续安装和共看解析抛出 `RepositoryNotSubscribedError`。 |
+| `removeLocalPlugin(pluginId)` | 删除本地清单和脚本，后续点播提示重新导入。两种移除操作均保留 SDK 用户数据和按 ID 记录的启停偏好。 |
+| `checkForUpdates()` | 只读检查当前快照已有缓存的插件，按仓库重取 HTTPS 索引，按点分数字逐段比较版本。返回 `List<PluginUpdateInfo>`，含 `current`、`latest` 两份清单。索引请求或校验失败向调用方报错。 |
+| `updatePlugin(pluginId, repoUrl: ...)` | 同 ID 出现在多个订阅时需指定仓库。每次升级重新下载脚本，通过 QuickJS 和清单校验后写入独立版本缓存，再一次写回索引切换所选条目。失败保留原版本，重试时重新验证下载内容。 |
 | `searchAcrossEnabledPlugins(keyword)` | 并行搜索已启用的订阅插件和本地插件。返回 `PluginSearchResult`，`items` 中每项含 `plugin` 和 `item`，`failures` 中每个 `PluginSearchFailure` 含 `plugin` 和 `error`。单源脚本下载和异步搜索分别限时 30 秒，失败保留其他源的结果。 |
 
 本地插件使用独立的 `local://custom` 命名空间。共看时各端须自行导入相同 ID 的可信脚本，缺失时提示本机导入。脚本和 SDK 存储只在本机使用。
@@ -41,7 +45,7 @@ SDK 调用失败会拒绝 Promise。加载失败清空当前清单。宿主校�
 ## 逻辑坐标与缺源对齐
 - 独看按搜索、详情、选集、解析顺序执行。共看时 `LOAD_MEDIA` 只传 `plugin_id`、`repo_url`、`media_id`、`line_index`、`ep_id`、`title`、`start_position_ms` 和可选展示字段 `episode_title`。解析和热升级发送前均按[服务端规则](sync-server.md)检查三个逻辑标识，拦截空值和直链。
 - [仓库服务](../../../client/lib/core/plugin/plugin_repository_service.dart)的 `subscribe(repoUrl)` 由本机显式订阅或刷新 HTTPS 索引。脚本须同源，下载禁用重定向。索引包含重复 ID、缺失字段或无效地址时保留上次有效订阅。
-- `ensureInstalled(repoUrl: ..., pluginId: ...)` 按订阅快照、插件 ID、版本与脚本地址复用本机缓存，缺失时下载。每次加载均核对 ID、名称、版本与视频类型，核对通过才缓存。调用方负责对返回的运行时执行 `dispose()`。
+- `ensureInstalled(repoUrl: ..., pluginId: ...)` 统一检查启用状态。`local://custom` 核对本机登记 ID，远端仓库按订阅快照、插件 ID、版本与脚本地址复用本机缓存，缺失时下载。安装和升级均在执行下载的脚本前复核授权。调用方负责对返回的运行时执行 `dispose()`。
 - [播放与同步](player-sync-client.md)通过 `PluginRepositoryService.resolve(SharedMediaDescriptor)` 自动安装已订阅的缺失插件、调用 `getPlayUrl` 并释放上下文。未订阅时抛出 `RepositoryNotSubscribedError`（兼容 `StateError`），订阅须由本机明确发起。安装或解析失败时会话上报暂离，只有成功定位和暂停后才可发送 `CLIENT_READY`。注入方负责释放仓库服务。
 - [演示源](../../../plugins-repo/examples/mock_vod_demo.js) 1.2.0 保留 `bbb_demo_ep1`、`sintel_demo_ep1` 首集坐标。Big Buck Bunny 主线 3 集、备用线 2 集，Sintel 正片与制作花絮共 2 集，Tears of Steel 1 集。8 个逻辑集号各自解析到独立的公网流，播放格式以 `getPlayUrl` 返回的 `format` 为准。未知影片与集号会报错。已订阅的客户端需刷新仓库索引以获取新版本。
 - [MacCMS 模板](../../../plugins-repo/templates/maccms_v10_template.js) 2.1.0 需配置站点与 Referer。集号格式为 `vod_id:原始线路下标:原始集下标`，下标从 0 起，在过滤无效条目前确定。界面的 `line_index` 可能与原始下标不同。线路以地址组为准，缺名时按原序号补名，空封面返回空字符串。每端取流时重新请求详情并查找该集，旧直链集号须重新选集。接口失败、缺失影片或分集均报错。

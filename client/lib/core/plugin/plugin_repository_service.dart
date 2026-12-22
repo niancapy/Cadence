@@ -48,7 +48,7 @@ class PluginDisabledError extends StateError {
 class PluginRepositoryService {
   static const _indexPrefix = 'plugin.index:';
   static const _localPrefix = 'plugin.local:';
-  static Future<void> _pendingIndexWrite = Future.value();
+  static Completer<void>? _pendingChange;
   final Dio _dio;
   final SharedPreferencesAsync _storage;
   final bool _ownsDio;
@@ -105,17 +105,15 @@ class PluginRepositoryService {
     return entries;
   }
 
-  // Keep read-modify-write operations on the same snapshot in order.
-  Future<void> _writeIndex(
-      Uri repo, FutureOr<String> Function(String key) build) async {
-    final previous = _pendingIndexWrite;
-    final done = Completer<void>();
-    _pendingIndexWrite = done.future;
-    await previous;
+  // Serialize trust changes and activation, never network requests.
+  Future<T> _serialized<T>(Future<T> Function() operation) async {
+    final previous = _pendingChange;
+    final done = _pendingChange = Completer<void>();
+    if (previous != null) await previous.future;
     try {
-      final key = '$_indexPrefix$repo';
-      await _storage.setString(key, await build(key));
+      return await operation();
     } finally {
+      if (_pendingChange == done) _pendingChange = null;
       done.complete();
     }
   }
@@ -128,15 +126,46 @@ class PluginRepositoryService {
     }
     final index = await _fetch(repo);
     final entries = _parse(repo, index);
-    await _writeIndex(repo, (_) => index);
+    await _serialized(() => _storage.setString('$_indexPrefix$repo', index));
     return entries.values.map((entry) => entry.manifest).toList();
   }
 
-  Future<void> setPluginEnabled(String pluginId, bool enabled) =>
-      _storage.setString('plugin.enabled:$pluginId', enabled.toString());
+  Future<void> unsubscribe(String repoUrl) async {
+    final repo = pluginHttpUri(repoUrl);
+    await _serialized(() async {
+      await _storage.remove('$_indexPrefix$repo');
+      final prefix = 'plugin.script:[${jsonEncode(repo.toString())},';
+      for (final key in await _storage.getKeys()) {
+        if (key.startsWith(prefix)) await _storage.remove(key);
+      }
+    });
+  }
+
+  Future<void> removeLocalPlugin(String pluginId) =>
+      _serialized(() => _storage.remove('$_localPrefix$pluginId'));
+
+  Future<void> setPluginEnabled(String pluginId, bool enabled) => _serialized(
+      () => _storage.setString('plugin.enabled:$pluginId', enabled.toString()));
 
   Future<bool> isPluginEnabled(String pluginId) async =>
       await _storage.getString('plugin.enabled:$pluginId') != 'false';
+
+  Future<void> _requireEnabled(String pluginId) async {
+    if (!await isPluginEnabled(pluginId)) throw PluginDisabledError(pluginId);
+  }
+
+  Future<String> _subscribedIndex(Uri repo) async {
+    final index = await _storage.getString('$_indexPrefix$repo');
+    if (index == null) throw RepositoryNotSubscribedError();
+    return index;
+  }
+
+  PluginManifest _localManifest(String id, Map<String, dynamic> data) {
+    if (data['id'] != id) {
+      throw const FormatException('Local plugin ID mismatch');
+    }
+    return PluginManifest.video(data, repoUrl: PluginManifest.localRepoUrl);
+  }
 
   Future<PluginManifest> importLocalPlugin({
     required String id,
@@ -159,12 +188,12 @@ class PluginRepositoryService {
         '$sourceCode\nglobalThis.manifest ??= ${jsonEncode(manifest.toJson())};';
     final runtime = await _load(manifest, code);
     runtime.dispose();
-    await _storage.setString(
+    await _serialized(() => _storage.setString(
         '$_localPrefix$id',
         jsonEncode({
           ...manifest.toJson(),
           'source': code,
-        }));
+        })));
     return manifest;
   }
 
@@ -175,12 +204,15 @@ class PluginRepositoryService {
     for (final key in keys) {
       if (key.startsWith(_indexPrefix)) {
         final repo = pluginHttpUri(key.substring(_indexPrefix.length));
-        final entries = _parse(repo, (await _storage.getString(key))!);
+        final index = await _storage.getString(key);
+        if (index == null) continue;
+        final entries = _parse(repo, index);
         plugins.addAll(entries.values.map((entry) => entry.manifest));
       } else if (key.startsWith(_localPrefix)) {
-        final data = jsonDecode((await _storage.getString(key))!);
-        plugins.add(
-            PluginManifest.video(data, repoUrl: PluginManifest.localRepoUrl));
+        final raw = await _storage.getString(key);
+        if (raw == null) continue;
+        plugins.add(_localManifest(
+            key.substring(_localPrefix.length), jsonDecode(raw)));
       }
     }
     return plugins;
@@ -189,29 +221,36 @@ class PluginRepositoryService {
   /// The caller owns the returned runtime and must dispose it.
   Future<JsPluginRuntime> ensureInstalled(
       {required String repoUrl, required String pluginId}) async {
-    if (!await isPluginEnabled(pluginId)) {
-      throw PluginDisabledError(pluginId);
-    }
     if (repoUrl == PluginManifest.localRepoUrl) {
-      final raw = await _storage.getString('$_localPrefix$pluginId');
-      if (raw == null) throw StateError('请先在本机导入插件「$pluginId」');
-      final data = jsonDecode(raw);
-      return _load(
-          PluginManifest.video(data, repoUrl: repoUrl), data['source']);
+      return _serialized(() async {
+        await _requireEnabled(pluginId);
+        final raw = await _storage.getString('$_localPrefix$pluginId');
+        if (raw == null) throw StateError('请先在本机导入插件「$pluginId」');
+        final data = jsonDecode(raw);
+        return _load(_localManifest(pluginId, data), data['source']);
+      });
     }
+    await _requireEnabled(pluginId);
     final repo = pluginHttpUri(repoUrl);
-    final index = await _storage.getString('$_indexPrefix$repo');
-    if (index == null) throw RepositoryNotSubscribedError();
+    final index = await _subscribedIndex(repo);
     final entry = _parse(repo, index)[pluginId];
     if (entry == null) throw StateError('Plugin not in subscribed index');
-    return _install(entry);
-  }
-
-  Future<JsPluginRuntime> _install(_Entry entry) async {
     final key = _cacheKey(entry);
     final cached = await _storage.getString(key);
     final code = cached ?? await _fetch(entry.script);
-    return _load(entry.manifest, code, cacheKey: cached == null ? key : null);
+    return _serialized(() async {
+      await _requireEnabled(pluginId);
+      final active = await _subscribedIndex(repo);
+      if (active != index) {
+        final current = _parse(repo, active)[pluginId];
+        if (current == null ||
+            _cacheKey(current) != key ||
+            current.manifest.name != entry.manifest.name) {
+          throw StateError('Plugin changed during install');
+        }
+      }
+      return _load(entry.manifest, code, cacheKey: cached == null ? key : null);
+    });
   }
 
   Future<JsPluginRuntime> _load(PluginManifest expected, String code,
@@ -219,13 +258,7 @@ class PluginRepositoryService {
     final runtime = JsPluginRuntime(dio: _dio, storage: _storage);
     var installed = false;
     try {
-      final actual =
-          await runtime.loadPluginScript(code, repoUrl: expected.repoUrl);
-      if (actual.id != expected.id ||
-          actual.version != expected.version ||
-          actual.name != expected.name) {
-        throw const FormatException('Plugin manifest differs from index');
-      }
+      await runtime.loadPluginScript(code, registration: expected);
       if (cacheKey != null) await _storage.setString(cacheKey, code);
       installed = true;
       return runtime;
@@ -239,7 +272,9 @@ class PluginRepositoryService {
     final updates = <PluginUpdateInfo>[];
     for (final key in keys.where((key) => key.startsWith(_indexPrefix))) {
       final repo = pluginHttpUri(key.substring(_indexPrefix.length));
-      final entries = _parse(repo, (await _storage.getString(key))!);
+      final index = await _storage.getString(key);
+      if (index == null) continue;
+      final entries = _parse(repo, index);
       final installed =
           entries.values.where((e) => keys.contains(_cacheKey(e)));
       if (installed.isEmpty) continue;
@@ -257,6 +292,7 @@ class PluginRepositoryService {
 
   Future<PluginManifest> updatePlugin(String pluginId,
       {String? repoUrl}) async {
+    await _requireEnabled(pluginId);
     final matches = (await listPlugins()).where((plugin) =>
         !plugin.isLocalCustom &&
         plugin.id == pluginId &&
@@ -268,21 +304,24 @@ class PluginRepositoryService {
     final latest = _parse(repo, await _fetch(repo))[pluginId];
     if (latest == null) throw StateError('Plugin not in latest index');
     if (!_isNewer(latest.manifest.version, current.version)) return current;
-    final runtime = await _install(latest);
-    runtime.dispose();
+    final code = await _fetch(latest.script);
 
     // Publish just the verified entry, leaving other plugins pinned.
-    await _writeIndex(repo, (key) async {
-      final index = jsonDecode((await _storage.getString(key))!);
+    await _serialized(() async {
+      await _requireEnabled(pluginId);
+      final index = jsonDecode(await _subscribedIndex(repo));
       final item =
           (index['plugins'] as List).singleWhere((p) => p['id'] == pluginId);
       if (item['version'] != current.version) {
         throw StateError('Plugin changed during update');
       }
+      final runtime =
+          await _load(latest.manifest, code, cacheKey: _cacheKey(latest));
+      runtime.dispose();
       item['name'] = latest.manifest.name;
       item['version'] = latest.manifest.version;
       item['script_url'] = latest.script.toString();
-      return jsonEncode(index);
+      await _storage.setString('$_indexPrefix$repo', jsonEncode(index));
     });
     return latest.manifest;
   }
