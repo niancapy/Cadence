@@ -1,0 +1,243 @@
+# 统一扩展规范（Extension Spec v2）
+
+> **读取时机**：修改 Spec v2 插件清单/索引、QuickJS `cadence.*` 宿主 SDK、按需懒安装仓库服务或 Keiyoushi 批量转换器前
+> **适用路径**：`client/lib/core/plugin/**, client/lib/features/plugins/**, plugins/**, plugins-repo/**, tools/keiyoushi-converter/**, shared/protocol/**`
+
+本文档定义 **Cadence Extension Spec v2** 统一插件与扩展仓库规范，在 **100% 向后兼容现网 v1 视频与漫画插件**的前提下，统一多类型媒体扩展接口、升级 QuickJS 宿主运行库（`cadence.*`）、建立面向百/千级扩展仓库的**按需懒安装 + `sha256` 完整性校验**机制，并为 Keiyoushi/Mihon 生态的通用批量转换提供稳定落点。配套调研数据与三轨施工方案见[Spec v2 与 Keiyoushi 通用转换器施工计划](../../plans/2026-12-23-extension-spec-v2-and-keiyoushi-converter-plan.md)。
+
+---
+
+## 一、设计原则与 v1/v2 边界清理
+
+1. **严守核心架构不变量与六条红线**（见[架构不变量](../invariants.md)、[漫画阅读与同步](comic-reader-sync.md)）：
+   - **红线 1（Local-First）**：订阅索引、按需安装、搜索、热门/最新浏览、详情与取图/取流全部在本机完成，零强制账号与中转服依赖。
+   - **红线 3（控制流与媒体流分离）**：插件只向房间与书架暴露**稳定逻辑 ID**（`plugin_id` / `media_id` / `chapter_id` / `ep_id`），**严禁**将图片直链、视频直链、网页 URL、签名参数或请求头写入同步消息、书签或日志。
+   - **红线 6（本机解析与逐项请求头透传）**：每页漫画图与每条视频流各自返回独立的 `httpHeaders`，由本机加载器原样透传；禁止向跨源重定向泄漏私有请求头。
+   - **Wave 4/5 授权与隔离红线**：仓库登记代次覆盖安装、更新、卸载、搜索、取页与缓存写入；脚本存储严格按宿主登记身份 `[repoUrl, pluginId]` 隔离，禁用、卸载或退订立即作废旧查询、旧页表与在途下载。
+2. **100% 向后兼容现网 v1 契约**（见[QuickJS 插件 SDK](plugin-sdk.md)）：
+   - 保留现有 v1 视频仓库入口 [plugins-repo/index.json](../../../plugins-repo/index.json) 与 v1 漫画演示仓库入口 [plugins/repo/comic-index.json](../../../plugins/repo/comic-index.json)，不改路径与结构，确保老客户端与全部现有 Node/Flutter 契约测试零破坏。
+   - 现网 v1 插件（缺 `schemaVersion` 或 `schemaVersion: 1`、使用 `globalThis.sdk`、`type` 字段、`search` 直接返回数组、视频导出 `getPlayUrl(epId)`、漫画导出单参 `getChapterPages(chapterId)`）在新宿主中零改动直接运行。
+3. **清理与统一旧仓库目录边界**：
+   - `plugins-repo/`：定位为 **v1 视频官方演示与模板兼容仓**（冻结契约，仅维护演示源与兼容性测试）。
+   - `plugins/repo/`：定位为 **v1 漫画离线演示兼容仓**（继续服务 `mock_comic_demo.js` 与现网联调）。
+   - `shared/protocol/extension-index.v2.schema.json`（Track A 落地）：Spec v2 索引与清单的唯一正式 JSON Schema 真源。
+   - `tools/keiyoushi-converter/`（Track B 落地）：通用批量转换器与精炼代表性夹具；批量生成的第三方站点插件与 `index.v2.json` 统一输出至独立可托管目录（默认 `dist/cadence-keiyoushi-repo/`，纳入 `.gitignore`，绝不把数百个第三方站点脚本硬塞进 Cadence 核心源码库污染 Git 历史）。
+
+---
+
+## 二、统一媒体类型与清单规范（Manifest v2）
+
+### 2.1 媒体类型枚举（`mediaType`）
+
+| 枚举值 | 状态 | 说明 |
+| --- | --- | --- |
+| `"video"` | 正式启用 | 影视/点播扩展，解析线路、剧集与视频流（HLS/MP4 等） |
+| `"comic"` | 正式启用 | 漫画/图文扩展，解析章节列表与逐页图片流 |
+| `"audio"` | 协议预留 | 音频/播客/听书扩展槽位（当前宿主解析器识别枚举并在执行前显式拒绝） |
+| `"novel"` | 协议预留 | 轻小说/文本阅读扩展槽位（当前宿主解析器识别枚举并在执行前显式拒绝） |
+
+### 2.2 统一清单字段（`globalThis.manifest` 与索引条目共用核心字段）
+
+| 字段 | 类型 | 必填（v2） | 规范与校验 |
+| --- | --- | --- | --- |
+| `schemaVersion` | `integer` | 是（固定 `2`） | v1 缺省视为 `1`；未知版本直接拒绝加载。 |
+| `id` | `string` | 是 | 全局/仓内唯一逻辑键，须同时满足 `^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$` 与 [protocol.v1.json](../../../shared/protocol/protocol.v1.json) 的 `ComicKey` / `LogicalID` 规则（禁空白、斜杠、查询串、URI 方案前缀及媒体后缀）。Keiyoushi 转换源统一规范为 `kei.<lang>.<slug>`（多源扩展为 `kei.<lang>.<slug>.<sourceSlug>`）。 |
+| `name` | `string` | 是 | 非空展示名称，满足 `PlainText` 规则（禁止混入 URL/请求头/控制字符）。 |
+| `mediaType` | `enum` | 是 | `"video" \| "comic"`（预留 `"audio" \| "novel"`）。v1 兼容别名 `type`；若同时出现 `mediaType` 与 `type`，两者必须相等，否则以 `FormatException` 拒绝。 |
+| `version` | `string` | 是 | 点分数字版本 `^\d+(?:\.\d+)*$`（如 `"1.6.12"`），逐段数值比较用于升级判定。 |
+| `lang` | `string` | 是 | BCP-47 / ISO-639 语言标识（如 `"zh"`、`"zh-Hans"`、`"zh-Hant"`、`"en"`、`"ja"`、`"ko"`、`"all"`）。v1 缺省归一化为 `"all"`。 |
+| `nsfw` | `boolean` | 是 | 是否包含成人内容。可选附加 `contentWarning`: `"safe" \| "mixed" \| "nsfw"`（对应 Keiyoushi `index.pb` `f7` 枚举 `1/2/3`，其中 `nsfw` 对应 `nsfw: true`，`safe`/`mixed` 对应 `nsfw: false`）。v1 缺省 `false`。 |
+| `baseUrl` | `string` | 否（在线源强烈建议） | 站点根 `http(s)://` 地址（经 `pluginHttpUri` 校验，无凭证无片段）。可选 `mirrors: string[]` 仅作本机备用域名。绝不写入房间同步协议。 |
+| `iconUrl` | `string` | 否 | 扩展图标 `https://` URL（或相对索引路径解析为同源/受信任 HTTPS 图标地址），仅本机商店展示。 |
+| `capabilities` | `string[]` | 是 | 显式声明导出能力集合，取自 `["popular", "latest", "search", "detail", "pages", "streams"]`。漫画扩展必含 `"search"`, `"detail"`, `"pages"`；视频扩展必含 `"search"`, `"detail"`, `"streams"`。v1 插件由宿主按类型自动补全默认能力集合。 |
+| `origin` | `object` | 否 | 上游溯源元数据（转换器生成）：`{ provider: "keiyoushi", pkg: string, sourceId?: string, theme?: string, commit: string, convertedBy: string }`。 |
+| `sha256` | `string` | 索引条目必填 | 脚本原始 UTF-8 字节流的 64 位小写十六进制 SHA-256 摘要（`^[0-9a-f]{64}$`）。脚本内部 `globalThis.manifest` 不必自包含 `sha256`；下载时由宿主强校验，失配即刻丢弃且绝不写入缓存或送入 QuickJS。 |
+| `description` | `string` | 否 | 简短描述文本（`PlainText`，≤ 240 字符）。 |
+
+**宿主登记一致性红线**：[JsPluginRuntime](../../../client/lib/core/plugin/js_plugin_runtime.dart) 加载受登记脚本时，必须核对脚本内 `globalThis.manifest` 的 `schemaVersion`（v1 缺省为 1）、`id`、`name`、`mediaType`（兼容 `type`）、`version` 与宿主登记完全一致；任何字段篡改或类型偷换在替换缓存前直接失败并关闭上下文。
+
+---
+
+## 三、统一生命周期方法契约
+
+所有方法均挂载于 `globalThis` 且返回 `Promise`（异步导出统一 30 秒超时，QuickJS 内存上限 64 MiB）。
+
+| 方法 | 适用类型 | 参数 | 返回值契约与兼容性 |
+| --- | --- | --- | --- |
+| `getPopular(page = 1)` | 全部（需声明 `"popular"`） | `page: int >= 1` | `{ items: MediaListItem[], hasNextPage: boolean }`。用于「热门」发现浏览。 |
+| `getLatest(page = 1)` | 全部（需声明 `"latest"`） | `page: int >= 1` | `{ items: MediaListItem[], hasNextPage: boolean }`。用于「最新」发现浏览。 |
+| `search(keyword, page = 1, filters = {})` | 全部（必选） | `keyword: string`, `page: int >= 1`, `filters?: Record<string, unknown>` | **v2 标准**：`{ items: MediaListItem[], hasNextPage: boolean }`；**v1 兼容**：直接返回 `MediaListItem[]`（宿主自动包装为 `{ items, hasNextPage: false }`）。空结果返回 `{ items: [], hasNextPage: false }`。 |
+| `getDetail(id)` | 全部（必选） | `id: LogicalID` | **漫画**：`{ title, cover, desc, author?, status?, tags?, coverHeaders?, chapters: [{ chapter_id, title, index, updated_at_ms? }] }`（`index` 从 `0` 连续递增，`chapter_id` 唯一且通过 `logicalComicId` 校验，非空）；<br>**视频**：`{ title, cover, desc, lines: [{ name, episodes: [{ epId, title }] }] }`。 |
+| `getChapterPages(comicId, chapterId)` | `comic`（必选） | `comicId: ComicKey`, `chapterId: ComicKey` | `{ pages: [{ index, url, httpHeaders, width?, height? }] }`。`index` 从 `0` 连续递增，每页 `httpHeaders`（兼容别名 `headers`，二者互斥）独立透传至本机图片加载器；`url` 必须通过 `pluginHttpUri`（仅离线 `mock_comic_demo` 允许有限长 PNG Data URI）。宿主继续兼容 v1 单参 `getChapterPages(chapterId)`。 |
+| `getStream(mediaId, epId)` | `video`（v2 必选，兼容 `getPlayUrl(epId)`） | `mediaId: LogicalID`, `epId: LogicalID` | `{ url, format, httpHeaders }`（兼容 `headers` 别名）。宿主优先检测并调用 `getStream(mediaId, epId)`，若未导出则无缝回退至 v1 `getPlayUrl(epId)`。返回流地址与请求头仅交本机播放器 `Media.httpHeaders`。 |
+
+其中 `MediaListItem` 定义：
+```json
+{
+  "mediaId": "k1:L21hbmdhL2RlbW8",
+  "title": "作品标题",
+  "cover": "https://cdn.example.com/cover.jpg",
+  "remark": "更新至 128 话",
+  "coverHeaders": { "Referer": "https://example.com/" }
+}
+```
+> **安全约束**：`cover` 与 `coverHeaders` 仅供本机 UI 列表展示，**严禁**序列化进 `LOAD_MEDIA`、`spaces.json` 或任何房间同步载荷。
+
+### 3.1 Keiyoushi 路径 ID 到逻辑键的确定性映射（`k1:` 编码约定）
+
+上游 Mihon/Keiyoushi 源普遍将相对 URL 路径作为 `SManga.url`（如 `/manga/one-piece/`）和 `SChapter.url`（如 `/chapter/100?p=1`），这与 Cadence 红线 3（`ComicKey` 禁止 `/`、`?`、`#`、`&`、`%`、协议前缀及媒体后缀）直接冲突。
+
+Spec v2 为转换器及第三方网站插件确立统一的**确定性逻辑键编码规则**：
+- **编码**：将规范化后的站点相对路径（UTF-8）进行无填充 URL-Safe Base64（`base64url`，字符集 `[A-Za-z0-9_-]`）编码，并加固定前缀 `k1:`，例如：
+  - `/manga/one-piece/` → `k1:L21hbmdhL29uZS1waWVjZS8`
+- **合规性证明**：
+  - 仅含 `k1:` 与 `[A-Za-z0-9_-]`，完全满足 [protocol.v1.json](../../../shared/protocol/protocol.v1.json) 中 `ComicKey` 正则 `^[\p{L}\p{N}_][\p{L}\p{N}_.:-]*$`、不包含 `.`（永不误触 `.png`/`.html`/`www.`）且不含 `:` 以外的分隔符（永不误触 `SafeText` 请求头/签名规则）；
+  - 与 Dart [logicalComicId](../../../client/lib/core/plugin/plugin_models.dart) 和 Go 服务端校验 100% 一致，**零服务端协议修改**；
+  - 跨设备完全确定一致，双人/多人共读仅交换 `k1:...` 逻辑键，绝不泄露真实站点域名或页面路径。
+- **防 SSRF 解码护栏**：转换器生成脚本的解码函数 `decodeKey(key)` 必须校验解码结果严格以单个 `/` 开头且不含 `//` 协议相对路径或 `\r\n`，再与 `manifest.baseUrl` 拼接请求，防止恶意房间坐标诱导跨站请求。
+
+---
+
+## 四、统一 QuickJS 宿主运行时 SDK（`globalThis.cadence`）
+
+宿主向 QuickJS 注入 `globalThis.cadence` 作为 Spec v2 标准运行库，同时保留 `globalThis.sdk` 作为向后兼容的薄代理别名（所有现网 v1 插件零修改运行）。继续禁用内置 XHR、`console`、`setTimeout` 与原始 `sendMessage`。
+
+### 4.1 `cadence.http`（防泄漏 HTTP 客户端）
+
+```ts
+interface HttpRequestOptions {
+  url: string;
+  method?: "GET" | "POST" | "HEAD";
+  headers?: Record<string, string>;
+  query?: Record<string, string | number | boolean>;
+  body?: string | Record<string, unknown>; // 对象且未指定 Content-Type 时按 form-urlencoded 或 JSON 编码
+  timeoutMs?: number;                      // 上限 15000 ms
+  followRedirects?: boolean;               // 默认 true（最多 5 跳），跨源自动剥离私有头
+}
+interface HttpResponse {
+  status: number;
+  url: string;                             // 最终响应 URL（用于 absUrl 基准）
+  body: string;                            // UTF-8 文本，响应体上限 8 MiB
+  headers: Record<string, string>;         // 小写键名
+}
+```
+- 提供简写：`cadence.http.get(url, options?)`、`cadence.http.post(url, body, options?)`。
+- **默认请求头**：若插件未显式传入 `User-Agent`，宿主自动填充标准现代浏览器 UA；若 `manifest.baseUrl` 存在且请求目标与 `baseUrl` **同源**，自动补充默认 `Referer: <baseUrl>/`（插件显式指定时可覆盖）。
+- **跨源重定向防泄漏保护（红线 6）**：宿主自行按步处理最多 5 次 `301/302/303/307/308` 重定向，每次跳转均经 `pluginHttpUri` 校验；一旦 `nextUri.origin != currentUri.origin`，宿主强制剥离 `Authorization`、`Cookie`、`Proxy-Authorization`、`X-Api-Key`、`X-Auth-Token` 及带鉴权语义的自定义头后再继续跳转，严禁私有头跨站泄漏。
+- **反盗链与大响应体保护**：拒绝非 `http`/`https` 协议及含 `userInfo` 的地址；响应体截断/拒绝阈值设为 8 MiB，防止大页面冲垮 QuickJS 64 MiB 内存上限。
+
+### 4.2 `cadence.html`（Jsoup 风格 HTML5 / CSS 选择器引擎）
+
+> **零新增 Dart 依赖**：直接复用 [client/pubspec.yaml](../../../client/pubspec.yaml) 已引入的 `package:html ^0.15.5` 与 `xpath_selector_html_parser`，不新增任何第三方包。
+
+为直接支撑 `lib-multisrc` 主题模板与声明式 `KeiSource`/`ParsedHttpSource` 批量运行，宿主提供 Jsoup 风格文档解析接口：
+
+```ts
+// 1. 解析 HTML 文档，返回短生命周期文档句柄（Dart 侧由 package:html 解析，单上下文上限 8 份并发文档，runtime.dispose 自动释放）
+const doc = await cadence.html.parse(html: string, baseUrl?: string);
+
+// 2. CSS 选择器查询（支持标准 CSS3 + Jsoup 高频扩展伪类 :contains(...) / :containsOwn(...) / :matches(...)）
+const nodes = await doc.select(css: string);       // HtmlElement[]
+const first = await doc.selectFirst(css: string);  // HtmlElement | null
+
+// 3. 高效批量列表提取（单次 IPC 完成整页列表解析，大幅降低跨桥开销）
+const rows = await doc.extract(itemCss: string, fields: Record<string, {
+  select?: string;           // 相对当前 item 的子选择器（省略表示当前元素自身）
+  attr?: string;             // "text" | "ownText" | "html" | "data" | 具体属性名
+  absUrl?: boolean;          // 若为 true，按 doc.baseUrl 解析为绝对 HTTP(S) URL
+}>);
+
+// 4. HtmlElement 快照与子查询
+interface HtmlElement {
+  tag: string;
+  text(): string;            // 同步：归并空白后的全部文本（同 Jsoup Element.text()）
+  ownText(): string;         // 同步：仅当前节点直属文本（同 Jsoup Element.ownText()）
+  html(): string;            // 同步：innerHTML
+  outerHtml(): string;       // 同步：outerHTML
+  data(): string;            // 同步：<script>/<style> 原始数据（同 Jsoup Element.data()）
+  attr(name: string): string;// 同步：缺失返回 ""（同 Jsoup Element.attr()）
+  hasAttr(name: string): boolean;
+  absUrl(name: string): string; // 同步：按 baseUrl 解析相对链接，非法或缺失返回 ""
+  select(css: string): Promise<HtmlElement[]>;
+  selectFirst(css: string): Promise<HtmlElement | null>;
+}
+
+// 5. 兼容保留 XPath（与 sdk.html.xpath 等价）
+const vals = await cadence.html.xpath(html: string, expr: string);
+```
+
+- **为何采用「文档句柄 + 同步属性快照 + 批量 `extract`」**：
+  - `text()` / `ownText()` / `attr()` / `absUrl()` / `data()` 在 `select()` 返回时已随元素快照一次性序列化到 JS 侧，无需为每个属性再发异步 IPC；
+  - 对于列表页（如 25 条漫画卡片 × 4 个字段），`doc.extract(...)` 仅需 **1 次异步 IPC**，解析延迟 `< 5 ms`，彻底避免百次往返桥接卡顿；
+  - 保留 `package:html` 真实 HTML5 容错解析能力，准确处理残缺标签与嵌套 DOM。
+
+### 4.3 `cadence.crypto` 与 `cadence.storage`
+
+| 命名空间 | 方法 | 说明与安全约束 |
+| --- | --- | --- |
+| `cadence.crypto` | `md5(text)`、`sha256(text)`、`hmacSha256(key, text)`、`base64Encode(text)`、`base64Decode(text)`、`base64UrlEncode(text)`、`base64UrlDecode(text)` | 全部复用既有 `package:crypto` 与 `dart:convert`（零新增依赖）；`base64Url*` 直接服务 `k1:` 逻辑键编码。 |
+| `cadence.storage` | `get(key)`、`set(key, value)`、`remove(key)` | 严格按宿主登记身份 `[registration.repoUrl, registration.id]`（独立脚本为 `['standalone', repoUrl, declared.id]`）隔离；严守 Wave 4 P0 安全红线，插件无法越权读写其他扩展存储，数据仅驻本机。 |
+
+---
+
+## 五、统一扩展仓库索引格式（`index.v2.json`）与按需懒安装
+
+### 5.1 为什么必须升级为按需懒安装
+
+现网 [PluginRepositoryService](../../../client/lib/core/plugin/plugin_repository_service.dart) 与 [PluginHubController](../../../client/lib/features/plugins/plugin_hub_controller.dart) 中，`listPlugins()` 直接把已订阅仓库索引内的全部插件视作激活态，`searchAcrossEnabledPlugins` 会对所有未禁用条目并发 `ensureInstalled`（拉取 JS 并启动 QuickJS）。该模型在 2–5 个插件时可行，但在订阅含 **500–1,000+ 扩展**的 Keiyoushi 转换仓库时会引发灾难性的全量下载与并发内存雪崩。
+
+Spec v2 对标 Mihon 扩展商店模型，在保持 `repo_url` 以 `.json` 结尾（100% 兼容 [protocol.v1.json](../../../shared/protocol/protocol.v1.json) 校验规则，零 Go 服务端改动）的前提下，确立 `index.v2.json` 规范与**「目录（Available）vs 已安装（Installed）」两态分离**。
+
+### 5.2 `index.v2.json` 标准结构
+
+```json
+{
+  "schemaVersion": 2,
+  "repo": {
+    "id": "cadence-keiyoushi",
+    "name": "Cadence Keiyoushi Converted Repo",
+    "shortName": "KEI-JS",
+    "website": "https://example.com/cadence-keiyoushi-repo",
+    "iconUrl": "https://example.com/cadence-keiyoushi-repo/icon.png",
+    "updatedAt": "2026-12-23T00:00:00Z",
+    "upstreamCommit": "216ab6d473dc983c386965e5124ccc1d61b777c2"
+  },
+  "plugins": [
+    {
+      "schemaVersion": 2,
+      "id": "kei.zh.manhuawu",
+      "name": "漫画屋",
+      "mediaType": "comic",
+      "version": "1.6.0",
+      "lang": "zh",
+      "nsfw": false,
+      "contentWarning": "safe",
+      "baseUrl": "https://www.mhua5.com",
+      "iconUrl": "https://cdn.jsdelivr.net/gh/keiyoushi/extensions-source@main/src/zh/manhuawu/res/mipmap-xxxhdpi/ic_launcher.png",
+      "capabilities": ["popular", "latest", "search", "detail", "pages"],
+      "scriptUrl": "./plugins/kei.zh.manhuawu.js",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "origin": {
+        "provider": "keiyoushi",
+        "pkg": "eu.kanade.tachiyomi.extension.zh.manhuawu",
+        "theme": "mccms",
+        "commit": "216ab6d473dc983c386965e5124ccc1d61b777c2",
+        "convertedBy": "keiyoushi-converter@1.0.0"
+      }
+    }
+  ]
+}
+```
+
+- **路径与同源校验**：`scriptUrl`（兼容 v1 别名 `script_url`）相对 `index.v2.json` 解析，必须同源 HTTPS、无片段、无凭证，下载时 `followRedirects: false`。`iconUrl` 经 `pluginHttpUri` 校验，仅要求合法 HTTPS（允许 CDN 托管上游图标，绝不作为代码执行）。
+- **传输体量控制**：800 条扩展的 `index.v2.json` 未压缩约 350–450 KiB，启用标准 HTTP `Content-Encoding: gzip` 传输后约 **60–80 KiB**（比上游 `index.pb` 的 126 KiB 更小），客户端 `Dio` 透明解压，零额外解包逻辑。
+
+### 5.3 按需懒安装状态机与安全不变量
+
+| 仓库版本 | 订阅（`subscribe`）行为 | 搜索 / 更新检查范围 | 安装 / 卸载语义 |
+| --- | --- | --- | --- |
+| **v1 仓库**（缺 `schemaVersion` 或 `= 1`） | 保持现网语义：订阅即登记索引，条目默认视为可用并参与搜索（兼容老测试与小仓库）。 | 全部未禁用的 v1 条目。 | 维持 `ensureInstalled` 自动拉取缓存；停用/退订立即撤权。 |
+| **v2 仓库**（`schemaVersion: 2`） | **仅拉取并保存轻量 `index.v2.json` 目录快照**，绝不自动下载或执行任何 JS 脚本。 | **仅限已显式安装且处于启用态的扩展**（`listInstalledPlugins()`）。 | `installPlugin(repoUrl, pluginId)`：查目录 → 下载脚本（禁重定向）→ **强制核对 `sha256`** → QuickJS 校验 `manifest` 与 `capabilities` 对应导出 → 写入受登记代次保护的脚本缓存并登记安装记录。<br>`uninstallPlugin(repoUrl, pluginId)`：立即撤权、递增 `registrationGeneration`、移除安装记录与脚本缓存，使阅读页表/搜索命中与在途下载全部失效。<br>`updatePlugin(pluginId, repoUrl)`：仅检查已安装扩展，下载新脚本并通过 `sha256` + QuickJS 校验后原子切换。 |
+
+- **共看缺源对齐（v2 仓库）**：当房间 `LOAD_MEDIA` 指向本机已显式订阅的 v2 仓库中的某个未安装 `plugin_id` 时，若该插件未被用户显式停用，宿主按 `installPlugin` 路径执行同源下载 + `sha256` 校验 + QuickJS 验证后方可解析；若仓库未订阅则依旧抛出 `RepositoryNotSubscribedError`，严禁自动信任未订阅仓库。
+- **与 Wave 4/5 撤权防回归一致**：任何 `unsubscribe`、`uninstallPlugin`、`setPluginEnabled(..., false)` 或 `updatePlugin` 均在串行区内先提交核心授权变更并递增 `registrationGeneration`，再清理缓存与通知 UI；UI 层收到 `catalogRevision` 变更后立即作废旧影视/漫画查询、清空旧详情与未授权命中。
