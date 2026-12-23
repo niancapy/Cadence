@@ -1,9 +1,35 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('room display text uses shared credential boundaries', () {
+    final examples = jsonDecode(File('../shared/protocol/media-examples.json')
+        .readAsStringSync())['roomText'];
+    for (final text in examples['valid']) {
+      expect(roomText(text, 40), text);
+      expect(DuoReactionKind.whisper.validatedText(text), text);
+    }
+    for (final text in examples['invalid']) {
+      expect(roomText(text, 160), isNull);
+      expect(DuoReactionKind.whisper.validatedText(text), isNull);
+      final video = SharedMediaDescriptor.fromJson({
+        'plugin_id': 'demo',
+        'media_id': 'film',
+        'ep_id': 'ep1',
+        'title': text,
+        'episode_title': text,
+      });
+      expect(video.title, isEmpty);
+      expect(video.episodeTitle, isEmpty);
+      expect(
+          RoomMemberPresence.fromJson({'device_id': 'a', 'nickname': text})
+              .nickname,
+          '伙伴');
+    }
+  });
   test(
       'reaction payloads count Unicode code points and reject malformed display data independently',
       () {

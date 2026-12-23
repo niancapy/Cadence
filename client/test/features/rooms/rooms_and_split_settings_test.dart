@@ -15,6 +15,7 @@ import 'package:cadence_client/features/comic/comic_reader_page.dart';
 import 'package:cadence_client/features/comic/comic_ui_models.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
+import 'package:cadence_client/features/watch_room/widgets/watch_sync_overlays.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
 import 'package:dio/dio.dart';
@@ -28,7 +29,7 @@ import '../test_helpers.dart';
 class _RecordingRoomsApiClient extends SpaceApiClient {
   Map<String, RoomSummaryItem> summaryResponse;
   bool throwOnSummary = false;
-  bool failLeave = false;
+  int leaveStatus = 0;
 
   SessionMode? lastCreateMode;
   String? lastCreateName;
@@ -41,6 +42,7 @@ class _RecordingRoomsApiClient extends SpaceApiClient {
 
   _RecordingRoomsApiClient({
     super.credentialsStore,
+    super.dio,
     this.summaryResponse = const {},
   });
 
@@ -114,13 +116,7 @@ class _RecordingRoomsApiClient extends SpaceApiClient {
 
   @override
   Future<bool> leaveSpace(SpaceCredentials credentials) async {
-    if (failLeave) {
-      final request = RequestOptions(path: '/api/v1/space/leave');
-      throw DioException(
-        requestOptions: request,
-        response: Response(requestOptions: request, statusCode: 500),
-      );
-    }
+    if (leaveStatus != 0) return super.leaveSpace(credentials);
     leftSpaceIds.add(credentials.spaceId);
     return true;
   }
@@ -244,11 +240,15 @@ void main() {
         token: 'tok_pty',
         inviteCode: '482910',
       );
-      await store.save(duoCreds, isLocked: true, memberCount: 2, maxMembers: 2);
       await store.save(partyCreds, memberCount: 3, maxMembers: 8);
+      await store.save(duoCreds, isLocked: true, memberCount: 2, maxMembers: 2);
+      final beforeRefresh = await store.listSavedSpaces();
+      final dio = Dio();
+      addTearDown(() => dio.close(force: true));
 
       final api = _RecordingRoomsApiClient(
         credentialsStore: store,
+        dio: dio,
         summaryResponse: {
           'duo_1': const RoomSummaryItem(
             serverBaseUrl: base,
@@ -337,6 +337,9 @@ void main() {
       final persistedDuo =
           await store.load(serverBaseUrl: base, spaceId: 'duo_1');
       expect(persistedDuo?.credentials.spaceName, '我们的星空屋');
+      final afterRefresh = await store.listSavedSpaces();
+      expect(afterRefresh.map((s) => (s.credentials.spaceId, s.updatedAtMs)),
+          beforeRefresh.map((s) => (s.credentials.spaceId, s.updatedAtMs)));
 
       // Filter by 多人房 hides 情侣房, then reset to 全部
       await tester.tap(find.byKey(const ValueKey('rooms_filter_party')));
@@ -364,12 +367,43 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      api.failLeave = true;
-      await leaveParty();
-      final retained = await store.load(serverBaseUrl: base, spaceId: 'pty_1');
-      expect(retained?.credentials.token, 'tok_pty');
-      expect(find.text('退出房间失败，已保留本机记录，请稍后重试'), findsOneWidget);
-      api.failLeave = false;
+      dio.interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
+        if (api.leaveStatus == 200) {
+          handler.resolve(Response(
+              requestOptions: request,
+              statusCode: 200,
+              data: {'ok': false, 'removed': false}));
+        } else {
+          handler.reject(DioException(
+              requestOptions: request,
+              response: Response(
+                  requestOptions: request,
+                  statusCode: api.leaveStatus,
+                  data: 'proxy rejected request')));
+        }
+      }));
+      for (final status in [500, 401, 200]) {
+        api.leaveStatus = status;
+        await leaveParty();
+        final retained =
+            await store.load(serverBaseUrl: base, spaceId: 'pty_1');
+        expect(retained?.credentials.token, 'tok_pty', reason: 'HTTP $status');
+        expect(find.text('退出房间失败，已保留本机记录，请稍后重试'), findsOneWidget);
+        expect(find.text('仅从本机移除'), findsOneWidget);
+        if (status == 200) {
+          await tester.tap(find.text('仅从本机移除'));
+          await tester.pumpAndSettle();
+          expect(
+              await store.load(serverBaseUrl: base, spaceId: 'pty_1'), isNull);
+          await store.save(partyCreds);
+          await tester.tap(find.byKey(const ValueKey('rooms_refresh_btn')));
+          await tester.pumpAndSettle();
+        } else {
+          await tester.pump(const Duration(seconds: 5));
+          await tester.pumpAndSettle();
+        }
+      }
+      api.leaveStatus = 0;
       await leaveParty();
       expect(api.leftSpaceIds, contains('pty_1'));
       expect(find.byKey(const ValueKey('room_card_pty_1')), findsNothing);
@@ -408,6 +442,103 @@ void main() {
       await tester.pumpWidget(const SizedBox());
       session.detachToSoloMode();
       await tester.pump(const Duration(seconds: 4));
+    });
+
+    void mobileView(WidgetTester tester, Size size) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 48);
+      tester.view.padding = const FakeViewPadding(top: 24);
+      addTearDown(tester.view.reset);
+    }
+
+    for (final size in [const Size(844, 390), const Size(320, 700)]) {
+      testWidgets('whisper editor clears the keyboard and controls at $size',
+          (tester) async {
+        mobileView(tester, size);
+        final player = FakePlayer();
+        final local = createTestLocalPlayer(player: player);
+        final session = TestSyncSessionController(localPlayer: local)
+          ..applyState(mode: SessionMode.duoPrivate);
+        addTearDown(() async {
+          session.dispose();
+          local.dispose();
+          await player.dispose();
+        });
+        await tester.pumpWidget(MaterialApp(
+          theme: buildCadenceDarkTheme(SessionMode.duoPrivate),
+          home: WatchPage(
+              localPlayer: local,
+              syncSession: session,
+              deviceId: 'me',
+              videoSurfaceBuilder: (_) => const SizedBox.expand()),
+        ));
+        await tester.pumpAndSettle();
+        final toggle =
+            find.byKey(const ValueKey('watch_duo_reaction_toggle_btn'));
+        await tester.ensureVisible(toggle);
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        final input = find.byKey(const ValueKey('duo_whisper_input'));
+        await tester.tap(input);
+        await tester.enterText(input, '悄悄话');
+        final keyboard = size.width > 700 ? 180.0 : 300.0;
+        tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final button = find.byKey(const ValueKey('duo_whisper_send_btn'));
+        expect(button.hitTestable(), findsOneWidget);
+        expect(tester.getBottomRight(button).dy,
+            lessThanOrEqualTo(size.height - keyboard));
+        expect(find.byKey(const ValueKey('watch_bottom_hud_opacity')),
+            findsNothing);
+        await tester.tap(button);
+        await tester.pump();
+        expect(session.sentDuoReactions.single.text, '悄悄话');
+      });
+    }
+
+    testWidgets('landscape comic shows the latest whisper above the bottom bar',
+        (tester) async {
+      mobileView(tester, const Size(844, 390));
+      final adapter = ComicReaderAdapter(
+        comic: ComicHubController.builtInDemoComics.first,
+        initialSyncState: const ComicSyncSnapshot(mode: SessionMode.duoPrivate),
+      );
+      addTearDown(adapter.dispose);
+      await tester.pumpWidget(MaterialApp(
+        theme: buildCadenceLightTheme(SessionMode.duoPrivate),
+        home: ComicReaderPage(
+            adapter: adapter,
+            canvasSurfaceBuilder: (_) => const SizedBox.expand()),
+      ));
+      await tester.pumpAndSettle();
+      await tester
+          .tap(find.byKey(const ValueKey('comic_duo_reaction_toggle_btn')));
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 3; i++) {
+        adapter.receiveDuoReaction(DuoReactionEvent(
+            kind: DuoReactionKind.whisper,
+            text: '字' * 48,
+            senderId: 'peer',
+            senderName: '伙伴',
+            colorHex: '#F472B6',
+            sentTs: 100 + i));
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.takeException(), isNull);
+      final overlay =
+          tester.getRect(find.byKey(const ValueKey('duo_reaction_overlay')));
+      final bar =
+          tester.getRect(find.byKey(const ValueKey('comic_reader_bottom_bar')));
+      expect(find.byKey(const ValueKey('duo_reaction_item_102_peer_WHISPER')),
+          findsOneWidget);
+      expect(overlay.height, greaterThan(0));
+      expect(overlay.bottom, lessThan(bar.top));
+      expect(overlay.bottom, lessThan(282));
+      expect(overlay.bottom, lessThanOrEqualTo(342));
+      expect(overlay.overlaps(bar), isFalse);
     });
 
     testWidgets(
@@ -547,7 +678,34 @@ void main() {
         find.byKey(ValueKey('duo_reaction_minimal_${rx1.id}')),
         findsOneWidget,
       );
-      expect(videoBuilds, 1, reason: 'Red Line 1: video surface must never rebuild');
+      final haptics = <MethodCall>[];
+      tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'HapticFeedback.vibrate') haptics.add(call);
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null));
+      await tester.tap(find.byKey(const ValueKey('watch_duo_poke_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      final ripple = tester
+          .widget<DuoPokeRippleOverlay>(find.byType(DuoPokeRippleOverlay));
+      expect(ripple.progress.value, 0);
+      expect(find.text('已轻轻戳了戳对方'), findsOneWidget);
+      session.emitIncomingBubble(const FloatingBubbleItem(
+          id: 'p',
+          kind: 'POKE',
+          senderNickname: '伙伴',
+          colorHex: '#F472B6',
+          content: '戳'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(ripple.progress.value, 0);
+      expect(find.text('伙伴 戳了你一下'), findsOneWidget);
+      expect(haptics, isEmpty);
+      expect(videoBuilds, 1,
+          reason: 'Red Line 1: video surface must never rebuild');
 
       await tester.pump(const Duration(seconds: 4));
 
@@ -1031,6 +1189,12 @@ void main() {
       expect(hudOpacity.opacity, 1.0);
 
       // Auto-play next episode triggers on stream.completed
+      (player.stream as FakePlayerStream).completedCtrl.add(true);
+      await tester.pumpAndSettle();
+      expect(localPlayer.currentMedia?.epId, 'ep2');
+      await session.loadMedia(ep1);
+      await tester.pumpAndSettle();
+      expect(localPlayer.currentMedia?.epId, 'ep1');
       (player.stream as FakePlayerStream).completedCtrl.add(true);
       await tester.pumpAndSettle();
       expect(localPlayer.currentMedia?.epId, 'ep2');

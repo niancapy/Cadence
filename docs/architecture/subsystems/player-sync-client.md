@@ -25,7 +25,9 @@
 - 中转服基地址可包含多级路径。客户端去掉首尾空白和末尾斜杠，再追加 `/api/v1/space/create`、`/api/v1/space/join`、`/api/v1/space/summaries`、`/api/v1/space/leave` 或 `/ws`。例如 `https://relay.example/a/b/` 对应 `wss://relay.example/a/b/ws`。凭证读写、查询和删除沿用相同规则，旧记录可直接重连，同一主机的不同路径分别保存。
 - 将同一个 [SpaceCredentialsStore](../../../client/lib/core/sync/space_credentials_store.dart) 通过 `credentialsStore` 注入 `SpaceApiClient` 和 `SyncSessionController`。默认用 `SharedPreferences` 明文保存，可用 `preferences` 注入内存实现。每个中转服地址与空间 ID 组合保留最近一次身份，`save` 更新后排在最前。`load` 和 `delete` 需要 `serverBaseUrl`、`spaceId`。删除最后一条时移除存储键。
 - 创建或加入成功后，HTTP 客户端在返回前保存原始凭证、空间类型与名称、昵称、邀请码和更新时间。写入失败时从 `SpaceSaveException.credentials` 取回已签发身份，重试保存。会话也在 `attachSpace` 异步保存，失败时保留连接，通过 `credentialsSaveError` 和 `latestNotice` 提示。禁止记录令牌、邀请码和含凭证的 WebSocket URL。
-- 房间列表按同一中转服基址每批最多 32 间拉取摘要，仅回写鉴权成功的元数据。确认退出时，`removed: true` 表示已注销多人房席位。保留席位、已失效凭证、离线或旧服缺少接口时，仅提示移除本机记录。服务端写入失败则保留凭证供重试。
+- 房间列表按同一中转服基址每批最多 32 间拉取摘要。鉴权成功的摘要通过 `updateMetadata(touchActivity: false)` 原位更新，保留列表顺序和 `updatedAtMs`。主动进入房间或交互时刷新活动时间并置顶。
+- 退出仅接受 HTTP 200、`ok: true` 和布尔值 `removed`。成功后清理本机记录，`removed: true` 表示同时注销多人房席位。负响应、缺字段、代理 401、旧服缺少接口及网络失败均保留凭证，用户可重试或明确选择「仅从本机移除」。
+- 冷切空房后暂停旧视频并隐藏原画面，保留播放器实例。选片前屏蔽本机播控、进度上报和下行时间轴事件。显式热建房按当前独看进度发起换片。发起续播或换片时立即清除本机 `ALL_OFFLINE` 提示并通知监听者，拒控后按服务端快照恢复。
 - `loadLatestDuo(serverBaseUrl: ...)` 返回最近双人的 `SavedSpace`，可省略地址跨服查询。`lastMedia` 以逻辑坐标及 `startPositionMs` 提供预览，来自加入响应、房间快照、换片、定时起播和双方的播放控制。`reconnectLatestDuo` 直接用原中转服、空间、设备和令牌挂载 WebSocket，跳过邀请码。返回 `true` 表示已启动连接，缺少记录、未配置存储或读取期间会话已切换时返回 `false`。实际播放等待服务端快照。
 
 ## 热升级与热卸载

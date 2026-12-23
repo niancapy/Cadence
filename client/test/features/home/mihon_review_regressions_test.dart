@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 
 import 'package:cadence_client/core/comic/comic_models.dart';
 import 'package:cadence_client/core/comic/local_comic_controller.dart';
+import 'package:cadence_client/core/config/room_preferences.dart';
 import 'package:cadence_client/core/player/local_history_store.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/storage/local_comic_store.dart';
@@ -26,6 +27,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/sync/test_socket.dart';
 import '../test_helpers.dart';
+
+class _TestRoomPreferences extends RoomPreferencesController {
+  bool failWrite = false;
+
+  @override
+  Future<void> update(RoomPreferences next) async {
+    if (failWrite) throw StateError('write failed');
+    await super.update(next);
+  }
+}
 
 class _RecordingSpaceApiClient extends SpaceApiClient {
   final List<({SessionMode mode, String? controlMode, String serverUrl})>
@@ -846,12 +857,15 @@ void main() {
         await player.dispose();
       });
 
+      final preferences = _TestRoomPreferences();
+      addTearDown(preferences.dispose);
       await tester.pumpWidget(
         MaterialApp(
           theme: buildCadenceLightTheme(SessionMode.solo),
           home: HomeHubPage(
             localPlayer: localPlayer,
             syncSession: session,
+            roomPreferences: preferences,
             deviceId: 'dev_p1_10',
             initialServerUrl: 'invalid server',
             videoSurfaceBuilder: (_) => const SizedBox.expand(),
@@ -881,11 +895,34 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('cadence_sync_server_url_v1'), isNull);
 
+      for (final suffix in ['?foo=bar', '#fragment']) {
+        final address = 'https://relay.invalid/cadence$suffix';
+        final input = find.byKey(const ValueKey('sync_server_url_input'));
+        await tester.enterText(input, address);
+        await tester.enterText(
+            find.byKey(const ValueKey('sync_nickname_input')), '新昵称');
+        await tester.tap(find.byKey(const ValueKey('sync_settings_save_btn')));
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(input).controller!.text, address);
+        expect(find.textContaining('有效的 HTTP(S)'), findsOneWidget);
+        expect(prefs.getString('cadence_sync_server_url_v1'), isNull);
+        expect(prefs.getString('cadence_sync_nickname_v1'), isNull);
+      }
+
       // Valid HTTPS reverse-proxy URL with /cadence subpath saves & marks ready
       await tester.enterText(
         find.byKey(const ValueKey('sync_server_url_input')),
         'https://relay.example.com/cadence',
       );
+      final before = preferences.value;
+      preferences.failWrite = true;
+      await tester.tap(find.byKey(const ValueKey('sync_settings_save_btn')));
+      await tester.pumpAndSettle();
+      expect(preferences.value, same(before));
+      expect(find.textContaining('房间偏好保存失败'), findsOneWidget);
+      expect(find.text('新昵称'), findsOneWidget);
+      expect(find.text('服务就绪'), findsNothing);
+      preferences.failWrite = false;
       await tester.tap(find.byKey(const ValueKey('sync_settings_save_btn')));
       await tester.pumpAndSettle();
 

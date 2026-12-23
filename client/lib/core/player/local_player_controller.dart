@@ -33,6 +33,8 @@ class LocalPlayerController extends ChangeNotifier {
   Timer? _cooldown;
   bool _disposed = false;
   int _openId = 0;
+  int _playbackCycle = 0;
+  int get playbackCycle => _playbackCycle;
   Completer<void>? _waitingForDuration;
 
   /// Optional callback wired when a sync session (`DUO_PRIVATE` or `PARTY_ROOM`) is attached.
@@ -247,6 +249,7 @@ class LocalPlayerController extends ChangeNotifier {
       }
       if (id != _openId) return;
       currentMedia = descriptor;
+      _playbackCycle = id;
       notifyListeners();
     });
     if (solo && id == _openId) {

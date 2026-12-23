@@ -41,7 +41,8 @@ void main() {
                 : Response(requestOptions: options, statusCode: failure)));
         return;
       }
-      handler.resolve(Response(requestOptions: options, data: response));
+      handler.resolve(
+          Response(requestOptions: options, statusCode: 200, data: response));
     }));
     api = SpaceApiClient(dio: dio, credentialsStore: store);
   });
@@ -55,6 +56,31 @@ void main() {
       deviceId: 'me',
       nickname: '甲',
       token: 'fixture-$id');
+
+  test('credentials and requests exclude unsafe display names', () async {
+    final created = await api.createSpace(
+        serverBaseUrl: base,
+        mode: SessionMode.partyRoom,
+        deviceId: 'me',
+        nickname: 'X-Api-Key: example');
+    expect(request.data['nickname'], '伙伴');
+    expect(created.nickname, '伙伴');
+    await api.joinSpaceByCode(
+        serverBaseUrl: base,
+        code: '123456',
+        deviceId: 'me',
+        nickname: '片名：Authorization: test');
+    expect(request.data['nickname'], '伙伴');
+    await expectLater(
+        api.createSpace(
+            serverBaseUrl: base,
+            mode: SessionMode.partyRoom,
+            deviceId: 'me',
+            nickname: '甲',
+            name: 'X-Amz-Signature=example'),
+        throwsFormatException);
+    expect(requests, hasLength(2));
+  });
 
   test('create and join persist room settings and support legacy owner fields',
       () async {
@@ -162,8 +188,7 @@ void main() {
     expect(items['32']!.lastMedia, isNull);
   });
 
-  test(
-      'leave distinguishes disconnection and removal, old relays fall back, auth errors propagate',
+  test('leave requires a confirmed result and propagates relay failures',
       () async {
     final room = member('a', url: '$base/');
     response = {'ok': true, 'removed': true};
@@ -173,11 +198,15 @@ void main() {
         {'space_id': 'a', 'device_id': 'me', 'token': 'fixture-a'});
     response['removed'] = false;
     expect(await api.leaveSpace(room), isFalse);
+    response['ok'] = false;
+    await expectLater(api.leaveSpace(room), throwsA(isA<FormatException>()));
+    response = {'ok': true};
+    await expectLater(api.leaveSpace(room), throwsA(isA<FormatException>()));
     for (final status in [404, 405, 0]) {
       failure = status;
       expect(await api.fetchSpaceSummaries(serverBaseUrl: base, spaces: [room]),
           isEmpty);
-      expect(await api.leaveSpace(room), isFalse);
+      await expectLater(api.leaveSpace(room), throwsA(isA<DioException>()));
     }
     failure = 403;
     await expectLater(api.leaveSpace(room), throwsA(isA<DioException>()));

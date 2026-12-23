@@ -199,7 +199,7 @@ class _WatchPageState extends State<WatchPage>
   bool _duoReactionsOpen = false;
   _ActiveDrawer _activeDrawer = _ActiveDrawer.none;
   PartyManageTab _roomManageInitialTab = PartyManageTab.members;
-  String? _lastAutoPlayedEpId;
+  int? _lastAutoPlayedCycle;
   bool _promoteBusy = false;
   String? _promoteError;
   String? _localToast;
@@ -244,6 +244,14 @@ class _WatchPageState extends State<WatchPage>
 
   VideoPreferences get _videoPrefs =>
       _videoPrefsController?.value ?? const VideoPreferences();
+
+  bool get _emptyRoom =>
+      widget.syncSession.hasRoomSnapshot &&
+      widget.syncSession.roomMedia == null;
+
+  SharedMediaDescriptor? get _activeMedia => widget.syncSession.hasRoomSnapshot
+      ? widget.syncSession.roomMedia
+      : widget.localPlayer.currentMedia ?? widget.pendingMedia;
 
   bool get _duoEffectsEnabled =>
       widget.duoIntimateEffectsEnabled ??
@@ -383,10 +391,11 @@ class _WatchPageState extends State<WatchPage>
   void _onBubbleFocusChanged() {
     if (_bubbleFocusNode.hasFocus || _whisperFocusNode.hasFocus) {
       _hudAutoHideTimer?.cancel();
-      if (!_hudVisible && mounted) setState(() => _hudVisible = true);
+      _hudVisible = true;
     } else {
       _scheduleHudAutoHide();
     }
+    if (mounted) setState(() {});
   }
 
   void _onPlaybackCompleted(bool completed) {
@@ -394,8 +403,9 @@ class _WatchPageState extends State<WatchPage>
     if (!_videoPrefs.autoPlayNextEpisode) return;
     final session = widget.syncSession;
     if (!session.isSolo && !session.canControlRoom) return;
-    final current = widget.localPlayer.currentMedia ?? widget.pendingMedia;
-    if (current == null || _lastAutoPlayedEpId == current.epId) return;
+    final current = _activeMedia;
+    final cycle = widget.localPlayer.playbackCycle;
+    if (current == null || _lastAutoPlayedCycle == cycle) return;
     final lines = _episodeLines.isNotEmpty
         ? _episodeLines
         : (widget.availableLines ??
@@ -410,7 +420,7 @@ class _WatchPageState extends State<WatchPage>
     final episodes = lines[current.lineIndex].episodes;
     final idx = episodes.indexWhere((e) => e.epId == current.epId);
     if (idx < 0 || idx >= episodes.length - 1) return;
-    _lastAutoPlayedEpId = current.epId;
+    _lastAutoPlayedCycle = cycle;
     unawaited(_selectEpisode(current.lineIndex, episodes[idx + 1]));
   }
 
@@ -613,13 +623,15 @@ class _WatchPageState extends State<WatchPage>
   }
 
   void _playPokeRipple(String toastText) {
-    _pokeRippleCtrl.forward(from: 0);
+    if (_duoEffectsEnabled) {
+      _pokeRippleCtrl.forward(from: 0);
+      HapticFeedback.mediumImpact();
+    }
     setState(() => _pokeToastText = toastText);
     _pokeToastTimer?.cancel();
     _pokeToastTimer = Timer(const Duration(milliseconds: 1800), () {
       if (mounted) setState(() => _pokeToastText = null);
     });
-    HapticFeedback.mediumImpact();
   }
 
   void _triggerDuoPoke() {
@@ -659,6 +671,7 @@ class _WatchPageState extends State<WatchPage>
   }
 
   Future<void> _togglePlayPause() async {
+    if (_emptyRoom) return;
     final player = widget.localPlayer.player;
     HapticFeedback.selectionClick();
     if (_isPlaying) {
@@ -676,7 +689,9 @@ class _WatchPageState extends State<WatchPage>
     }
   }
 
-  void _seekRelative(int deltaSeconds, {Alignment alignment = Alignment.center}) {
+  void _seekRelative(int deltaSeconds,
+      {Alignment alignment = Alignment.center}) {
+    if (_emptyRoom) return;
     final raw = _position + Duration(seconds: deltaSeconds);
     final clamped = raw.isNegative
         ? Duration.zero
@@ -705,6 +720,7 @@ class _WatchPageState extends State<WatchPage>
   }
 
   Future<void> _stepSpeed(int direction) async {
+    if (_emptyRoom) return;
     final current = widget.localPlayer.baseSpeed;
     var bestIdx = 0;
     var bestDiff = (current - _speedSteps.first).abs();
@@ -767,7 +783,7 @@ class _WatchPageState extends State<WatchPage>
   }
 
   Future<void> _selectEpisode(int lineIndex, EpisodeItem ep) async {
-    final current = widget.localPlayer.currentMedia ?? widget.pendingMedia;
+    final current = _activeMedia;
     if (current == null) return;
     final next = SharedMediaDescriptor(
       pluginId: current.pluginId,
@@ -946,7 +962,7 @@ class _WatchPageState extends State<WatchPage>
   Future<void> _openDrawer(_ActiveDrawer drawer) async {
     if (drawer == _ActiveDrawer.episodes && _activeDrawer != drawer) {
       final initial = widget.pendingMedia;
-      final media = widget.localPlayer.currentMedia ?? initial;
+      final media = _activeMedia;
       final hub = widget.pluginHub;
       final sameTitle = initial == null ||
           (media != null &&
@@ -970,7 +986,7 @@ class _WatchPageState extends State<WatchPage>
         }
         try {
           final detail = await hub!.getDetail(plugin, media.mediaId);
-          if (!mounted || widget.localPlayer.currentMedia != media) return;
+          if (!mounted || _activeMedia != media) return;
           _episodeLines = detail.lines;
         } on PluginHubException catch (error) {
           if (mounted) _showLocalToast(error.message);
@@ -1010,6 +1026,7 @@ class _WatchPageState extends State<WatchPage>
   }
 
   void _onHorizontalDragStart(DragStartDetails details) {
+    if (_emptyRoom) return;
     if (_activeDrawer != _ActiveDrawer.none) return;
     setState(() {
       _dragStartPosition = _position;
@@ -1049,7 +1066,7 @@ class _WatchPageState extends State<WatchPage>
       _dragPreviewPosition = null;
       _dragDeltaSeconds = 0;
     });
-    if (preview != null && delta != 0) {
+    if (!_emptyRoom && preview != null && delta != 0) {
       unawaited(widget.localPlayer.seekByUser(preview));
     }
   }
@@ -1250,7 +1267,7 @@ class _WatchPageState extends State<WatchPage>
               : null,
         };
         final reconnectMsg = _effectiveReconnectMessage(session);
-        final activeMedia = lp.currentMedia ?? widget.pendingMedia;
+        final activeMedia = _activeMedia;
         final showEmptyMediaGuide = activeMedia == null &&
             failure == null &&
             !resolveState.isLoading &&
@@ -1283,6 +1300,16 @@ class _WatchPageState extends State<WatchPage>
                                 constraints.maxHeight < 480;
                             final isCompactBottom =
                                 constraints.maxWidth < 680 && !session.isSolo;
+                            final showEditor =
+                                session.isDuoPrivate && _duoReactionsOpen;
+                            final compactEditor =
+                                showEditor && isShortLandscape;
+                            final editingWhisper = showEditor &&
+                                (isShortLandscape ||
+                                    _whisperFocusNode.hasFocus ||
+                                    MediaQuery.viewInsetsOf(themedContext)
+                                            .bottom >
+                                        0);
                             final subtitleSafeBottom =
                                 (constraints.maxHeight * 0.22).clamp(
                               isShortLandscape ? 72.0 : 96.0,
@@ -1315,7 +1342,10 @@ class _WatchPageState extends State<WatchPage>
                                 Positioned.fill(
                                   key: const ValueKey(
                                       'cadence_video_surface_slot'),
-                                  child: videoChild!,
+                                  child: Offstage(
+                                    offstage: _emptyRoom,
+                                    child: videoChild!,
+                                  ),
                                 ),
 
                                 // Gesture zone: single-tap HUD toggle, left/right/center double-tap,
@@ -1431,113 +1461,125 @@ class _WatchPageState extends State<WatchPage>
                                   top: topHudMargin,
                                   left: sideHudMargin,
                                   right: hudRightInset,
-                                  bottom: subtitleSafeBottom,
+                                  bottom:
+                                      editingWhisper ? 0 : subtitleSafeBottom,
                                   child: SafeArea(
-                                    bottom: false,
+                                    bottom: editingWhisper,
                                     child: Column(
                                       crossAxisAlignment:
                                           CrossAxisAlignment.stretch,
                                       children: [
-                                        AnimatedOpacity(
-                                          key: const ValueKey(
-                                              'watch_top_hud_opacity'),
-                                          opacity: _hudVisible ? 1 : 0,
-                                          duration: CadenceTokens
-                                              .modeTransitionDuration,
-                                          curve:
-                                              CadenceTokens.modeTransitionCurve,
-                                          child: IgnorePointer(
-                                            ignoring: !_hudVisible,
-                                            child: WatchTopHud(
-                                              key: const ValueKey(
-                                                  'watch_top_hud'),
-                                              session: session,
-                                              currentMedia: activeMedia,
-                                              displayControlMode:
-                                                  _desiredInitialControlMode ??
-                                                      session.controlMode,
-                                              pokeCooldownSeconds:
-                                                  _pokeCooldownSeconds,
-                                              bubblesHidden: _bubblesHidden,
-                                              duoReactionsOpen:
-                                                  _duoReactionsOpen,
-                                              onBack: () =>
-                                                  Navigator.of(context)
-                                                      .maybePop(),
-                                              onOpenHotPromote: () =>
-                                                  _openDrawer(
-                                                      _ActiveDrawer.hotPromote),
-                                              onOpenEpisodes: () => _openDrawer(
-                                                  _ActiveDrawer.episodes),
-                                              onTriggerPoke: _triggerDuoPoke,
-                                              onToggleDuoReactions:
-                                                  session.isDuoPrivate
-                                                      ? () {
-                                                          setState(() =>
-                                                              _duoReactionsOpen =
-                                                                  !_duoReactionsOpen);
-                                                          if (_duoReactionsOpen) {
-                                                            _hudAutoHideTimer
-                                                                ?.cancel();
-                                                          } else {
-                                                            _scheduleHudAutoHide();
+                                        if (!compactEditor)
+                                          AnimatedOpacity(
+                                            key: const ValueKey(
+                                                'watch_top_hud_opacity'),
+                                            opacity: _hudVisible ? 1 : 0,
+                                            duration: CadenceTokens
+                                                .modeTransitionDuration,
+                                            curve: CadenceTokens
+                                                .modeTransitionCurve,
+                                            child: IgnorePointer(
+                                              ignoring: !_hudVisible,
+                                              child: WatchTopHud(
+                                                key: const ValueKey(
+                                                    'watch_top_hud'),
+                                                session: session,
+                                                currentMedia: activeMedia,
+                                                displayControlMode:
+                                                    _desiredInitialControlMode ??
+                                                        session.controlMode,
+                                                pokeCooldownSeconds:
+                                                    _pokeCooldownSeconds,
+                                                bubblesHidden: _bubblesHidden,
+                                                duoReactionsOpen:
+                                                    _duoReactionsOpen,
+                                                onBack: () =>
+                                                    Navigator.of(context)
+                                                        .maybePop(),
+                                                onOpenHotPromote: () =>
+                                                    _openDrawer(_ActiveDrawer
+                                                        .hotPromote),
+                                                onOpenEpisodes: () =>
+                                                    _openDrawer(
+                                                        _ActiveDrawer.episodes),
+                                                onTriggerPoke: _triggerDuoPoke,
+                                                onToggleDuoReactions:
+                                                    session.isDuoPrivate
+                                                        ? () {
+                                                            setState(() =>
+                                                                _duoReactionsOpen =
+                                                                    !_duoReactionsOpen);
+                                                            if (_duoReactionsOpen) {
+                                                              _hudAutoHideTimer
+                                                                  ?.cancel();
+                                                            } else {
+                                                              _scheduleHudAutoHide();
+                                                            }
                                                           }
-                                                        }
-                                                      : null,
-                                              onDetachToSolo: _detachToSolo,
-                                              onCopyCode: _copyInviteCode,
-                                              onOpenMembers: () =>
-                                                  _openRoomManagementDrawer(
-                                                initialTab:
-                                                    PartyManageTab.members,
+                                                        : null,
+                                                onDetachToSolo: _detachToSolo,
+                                                onCopyCode: _copyInviteCode,
+                                                onOpenMembers: () =>
+                                                    _openRoomManagementDrawer(
+                                                  initialTab:
+                                                      PartyManageTab.members,
+                                                ),
+                                                onOpenRoomSettings: session
+                                                        .canManageRoom
+                                                    ? () =>
+                                                        _openRoomManagementDrawer(
+                                                          initialTab:
+                                                              PartyManageTab
+                                                                  .settings,
+                                                        )
+                                                    : null,
+                                                onToggleBubbles: () => setState(
+                                                  () => _bubblesHidden =
+                                                      !_bubblesHidden,
+                                                ),
+                                                onToggleControlMode:
+                                                    _handleToggleControlMode,
                                               ),
-                                              onOpenRoomSettings:
-                                                  session.canManageRoom
-                                                      ? () =>
-                                                          _openRoomManagementDrawer(
-                                                            initialTab:
-                                                                PartyManageTab
-                                                                    .settings,
-                                                          )
-                                                      : null,
-                                              onToggleBubbles: () => setState(
-                                                () => _bubblesHidden =
-                                                    !_bubblesHidden,
-                                              ),
-                                              onToggleControlMode:
-                                                  _handleToggleControlMode,
                                             ),
                                           ),
-                                        ),
-                                        if (session.isDuoPrivate &&
-                                            _duoReactionsOpen) ...[
+                                        if (showEditor) ...[
                                           const SizedBox(height: 8),
-                                          Align(
-                                            alignment: Alignment.topRight,
-                                            child: DuoReactionQuickBar(
-                                              cinemaStyle: true,
-                                              whisperFocusNode:
-                                                  _whisperFocusNode,
-                                              onSendReaction: (kind,
-                                                  {text = ''}) {
-                                                session.sendDuoReaction(
-                                                  kind,
-                                                  text: text,
-                                                );
-                                                if (kind !=
-                                                    DuoReactionKind.whisper) {
-                                                  setState(() =>
-                                                      _duoReactionsOpen =
-                                                          false);
-                                                }
-                                              },
-                                              onClose: () => setState(
-                                                () => _duoReactionsOpen = false,
+                                          Flexible(
+                                            key: const ValueKey(
+                                                'watch_duo_editor'),
+                                            child: SingleChildScrollView(
+                                              reverse: true,
+                                              child: Align(
+                                                alignment: Alignment.topRight,
+                                                child: DuoReactionQuickBar(
+                                                  cinemaStyle: true,
+                                                  whisperFocusNode:
+                                                      _whisperFocusNode,
+                                                  onSendReaction: (kind,
+                                                      {text = ''}) {
+                                                    session.sendDuoReaction(
+                                                      kind,
+                                                      text: text,
+                                                    );
+                                                    if (kind !=
+                                                        DuoReactionKind
+                                                            .whisper) {
+                                                      setState(() =>
+                                                          _duoReactionsOpen =
+                                                              false);
+                                                    }
+                                                  },
+                                                  onClose: () => setState(
+                                                    () => _duoReactionsOpen =
+                                                        false,
+                                                  ),
+                                                ),
                                               ),
                                             ),
                                           ),
                                         ],
-                                        if (!session.isSolo &&
+                                        if (!compactEditor &&
+                                            !session.isSolo &&
                                             session.pauseReason ==
                                                 'ALL_OFFLINE') ...[
                                           const SizedBox(height: 8),
@@ -1630,7 +1672,8 @@ class _WatchPageState extends State<WatchPage>
                                             ),
                                           ),
                                         ],
-                                        if (!session.isSolo &&
+                                        if (!compactEditor &&
+                                            !session.isSolo &&
                                             session.isWaitingRoomReady) ...[
                                           const SizedBox(height: 8),
                                           Center(
@@ -1646,16 +1689,19 @@ class _WatchPageState extends State<WatchPage>
                                             ),
                                           ),
                                         ],
-                                        if ((failure == null &&
-                                                (_localToast ??
-                                                        session.latestNotice) !=
-                                                    null) ||
-                                            reconnectMsg != null ||
-                                            (_awaitingHotPromoteSnapshot &&
-                                                !session.isSolo &&
-                                                !session.hasRoomSnapshot) ||
-                                            (session.isDuoPrivate &&
-                                                _pokeToastText != null)) ...[
+                                        if (!compactEditor &&
+                                            ((failure == null &&
+                                                    (_localToast ??
+                                                            session
+                                                                .latestNotice) !=
+                                                        null) ||
+                                                reconnectMsg != null ||
+                                                (_awaitingHotPromoteSnapshot &&
+                                                    !session.isSolo &&
+                                                    !session.hasRoomSnapshot) ||
+                                                (session.isDuoPrivate &&
+                                                    _pokeToastText !=
+                                                        null))) ...[
                                           const SizedBox(height: 8),
                                           Wrap(
                                             spacing: 8,
@@ -1816,7 +1862,8 @@ class _WatchPageState extends State<WatchPage>
                                             ],
                                           ),
                                         ],
-                                        if (!session.isSolo &&
+                                        if (!compactEditor &&
+                                            !session.isSolo &&
                                             ((!_bubblesHidden &&
                                                     _activeBubbles
                                                         .isNotEmpty) ||
@@ -1875,7 +1922,9 @@ class _WatchPageState extends State<WatchPage>
                                 if (session.isDuoPrivate)
                                   Positioned.fill(
                                     child: DuoPokeRippleOverlay(
-                                      progress: _pokeRippleCtrl,
+                                      progress: _duoEffectsEnabled
+                                          ? _pokeRippleCtrl
+                                          : const AlwaysStoppedAnimation(0),
                                       toastText: null,
                                     ),
                                   ),
@@ -1946,58 +1995,60 @@ class _WatchPageState extends State<WatchPage>
                                   ),
 
                                 // Z5: Bottom Cinema Controls Bar
-                                Positioned(
-                                  key: const ValueKey(
-                                      'watch_bottom_controls_slot'),
-                                  left: sideHudMargin,
-                                  right: hudRightInset,
-                                  bottom: bottomHudMargin,
-                                  child: SafeArea(
-                                    top: false,
-                                    child: Padding(
-                                      padding: EdgeInsets.only(
-                                        bottom: cadenceExtraBottomClearance(
-                                          context,
-                                          includeKeyboard: false,
+                                if (!_emptyRoom && !editingWhisper)
+                                  Positioned(
+                                    key: const ValueKey(
+                                        'watch_bottom_controls_slot'),
+                                    left: sideHudMargin,
+                                    right: hudRightInset,
+                                    bottom: bottomHudMargin,
+                                    child: SafeArea(
+                                      top: false,
+                                      child: Padding(
+                                        padding: EdgeInsets.only(
+                                          bottom: cadenceExtraBottomClearance(
+                                            context,
+                                            includeKeyboard: false,
+                                          ),
                                         ),
-                                      ),
-                                      child: AnimatedOpacity(
-                                        key: const ValueKey(
-                                            'watch_bottom_hud_opacity'),
-                                        opacity: _hudVisible ? 1 : 0,
-                                        duration: CadenceTokens
-                                            .modeTransitionDuration,
-                                        curve:
-                                            CadenceTokens.modeTransitionCurve,
-                                        child: IgnorePointer(
-                                          ignoring: !_hudVisible,
-                                          child: WatchBottomControls(
-                                            mode: session.mode,
-                                            isPlaying: _isPlaying,
-                                            position: _position,
-                                            duration: _duration,
-                                            playbackSpeed: lp.baseSpeed,
-                                            seekStepSeconds:
-                                                _videoPrefs.seekStepSeconds,
-                                            isMuted: _isMuted,
-                                            bubbleController: _bubbleInput,
-                                            bubbleFocusNode: _bubbleFocusNode,
-                                            onTogglePlay: _togglePlayPause,
-                                            onSeek: (pos) => lp.seekByUser(pos),
-                                            onSpeedSelected: (rate) =>
-                                                lp.setSpeedByUser(rate),
-                                            onToggleMute: _toggleMute,
-                                            onToggleFullscreen:
-                                                _toggleImmersiveHud,
-                                            onSendBubble: _sendQuickBubble,
-                                            onUserInteraction: () =>
-                                                _revealHud(),
+                                        child: AnimatedOpacity(
+                                          key: const ValueKey(
+                                              'watch_bottom_hud_opacity'),
+                                          opacity: _hudVisible ? 1 : 0,
+                                          duration: CadenceTokens
+                                              .modeTransitionDuration,
+                                          curve:
+                                              CadenceTokens.modeTransitionCurve,
+                                          child: IgnorePointer(
+                                            ignoring: !_hudVisible,
+                                            child: WatchBottomControls(
+                                              mode: session.mode,
+                                              isPlaying: _isPlaying,
+                                              position: _position,
+                                              duration: _duration,
+                                              playbackSpeed: lp.baseSpeed,
+                                              seekStepSeconds:
+                                                  _videoPrefs.seekStepSeconds,
+                                              isMuted: _isMuted,
+                                              bubbleController: _bubbleInput,
+                                              bubbleFocusNode: _bubbleFocusNode,
+                                              onTogglePlay: _togglePlayPause,
+                                              onSeek: (pos) =>
+                                                  lp.seekByUser(pos),
+                                              onSpeedSelected: (rate) =>
+                                                  lp.setSpeedByUser(rate),
+                                              onToggleMute: _toggleMute,
+                                              onToggleFullscreen:
+                                                  _toggleImmersiveHud,
+                                              onSendBubble: _sendQuickBubble,
+                                              onUserInteraction: () =>
+                                                  _revealHud(),
+                                            ),
                                           ),
                                         ),
                                       ),
                                     ),
                                   ),
-                                ),
 
                                 // Z6: Missing Plugin Auto-Align Loading Overlay
                                 if (failure == null && resolveState.isLoading)

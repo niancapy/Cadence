@@ -104,13 +104,16 @@ func displayName(name string) string {
 }
 
 func plainComicText(s string) bool {
-	return !linkText.MatchString(s) && !mediaFile.MatchString(s)
+	return !linkText.MatchString(s) && !mediaFile.MatchString(s) && !unsafeRoomText.MatchString(s)
 }
 
-var unsafeRoomText = regexp.MustCompile(`(?i)[\p{Cc}\x{2028}\x{2029}]|<[^>]*>|(?:^|[\s?&;])(?:(?:sig|token|signature)\s*=|(?:authorization|cookie|referer|user-agent|headers)\s*:)`)
+var unsafeRoomText = regexp.MustCompile(`(?i)[\p{Cc}\x{2028}\x{2029}]|<[^>]*>|` +
+	`(?:^|[^a-z0-9_])(?:(?:sig|signature|token|expires|x-amz-(?:signature|credential|security-token|expires)|` +
+	`x-goog-(?:signature|credential|expires)|access[_-]token|api[_-]key)[\s\p{Z}\x{feff}]*=|` +
+	`(?:authorization|cookie|referer|user-agent|headers|x-api-key|x-auth-token|x-token|api-key|x-access-token)[\s\p{Z}\x{feff}]*[:：])`)
 
 func validRoomText(s string, limit int) bool {
-	return utf8.RuneCountInString(strings.TrimSpace(s)) <= limit && plainComicText(s) && !unsafeRoomText.MatchString(s)
+	return utf8.RuneCountInString(strings.TrimSpace(s)) <= limit && plainComicText(s)
 }
 
 func defaultRoomName(kind SpaceKind, nickname string) string {

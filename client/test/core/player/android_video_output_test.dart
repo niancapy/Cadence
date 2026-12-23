@@ -230,6 +230,14 @@ void main() {
       nickname: '我',
       token: '',
     ));
+    native.state = native.state.copyWith(duration: const Duration(hours: 1));
+    socket.receive('ROOM_SNAPSHOT', {
+      'media': episode.toJson(),
+      'position_ms': 10000,
+    });
+    await pumpEventQueue();
+    expect(native.writes, ['seek=10000']);
+    native.writes.clear();
     native.log(gpuFailure);
     await pumpEventQueue();
     socket.receive('PLAY_STATE',

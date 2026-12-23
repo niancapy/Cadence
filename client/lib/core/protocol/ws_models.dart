@@ -68,13 +68,8 @@ class SpaceCredentials {
       );
 }
 
-final _unsafeRoomText = RegExp(
-    r'[\x00-\x1f\x7f-\x9f\u2028\u2029]|<[^>]*>|'
-    r'(?:^|[\s?&;])(?:(?:sig|signature|token)\s*=|(?:authorization|cookie|referer|user-agent|headers)\s*:)',
-    caseSensitive: false);
-
 String? roomText(Object? raw, int limit) {
-  if (raw is! String || _unsafeRoomText.hasMatch(raw)) return null;
+  if (raw is! String || unsafeRoomText.hasMatch(raw)) return null;
   final text = raw.trim();
   if (text.runes.length > limit) return null;
   try {
@@ -135,7 +130,7 @@ class DuoReactionEvent {
         sender is! String ||
         sender.trim().isEmpty ||
         name is! String ||
-        _unsafeRoomText.hasMatch(name) ||
+        unsafeRoomText.hasMatch(name) ||
         comicDisplayName(name) != name.trim() ||
         color is! String ||
         !RegExp(r'^#[0-9A-Fa-f]{6}$').hasMatch(color) ||
@@ -356,14 +351,16 @@ class SharedMediaDescriptor {
       epId == other.epId;
 
   factory SharedMediaDescriptor.fromJson(Map<String, dynamic> json) {
+    String title(Object? raw) =>
+        raw is String && !unsafeRoomText.hasMatch(raw) ? raw : '';
     return SharedMediaDescriptor(
       pluginId: json['plugin_id'] as String,
       repoUrl: json['repo_url'] as String? ?? '',
       mediaId: json['media_id'] as String,
       lineIndex: (json['line_index'] as num?)?.toInt() ?? 0,
       epId: json['ep_id'] as String,
-      title: json['title'] as String? ?? '',
-      episodeTitle: json['episode_title'] as String? ?? '',
+      title: title(json['title']),
+      episodeTitle: title(json['episode_title']),
       startPositionMs: (json['start_position_ms'] as num?)?.toInt() ?? 0,
     );
   }
@@ -425,7 +422,7 @@ class BarrierProgress {
       readyCount: (json['ready_count'] as num?)?.toInt() ?? 0,
       targetCount: (json['target_count'] as num?)?.toInt() ?? 0,
       waitingNicknames: ((json['waiting_nicknames'] as List?) ?? const [])
-          .map((e) => e.toString())
+          .map(comicDisplayName)
           .toList(),
     );
   }

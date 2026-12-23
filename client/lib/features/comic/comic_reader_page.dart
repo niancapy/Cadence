@@ -464,70 +464,70 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                           ),
                         ),
 
-                      // Unified top SafeArea vertical HUD column (zero overlap)
-                      Positioned(
-                        top: 0,
-                        left: 0,
+                      Positioned.fill(
                         right: showDesktopDrawer ? 340 : 0,
-                        child: ComicReaderTopHudColumn(
-                          adapter: adapter,
-                          hudVisible: _hudVisible,
-                          pinPlacementActive: _pinPlacementMode,
-                          duoReactionsOpen: _duoReactionsOpen,
-                          onBack: () => Navigator.of(themedCtx).maybePop(),
-                          onTogglePinPlacement: _togglePlacement,
-                          onToggleDuoReactions: sync.isDuo
-                              ? () => setState(
-                                    () =>
-                                        _duoReactionsOpen = !_duoReactionsOpen,
-                                  )
-                              : null,
-                          onOpenChapters: () => unawaited(
-                            _openDrawer(ComicReaderDrawerKind.chapters),
-                          ),
-                          onOpenSettings: () => unawaited(
-                            _openDrawer(ComicReaderDrawerKind.settings),
-                          ),
-                          onOpenSpace: () => unawaited(
-                            _openDrawer(ComicReaderDrawerKind.space),
-                          ),
+                        child: Column(
+                          children: [
+                            Expanded(
+                              child: Align(
+                                alignment: Alignment.topCenter,
+                                child: ComicReaderTopHudColumn(
+                                  adapter: adapter,
+                                  hudVisible: _hudVisible,
+                                  pinPlacementActive: _pinPlacementMode,
+                                  duoReactionsOpen: _duoReactionsOpen,
+                                  onBack: () =>
+                                      Navigator.of(themedCtx).maybePop(),
+                                  onTogglePinPlacement: _togglePlacement,
+                                  onToggleDuoReactions: sync.isDuo
+                                      ? () => setState(
+                                            () => _duoReactionsOpen =
+                                                !_duoReactionsOpen,
+                                          )
+                                      : null,
+                                  onOpenChapters: () => unawaited(
+                                    _openDrawer(ComicReaderDrawerKind.chapters),
+                                  ),
+                                  onOpenSettings: () => unawaited(
+                                    _openDrawer(ComicReaderDrawerKind.settings),
+                                  ),
+                                  onOpenSpace: () => unawaited(
+                                    _openDrawer(ComicReaderDrawerKind.space),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (_pendingPinAnchor == null)
+                              ComicReaderBottomBar(
+                                adapter: adapter,
+                                hudVisible: _hudVisible,
+                                onSeekPage: _jumpToPage,
+                                onPreviousChapter: () {
+                                  final prev = adapter.previousChapter;
+                                  if (prev != null) {
+                                    unawaited(adapter.openChapter(prev));
+                                  }
+                                },
+                                onNextChapter: () {
+                                  final next = adapter.nextChapter;
+                                  if (next != null) {
+                                    unawaited(adapter.openChapter(next));
+                                  }
+                                },
+                                onOpenChapters: () => unawaited(
+                                  _openDrawer(ComicReaderDrawerKind.chapters),
+                                ),
+                                onCycleReadingMode: _cycleReadingMode,
+                                onOpenSettings: () => unawaited(
+                                  _openDrawer(ComicReaderDrawerKind.settings),
+                                ),
+                                onOpenSpace: () => unawaited(
+                                  _openDrawer(ComicReaderDrawerKind.space),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
-
-                      // Bottom reader controls (SafeArea + 48dp nav bar clear)
-                      if (_pendingPinAnchor == null)
-                        Positioned(
-                          left: 0,
-                          right: showDesktopDrawer ? 340 : 0,
-                          bottom: 0,
-                          child: ComicReaderBottomBar(
-                            adapter: adapter,
-                            hudVisible: _hudVisible,
-                            onSeekPage: _jumpToPage,
-                            onPreviousChapter: () {
-                              final prev = adapter.previousChapter;
-                              if (prev != null) {
-                                unawaited(adapter.openChapter(prev));
-                              }
-                            },
-                            onNextChapter: () {
-                              final next = adapter.nextChapter;
-                              if (next != null) {
-                                unawaited(adapter.openChapter(next));
-                              }
-                            },
-                            onOpenChapters: () => unawaited(
-                              _openDrawer(ComicReaderDrawerKind.chapters),
-                            ),
-                            onCycleReadingMode: _cycleReadingMode,
-                            onOpenSettings: () => unawaited(
-                              _openDrawer(ComicReaderDrawerKind.settings),
-                            ),
-                            onOpenSpace: () => unawaited(
-                              _openDrawer(ComicReaderDrawerKind.space),
-                            ),
-                          ),
-                        ),
 
                       // Pin bubble composer card
                       if (_pendingPinAnchor != null)

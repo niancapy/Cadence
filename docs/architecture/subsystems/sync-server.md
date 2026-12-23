@@ -26,6 +26,7 @@
 `/ws` 校验 `space_id`、`device_id`、`token`。[消息结构](../../../shared/protocol/protocol.v1.json)规定 `type`、`space_id`、`sender_id`、`seq`、`server_ts` 和 `payload`。消息的 `space_id` 和 `sender_id` 必须匹配连接认证的空间和设备，否则返回 `ERROR`。漫画入房与重连都要求 `comic=1`，拒绝时机和快照字段见[漫画阅读与同步](comic-reader-sync.md)。通过校验后同一设备重连会替换旧连接并清除旧就绪状态，旧连接的后续消息失效。字段对照 [Go 类型](../../../server/internal/hub/types.go) 与 [Dart 模型](../../../client/lib/core/protocol/ws_models.dart)。
 
 - `ROOM_SNAPSHOT` 首包包含 `space_kind`、媒体与位置。快照与 `ROSTER_UPDATE` 同步房间名、描述、锁态、控场模式、房主、主持人、时间基准和成员。快照省略空描述。`PEER_STATUS` 上报设备状态。
+- 房间名、描述、昵称、媒体标题、气泡和悄悄话共用请求头与签名参数过滤规则，覆盖中英文标点边界。非法昵称替换为「伙伴」，非法房间设置和互动在写盘及广播前拒绝。共享样例见 [roomText](../../../shared/protocol/media-examples.json)。
 - 仅房主可发送 `ROOM_SETTINGS_UPDATE`，至少提供 `space_name`、`description`、`control_mode` 之一。省略字段沿用原值，拒绝 null 和空名称，空描述清除简介。保存后广播完整设置。保留 `ROOM_MODE` 和多人房 `ROOM_LOCK`，越权返回 `ERROR`。
 - 多人房在两种模式下均维护 `presenter_id`。房主离线且主持人空缺时，按在线加入顺序接棒。房主或当前主持人可用 `TRANSFER_PRESENTER.target_device_id` 移交给在线成员，房主重连恢复主持权。情侣房与空房的主持人为空串。`CO_CONTROL` 允许共同操作，`HOST_ONLY` 下房主和主持人均可控场，普通成员暂停进入本地 `DETACHED`。
 - 情侣房双方可发 `DUO_REACTION`，`reaction` 为 `HEART`、`HUG`、`NUDGE`、`LAUGH` 或 `WHISPER`。可选 `text` 限 48 个 Unicode 码点，悄悄话必填且去空白后非空。每连接 5 秒内至多 3 次，以当前 `seq` 回显给双方，视频和漫画共用。客户端逐条丢弃异常展示字段，跟随状态独立。
@@ -33,6 +34,7 @@
 
 ## 时间基准与智能缓冲屏障
 - [Room.electTimekeeperLocked](../../../server/internal/hub/room.go) 从 `ONLINE`、`READY` 成员中依次选主持人、房主、当前基准端、其他活跃成员。成员离线或暂离时重选。全员不活跃时 `timekeeper_id` 为空字符串。
+- 无媒体的房间收到 `PLAY_STATE` 时仅向发送端返回 `ERROR`，保持空时间轴。全员离线暂停后的续播或换片若被拒绝，服务端向发送端补发权威快照。
 - 两类房间的最后一个连接离开时，播放或缓冲中的视频冻结到当前进度，取消屏障并持久化暂停原因。摘要和重连快照带 `pause_reason: "ALL_OFFLINE"`，快照的 `is_playing` 与 `is_buffering` 均为 false，等待手动续播。
 - 播放时，服务端仅接受基准端的 `PROGRESS_TICK` 更新位置和服务器时间锚点，向其余成员单向广播 `SYNC_TICK`。跟随端通过 `PING`、`PONG` 对时并[分段校正](player-sync-client.md)。
 - `LOAD_MEDIA` 的 `plugin_id`、`media_id`、`ep_id` 是必填逻辑标识。空白标识、含 `://` 或以 `//` 开头的标识返回 `ERROR`。可附加插件仓库地址 `repo_url`、`line_index`、`title`、`start_position_ms` 和可选字符串 `episode_title`（仅展示，空值省略）。只广播和持久化上述字段，禁止传输解析后的播放直链与请求头。

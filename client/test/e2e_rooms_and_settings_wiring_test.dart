@@ -89,7 +89,55 @@ void main() {
     expect(returning.localPlayer.player.state.playing, isFalse);
     expect(returning.localPlayer.currentPositionMs, position);
     expect(returning.isDetached, isFalse);
+    await until(
+        'remote action cooldown', () => !returning.localPlayer.inRemoteGuard);
+    final reasons = <String>[];
+    returning.addListener(() => reasons.add(returning.pauseReason));
+    await returning.localPlayer.player.play();
+    await until('server resumed', () async => (await summary(owner)).isPlaying);
+    expect(returning.pauseReason, isEmpty);
+    expect(reasons, contains(''));
+    expect((await summary(owner)).pauseReason, isEmpty);
   }
+
+  test('cold switch to an empty room isolates the previous timeline', () async {
+    final a = await api.createSpace(
+        serverBaseUrl: base,
+        mode: SessionMode.duoPrivate,
+        deviceId: 'owner',
+        nickname: '甲');
+    final b = await api.createSpace(
+        serverBaseUrl: base,
+        mode: SessionMode.partyRoom,
+        deviceId: 'owner',
+        nickname: '甲');
+    final frames = <WsEnvelope>[];
+    final observer = await connect(await join(b, 'guest'), frames: frames);
+    final senderFrames = <WsEnvelope>[];
+    final client = await connect(a, frames: senderFrames);
+    await playTogether([client]);
+    client.attachSpace(b);
+    await until('empty snapshot',
+        () => client.hasRoomSnapshot && client.members.length == 2);
+    await until('cooldown', () => !client.localPlayer.inRemoteGuard);
+    expect(client.localPlayer.isPlaying, isFalse);
+    await client.localPlayer.seekByUser(const Duration(seconds: 9));
+    client.localPlayer.onUserPlayPause!(true);
+    // The later settings frame fences all preceding messages on the same socket.
+    client.updateRoomSettings(description: 'empty');
+    await until(
+        'settings broadcast',
+        () =>
+            observer.roomDescription == 'empty' &&
+            client.roomDescription == 'empty');
+    expect(senderFrames.where((e) => e.type == 'ERROR'), isEmpty);
+    expect(frames.where((e) => e.type == 'PLAY_STATE' || e.type == 'ERROR'),
+        isEmpty);
+    expect(observer.localPlayer.currentPositionMs, 0);
+    final empty = await summary(b);
+    expect(empty.lastMedia, isNull);
+    expect(empty.isPlaying, isFalse);
+  });
 
   test('party settings, presenter succession, offline pause and leave',
       () async {

@@ -442,6 +442,7 @@ class ComicReaderTopHudColumn extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
               child: Align(
                 alignment: Alignment.topRight,
+                heightFactor: 1,
                 child: DuoReactionQuickBar(
                   cinemaStyle: false,
                   onSendReaction: (kind, {text = ''}) {
@@ -455,14 +456,30 @@ class ComicReaderTopHudColumn extends StatelessWidget {
               ),
             ),
           if (sync.isDuo && adapter.activeDuoReactions.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-              child: Align(
-                alignment: Alignment.topRight,
-                child: DuoReactionOverlay(
-                  reactions: adapter.activeDuoReactions,
-                  effectsEnabled: adapter.duoIntimateEffectsEnabled,
-                  cinemaStyle: false,
+            Flexible(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final events = adapter.activeDuoReactions;
+                    final count =
+                        (constraints.maxHeight / 60).floor().clamp(1, 3);
+                    return Align(
+                      alignment: Alignment.topRight,
+                      heightFactor: 1,
+                      child: SingleChildScrollView(
+                        reverse: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        child: DuoReactionOverlay(
+                          reactions: events.length <= count
+                              ? events
+                              : events.sublist(events.length - count),
+                          effectsEnabled: adapter.duoIntimateEffectsEnabled,
+                          cinemaStyle: false,
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
             ),
@@ -2001,7 +2018,7 @@ class _ComicPromoteFormState extends State<_ComicPromoteForm> {
           maxLength: 40,
           decoration: const InputDecoration(
             labelText: '房间名（可选）',
-            hintText: '留空使用默认名称',
+            hintText: '情侣房留空优先邀请最近共读的房间',
             isDense: true,
             counterText: '',
           ),

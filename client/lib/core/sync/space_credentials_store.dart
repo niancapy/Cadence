@@ -187,6 +187,7 @@ class SpaceCredentialsStore {
   Future<void> updateMetadata({
     required String serverBaseUrl,
     required String spaceId,
+    bool touchActivity = true,
     String? spaceName,
     String? description,
     String? controlMode,
@@ -208,14 +209,16 @@ class SpaceCredentialsStore {
     final previous = spaces.removeAt(index);
     final keepMedia = !clearLastMedia && lastMedia == null && lastComic == null;
     spaces.insert(
-        0,
+        touchActivity ? 0 : index,
         SavedSpace(
           previous.credentials.copyWith(
               spaceName: spaceName,
               description: description,
               controlMode: controlMode,
               ownerId: ownerId),
-          DateTime.now().millisecondsSinceEpoch,
+          touchActivity
+              ? DateTime.now().millisecondsSinceEpoch
+              : previous.updatedAtMs,
           keepMedia ? previous.lastMedia : lastMedia,
           lastComic: keepMedia ? previous.lastComic : lastComic,
           isLocked: isLocked ?? previous.isLocked,

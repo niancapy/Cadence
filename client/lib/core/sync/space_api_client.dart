@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 
+import '../comic/comic_models.dart';
 import '../config/app_config.dart';
 import '../protocol/ws_models.dart';
 import 'space_credentials_store.dart';
@@ -37,6 +38,7 @@ class SpaceApiClient {
     String? controlMode,
   }) async {
     final base = AppConfig.normalizeServerBaseUrl(serverBaseUrl);
+    nickname = comicDisplayName(nickname);
     final title = roomText(name ?? spaceName, 40);
     final detail = roomText(description, 160);
     if (title == null || detail == null) {
@@ -82,6 +84,7 @@ class SpaceApiClient {
     required String nickname,
   }) async {
     final base = AppConfig.normalizeServerBaseUrl(serverBaseUrl);
+    nickname = comicDisplayName(nickname);
     final Response<Map<String, dynamic>> resp;
     try {
       resp = await _dio.post<Map<String, dynamic>>(
@@ -178,16 +181,15 @@ class SpaceApiClient {
   /// True only when the relay removed the membership, not just the socket.
   Future<bool> leaveSpace(SpaceCredentials credentials) async {
     final base = AppConfig.normalizeServerBaseUrl(credentials.serverBaseUrl);
-    try {
-      final response = await _dio.post<Map<String, dynamic>>(
-        '$base/api/v1/space/leave',
-        data: _membership(credentials),
-      );
-      return response.data!['ok'] == true && response.data!['removed'] == true;
-    } on DioException catch (error) {
-      if (_unavailable(error)) return false;
-      rethrow;
+    final response = await _dio.post<Object>(
+      '$base/api/v1/space/leave',
+      data: _membership(credentials),
+    );
+    if ((response.statusCode, response.data)
+        case (200, {'ok': true, 'removed': final bool removed})) {
+      return removed;
     }
+    throw const FormatException('服务器未确认退出房间');
   }
 
   Future<SpaceCredentials> _save(

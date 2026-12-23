@@ -11,6 +11,55 @@ import (
 	"time"
 )
 
+func TestRoomTextBoundaries(t *testing.T) {
+	raw, err := os.ReadFile("../../../shared/protocol/media-examples.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures struct {
+		RoomText struct{ Valid, Invalid []string }
+	}
+	if err := json.Unmarshal(raw, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixtures.RoomText.Valid) == 0 || len(fixtures.RoomText.Invalid) == 0 {
+		t.Fatal("missing room text examples")
+	}
+	for _, text := range fixtures.RoomText.Valid {
+		if !validRoomText(text, 40) || displayName(text) != text {
+			t.Fatal("ordinary room text rejected")
+		}
+	}
+	r, host, peer := comicDuo(t)
+	before, _ := r.store.GetSpaceSnapshot(r.SpaceID)
+	for _, text := range fixtures.RoomText.Invalid {
+		if displayName(text) != "伙伴" {
+			t.Error("unsafe nickname")
+		}
+		if _, _, _, _, err := r.store.CreateSpace(SpaceKindPartyRoom, ControlCoControl, "host", "甲", text, 8, 0); err != ErrInvalidRoomText {
+			t.Fatal("unsafe room name accepted")
+		}
+		video, _ := json.Marshal(MediaDescriptor{PluginID: "demo", MediaID: "film", EpID: "ep1", Title: text})
+		if _, valid := parseMedia(video); valid {
+			t.Fatal("unsafe video title accepted")
+		}
+		settings, _ := json.Marshal(map[string]string{"description": text})
+		reaction, _ := json.Marshal(map[string]string{"reaction": "WHISPER", "text": text})
+		send(r, host, MsgRoomSettingsUpdate, string(settings))
+		send(r, host, MsgDuoReaction, string(reaction))
+		if len(messages(t, host, MsgError)) != 2 {
+			t.Fatal("unsafe room text accepted")
+		}
+	}
+	if len(peer.SendCh) != 0 {
+		t.Fatal("unsafe text reached the other member")
+	}
+	saved, _ := newStore(t, filepath.Dir(r.store.filePath)).GetSpaceSnapshot(r.SpaceID)
+	if saved.Description != before.Description {
+		t.Fatal("unsafe description persisted")
+	}
+}
+
 func TestDuoReactions(t *testing.T) {
 	r, o, a := comicDuo(t)
 	send(r, o, MsgRoomSettingsUpdate, `{"control_mode":"HOST_ONLY"}`)
@@ -97,6 +146,28 @@ func TestAllOfflinePersistence(t *testing.T) {
 			if !restored.isPlaying || restored.pauseReason != "" || saved.PauseReason != "" {
 				t.Fatal("manual resume did not clear pause")
 			}
+		}
+	}
+}
+
+func TestOfflineRejectionRestoresSender(t *testing.T) {
+	r, _, host, a, b := party(t)
+	send(r, host, MsgRoomMode, `{"control_mode":"HOST_ONLY"}`)
+	send(r, host, MsgLoadMedia, mediaJSON)
+	r.RemovePeer("a", a.Conn)
+	r.RemovePeer("b", b.Conn)
+	r.RemovePeer("host", host.Conn)
+	connect(r, "host")
+	guest := connect(r, "a")
+	receive[RoomSnapshotPayload](t, guest, MsgRoomSnapshot)
+	for typ, body := range map[MsgType]string{
+		MsgPlayState: `{"action":"PLAY","is_playing":true}`,
+		MsgLoadMedia: mediaJSON,
+	} {
+		send(r, guest, typ, body)
+		snap := receive[RoomSnapshotPayload](t, guest, MsgRoomSnapshot)
+		if snap.PauseReason != "ALL_OFFLINE" || snap.IsPlaying || snap.Media.EpID != "ep1" {
+			t.Fatalf("%s did not restore the sender's paused episode", typ)
 		}
 	}
 }

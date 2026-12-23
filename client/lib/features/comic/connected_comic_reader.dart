@@ -290,13 +290,32 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
     }
     promoting = true;
     try {
-      final saved = targetMode == SessionMode.duoPrivate &&
-              spaceName.trim().isEmpty
-          ? await session.credentialsStore
-              ?.loadLatestDuo(serverBaseUrl: serverUrl)
-          : null;
-      if (!mounted) return;
-      final credentials = saved?.credentials ??
+      final rooms =
+          targetMode == SessionMode.duoPrivate && spaceName.trim().isEmpty
+              ? await session.credentialsStore?.listSavedSpaces(
+                  serverBaseUrl: serverUrl, mode: SessionMode.duoPrivate)
+              : null;
+      if (!mounted || !session.isSolo) return;
+      final target = rooms?.firstOrNull?.credentials;
+      if (target != null && rooms!.length > 1) {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('邀请共读'),
+            content: Text('将当前漫画分享至情侣房「${target.spaceName}」？'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('取消')),
+              FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('分享')),
+            ],
+          ),
+        );
+        if (!mounted || !session.isSolo || confirmed != true) return;
+      }
+      final credentials = target ??
           await widget.api
               .createSpace(
                   serverBaseUrl: serverUrl,

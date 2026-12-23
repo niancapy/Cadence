@@ -88,6 +88,11 @@ void main() {
     expect(socket.sent.single.$2, {'target_device_id': 'owner'});
     await session.loadMedia(episode);
     expect(socket.sent.last.$1, 'LOAD_MEDIA');
+    socket.receive('LOAD_MEDIA', episode.toJson());
+    await tester.pump();
+    socket.receive('PLAY_AT', {'target_server_ts': 10000, 'position_ms': 0});
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
     await local.seekByUser(const Duration(seconds: 4));
     expect(socket.sent.last.$1, 'PLAY_STATE');
     socket.receive('ROOM_SNAPSHOT', {
@@ -189,6 +194,7 @@ void main() {
     await player.play();
     await tester.pump();
     expect(socket.sent.single.$2['action'], 'PLAY');
+    expect(session.pauseReason, isEmpty);
     socket.receive('PLAY_STATE', socket.sent.single.$2, seq: 2);
     socket.receive('ROOM_SETTINGS_UPDATE', {
       'space_name': '连看',
@@ -214,6 +220,55 @@ void main() {
     await finish();
   });
 
+  testWidgets('rejected resume and media change restore the offline snapshot',
+      (tester) async {
+    start();
+    session.attachSpace(credentials(SessionMode.partyRoom));
+    final snapshot = {
+      'pause_reason': 'ALL_OFFLINE',
+      'media': episode.toJson(),
+      'position_ms': 12000,
+    };
+    socket.receive('ROOM_SNAPSHOT', snapshot);
+    await tester.pump();
+    for (final action in ['PLAY_STATE', 'LOAD_MEDIA']) {
+      expect(session.pauseReason, 'ALL_OFFLINE');
+      if (action == 'PLAY_STATE') {
+        local.onUserPlayPause!(true);
+      } else {
+        await session.loadMedia(SharedMediaDescriptor.fromJson(
+            {...episode.toJson(), 'ep_id': 'ep2'}));
+      }
+      expect(socket.sent.last.$1, action);
+      expect(session.pauseReason, isEmpty);
+      expect(session.latestNotice, isNull);
+      socket.receive('ERROR', {'message': '已切换主持人'});
+      socket.receive('ROOM_SNAPSHOT', snapshot);
+      await tester.pump();
+      expect(session.pauseReason, 'ALL_OFFLINE');
+      expect(local.currentMedia!.epId, episode.epId);
+      expect(local.isPlaying, isFalse);
+    }
+    await finish();
+  });
+
+  testWidgets('empty room ignores local and remote controls', (tester) async {
+    start();
+    session.attachSpace(credentials(SessionMode.duoPrivate));
+    socket.receive('ROOM_SNAPSHOT', {'space_kind': 'DUO_PRIVATE'});
+    await tester.pump();
+    local.onUserSeek!(9000);
+    local.onUserPlayPause!(true);
+    local.onUserSpeedChange!(2);
+    expect(socket.sent, isEmpty);
+    socket.receive('PLAY_STATE',
+        {'action': 'SEEK', 'position_ms': 9000, 'is_playing': true});
+    await tester.pump();
+    expect(local.currentPositionMs, 0);
+    expect(local.isPlaying, isFalse);
+    await finish();
+  });
+
   testWidgets(
       'duo reactions use a closed payload and malformed events never block playback',
       (tester) async {
@@ -221,14 +276,34 @@ void main() {
     session.attachSpace(credentials(SessionMode.duoPrivate));
     final events = <DuoReactionEvent>[];
     session.incomingDuoReactions.listen(events.add);
-    socket.receive('ROOM_SNAPSHOT',
-        {'space_kind': 'DUO_PRIVATE', 'owner_id': 'me', 'description': 42});
+    socket.receive('ROOM_SNAPSHOT', {
+      'space_kind': 'DUO_PRIVATE',
+      'owner_id': 'me',
+      'description': 42,
+      'media': episode.toJson()
+    });
     await tester.pump();
     session.updateRoomSettings(controlMode: 'HOST_ONLY');
     session.transferPresenter('other');
     session.sendDuoReaction(DuoReactionKind.whisper);
     session.sendDuoReaction(DuoReactionKind.hug, text: 'a' * 49);
     session.sendDuoReaction(DuoReactionKind.heart, text: 'clip.mp4');
+    for (final text in [
+      'X-Api-Key: example',
+      'X-Amz-Signature=example',
+      '片名：Authorization: test'
+    ]) {
+      session.updateRoomSettings(description: text);
+      session.sendDuoReaction(DuoReactionKind.whisper, text: text);
+      socket.receive('DUO_REACTION', {
+        'reaction': 'WHISPER',
+        'text': text,
+        'sender_name': '乙',
+        'sender_id': 'other',
+        'color_hex': '#F472B6',
+        'sent_ts': 10000
+      });
+    }
     expect(socket.sent, isEmpty);
     session.sendDuoReaction(DuoReactionKind.whisper, text: ' 你好 ');
     expect(socket.sent.single.$1, 'DUO_REACTION');
@@ -403,6 +478,8 @@ void main() {
     start();
     await local.openAndPlaySolo(episode);
     session.attachSpace(credentials(SessionMode.partyRoom));
+    socket.receive('ROOM_SNAPSHOT', {'media': episode.toJson()});
+    await tester.pump();
     socket.receive('ROSTER_UPDATE', {'timekeeper_id': 'other'});
     await tester.pump(const Duration(seconds: 4));
     expect(socket.sent, isEmpty);
@@ -427,6 +504,8 @@ void main() {
     start();
     await local.openAndPlaySolo(episode);
     session.attachSpace(credentials(SessionMode.partyRoom));
+    socket.receive('ROOM_SNAPSHOT', {'media': episode.toJson()});
+    await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     socket.receive('PLAY_STATE', {
       'action': 'PAUSE',
@@ -457,6 +536,10 @@ void main() {
     start();
     await local.openAndPlaySolo(episode);
     session.attachSpace(credentials(SessionMode.partyRoom));
+    socket.receive('ROOM_SNAPSHOT', {'media': episode.toJson()});
+    await tester.pump();
+    await player.play();
+    await tester.pump();
     // 100 ms of transit at 2x moves the 9800 ms anchor to 10000 ms.
     for (final (position, rate, expected) in [
       (9700, 2.1, 9700),

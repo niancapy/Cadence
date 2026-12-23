@@ -1,4 +1,13 @@
 {
+  "roomText": {
+    "valid": ["周五：八点见", "design=example", "signature collection", "Cookie 饼干"],
+    "invalid": [
+      "X-Api-Key: example", "X-Amz-Signature=example", "片名：Authorization: test",
+      "提示，Cookie：example", "X-Api-Key　：example", "甲：Referer: example", "X-Auth-Token: example",
+      "X-Token：example", "片名，Signature=example", "token=example",
+      "签名：sig = example", "expires=123", "X-Amz-Credential=example"
+    ]
+  },
   "roomMessages": [
     ["ROOM_SETTINGS_UPDATE", {"space_name":"周末","description":"","control_mode":"HOST_ONLY"}, true],
     ["ROOM_SETTINGS_UPDATE", {"description":""}, true],

@@ -744,6 +744,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           if (summary.status != RoomSummaryStatus.ok) continue;
           try {
             await store.updateMetadata(
+              touchActivity: false,
               serverBaseUrl: summary.serverBaseUrl,
               spaceId: summary.spaceId,
               spaceName: summary.spaceName,
@@ -1112,16 +1113,31 @@ class _HomeHubPageState extends State<HomeHubPage> {
         active?.serverBaseUrl == creds.serverBaseUrl) {
       widget.syncSession.detachToSoloMode();
     }
-    var removed = false;
+    final bool removed;
     try {
       removed = await _api.leaveSpace(creds);
-    } on DioException catch (error) {
-      // A revoked credential can still be removed from the local list.
-      if (error.response?.statusCode != 401) {
-        if (mounted) _showSnack('退出房间失败，已保留本机记录，请稍后重试');
-        return;
-      }
+    } on DioException {
+      return _offerLocalRemoval(item);
+    } on FormatException {
+      return _offerLocalRemoval(item);
     }
+    await _removeLocalRoom(item, removed: removed);
+  }
+
+  void _offerLocalRemoval(RoomDisplayItem item) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: const Text('退出房间失败，已保留本机记录，请稍后重试'),
+      action: SnackBarAction(
+        label: '仅从本机移除',
+        onPressed: () => _removeLocalRoom(item, removed: false),
+      ),
+    ));
+  }
+
+  Future<void> _removeLocalRoom(RoomDisplayItem item,
+      {required bool removed}) async {
+    final creds = item.credentials;
     try {
       await widget.syncSession.credentialsStore?.delete(
         serverBaseUrl: creds.serverBaseUrl,
@@ -1158,35 +1174,19 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   Future<void> _openSyncSettings() async {
-    final result =
-        await showCadenceFormModal<({String serverUrl, String nickname})>(
+    final saved = await showCadenceFormModal<bool>(
       context: context,
       builder: (_) => SyncConnectionDialog(
         initialServerUrl: _serverUrl,
         initialNickname: _nickname,
+        preferences: _roomPreferences,
       ),
     );
-    if (result != null && mounted) {
-      final normalizedUrl = AppConfig.normalizeServerBaseUrl(result.serverUrl);
-      final nextNickname =
-          result.nickname.isNotEmpty ? result.nickname : _nickname;
-      try {
-        await _roomPreferences.update(
-          _roomPreferences.value.copyWith(
-            serverBaseUrl: normalizedUrl,
-            nickname: nextNickname,
-          ),
-        );
-      } on Object {
-        // Ignore if validation differs; local state still updates cleanly.
-      }
-      if (!mounted) return;
+    if (saved == true && mounted) {
       setState(() {
-        _serverUrl = normalizedUrl;
-        _nickname = nextNickname;
+        _serverUrl = _roomPreferences.value.serverBaseUrl;
         _roomsError = null;
       });
-      _settingsChangeTick.value++;
       await _refreshRooms(fetchSummaries: _activeTab == _HomeTab.rooms);
     }
   }

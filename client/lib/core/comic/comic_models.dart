@@ -90,10 +90,18 @@ final _linkText = RegExp(
     r'//|\\|(?:data|javascript|file|blob|https?):|www\.|<script|[?&](?:sig|token|signature)=',
     caseSensitive: false);
 
+final unsafeRoomText = RegExp(
+    r'[\x00-\x1f\x7f-\x9f\u2028\u2029]|<[^>]*>|'
+    r'(?:^|[^a-z0-9_])(?:(?:sig|signature|token|expires|x-amz-(?:signature|credential|security-token|expires)|'
+    r'x-goog-(?:signature|credential|expires)|access[_-]token|api[_-]key)\s*=|'
+    r'(?:authorization|cookie|referer|user-agent|headers|x-api-key|x-auth-token|x-token|api-key|x-access-token)\s*[:：])',
+    caseSensitive: false);
+
 String comicDisplayName(Object? raw) {
   final name = raw is String ? raw.trim() : '';
   return name.isEmpty ||
           name.contains(RegExp(r'[/\r\n]')) ||
+          unsafeRoomText.hasMatch(name) ||
           _linkText.hasMatch(name)
       ? '伙伴'
       : name;
@@ -101,6 +109,7 @@ String comicDisplayName(Object? raw) {
 
 String comicText(Object? value) {
   if (value is! String ||
+      unsafeRoomText.hasMatch(value) ||
       _mediaFile.hasMatch(value) ||
       _linkText.hasMatch(value)) {
     throw const FormatException('漫画文本中不能包含链接');

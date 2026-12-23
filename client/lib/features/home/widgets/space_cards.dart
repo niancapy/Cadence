@@ -1,3 +1,6 @@
+import 'package:flutter/services.dart';
+
+import '../../../core/config/room_preferences.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
@@ -83,21 +86,8 @@ Future<T?> showCadenceFormModal<T>({
 /// Empty input is allowed (clears configuration); non-empty values must use
 /// `http` or `https` with a valid non-empty host (preserving reverse-proxy
 /// subpaths such as `/cadence`).
-String? validateCadenceServerUrl(String raw) {
-  final trimmed = raw.trim();
-  if (trimmed.isEmpty) return null;
-  if (RegExp(r'\s').hasMatch(trimmed)) {
-    return '服务器地址不能包含空格，请输入以 http:// 或 https:// 开头的有效地址';
-  }
-  final uri = Uri.tryParse(trimmed);
-  if (uri == null ||
-      !uri.hasScheme ||
-      (uri.scheme != 'http' && uri.scheme != 'https') ||
-      uri.host.isEmpty) {
-    return '请输入以 http:// 或 https:// 开头的有效服务器地址';
-  }
-  return null;
-}
+String? validateCadenceServerUrl(String raw) =>
+    RoomPreferences.validateServerUrl(raw);
 
 /// Shared readiness predicate used by both Rooms status capsule and
 /// room creation/join guards.
@@ -111,11 +101,13 @@ bool isValidConfiguredServerUrl(String raw) {
 class SyncConnectionDialog extends StatefulWidget {
   final String initialServerUrl;
   final String initialNickname;
+  final RoomPreferencesController preferences;
 
   const SyncConnectionDialog({
     super.key,
     required this.initialServerUrl,
     required this.initialNickname,
+    required this.preferences,
   });
 
   @override
@@ -126,6 +118,7 @@ class _SyncConnectionDialogState extends State<SyncConnectionDialog> {
   late final TextEditingController _serverCtrl;
   late final TextEditingController _nicknameCtrl;
   String? _serverError;
+  bool _saving = false;
 
   @override
   void initState() {
@@ -141,17 +134,25 @@ class _SyncConnectionDialogState extends State<SyncConnectionDialog> {
     super.dispose();
   }
 
-  void _submit() {
-    final trimmedUrl = _serverCtrl.text.trim();
-    final err = validateCadenceServerUrl(trimmedUrl);
-    if (err != null) {
-      setState(() => _serverError = err);
-      return;
+  Future<void> _submit() async {
+    if (_saving) return;
+    final nickname = _nicknameCtrl.text.trim();
+    setState(() => _saving = true);
+    try {
+      await widget.preferences.update(widget.preferences.value.copyWith(
+        serverBaseUrl: _serverCtrl.text,
+        nickname: nickname.isEmpty ? widget.initialNickname : nickname,
+      ));
+      if (mounted) Navigator.of(context).pop(true);
+    } on FormatException catch (error) {
+      if (mounted) setState(() => _serverError = error.message);
+    } on StateError {
+      if (mounted) setState(() => _serverError = '房间偏好保存失败，请重试');
+    } on PlatformException {
+      if (mounted) setState(() => _serverError = '房间偏好保存失败，请重试');
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
-    Navigator.of(context).pop((
-      serverUrl: trimmedUrl,
-      nickname: _nicknameCtrl.text.trim(),
-    ));
   }
 
   @override
@@ -168,6 +169,7 @@ class _SyncConnectionDialogState extends State<SyncConnectionDialog> {
         TextField(
           key: const ValueKey('sync_server_url_input'),
           controller: _serverCtrl,
+          enabled: !_saving,
           onChanged: (_) {
             if (_serverError != null) {
               setState(() => _serverError = null);
@@ -184,6 +186,7 @@ class _SyncConnectionDialogState extends State<SyncConnectionDialog> {
         TextField(
           key: const ValueKey('sync_nickname_input'),
           controller: _nicknameCtrl,
+          enabled: !_saving,
           onSubmitted: (_) => _submit(),
           decoration: const InputDecoration(
             labelText: '默认昵称',
@@ -204,7 +207,7 @@ class _SyncConnectionDialogState extends State<SyncConnectionDialog> {
               Expanded(
                 child: FilledButton(
                   key: const ValueKey('sync_settings_save_btn'),
-                  onPressed: _submit,
+                  onPressed: _saving ? null : _submit,
                   child: const Text('保存'),
                 ),
               ),
@@ -229,7 +232,7 @@ class _SyncConnectionDialogState extends State<SyncConnectionDialog> {
         ),
         FilledButton(
           key: const ValueKey('sync_settings_save_btn'),
-          onPressed: _submit,
+          onPressed: _saving ? null : _submit,
           child: const Text('保存'),
         ),
       ],

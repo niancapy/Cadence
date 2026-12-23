@@ -1,5 +1,6 @@
 import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
@@ -8,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/sync/test_socket.dart';
 import '../test_helpers.dart';
 
 class _LifecycleTrackingVideoSurface extends StatefulWidget {
@@ -77,6 +79,60 @@ void main() {
       ],
     ),
   ];
+
+  testWidgets('cold empty snapshot hides the old surface and blocks controls',
+      (tester) async {
+    final player = FakePlayer(playing: true);
+    final local =
+        createTestLocalPlayer(player: player, initialMedia: sampleMedia);
+    final socket = TestSocket();
+    final session = SyncSessionController(
+      localPlayer: local,
+      createClient: (_) => socket,
+    );
+    addTearDown(() async {
+      session.dispose();
+      local.dispose();
+      await player.dispose();
+    });
+    const surface = ValueKey('old_room_frame');
+    await tester.pumpWidget(MaterialApp(
+      theme: buildCadenceDarkTheme(SessionMode.partyRoom),
+      home: WatchPage(
+        localPlayer: local,
+        syncSession: session,
+        deviceId: 'me',
+        videoSurfaceBuilder: (_) => const SizedBox.expand(key: surface),
+      ),
+    ));
+    final element = tester.element(find.byKey(surface));
+    session.attachSpace(const SpaceCredentials(
+      serverBaseUrl: 'https://relay.test',
+      spaceId: 'room',
+      spaceName: '空房',
+      mode: SessionMode.partyRoom,
+      deviceId: 'me',
+      nickname: '我',
+      token: 'token',
+    ));
+    socket.receive('ROOM_SNAPSHOT', {'host_device_id': 'me'});
+    await tester.pumpAndSettle();
+    expect(
+        find.byKey(const ValueKey('watch_empty_media_guide')), findsOneWidget);
+    expect(find.byKey(surface), findsNothing);
+    expect(tester.element(find.byKey(surface, skipOffstage: false)),
+        same(element));
+    expect(
+        find.byKey(const ValueKey('watch_bottom_controls_slot')), findsNothing);
+    final position = player.state.position;
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.dragFrom(const Offset(40, 200), const Offset(180, 0));
+    await tester.pumpAndSettle();
+    expect(player.state.playing, isFalse);
+    expect(player.state.position, position);
+    expect(socket.sent, isEmpty);
+  });
 
   group('WatchPage minimal cinema HUD, drawers, and Red Line 1 invariance', () {
     testWidgets(

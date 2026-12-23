@@ -66,6 +66,7 @@ class SyncSessionController extends ChangeNotifier {
   int _generation = 0;
   bool _preparing = false;
   SharedMediaDescriptor? _roomMedia;
+  SharedMediaDescriptor? get roomMedia => _roomMedia;
   WsClient? _wsClient;
   StreamSubscription? _wsSub;
   Timer? _tickTimer;
@@ -114,7 +115,9 @@ class SyncSessionController extends ChangeNotifier {
 
   void _wireLocalPlayerHooks() {
     localPlayer.onUserPlayPause = (playing) {
-      if (isSolo || comic._blocksVideo || isWaitingRoomReady) return;
+      if (_roomMedia == null || comic._blocksVideo || isWaitingRoomReady) {
+        return;
+      }
       if (!canControlRoom) {
         if (!playing && !isDetached) {
           isDetached = true;
@@ -127,7 +130,9 @@ class SyncSessionController extends ChangeNotifier {
     };
 
     localPlayer.onUserSeek = (posMs) {
-      if (isSolo || comic._blocksVideo || isWaitingRoomReady) return;
+      if (_roomMedia == null || comic._blocksVideo || isWaitingRoomReady) {
+        return;
+      }
       if (!canControlRoom) {
         isDetached = true;
         _wsClient?.send('PEER_STATUS', {'state': 'DETACHED'});
@@ -139,7 +144,7 @@ class SyncSessionController extends ChangeNotifier {
     };
 
     localPlayer.onUserSpeedChange = (speed) {
-      if (isSolo || comic._blocksVideo || !canControlRoom) return;
+      if (_roomMedia == null || comic._blocksVideo || !canControlRoom) return;
       _isSoftCatchingUp = false;
       _broadcastPlayState('SPEED', isPlaying: localPlayer.isPlaying);
     };
@@ -272,11 +277,14 @@ class SyncSessionController extends ChangeNotifier {
       _setNotice('主持人模式下仅房主或主持人可换片切集');
       return;
     }
-    if (!descriptor.hasLogicalIds) {
+    if (!descriptor.hasLogicalIds ||
+        unsafeRoomText.hasMatch(descriptor.title) ||
+        unsafeRoomText.hasMatch(descriptor.episodeTitle)) {
       _setNotice('媒体标识无效，请重新选集后分享');
       return;
     }
     isDetached = false;
+    _clearOfflinePause();
     _wsClient?.send('LOAD_MEDIA', descriptor.toJson(), seq: ++_latestSeq);
   }
 
@@ -358,7 +366,12 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void sendChatBubble(String text, {String kind = 'TEXT'}) {
-    if (isSolo || text.trim().isEmpty) return;
+    if (isSolo ||
+        text.trim().isEmpty ||
+        unsafeRoomText.hasMatch(text) ||
+        unsafeRoomText.hasMatch(kind)) {
+      return;
+    }
     _wsClient?.send('CHAT_BUBBLE', {'kind': kind, 'content': text.trim()});
   }
 
@@ -383,8 +396,19 @@ class SyncSessionController extends ChangeNotifier {
     });
   }
 
+  void _clearOfflinePause() {
+    if (_pauseReason.isEmpty) return;
+    _pauseReason = '';
+    if (latestNotice?.startsWith('此前全员离线') == true) {
+      _noticeClearTimer?.cancel();
+      latestNotice = null;
+    }
+    notifyListeners();
+  }
+
   void _broadcastPlayState(String action,
       {int? positionMs, required bool isPlaying}) {
+    if (isPlaying) _clearOfflinePause();
     final position = positionMs ?? localPlayer.currentPositionMs;
     _saveRoomPosition(position);
     _wsClient?.send(
@@ -407,7 +431,7 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void _sendProgressTick() {
-    if (comic._blocksVideo) return;
+    if (_roomMedia == null || comic._blocksVideo) return;
     final clock = _wsClient?.clockSync;
     if (clock == null ||
         timekeeperId != myDeviceId ||
@@ -448,7 +472,7 @@ class SyncSessionController extends ChangeNotifier {
       _resetPlaybackSync();
       _latestSeq = 0;
     }
-    if (comic._blocksVideo &&
+    if ((comic._blocksVideo || _roomMedia == null) &&
         const {'PLAY_AT', 'PLAY_STATE', 'SYNC_TICK', 'BARRIER_STATUS'}
             .contains(env.type)) {
       return;
@@ -508,7 +532,7 @@ class SyncSessionController extends ChangeNotifier {
         _setNotice(controlMode == 'HOST_ONLY' ? '已切换为主持人模式' : '已切换为共同操作');
         break;
       case 'LOAD_MEDIA':
-        _pauseReason = '';
+        _clearOfflinePause();
         final desc = SharedMediaDescriptor.fromJson(env.payload);
         await _prepareAndReportReady(desc);
         break;
@@ -517,14 +541,11 @@ class SyncSessionController extends ChangeNotifier {
         notifyListeners();
         break;
       case 'PLAY_AT':
-        _pauseReason = '';
+        _clearOfflinePause();
         if (!_preparing && !isDetached) _handlePlayAt(env.payload);
         break;
       case 'PLAY_STATE':
-        if (env.payload['is_playing'] == true && _pauseReason.isNotEmpty) {
-          _pauseReason = '';
-          notifyListeners();
-        }
+        if (env.payload['is_playing'] == true) _clearOfflinePause();
         if (!_preparing && !isDetached) {
           await _handleRemotePlayState(env.payload);
         }
@@ -534,7 +555,9 @@ class SyncSessionController extends ChangeNotifier {
         break;
       case 'CHAT_BUBBLE':
         final content = env.payload['content'];
-        if (content is String && content.isNotEmpty) {
+        if (content is String &&
+            content.isNotEmpty &&
+            !unsafeRoomText.hasMatch(content)) {
           _bubbleCtrl.add(FloatingBubbleItem(
             id: '${env.serverTs}_${env.senderId}',
             kind: env.payload['kind'] is String ? env.payload['kind'] : 'TEXT',
@@ -621,6 +644,10 @@ class SyncSessionController extends ChangeNotifier {
       );
     } else {
       unawaited(_saveSpace(clearLastMedia: true));
+      localPlayer.cancelPendingOpen();
+      if (localPlayer.isPlaying) {
+        await localPlayer.runRemoteAction(localPlayer.player.pause);
+      }
     }
   }
 

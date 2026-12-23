@@ -6,7 +6,7 @@ const read = url => JSON.parse(readFileSync(url, 'utf8'));
 const legacy = new URL('../protocol/ws_messages.schema.json', import.meta.url);
 const schema = new URL(read(legacy).$ref, legacy);
 const { $defs, allOf, properties } = read(schema);
-const { comicMetadata, roomMessages } = read(new URL('media-examples.json', schema));
+const { comicMetadata, roomMessages, roomText } = read(new URL('media-examples.json', schema));
 
 // Exercise the subset of schema keywords used by these fixtures.
 function accepts(rule, value) {
@@ -42,6 +42,15 @@ function payload(type) {
 }
 
 test('room settings, presenter and reaction payloads match shared examples', () => {
+  for (const [group, texts] of Object.entries(roomText)) {
+    for (const text of texts) {
+      assert.equal(accepts($defs.SpaceCreate, { device_id: 'me', space_name: text }), group === 'valid', text);
+      assert.equal(accepts($defs.Pin.properties.sender_name, text), group === 'valid', text);
+      assert.equal(accepts($defs.Video.properties.title, text), group === 'valid', text);
+      assert.equal(accepts(payload('ROOM_SETTINGS_UPDATE'), { description: text }), group === 'valid', text);
+      assert.equal(accepts(payload('DUO_REACTION'), { reaction: 'WHISPER', text }), group === 'valid', text);
+    }
+  }
   for (const [type, body, valid] of roomMessages) {
     assert.equal(accepts(payload(type), body), valid, JSON.stringify([type, body]));
   }

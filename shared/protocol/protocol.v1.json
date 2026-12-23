@@ -65,9 +65,10 @@
   ],
   "$defs": {
     "SpaceKind": { "enum": ["DUO_PRIVATE", "PARTY_ROOM"] },
-    "RoomText": {
-      "$ref": "#/$defs/PlainText",
-      "not": { "pattern": "[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]|<[^>]*>|(?:^|[\\s?&;])(?:(?:[sS][iI][gG]|[tT][oO][kK][eE][nN]|[sS][iI][gG][nN][aA][tT][uU][rR][eE])\\s*=|(?:[aA][uU][tT][hH][oO][rR][iI][zZ][aA][tT][iI][oO][nN]|[cC][oO][oO][kK][iI][eE]|[rR][eE][fF][eE][rR][eE][rR]|[uU][sS][eE][rR]-[aA][gG][eE][nN][tT]|[hH][eE][aA][dD][eE][rR][sS])\\s*:)" }
+    "RoomText": { "$ref": "#/$defs/PlainText" },
+    "DisplayText": {
+      "type": "string",
+      "not": { "pattern": "[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]|<[^>]*>|(?:^|[^a-zA-Z0-9_])(?:(?:[sS][iI][gG]|[sS][iI][gG][nN][aA][tT][uU][rR][eE]|[tT][oO][kK][eE][nN]|[eE][xX][pP][iI][rR][eE][sS]|[xX]-[aA][mM][zZ]-(?:[sS][iI][gG][nN][aA][tT][uU][rR][eE]|[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL]|[sS][eE][cC][uU][rR][iI][tT][yY]-[tT][oO][kK][eE][nN]|[eE][xX][pP][iI][rR][eE][sS])|[xX]-[gG][oO][oO][gG]-(?:[sS][iI][gG][nN][aA][tT][uU][rR][eE]|[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL]|[eE][xX][pP][iI][rR][eE][sS])|[aA][cC][cC][eE][sS][sS][_-][tT][oO][kK][eE][nN]|[aA][pP][iI][_-][kK][eE][yY])\\s*=|(?:[aA][uU][tT][hH][oO][rR][iI][zZ][aA][tT][iI][oO][nN]|[cC][oO][oO][kK][iI][eE]|[rR][eE][fF][eE][rR][eE][rR]|[uU][sS][eE][rR]-[aA][gG][eE][nN][tT]|[hH][eE][aA][dD][eE][rR][sS]|[xX]-[aA][pP][iI]-[kK][eE][yY]|[xX]-[aA][uU][tT][hH]-[tT][oO][kK][eE][nN]|[xX]-[tT][oO][kK][eE][nN]|[aA][pP][iI]-[kK][eE][yY]|[xX]-[aA][cC][cC][eE][sS][sS]-[tT][oO][kK][eE][nN])\\s*[:：])" }
     },
     "SpaceName": { "$ref": "#/$defs/RoomText", "pattern": "\\S", "maxLength": 40 },
     "Description": { "$ref": "#/$defs/RoomText", "maxLength": 160 },
@@ -85,6 +86,7 @@
       "type": "object", "required": ["device_id"],
       "properties": {
         "device_id": { "$ref": "#/$defs/LogicalID" },
+        "nickname": { "$ref": "#/$defs/DisplayText" },
         "kind": { "$ref": "#/$defs/SpaceKind" },
         "space_name": { "$ref": "#/$defs/RoomText", "maxLength": 40 },
         "name": { "$ref": "#/$defs/RoomText", "maxLength": 40 },
@@ -117,7 +119,7 @@
             "status": { "const": "ok" },
             "kind": { "$ref": "#/$defs/SpaceKind" },
             "is_locked": { "type": "boolean" },
-            "presenter_nickname": { "type": "string" },
+            "presenter_nickname": { "$ref": "#/$defs/DisplayText" },
             "owner_online": { "type": "boolean" },
             "online_count": { "type": "integer" },
             "member_count": { "type": "integer" },
@@ -230,13 +232,13 @@
         "media_id": { "$ref": "#/$defs/LogicalID" },
         "line_index": { "type": "integer" },
         "ep_id": { "$ref": "#/$defs/LogicalID" },
-        "title": { "type": "string" },
-        "episode_title": { "type": "string" },
+        "title": { "$ref": "#/$defs/DisplayText" },
+        "episode_title": { "$ref": "#/$defs/DisplayText" },
         "start_position_ms": { "type": "integer" }
       }
     },
     "PlainText": {
-      "type": "string",
+      "$ref": "#/$defs/DisplayText",
       "not": { "pattern": "//|\\\\|(?:[dD][aA][tT][aA]|[jJ][aA][vV][aA][sS][cC][rR][iI][pP][tT]|[fF][iI][lL][eE]|[bB][lL][oO][bB]|[hH][tT][tT][pP][sS]?):|[wW][wW][wW]\\.|<[sS][cC][rR][iI][pP][tT]|[?&](?:[sS][iI][gG]|[tT][oO][kK][eE][nN]|[sS][iI][gG][nN][aA][tT][uU][rR][eE])=|\\.(?:[jJ][pP][eE]?[gG]|[pP][nN][gG]|[gG][iI][fF]|[wW][eE][bB][pP]|[aA][vV][iI][fF]|[bB][mM][pP]|[sS][vV][gG]|[mM][pP]4|[mM]3[uU]8|[wW][eE][bB][mM]|[hH][tT][mM][lL]?)\\b" }
     },
     "ComicKey": {
@@ -320,7 +322,7 @@
         "norm_y": { "$ref": "#/$defs/Ratio" },
         "text": { "$ref": "#/$defs/PlainText", "pattern": "\\S", "maxLength": 120 },
         "sender_id": { "type": "string" },
-        "sender_name": { "type": "string", "pattern": "\\S", "not": { "pattern": "[/\\r\\n]|//|\\\\|(?:[dD][aA][tT][aA]|[jJ][aA][vV][aA][sS][cC][rR][iI][pP][tT]|[fF][iI][lL][eE]|[bB][lL][oO][bB]|[hH][tT][tT][pP][sS]?):|[wW][wW][wW]\\.|<[sS][cC][rR][iI][pP][tT]|[?&](?:[sS][iI][gG]|[tT][oO][kK][eE][nN]|[sS][iI][gG][nN][aA][tT][uU][rR][eE])=" } },
+        "sender_name": { "$ref": "#/$defs/DisplayText", "pattern": "\\S", "not": { "pattern": "[/\\r\\n]|//|\\\\|(?:[dD][aA][tT][aA]|[jJ][aA][vV][aA][sS][cC][rR][iI][pP][tT]|[fF][iI][lL][eE]|[bB][lL][oO][bB]|[hH][tT][tT][pP][sS]?):|[wW][wW][wW]\\.|<[sS][cC][rR][iI][pP][tT]|[?&](?:[sS][iI][gG]|[tT][oO][kK][eE][nN]|[sS][iI][gG][nN][aA][tT][uU][rR][eE])=" } },
         "remaining_ms": { "type": "integer", "minimum": 1, "maximum": 10000, "description": "Server snapshot only. Time left until the original pin expires." }
       },
       "dependentRequired": { "sender_id": ["sender_name"], "sender_name": ["sender_id"], "remaining_ms": ["sender_id"] },

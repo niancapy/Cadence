@@ -5,10 +5,12 @@ import 'package:cadence_client/core/comic/local_comic_controller.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/storage/local_comic_store.dart';
 import 'package:cadence_client/core/sync/space_api_client.dart';
+import 'package:cadence_client/core/sync/space_credentials_store.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:cadence_client/core/sync/ws_client.dart';
 import 'package:cadence_client/features/comic/comic_hub_controller.dart';
 import 'package:cadence_client/features/comic/connected_comic_reader.dart';
+import 'package:cadence_client/features/home/home_hub_page.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +22,121 @@ import 'loopback_server.dart';
 class _LoopbackHttp extends HttpOverrides {}
 
 void main() {
+  testWidgets('live room list preserves the Duo invitation recipient',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    const store = SpaceCredentialsStore();
+    final api = SpaceApiClient(supportsComics: true);
+    final player = FakePlayer();
+    final video = createTestLocalPlayer(player: player);
+    final image = (await tester
+        .runAsync(() => createTestImage(width: 200, height: 400)))!;
+    final reader = LocalComicController(
+      store:
+          LocalComicStore(preferences: await SharedPreferences.getInstance()),
+      loadPages: (_) async => [
+        ComicPageSource(
+            index: 0, url: 'https://example.test/page', width: 200, height: 400)
+      ],
+      loadImage: (_) async => image.clone(),
+    );
+    final session = SyncSessionController(
+        localPlayer: video, localComic: reader, credentialsStore: store);
+    final hub = ComicHubController(initialComics: const []);
+    addTearDown(() async {
+      hub.dispose();
+      session.dispose();
+      reader.dispose();
+      video.dispose();
+      image.dispose();
+      await player.dispose();
+    });
+    final media = ComicMedia(
+        book: (pluginId: 'demo', repoUrl: 'local://custom', mediaId: 'river'),
+        position: ComicPosition('river:1', 0),
+        title: '沿河',
+        chapterTitle: '第一话');
+    await reader.store.cacheBook(media, {'river:1': '第一话'});
+    final rooms = <SpaceCredentials>[];
+    late String base;
+    await HttpOverrides.runWithHttpOverrides(() async {
+      await tester.runAsync(() => HttpOverrides.runWithHttpOverrides(() async {
+            base = await startServer();
+            for (final title in ['first', 'second']) {
+              final room = await api.createSpace(
+                  serverBaseUrl: base,
+                  mode: SessionMode.duoPrivate,
+                  deviceId: 'me',
+                  nickname: '我',
+                  name: title);
+              rooms.add(room);
+              await store.save(room.copyWith(spaceName: '旧名称'));
+            }
+          }, _LoopbackHttp()));
+      final before = await store.listSavedSpaces();
+      await tester.pumpWidget(MaterialApp(
+        theme: buildCadenceLightTheme(SessionMode.solo),
+        home: HomeHubPage(
+            localPlayer: video,
+            syncSession: session,
+            deviceId: 'me',
+            initialServerUrl: base,
+            apiClient: api,
+            comicHub: hub),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('房间'));
+      Future<void> pumpUntil(bool Function() ready) async {
+        final deadline = DateTime.now().add(const Duration(seconds: 8));
+        while (!ready() && DateTime.now().isBefore(deadline)) {
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 15)));
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(ready(), isTrue);
+      }
+
+      await pumpUntil(() => find.text('second').evaluate().isNotEmpty);
+      expect(
+          (await store.loadLatestDuo(serverBaseUrl: base))!.credentials.spaceId,
+          rooms.last.spaceId);
+      expect(
+          (await store.listSavedSpaces())
+              .map((s) => (s.credentials.spaceId, s.updatedAtMs)),
+          before.map((s) => (s.credentials.spaceId, s.updatedAtMs)));
+      await tester.pumpWidget(MaterialApp(
+        theme: buildCadenceLightTheme(SessionMode.solo),
+        home: ConnectedComicReader(
+            session: session,
+            hub: hub,
+            api: api,
+            deviceId: 'me',
+            serverUrl: base,
+            nickname: '我',
+            media: media,
+            initialMode: SessionMode.duoPrivate,
+            onOpenSources: () {}),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('「second」'), findsOneWidget);
+      expect(session.isSolo, isTrue);
+      await tester.tap(find.text('分享'));
+      await pumpUntil(() => session.comic.active);
+      expect(session.activeCredentials!.spaceId, rooms.last.spaceId);
+      await tester.runAsync(() async {
+        final summaries =
+            await api.fetchRoomSummaries(serverBaseUrl: base, spaces: rooms);
+        final first = summaries[rooms.first.spaceId]!;
+        expect(first.status, RoomSummaryStatus.ok);
+        expect(first.lastComic, isNull);
+        expect(first.lastMedia, isNull);
+        expect(summaries[rooms.last.spaceId]!.lastComic!.position.chapterId,
+            'river:1');
+      });
+      await tester.pumpWidget(const SizedBox());
+    }, _LoopbackHttp());
+  });
+
   testWidgets(
       'real Go WS chapter switch restores the previous reader on button tap',
       (tester) async {

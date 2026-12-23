@@ -80,6 +80,9 @@ func (m MediaDescriptor) hasLogicalIDs() bool {
 	if m.MediaType != "" && m.MediaType != "video" {
 		return false
 	}
+	if unsafeRoomText.MatchString(m.Title) || unsafeRoomText.MatchString(m.EpisodeTitle) {
+		return false
+	}
 	for _, id := range []string{m.PluginID, m.MediaID, m.EpID} {
 		id = strings.TrimSpace(id)
 		if id == "" || strings.Contains(id, "://") || strings.HasPrefix(id, "//") {

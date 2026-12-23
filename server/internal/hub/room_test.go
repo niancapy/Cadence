@@ -128,8 +128,22 @@ func TestPartyHostControls(t *testing.T) {
 	}
 }
 
+func TestEmptyRoomRejectsPlayback(t *testing.T) {
+	r, _, host, guest, _ := party(t)
+	send(r, host, MsgPlayState, `{"action":"SEEK","position_ms":9000,"is_playing":true}`)
+	receive[map[string]string](t, host, MsgError)
+	expectNone(t, MsgPlayState, guest)
+	if r.isPlaying || r.anchorPosMs != 0 || r.seq != 0 {
+		t.Fatal("empty room acquired a timeline")
+	}
+}
+
 func TestTimekeeperFailover(t *testing.T) {
 	r, _, host, a, b := party(t)
+	send(r, host, MsgLoadMedia, mediaJSON)
+	for _, peer := range []*PeerConn{host, a, b} {
+		send(r, peer, MsgClientReady, readyJSON)
+	}
 	send(r, host, MsgPlayState, `{"action":"PLAY","is_playing":true,"position_ms":10}`)
 	send(r, b, MsgProgressTick, `{"position_ms":999}`)
 	expectNone(t, MsgSyncTick, host, a)

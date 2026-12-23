@@ -56,6 +56,10 @@ func TestPresenterTransitions(t *testing.T) {
 	check("T6", "a", true, "a", "b", "host")
 	c := connect(r, "c")
 	send(r, o, MsgRoomMode, `{"control_mode":"HOST_ONLY"}`)
+	send(r, a, MsgLoadMedia, mediaJSON)
+	for _, peer := range []*PeerConn{o, a, b, c} {
+		send(r, peer, MsgClientReady, readyJSON)
+	}
 	send(r, a, MsgPlayState, `{"action":"PLAY","is_playing":true}`)
 	check("T7", "a", true, "a", "b", "host", "c")
 	transfer(a, "b", "MANUAL_TRANSFER")

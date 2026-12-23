@@ -399,6 +399,16 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		}
 	}
 
+	// A rejected resume or episode change must restore the sender's optimistic UI.
+	if r.pauseReason != "" && (env.Type == MsgLoadMedia || env.Type == MsgPlayState) {
+		seq := r.seq
+		defer func() {
+			if r.seq == seq {
+				r.sendSnapshot(sender)
+			}
+		}()
+	}
+
 	switch env.Type {
 	case MsgPing:
 		r.sendRaw(sender, Envelope{
@@ -462,7 +472,7 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		}
 		if err := r.store.SaveWatchProgress(r.SpaceID, &media, media.StartPositionMs); err != nil {
 			r.storageError(sender, err)
-			if media.MediaType == "comic" || r.comic != nil {
+			if r.pauseReason == "" && (media.MediaType == "comic" || r.comic != nil) {
 				r.sendSnapshot(sender)
 			}
 			return
@@ -575,6 +585,10 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 			r.sendError(sender, "当前为房主控场模式，普通成员暂停仅在本地生效")
 			return
 		}
+		if r.media == nil {
+			r.sendError(sender, "请先选择影片")
+			return
+		}
 		reason := r.pauseReason
 		if st.IsPlaying {
 			reason = ""
@@ -659,8 +673,8 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		if err := json.Unmarshal(env.Payload, &bubble); err != nil {
 			return
 		}
-		if r.comic != nil && (!plainComicText(bubble.Content) || !plainComicText(bubble.Kind)) {
-			r.sendError(sender, "共读消息仅支持纯文本")
+		if !plainComicText(bubble.Content) || !plainComicText(bubble.Kind) {
+			r.sendError(sender, "房间消息仅支持纯文本")
 			return
 		}
 		bubble.SenderNickname = sender.Nickname

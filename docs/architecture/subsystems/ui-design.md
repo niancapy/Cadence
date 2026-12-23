@@ -31,7 +31,7 @@
 ### 2.「房间」主屏 — 已加入房间列表与渐进披露弹窗
 [RoomsHubPage](../../../client/lib/features/rooms/rooms_hub_page.dart)、[RoomListCard](../../../client/lib/features/rooms/widgets/room_list_card.dart) 与 [room_modals.dart](../../../client/lib/features/rooms/widgets/room_modals.dart) 取代旧版双卡硬分区：
 - **极简顶栏（零主页表单堆叠）**：标题「房间」+ **「创建房间」**与**「加入房间」**清晰入口 + 刷新按钮 + 无硬框 tonal 中转服务状态胶囊（`home_sync_status_capsule`，点击配置 HTTP(S) 与 `/cadence` 子路径）；窄屏（`< 680dp`）自动分两行避免 320dp 窄屏挤压。
-- **已加入房间列表**：读取 `SpaceCredentialsStore.listSavedSpaces`，进入与下拉刷新时调用 `SpaceApiClient.fetchRoomSummaries` 拉取在线人数、当前媒体、房间名/描述、房主与主持人状态并同步回写本地元数据；离线或旧服降级时优雅展示本地已保存列表与轻离线提示。
+- **已加入房间列表**：读取 `SpaceCredentialsStore.listSavedSpaces`，被动刷新保留最近活动顺序。连接弹窗与偏好存储共用地址校验，拒绝查询串和片段，保存成功后才关闭，失败时保留输入并提示。进入与下拉刷新时调用 `SpaceApiClient.fetchRoomSummaries` 拉取在线人数、当前媒体、房间名/描述、房主与主持人状态并同步回写本地元数据；离线或旧服降级时优雅展示本地已保存列表与轻离线提示。
 - **无硬框 Material 3 Tonal 房间卡片**：支持 `全部 / 情侣房 / 多人房` 轻筛选；清晰区分玫瑰粉 tonal **「情侣房」**（`2/2 已锁房` / `待配对`）与靛蓝 tonal **「多人房」**（`共同操作` / `主持人模式`、房主与当前主持人标识），展示房间名、简短描述、当前播放/阅读媒体与状态（含 `全员离线已暂停` 提示）及在线人数；点击卡片或「进入房间」一键 `reconnectSpace`（冷进房按路由挂载标志严防闪现旧独看视频，按快照媒体智能进 `WatchPage` 或 `ConnectedComicReader`）；更多菜单支持复制邀请码与二次确认退出/移出（调用 `leaveSpace` 并清理本地记录，情侣房提示不影响服务端双人锁房）。
 - **渐进披露弹窗**（桌面居中 `AlertDialog`，移动/横屏安全滚动 `ModalBottomSheet`，严格 `SafeArea(top: false)` + `cadenceExtraBottomClearance`）：
   - `CreateRoomDialog`：顶部 `SegmentedButton` 清晰二选一 **「情侣房」** vs **「多人房」**，支持可选房间名与房间描述（多人房），选多人房时显式选择人数上限（`4/8/12/16`）与操作模式 **「共同操作」**（`CO_CONTROL`）/ **「主持人模式」**（`HOST_ONLY`）并一路透传至首个 `createSpace` REST 请求；
@@ -43,7 +43,7 @@
 
 ### 4. 房内情侣亲密互动、多人房主管理与双媒体沉浸 HUD
 [duo_reaction_widgets.dart](../../../client/lib/features/rooms/widgets/duo_reaction_widgets.dart) 与 [party_room_sheets.dart](../../../client/lib/features/rooms/widgets/party_room_sheets.dart) 为视频 [WatchPage](../../../client/lib/features/watch_room/watch_page.dart) 与漫画 [ComicReaderPage](../../../client/lib/features/comic/comic_reader_page.dart) 提供统一房内交互能力，全程严守红线 1（不重建底层 `media_kit` `Video` 或漫画阅读画布）：
-- **情侣房（`DUO_PRIVATE`）专属亲密互动**：在保留既有「戳一戳 POKE」与漫画分镜气泡基础上，顶栏新增克制的「心意」入口展开 `DuoReactionQuickBar`，支持一键发送 **比心 / 贴贴 / 催一下 / 笑哭** 与 ≤48 字 **悄悄话**（`DUO_REACTION`），快捷键严格避让输入框焦点；`DuoReactionOverlay` 订阅 `incomingDuoReactions`，开启 `duoIntimateEffectsEnabled` 时呈现轻盈半透明柔光飘浮提示（绝不遮挡字幕与核心分镜），关闭后退化为极简纯文本微标。
+- **情侣房（`DUO_PRIVATE`）专属亲密互动**：在保留既有「戳一戳 POKE」与漫画分镜气泡基础上，顶栏新增克制的「心意」入口展开 `DuoReactionQuickBar`，支持一键发送 **比心 / 贴贴 / 催一下 / 笑哭** 与 ≤48 字 **悄悄话**（`DUO_REACTION`），快捷键严格避让输入框焦点；`DuoReactionOverlay` 订阅 `incomingDuoReactions`，开启 `duoIntimateEffectsEnabled` 时呈现轻盈半透明柔光飘浮提示（绝不遮挡字幕与核心分镜），关闭后用文字提示，戳一戳同步关闭波纹和触感。视频悄悄话输入聚焦、键盘弹出或高度紧凑时收起播放底栏，编辑面板在安全区内滚动。
 - **多人房（`PARTY_ROOM`）房主设置与主持人移交**：
   - 成员列表清晰展示 **「房主」** 与 **「主持人」** 徽章（以及时间基准/领读辅助标）；
   - 房主（`canManageRoom`）可在桌面右侧 `340dp` 非阻塞抽屉 / 移动底部安全抽屉中随时修改 **房间名**、**房间描述**、切换 **「共同操作」↔「主持人模式」** 与开关锁房（提交 `updateRoomSettings`）；
@@ -51,7 +51,7 @@
   - 主持人模式下无控权成员（`!canControlRoom`）顶部流内显示「由 `<主持人昵称>` 主持中」柔和提示，保留本地暂离与一键归队；
   - `pauseReason == 'ALL_OFFLINE'` 时展示「所有成员离线已自动暂停，等待续播」轻提示，续播后自动消失。
 - **沉浸阅读器（`ComicReaderPage`）与沉浸播放器（`WatchPage`）**：
-  - `WatchPage` 真实接入 `VideoPreferencesController`（默认倍速、快进/快退步长 `5/10/15/30s`、播完自动连播下一集、自动隐藏 HUD 开关）；`HotPromotePanel` 同步支持情侣房/多人房、房间名/描述与操作模式选择；`Stack` 中抽屉最外层 `Positioned` 保持稳定 `ValueKey('watch_active_drawer_slot_<kind>')` 不丢预填表单；
+  - `WatchPage` 真实接入 `VideoPreferencesController`（默认倍速、快进/快退步长 `5/10/15/30s`、按每次成功加载的播放周期去重并自动连播下一集、自动隐藏 HUD 开关）；`HotPromotePanel` 同步支持情侣房/多人房、房间名/描述与操作模式选择；`Stack` 中抽屉最外层 `Positioned` 保持稳定 `ValueKey('watch_active_drawer_slot_<kind>')` 不丢预填表单；
   - `ComicReaderPage` 与 `ConnectedComicReader` 全部阅读偏好（阅读模式 / 翻页方向 / 画面适配 / 封面单页 / 纸色 / 角落页码微标）统一经 `LocalComicController.setPreferences` 与设置页实时双向同步。
 
 ### 5.「扩展」与 5 分类拆分「设置」
