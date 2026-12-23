@@ -64,11 +64,12 @@ class _PausedStorage extends MemoryStorage {
 
   @override
   Future<String?> getString(String key) async {
+    final value = await super.getString(key);
     if (pauseRead.remove(key)) {
       reading.complete();
       await resumeRead.future;
     }
-    return super.getString(key);
+    return value;
   }
 }
 
@@ -626,7 +627,114 @@ void main() {
   final legacy = SharedMediaDescriptor.fromJson(
       Map<String, dynamic>.from(coordinates)..remove('repo_url'));
   const unavailable = '视频源不可用，请检查订阅或启用该扩展';
+
+  test('legacy video uses core permission even with a stale catalog snapshot',
+      () async {
+    final hub = createPluginHub(repository);
+    addTearDown(hub.dispose);
+    final plugin = (await hub.subscribeRepository(repo)).single;
+    await hub.setPluginEnabled(plugin, false);
+    final reopened = PluginRepositoryService(dio: dio, storage: storage);
+    addTearDown(reopened.dispose);
+    await reopened.setPluginEnabled(pluginId, true, repoUrl: repo);
+    start(hub: hub);
+    addTearDown(finish);
+    session.attachSpace(room);
+    await session.loadMedia(legacy);
+    expect(socket.sent.single.$1, 'LOAD_MEDIA');
+    await reopened.setPluginEnabled(pluginId, false, repoUrl: repo);
+    await session.loadMedia(legacy);
+    expect(socket.sent.length, 1);
+    expect(session.latestNotice, unavailable);
+  });
+
+  test('late catalog read cannot undo a committed toggle from another hub',
+      () async {
+    final primary = createPluginHub(repository);
+    addTearDown(primary.dispose);
+    final plugin = (await primary.subscribeRepository(repo)).single;
+    final second = createPluginHub(repository);
+    addTearDown(second.dispose);
+    await second.loadSavedRepositories();
+    storage.pauseRead.add('plugin.enabled:demo');
+    final loading = primary.loadSavedRepositories();
+    await storage.reading.future;
+    await second.setPluginEnabled(plugin, false);
+    storage.resumeRead.complete();
+    await loading;
+    expect(primary.isPluginEnabled(plugin), isFalse);
+  });
+
   for (final schema in [1, 2]) {
+    test('legacy video v$schema follows committed toggles across shared hubs',
+        () async {
+      if (schema == 2) serveV2Video();
+      final primary = createPluginHub(repository);
+      addTearDown(primary.dispose);
+      final plugin = (await primary.subscribeRepository(repo)).single;
+      if (schema == 2) await primary.installPlugin(plugin);
+      start(hub: primary);
+      addTearDown(finish);
+      session.attachSpace(room);
+      await primary.setPluginEnabled(plugin, false);
+      await session.loadMedia(legacy);
+      expect(socket.sent, isEmpty);
+      expect(session.latestNotice, unavailable);
+
+      final second = createPluginHub(repository);
+      try {
+        await second.loadSavedRepositories();
+        expect(second.isPluginEnabled(plugin), isFalse);
+        await second.setPluginEnabled(plugin, true);
+      } finally {
+        second.dispose();
+      }
+      expect(await repository.isPluginEnabled(pluginId, repoUrl: repo), isTrue);
+      expect((await primary.resolveStream(legacy)).headers, headers);
+      await session.loadMedia(episode);
+      expect(socket.sent.single.$1, 'LOAD_MEDIA');
+      socket.sent.clear();
+      await session.loadMedia(legacy);
+      await session.loadMedia(legacy);
+      expect(
+          socket.sent.map((event) => event.$1), ['LOAD_MEDIA', 'LOAD_MEDIA']);
+      expect(primary.isPluginEnabled(plugin), isTrue);
+    });
+
+    test('legacy video v$schema invalidates sends queued during shared toggles',
+        () async {
+      if (schema == 2) serveV2Video();
+      final primary = createPluginHub(repository);
+      addTearDown(primary.dispose);
+      final plugin = (await primary.subscribeRepository(repo)).single;
+      if (schema == 2) await primary.installPlugin(plugin);
+      final second = createPluginHub(repository);
+      addTearDown(second.dispose);
+      await second.loadSavedRepositories();
+      start(hub: primary);
+      addTearDown(finish);
+      session.attachSpace(room);
+      await second.setPluginEnabled(plugin, false);
+      await session.loadMedia(legacy);
+      expect(socket.sent, isEmpty);
+      expect(session.latestNotice, unavailable);
+      expect(primary.isPluginEnabled(plugin), isFalse);
+
+      storage.pauseWrite.add('plugin.enabled:demo');
+      final enabling = second.setPluginEnabled(plugin, true);
+      await storage.writing.future;
+      final pending = session.loadMedia(legacy);
+      expect(primary.isPluginEnabled(plugin), isFalse);
+      storage.resumeWrite.complete();
+      await enabling;
+      await pending;
+      expect(socket.sent, isEmpty);
+      expect(session.latestNotice, unavailable);
+      expect(primary.isPluginEnabled(plugin), isTrue);
+      await session.loadMedia(legacy);
+      expect(socket.sent.single.$1, 'LOAD_MEDIA');
+    });
+
     for (final promote in [false, true]) {
       test(
           'legacy video v$schema blocks disabled source on ${promote ? "promotion" : "direct load"}',
@@ -799,30 +907,61 @@ void main() {
     });
   }
 
-  test('legacy video rechecks authorization after offline-pause listeners run',
-      () async {
-    final hub = createPluginHub(repository);
-    addTearDown(hub.dispose);
-    await hub.subscribeRepository(repo);
-    start(hub: hub);
-    addTearDown(finish);
-    session.attachSpace(room);
-    socket.receive('ROOM_SNAPSHOT', {
-      'space_kind': 'DUO_PRIVATE',
-      'pause_reason': 'ALL_OFFLINE',
-    });
-    await Future<void>.delayed(Duration.zero);
-    expect(session.pauseReason, 'ALL_OFFLINE');
-    void revoke() {
-      session.removeListener(revoke);
-      repository.quarantineSubscriptions();
-    }
+  for (final explicit in [false, true]) {
+    for (final revoke in [false, true]) {
+      test(
+          'legacy video rechecks authorization after offline-pause listeners run (explicit: $explicit, revoke: $revoke)',
+          () async {
+        final hub = createPluginHub(repository);
+        addTearDown(hub.dispose);
+        await hub.subscribeRepository(repo);
+        start(hub: hub);
+        addTearDown(finish);
+        session.attachSpace(room);
+        final ready = Completer<void>();
+        void onSnapshot() {
+          if (session.latestNotice?.contains('00:12') == true) {
+            session.removeListener(onSnapshot);
+            ready.complete();
+          }
+        }
 
-    session.addListener(revoke);
-    await session.loadMedia(legacy);
-    expect(socket.sent, isEmpty);
-    expect(session.latestNotice, unavailable);
-  });
+        session.addListener(onSnapshot);
+        socket.receive('ROOM_SNAPSHOT', {
+          'space_kind': 'DUO_PRIVATE',
+          'pause_reason': 'ALL_OFFLINE',
+          'media': coordinates,
+          'media_seq': 4,
+          'position_ms': 12000,
+          'is_playing': false,
+        });
+        await ready.future.timeout(const Duration(seconds: 3));
+        expect(session.pauseReason, 'ALL_OFFLINE');
+        void invalidate() {
+          session.removeListener(invalidate);
+          repository.quarantineSubscriptions();
+        }
+
+        if (revoke) session.addListener(invalidate);
+        await session.loadMedia(SharedMediaDescriptor.fromJson({
+          ...legacy.toJson(),
+          if (explicit) 'repo_url': repo,
+          'media_id': 'otherSeries',
+        }));
+        expect(local.currentMedia?.mediaId, 'series');
+        expect(local.isPlaying, isFalse);
+        if (revoke) {
+          expect(socket.sent, isEmpty);
+          expect(session.latestNotice, unavailable);
+          expect(session.pauseReason, 'ALL_OFFLINE');
+        } else {
+          expect(socket.sent.single.$1, 'LOAD_MEDIA');
+          expect(session.pauseReason, isEmpty);
+          expect(session.latestNotice, isNull);
+        }
+      });
+    }
+  }
 
   test(
       'legacy video rejects a source whose registration changed while reading the index',

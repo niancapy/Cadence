@@ -347,6 +347,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   bool _loaded = false;
   int _catalogRevision = 0;
   StreamSubscription<PluginManifest>? _roomInstalls;
+  StreamSubscription<PluginEnablementChange>? _enablementChanges;
   bool _showNsfw = false;
 
   bool _localPluginsStorageCorrupted = false;
@@ -376,7 +377,22 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   })  : _repositoryService = repositoryService,
         _readOnlyDio = readOnlyHttpClient,
         _prefsProvider = prefsProvider ?? SharedPreferences.getInstance {
-    _roomInstalls = repositoryService?.roomInstalls.listen(_onRoomInstall);
+    if (repositoryService != null) _listenToRepository(repositoryService);
+  }
+
+  void _listenToRepository(PluginRepositoryService service) {
+    _roomInstalls = service.roomInstalls.listen(_onRoomInstall);
+    _enablementChanges = service.enablementChanges.listen(_onEnablementChange);
+  }
+
+  void _onEnablementChange(PluginEnablementChange change) {
+    var changed = false;
+    for (final plugin in allPlugins) {
+      if (plugin.id != change.id) continue;
+      if (change.repoUrl != null && plugin.repoUrl != change.repoUrl) continue;
+      if (_setEnabled(_toggleKey(plugin), change.enabled)) changed = true;
+    }
+    if (changed) _notifyEnablement(change.enabled);
   }
 
   void _onRoomInstall(PluginManifest plugin) {
@@ -391,7 +407,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     final existing = _repositoryService;
     if (existing != null) return existing;
     final created = PluginRepositoryService()..showNsfw = _showNsfw;
-    _roomInstalls = created.roomInstalls.listen(_onRoomInstall);
+    _listenToRepository(created);
     _repositoryService = created;
     _ownsRepositoryService = true;
     return created;
@@ -832,22 +848,37 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     _reposStorageError = null;
   }
 
+  bool _setEnabled(String key, bool enabled) =>
+      enabled ? _disabledPlugins.remove(key) : _disabledPlugins.add(key);
+
+  Future<void> _readEnablement(PluginManifest plugin) async {
+    final service = repositoryService;
+    int generation() =>
+        service.registrationGeneration(plugin.repoUrl, plugin.id);
+    // A newer commit may already have reached this hub through the stream.
+    int before;
+    bool enabled;
+    do {
+      before = generation();
+      enabled =
+          await service.isPluginEnabled(plugin.id, repoUrl: plugin.repoUrl);
+    } while (before != generation());
+    _setEnabled(_toggleKey(plugin), enabled);
+  }
+
   Future<void> _syncEnablement(Iterable<PluginManifest> plugins) async {
     if (onPluginToggle == null || _repositoryService == null) return;
     for (final plugin in plugins) {
       final key = _toggleKey(plugin);
       // Migrate a pre-bridge UI disable only when core has no recorded choice.
-      if (_disabledPlugins.contains(key) &&
-          !await repositoryService.hasEnablementSetting(plugin.id,
-              repoUrl: plugin.repoUrl)) {
-        await onPluginToggle!(plugin, false);
+      if (_disabledPlugins.contains(key)) {
+        final recorded = await repositoryService.hasEnablementSetting(plugin.id,
+            repoUrl: plugin.repoUrl);
+        if (!recorded && _disabledPlugins.contains(key)) {
+          await onPluginToggle!(plugin, false);
+        }
       }
-      if (await repositoryService.isPluginEnabled(plugin.id,
-          repoUrl: plugin.repoUrl)) {
-        _disabledPlugins.remove(key);
-      } else {
-        _disabledPlugins.add(key);
-      }
+      await _readEnablement(plugin);
     }
   }
 
@@ -894,25 +925,20 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       }
     }
 
-    if (enabled) {
-      _disabledPlugins.remove(key);
-    } else {
-      _disabledPlugins.add(key);
-    }
-
+    // A shared service already notified its hubs synchronously on commit.
+    final changed = _setEnabled(key, enabled);
     try {
       await _persistDisabledPlugins();
     } catch (e) {
       if (onPluginToggle != null) await _catalogWriteFailed(e);
-      if (wasDisabled) {
-        _disabledPlugins.add(key);
-      } else {
-        _disabledPlugins.remove(key);
-      }
+      _setEnabled(key, !wasDisabled);
       if (e is PluginHubException) rethrow;
       throw PluginHubException(formatPluginError(e));
     }
+    if (changed) _notifyEnablement(enabled);
+  }
 
+  void _notifyEnablement(bool enabled) {
     if (!enabled) {
       _availableUpdates = _availableUpdates
           .where((item) => isPluginEnabled(item.latest))
@@ -1237,14 +1263,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
             );
       _installedRemotePlugins[key] = installed;
       _verifiedRemotePlugins.add(key);
-      if (_repositoryService != null) {
-        if (await repositoryService.isPluginEnabled(installed.id,
-            repoUrl: installed.repoUrl)) {
-          _disabledPlugins.remove(_toggleKey(installed));
-        } else {
-          _disabledPlugins.add(_toggleKey(installed));
-        }
-      }
+      if (_repositoryService != null) await _readEnablement(installed);
       _bumpCatalogRevision();
       notifyListeners();
       return installed;
@@ -2258,6 +2277,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   @override
   void dispose() {
     _roomInstalls?.cancel();
+    _enablementChanges?.cancel();
     if (_ownsRepositoryService) {
       _repositoryService?.dispose();
     }

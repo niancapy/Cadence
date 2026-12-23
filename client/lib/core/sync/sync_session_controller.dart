@@ -329,9 +329,11 @@ class SyncSessionController extends ChangeNotifier {
         return;
       }
     }
+    final previousPauseReason = _pauseReason;
     _clearOfflinePause();
     if (generation != _generation) return;
     if (canEmitMedia != null && !canEmitMedia()) {
+      _pauseReason = previousPauseReason;
       _setNotice('视频源不可用，请检查订阅或启用该扩展');
       return;
     }

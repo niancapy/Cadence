@@ -14,6 +14,7 @@ import 'js_plugin_runtime.dart';
 import 'plugin_models.dart';
 
 typedef _Entry = ({PluginManifest manifest, Uri script, String? generation});
+typedef PluginEnablementChange = ({String? repoUrl, String id, bool enabled});
 
 /// The playing hub owns its source order, even when several hubs share storage.
 abstract interface class LegacyVideoCatalog {
@@ -93,6 +94,10 @@ class PluginRepositoryService extends ChangeNotifier {
   bool _subscriptionsBlocked = false;
   final _roomInstalls = StreamController<PluginManifest>.broadcast(sync: true);
   Stream<PluginManifest> get roomInstalls => _roomInstalls.stream;
+  final _enablementChanges =
+      StreamController<PluginEnablementChange>.broadcast(sync: true);
+  Stream<PluginEnablementChange> get enablementChanges =>
+      _enablementChanges.stream;
 
   bool _showNsfw = false;
   int _visibilityRevision = 0;
@@ -395,15 +400,14 @@ class PluginRepositoryService extends ChangeNotifier {
         ? enabled.toString()
         : jsonEncode({...await _enablement(id), repo: enabled});
     await _storage.setString('plugin.enabled:$id', value);
+    _changed(repo, id);
+    _enablementChanges.add((repoUrl: repo, id: id, enabled: enabled));
   }
 
   Future<void> setPluginEnabled(String pluginId, bool enabled,
           {String? repoUrl}) =>
-      _serialized(() async {
-        final repo = repoUrl == null ? null : _repoKey(repoUrl);
-        await _writeEnablement(pluginId, enabled, repo);
-        _changed(repo, pluginId);
-      });
+      _serialized(() => _writeEnablement(
+          pluginId, enabled, repoUrl == null ? null : _repoKey(repoUrl)));
 
   Future<bool> hasEnablementSetting(String id, {String? repoUrl}) async {
     final settings = await _enablement(id);
@@ -618,9 +622,7 @@ class PluginRepositoryService extends ChangeNotifier {
       final repo = selected ?? (throw RepositoryNotSubscribedError());
       bool current() =>
           catalog?.catalogRevision == revision &&
-          (catalog == null ||
-              catalog.legacyVideoSource(id) ==
-                  (repoUrl: repo, enabled: true)) &&
+          (catalog == null || catalog.legacyVideoSource(id)?.repoUrl == repo) &&
           registrationGeneration(repo, id) <= requestedAt;
 
       if (repo.isEmpty && id == PluginManifest.builtInDemoId) {
@@ -835,7 +837,8 @@ class PluginRepositoryService extends ChangeNotifier {
       runtime.dispose();
       rethrow;
     }
-    if (disabledIndex != null || update) {
+    if (disabledIndex != null) return runtime;
+    if (update) {
       _changed(plugin.repoUrl, plugin.id);
     } else {
       // The reader captures its generation before resolving a missing room source.
@@ -1116,6 +1119,7 @@ class PluginRepositoryService extends ChangeNotifier {
   @override
   void dispose() {
     _roomInstalls.close();
+    _enablementChanges.close();
     super.dispose();
     if (_ownsDio) _dio.close(force: true);
   }
