@@ -38,9 +38,19 @@ class SyncSessionController extends ChangeNotifier {
   bool hasRoomSnapshot = false;
 
   String spaceName = '';
+  String get roomName => spaceName;
+  String _roomDescription = '';
+  String get roomDescription => _roomDescription;
   bool isRoomLocked = false;
   String controlMode = 'CO_CONTROL'; // CO_CONTROL | HOST_ONLY
   String hostDeviceId = '';
+  String get ownerId => hostDeviceId;
+  String _presenterId = '';
+  String get presenterId => _presenterId;
+  String _presenterNickname = '';
+  int? _maxMembers;
+  String _pauseReason = '';
+  String get pauseReason => _pauseReason;
   String timekeeperId = '';
   List<RoomMemberPresence> members = const [];
 
@@ -64,14 +74,24 @@ class SyncSessionController extends ChangeNotifier {
 
   final _bubbleCtrl = StreamController<FloatingBubbleItem>.broadcast();
   Stream<FloatingBubbleItem> get incomingBubbles => _bubbleCtrl.stream;
+  final _duoReactionCtrl = StreamController<DuoReactionEvent>.broadcast();
+  Stream<DuoReactionEvent> get incomingDuoReactions => _duoReactionCtrl.stream;
 
   bool get isSolo => mode == SessionMode.solo;
   bool get isDuoPrivate => mode == SessionMode.duoPrivate;
   bool get isPartyRoom => mode == SessionMode.partyRoom;
   String get myDeviceId => activeCredentials?.deviceId ?? 'local';
   String get myNickname => activeCredentials?.nickname ?? '我';
-  bool get isHost => !isSolo && myDeviceId == hostDeviceId;
-  bool get canControlRoom => isSolo || controlMode == 'CO_CONTROL' || isHost;
+  bool get isOwner => !isSolo && myDeviceId == ownerId;
+  bool get isHost => isOwner;
+  bool get isPresenter =>
+      isPartyRoom && presenterId.isNotEmpty && myDeviceId == presenterId;
+  bool get canManageRoom => isOwner;
+  bool get canControlRoom =>
+      isSolo || controlMode == 'CO_CONTROL' || isOwner || isPresenter;
+  bool get canTransferPresenter => isPartyRoom && (isOwner || isPresenter);
+  RoomMemberPresence? get presenterMember =>
+      members.where((m) => m.deviceId == presenterId).firstOrNull;
 
   /// Returns the partner's presence in `DUO_PRIVATE` mode, if bound.
   RoomMemberPresence? get duoPartner {
@@ -137,9 +157,12 @@ class SyncSessionController extends ChangeNotifier {
 
     activeCredentials = creds;
     mode = creds.mode;
+    localPlayer.syncActive = true;
     controlMode = creds.controlMode;
     spaceName = creds.spaceName;
-    unawaited(_saveSpace());
+    _roomDescription = creds.description;
+    hostDeviceId = creds.ownerId;
+    unawaited(_saveSpace(attaching: true));
     _promoteLocalMediaOnSnapshot = !promoteCurrentComic &&
         promoteCurrentPlayback &&
         localPlayer.currentMedia != null;
@@ -167,18 +190,45 @@ class SyncSessionController extends ChangeNotifier {
     return true;
   }
 
+  Future<bool> reconnectSpace(
+      {required String serverBaseUrl, required String spaceId}) async {
+    final generation = _generation;
+    final saved = await credentialsStore?.load(
+        serverBaseUrl: serverBaseUrl, spaceId: spaceId);
+    if (saved == null || generation != _generation) return false;
+    attachSpace(saved.credentials);
+    return true;
+  }
+
   Future<void> _saveSpace(
-      {SharedMediaDescriptor? media,
+      {bool attaching = false,
+      SharedMediaDescriptor? media,
       ComicMedia? lastComic,
       bool clearLastMedia = false}) async {
     final store = credentialsStore;
     if (store == null) return;
     final credentials = activeCredentials!;
     try {
-      await store.save(credentials,
-          lastMedia: media,
-          lastComic: lastComic,
-          clearLastMedia: clearLastMedia);
+      if (attaching) {
+        await store.save(credentials);
+      } else {
+        await store.updateMetadata(
+            serverBaseUrl: credentials.serverBaseUrl,
+            spaceId: credentials.spaceId,
+            spaceName: spaceName,
+            description: roomDescription,
+            controlMode: controlMode,
+            ownerId: ownerId,
+            presenterId: presenterId,
+            presenterNickname: _presenterNickname,
+            isLocked: isRoomLocked,
+            memberCount: members.isEmpty ? null : members.length,
+            maxMembers: _maxMembers,
+            onlineCount: members.where((m) => m.isOnline).length,
+            lastMedia: media,
+            lastComic: lastComic,
+            clearLastMedia: clearLastMedia);
+      }
       if (_wsClient != null &&
           activeCredentials == credentials &&
           credentialsSaveError != null) {
@@ -219,7 +269,7 @@ class SyncSessionController extends ChangeNotifier {
       return;
     }
     if (!canControlRoom) {
-      _setNotice('当前为房主控场模式，仅房主可换片切集');
+      _setNotice('主持人模式下仅房主或主持人可换片切集');
       return;
     }
     if (!descriptor.hasLogicalIds) {
@@ -231,7 +281,7 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void toggleControlMode() {
-    if (!isHost || isSolo) return;
+    if (!isHost || !isPartyRoom) return;
     final next = controlMode == 'CO_CONTROL' ? 'HOST_ONLY' : 'CO_CONTROL';
     _wsClient?.send('ROOM_MODE', {'control_mode': next});
   }
@@ -242,8 +292,53 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void forceStartBarrier() {
-    if (comic._blocksVideo) return;
+    if (comic._blocksVideo || !canControlRoom) return;
     _wsClient?.send('FORCE_START', {});
+  }
+
+  void updateRoomSettings(
+      {String? spaceName,
+      String? name,
+      String? description,
+      String? controlMode}) {
+    if (!canManageRoom) return;
+    final title = name ?? spaceName;
+    final settings = <String, dynamic>{};
+    if (title != null) {
+      final text = roomText(title, 40);
+      if (text == null || text.isEmpty) {
+        return _setNotice('房间名需为 1 到 40 个纯文本字符');
+      }
+      settings['space_name'] = text;
+    }
+    if (description != null) {
+      final text = roomText(description, 160);
+      if (text == null) return _setNotice('房间描述需为 160 个字符以内的纯文本');
+      settings['description'] = text;
+    }
+    if (controlMode != null) {
+      if (controlMode != 'CO_CONTROL' &&
+          !(isPartyRoom && controlMode == 'HOST_ONLY')) {
+        return _setNotice('此房间不支持该操作模式');
+      }
+      settings['control_mode'] = controlMode;
+    }
+    if (settings.isNotEmpty) _wsClient?.send('ROOM_SETTINGS_UPDATE', settings);
+  }
+
+  void transferPresenter(String targetDeviceId) {
+    if (!canTransferPresenter || targetDeviceId.trim().isEmpty) return;
+    _wsClient?.send('TRANSFER_PRESENTER', {'target_device_id': targetDeviceId});
+  }
+
+  void sendDuoReaction(DuoReactionKind kind, {String text = ''}) {
+    if (!isDuoPrivate) return;
+    final message = kind.validatedText(text);
+    if (message == null) return _setNotice('互动文字需为 1 到 48 个纯文本字符');
+    _wsClient?.send('DUO_REACTION', {
+      'reaction': kind.wire,
+      if (message.isNotEmpty) 'text': message,
+    });
   }
 
   void resyncToRoom() {
@@ -342,6 +437,13 @@ class SyncSessionController extends ChangeNotifier {
     if (env.spaceId.isNotEmpty && env.spaceId != activeCredentials?.spaceId) {
       return;
     }
+    if (env.type == 'DUO_REACTION') {
+      if (isDuoPrivate) {
+        final event = DuoReactionEvent.tryParse(env.payload);
+        if (event != null) _duoReactionCtrl.add(event);
+      }
+      return;
+    }
     if (env.type == 'ROOM_SNAPSHOT') {
       _resetPlaybackSync();
       _latestSeq = 0;
@@ -361,9 +463,14 @@ class SyncSessionController extends ChangeNotifier {
       }
       if (env.type == 'ROOM_SNAPSHOT') {
         hasRoomSnapshot = true;
-        mode = SessionMode.fromSpaceKind(env.payload['space_kind'] as String?);
-        spaceName = env.payload['space_name'] as String? ?? spaceName;
-        _updateRoster(env.payload);
+        if (env.payload['space_kind'] != null) {
+          mode = SessionMode.fromSpaceKind(env.payload['space_kind']);
+        }
+        _pauseReason = env.payload['pause_reason'] == 'ALL_OFFLINE' &&
+                env.payload['is_playing'] != true
+            ? 'ALL_OFFLINE'
+            : '';
+        _updateRoster(env.payload, snapshot: true);
         if (comic._snapshot(env)) {
           _promoteLocalMediaOnSnapshot = false;
           return;
@@ -388,19 +495,20 @@ class SyncSessionController extends ChangeNotifier {
         await _handleRoomSnapshot(env.payload);
         break;
       case 'ROSTER_UPDATE':
+      case 'ROOM_SETTINGS_UPDATE':
+      case 'TRANSFER_PRESENTER':
         _updateRoster(env.payload);
         break;
       case 'ROOM_LOCK':
-        isRoomLocked = env.payload['is_locked'] as bool? ?? isRoomLocked;
+        _updateRoster(env.payload);
         _setNotice(isRoomLocked ? '房间已上锁，禁止新成员加入' : '房间已解锁');
         break;
       case 'ROOM_MODE':
-        controlMode = env.payload['control_mode'] as String? ?? controlMode;
-        hostDeviceId = env.payload['host_device_id'] as String? ?? hostDeviceId;
-        timekeeperId = env.payload['timekeeper_id'] as String? ?? timekeeperId;
-        _setNotice(controlMode == 'HOST_ONLY' ? '已切换为房主控场' : '已切换为自由协同');
+        _updateRoster(env.payload);
+        _setNotice(controlMode == 'HOST_ONLY' ? '已切换为主持人模式' : '已切换为共同操作');
         break;
       case 'LOAD_MEDIA':
+        _pauseReason = '';
         final desc = SharedMediaDescriptor.fromJson(env.payload);
         await _prepareAndReportReady(desc);
         break;
@@ -409,9 +517,14 @@ class SyncSessionController extends ChangeNotifier {
         notifyListeners();
         break;
       case 'PLAY_AT':
+        _pauseReason = '';
         if (!_preparing && !isDetached) _handlePlayAt(env.payload);
         break;
       case 'PLAY_STATE':
+        if (env.payload['is_playing'] == true && _pauseReason.isNotEmpty) {
+          _pauseReason = '';
+          notifyListeners();
+        }
         if (!_preparing && !isDetached) {
           await _handleRemotePlayState(env.payload);
         }
@@ -420,13 +533,15 @@ class SyncSessionController extends ChangeNotifier {
         if (!isDetached) await _handleAuthoritativeSyncTick(env.payload);
         break;
       case 'CHAT_BUBBLE':
-        final content = env.payload['content'] as String? ?? '';
-        if (content.isNotEmpty) {
+        final content = env.payload['content'];
+        if (content is String && content.isNotEmpty) {
           _bubbleCtrl.add(FloatingBubbleItem(
             id: '${env.serverTs}_${env.senderId}',
-            kind: env.payload['kind'] as String? ?? 'TEXT',
-            senderNickname: env.payload['sender_nickname'] as String? ?? '伙伴',
-            colorHex: env.payload['color_hex'] as String? ?? '#F472B6',
+            kind: env.payload['kind'] is String ? env.payload['kind'] : 'TEXT',
+            senderNickname: comicDisplayName(env.payload['sender_nickname']),
+            colorHex: env.payload['color_hex'] is String
+                ? env.payload['color_hex']
+                : '#F472B6',
             content: content,
           ));
         }
@@ -439,20 +554,45 @@ class SyncSessionController extends ChangeNotifier {
     }
   }
 
-  void _updateRoster(Map<String, dynamic> payload) {
+  void _updateRoster(Map<String, dynamic> payload, {bool snapshot = false}) {
+    final name = roomText(payload['space_name'], 40);
+    if (name != null && name.isNotEmpty) spaceName = name;
+    if (snapshot && !payload.containsKey('description')) _roomDescription = '';
+    _roomDescription =
+        roomText(payload['description'], 160) ?? _roomDescription;
     isRoomLocked = payload['is_locked'] as bool? ?? isRoomLocked;
     controlMode = payload['control_mode'] as String? ?? controlMode;
-    hostDeviceId = payload['host_device_id'] as String? ?? hostDeviceId;
+    hostDeviceId =
+        payload['owner_id'] ?? payload['host_device_id'] ?? hostDeviceId;
+    final previousPresenter = presenterId;
+    _presenterId = isPartyRoom
+        ? payload['presenter_id'] ??
+            (snapshot || payload.containsKey('host_device_id')
+                ? ownerId
+                : presenterId)
+        : '';
     timekeeperId = payload['timekeeper_id'] as String? ?? timekeeperId;
-    final rawMembers = (payload['members'] as List?) ?? const [];
-    members = rawMembers
-        .map((e) =>
-            RoomMemberPresence.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList();
-    comic._positions.removeWhere(
-        (id, _) => !members.any((m) => m.deviceId == id && m.isOnline));
-    comic._memberModes
-        .removeWhere((id, _) => !comic._positions.containsKey(id));
+    if (payload['members'] case final List rawMembers) {
+      members = rawMembers
+          .whereType<Map<String, dynamic>>()
+          .map(RoomMemberPresence.fromJson)
+          .toList();
+      comic._positions.removeWhere(
+          (id, _) => !members.any((m) => m.deviceId == id && m.isOnline));
+      comic._memberModes
+          .removeWhere((id, _) => !comic._positions.containsKey(id));
+    }
+    if (previousPresenter != presenterId) _presenterNickname = '';
+    if (presenterId.isNotEmpty) {
+      _presenterNickname = payload['presenter_nickname'] is String
+          ? comicDisplayName(payload['presenter_nickname'])
+          : presenterMember?.nickname ?? _presenterNickname;
+    }
+    _maxMembers = payload['max_members'] as int? ?? _maxMembers;
+    // Ordinary snapshots persist the roster and their authoritative media together.
+    if (!snapshot || _promoteLocalMediaOnSnapshot || comic._invite) {
+      unawaited(_saveSpace());
+    }
     notifyListeners();
   }
 
@@ -522,7 +662,12 @@ class SyncSessionController extends ChangeNotifier {
     _isSoftCatchingUp = false;
     if (!barrier) {
       isWaitingRoomReady = false;
-      if (desc.startPositionMs > 0) {
+      if (pauseReason == 'ALL_OFFLINE') {
+        final seconds = desc.startPositionMs ~/ 1000;
+        final minutes = (seconds ~/ 60).toString().padLeft(2, '0');
+        final remainder = (seconds % 60).toString().padLeft(2, '0');
+        _setNotice('此前全员离线，已自动暂停在 $minutes:$remainder，点击播放继续');
+      } else if (desc.startPositionMs > 0) {
         _setNotice(
             '已恢复上次共看进度 (${(desc.startPositionMs / 1000).round()}s)，点击播放即可续看');
       } else {
@@ -584,7 +729,9 @@ class SyncSessionController extends ChangeNotifier {
     _scheduledPlayTimer?.cancel();
     final generation = _generation;
     final action = payload['action'] as String? ?? '';
-    final actor = payload['actor_nickname'] as String? ?? '';
+    final actor = payload['actor_nickname'] == null
+        ? ''
+        : comicDisplayName(payload['actor_nickname']);
     final posMs = (payload['position_ms'] as num).toInt();
     final isPlaying = payload['is_playing'] as bool;
     _saveRoomPosition(posMs);
@@ -673,6 +820,7 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void _resetPlaybackSync() {
+    _pauseReason = '';
     _roomMedia = null;
     mediaError = null;
     _scheduledPlayTimer?.cancel();
@@ -689,6 +837,7 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void _teardownWsOnly() {
+    localPlayer.syncActive = false;
     hasRoomSnapshot = false;
     comic._reset();
     _tickTimer?.cancel();
@@ -701,6 +850,8 @@ class SyncSessionController extends ChangeNotifier {
     latestNotice = null;
     credentialsSaveError = null;
     spaceName = '';
+    _roomDescription = _presenterId = _presenterNickname = '';
+    _maxMembers = null;
     hostDeviceId = timekeeperId = '';
     members = const [];
     controlMode = 'CO_CONTROL';
@@ -715,6 +866,7 @@ class SyncSessionController extends ChangeNotifier {
     localPlayer.onUserSpeedChange = null;
     _teardownWsOnly();
     _bubbleCtrl.close();
+    _duoReactionCtrl.close();
     super.dispose();
   }
 }

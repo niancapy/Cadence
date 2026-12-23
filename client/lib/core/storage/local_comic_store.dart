@@ -45,6 +45,7 @@ class ComicEntry {
 /// Only logical coordinates and the offline chapter directory survive restart.
 class LocalComicStore {
   static const _key = 'cadence_comic_library';
+  static const _legacyBadge = 'cadence_default_corner_badge_v1';
   final SharedPreferences? preferences;
   LocalComicStore({this.preferences});
 
@@ -76,9 +77,14 @@ class LocalComicStore {
   Future<void> saveProgress(ComicMedia media, {bool reachedEnd = false}) =>
       _commit(media: media, progress: true, read: reachedEnd);
 
-  void _restore(String? raw) {
-    if (raw == null) return;
+  void _restore(SharedPreferences prefs) {
+    final raw = prefs.getString(_key);
     try {
+      if (raw == null) {
+        _settings = ComicPreferences(
+            showCornerPageBadge: prefs.getBool(_legacyBadge) ?? true);
+        return;
+      }
       final data = jsonDecode(raw) as Map<String, dynamic>;
       final entries = (data['books'] as List)
           .cast<Map<String, dynamic>>()
@@ -88,6 +94,11 @@ class LocalComicStore {
         layout: ComicLayout.values.byName(data['layout']),
         fit: ComicFit.values.byName(data['fit']),
         singleCover: data['single_cover'] as bool,
+        showCornerPageBadge: data['show_corner_page_badge'] as bool? ??
+            prefs.getBool(_legacyBadge) ??
+            true,
+        paperTheme: ComicPaperPreset.values
+            .byName(data['paper_theme'] ?? 'followTheme'),
       );
       _entries = books;
       _settings = settings;
@@ -115,6 +126,10 @@ class LocalComicStore {
       await previous;
       final prefs = preferences ?? await SharedPreferences.getInstance();
       if (reset) {
+        if (prefs.containsKey(_legacyBadge) &&
+            !await prefs.remove(_legacyBadge)) {
+          throw StateError('漫画角标偏好重置失败');
+        }
         if (!await prefs.remove(_key)) throw StateError('漫画书架重置失败');
         _entries = const {};
         _settings = const ComicPreferences();
@@ -122,7 +137,7 @@ class LocalComicStore {
         return;
       }
       if (!_loaded) {
-        _restore(prefs.getString(_key));
+        _restore(prefs);
         _loaded = true;
       }
       if (media == null && settings == null) return;
@@ -145,7 +160,9 @@ class LocalComicStore {
         'books': books.values.map((e) => e.toJson()).toList(),
         'layout': next.layout.name,
         'fit': next.fit.name,
-        'single_cover': next.singleCover
+        'single_cover': next.singleCover,
+        'show_corner_page_badge': next.showCornerPageBadge,
+        'paper_theme': next.paperTheme.name,
       });
       // SharedPreferences updates its own cache before the platform write completes.
       var saved = false;

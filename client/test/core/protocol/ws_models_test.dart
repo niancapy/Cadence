@@ -4,6 +4,55 @@ import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+      'reaction payloads count Unicode code points and reject malformed display data independently',
+      () {
+    final valid = {
+      'reaction': 'WHISPER',
+      'sender_id': 'me',
+      'sender_name': 'reader.png',
+      'color_hex': '#F472B6',
+      'sent_ts': 123,
+      'text': '✨' * 48,
+    };
+    for (final wire in ['HEART', 'HUG', 'NUDGE', 'LAUGH', 'WHISPER']) {
+      final event = DuoReactionEvent.tryParse(
+          {...valid, 'reaction': wire, 'text': '💕' * 48})!;
+      expect(event.kind.wire, wire);
+      expect(event.senderName, 'reader.png');
+      expect(event.text.runes.length, 48);
+    }
+    for (final invalid in [
+      null,
+      0,
+      [],
+      {},
+      {...valid, 'reaction': 'UNKNOWN'},
+      {...valid, 'sender_name': 1},
+      {...valid, 'sender_id': false},
+      {...valid, 'color_hex': 'red'},
+      {...valid, 'sent_ts': '1'},
+      for (final text in [
+        null,
+        true,
+        ' ',
+        '💕' * 49,
+        'https://private.test',
+        'clip.mp4',
+        'a\nb',
+        '<script>',
+        '?token=secret',
+        'Authorization: example',
+        'signature=example',
+      ])
+        {...valid, 'text': text},
+    ]) {
+      expect(DuoReactionEvent.tryParse(invalid), isNull);
+    }
+    final malformed =
+        WsEnvelope.fromJsonString('{"type":"DUO_REACTION","payload":false}');
+    expect(DuoReactionEvent.tryParse(malformed.payload), isNull);
+  });
   test('LOAD_MEDIA round trips episode_title and omits it for legacy payloads',
       () {
     const raw =

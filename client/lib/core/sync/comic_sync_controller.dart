@@ -105,7 +105,7 @@ class ComicSyncController {
       return;
     }
     if (!_session.canControlRoom) {
-      _session._setNotice('仅房主可切换漫画章节');
+      _session._setNotice('仅房主或主持人可切换漫画章节');
       return;
     }
     final generation = _generation;
@@ -122,6 +122,10 @@ class ComicSyncController {
         return;
       }
       if (generation != _generation || !_capable) return;
+      if (!_session.canControlRoom) {
+        if (_requested) _leave('控场权限已变更，已保留独看进度');
+        return;
+      }
     }
     _requested = true;
     _socket?.send('LOAD_MEDIA', next.toJson());
@@ -219,7 +223,11 @@ class ComicSyncController {
     _mediaSeq = mediaSeq;
     _lastSeq = _stateSeq = seq;
     _anchor = next.position;
-    if (state != null) _applyState(state);
+    if (state != null) {
+      _applyState(state, snapshot: true);
+    } else {
+      unawaited(_session._saveSpace(lastComic: next));
+    }
     if (_session.localComic == null) {
       _detach('请打开漫画阅读器后重试');
       return;
@@ -339,7 +347,7 @@ class ComicSyncController {
     return switched;
   }
 
-  bool _applyState(ComicSyncState state) {
+  bool _applyState(ComicSyncState state, {bool snapshot = false}) {
     final previous = mode;
     final roomChanged = _setFollow(state.follow);
     _memberModes.addAll(state.memberModes);
@@ -369,13 +377,14 @@ class ComicSyncController {
         }
       }
     }
-    if (leaderId.isNotEmpty &&
+    final activeLeader = leaderId.isNotEmpty &&
         _memberModes[leaderId] != ComicFollowMode.detached &&
         ((_session.members.isEmpty && _positions.containsKey(leaderId)) ||
             _session.members.any((m) =>
-                m.deviceId == leaderId && m.isOnline && m.state == 'ONLINE'))) {
+                m.deviceId == leaderId && m.isOnline && m.state == 'ONLINE'));
+    if (snapshot || activeLeader) {
       final confirmed = _media!.at(state.anchor);
-      if (_session.isDuoPrivate) _duoSnapshot = confirmed;
+      if (_session.isDuoPrivate && activeLeader) _duoSnapshot = confirmed;
       unawaited(_session._saveSpace(lastComic: confirmed));
     }
     return switched;
@@ -385,8 +394,10 @@ class ComicSyncController {
     if (!_ready || !_capable || _background || _resyncing) return;
     final roomChange = next == ComicFollowMode.viewportFollow ||
         (next == ComicFollowMode.freeRead && leaderId != null);
-    if (roomChange && _session.isPartyRoom && !_session.isHost) {
-      _session._setNotice('仅房主可切换跟随模式或指定领读者');
+    if (roomChange &&
+        _session.isPartyRoom &&
+        !(_session.isOwner || _session.isPresenter)) {
+      _session._setNotice('仅房主或主持人可切换跟随模式或指定领读者');
       return;
     }
     _socket?.send(

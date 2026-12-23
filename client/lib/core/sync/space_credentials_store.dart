@@ -11,9 +11,23 @@ class SavedSpace {
   final int updatedAtMs;
   final SharedMediaDescriptor? lastMedia;
   final ComicMedia? lastComic;
+  final bool isLocked;
+  final int memberCount;
+  final int maxMembers;
+  final String presenterId;
+  final String presenterNickname;
+  final int onlineCount;
 
   SavedSpace(this.credentials, this.updatedAtMs, this.lastMedia,
-      {this.lastComic}) {
+      {this.lastComic,
+      this.isLocked = false,
+      this.memberCount = 1,
+      int? maxMembers,
+      this.presenterId = '',
+      this.presenterNickname = '',
+      this.onlineCount = 0})
+      : maxMembers =
+            maxMembers ?? (credentials.mode == SessionMode.duoPrivate ? 2 : 8) {
     final server = Uri.tryParse(credentials.serverBaseUrl);
     if (server == null ||
         !['http', 'https'].contains(server.scheme) ||
@@ -41,6 +55,14 @@ class SavedSpace {
             AppConfig.normalizeServerBaseUrl(credentials.serverBaseUrl),
         'spaceId': credentials.spaceId,
         'spaceName': credentials.spaceName,
+        'description': credentials.description,
+        'ownerId': credentials.ownerId,
+        'isLocked': isLocked,
+        'memberCount': memberCount,
+        'maxMembers': maxMembers,
+        'presenterId': presenterId,
+        'presenterNickname': presenterNickname,
+        'onlineCount': onlineCount,
         'deviceId': credentials.deviceId,
         'nickname': credentials.nickname,
         'token': credentials.token,
@@ -64,6 +86,8 @@ class SavedSpace {
             AppConfig.normalizeServerBaseUrl(data['serverBaseUrl'] as String),
         spaceId: data['spaceId'] as String,
         spaceName: data['spaceName'] as String,
+        description: data['description'] as String? ?? '',
+        ownerId: data['ownerId'] as String? ?? '',
         deviceId: data['deviceId'] as String,
         nickname: data['nickname'] as String,
         token: data['token'] as String,
@@ -73,6 +97,12 @@ class SavedSpace {
       ),
       data['updatedAtMs'] as int,
       media == null ? null : SharedMediaDescriptor.fromJson(media),
+      isLocked: data['isLocked'] as bool? ?? false,
+      memberCount: data['memberCount'] as int? ?? 1,
+      maxMembers: data['maxMembers'] as int?,
+      presenterId: data['presenterId'] as String? ?? '',
+      presenterNickname: data['presenterNickname'] as String? ?? '',
+      onlineCount: data['onlineCount'] as int? ?? 0,
       lastComic: data['lastComic'] == null
           ? null
           : ComicMedia.fromJson(data['lastComic']),
@@ -96,9 +126,17 @@ class SpaceCredentialsStore {
       if (raw == null) return [];
       // Older records can differ only by trailing slashes. Keep the newest.
       final seen = <(String, String)>{};
-      return (jsonDecode(raw) as List)
+      final records = (jsonDecode(raw) as List)
           .cast<Map<String, dynamic>>()
           .map(SavedSpace.fromJson)
+          .indexed
+          .toList()
+        ..sort((a, b) {
+          final order = b.$2.updatedAtMs.compareTo(a.$2.updatedAtMs);
+          return order != 0 ? order : a.$1.compareTo(b.$1);
+        });
+      return records
+          .map((entry) => entry.$2)
           .where((s) =>
               seen.add((s.credentials.serverBaseUrl, s.credentials.spaceId)))
           .toList();
@@ -119,25 +157,93 @@ class SpaceCredentialsStore {
   Future<void> save(SpaceCredentials credentials,
       {SharedMediaDescriptor? lastMedia,
       ComicMedia? lastComic,
+      bool? isLocked,
+      int? memberCount,
+      int? maxMembers,
       bool clearLastMedia = false}) async {
     final prefs = await _prefs;
     final spaces = _read(prefs);
     final index = spaces.indexWhere(
         (s) => s._matches(credentials.serverBaseUrl, credentials.spaceId));
-    if (index >= 0) {
-      final previous = spaces.removeAt(index);
-      if (!clearLastMedia && lastMedia == null && lastComic == null) {
-        lastMedia = previous.lastMedia;
-        lastComic = previous.lastComic;
-      }
-    }
+    final previous = index < 0 ? null : spaces.removeAt(index);
+    final keepMedia = !clearLastMedia && lastMedia == null && lastComic == null;
     spaces.insert(
         0,
         SavedSpace(
-            credentials, DateTime.now().millisecondsSinceEpoch, lastMedia,
-            lastComic: lastComic));
+          credentials,
+          DateTime.now().millisecondsSinceEpoch,
+          keepMedia ? previous?.lastMedia : lastMedia,
+          lastComic: keepMedia ? previous?.lastComic : lastComic,
+          isLocked: isLocked ?? previous?.isLocked ?? false,
+          memberCount: memberCount ?? previous?.memberCount ?? 1,
+          maxMembers: maxMembers ?? previous?.maxMembers,
+          presenterId: previous?.presenterId ?? '',
+          presenterNickname: previous?.presenterNickname ?? '',
+          onlineCount: previous?.onlineCount ?? 0,
+        ));
     await _write(prefs, spaces);
   }
+
+  Future<void> updateMetadata({
+    required String serverBaseUrl,
+    required String spaceId,
+    String? spaceName,
+    String? description,
+    String? controlMode,
+    bool? isLocked,
+    String? ownerId,
+    String? presenterId,
+    String? presenterNickname,
+    int? memberCount,
+    int? maxMembers,
+    int? onlineCount,
+    SharedMediaDescriptor? lastMedia,
+    ComicMedia? lastComic,
+    bool clearLastMedia = false,
+  }) async {
+    final prefs = await _prefs;
+    final spaces = _read(prefs);
+    final index = spaces.indexWhere((s) => s._matches(serverBaseUrl, spaceId));
+    if (index < 0) return;
+    final previous = spaces.removeAt(index);
+    final keepMedia = !clearLastMedia && lastMedia == null && lastComic == null;
+    spaces.insert(
+        0,
+        SavedSpace(
+          previous.credentials.copyWith(
+              spaceName: spaceName,
+              description: description,
+              controlMode: controlMode,
+              ownerId: ownerId),
+          DateTime.now().millisecondsSinceEpoch,
+          keepMedia ? previous.lastMedia : lastMedia,
+          lastComic: keepMedia ? previous.lastComic : lastComic,
+          isLocked: isLocked ?? previous.isLocked,
+          memberCount: memberCount ?? previous.memberCount,
+          maxMembers: maxMembers ?? previous.maxMembers,
+          presenterId: presenterId ?? previous.presenterId,
+          presenterNickname: presenterNickname ??
+              (presenterId == null || presenterId == previous.presenterId
+                  ? previous.presenterNickname
+                  : ''),
+          onlineCount: onlineCount ?? previous.onlineCount,
+        ));
+    await _write(prefs, spaces);
+  }
+
+  Future<List<SavedSpace>> listAll(
+          {String? serverBaseUrl, SessionMode? mode}) async =>
+      _read(await _prefs)
+          .where((space) =>
+              (mode == null || space.credentials.mode == mode) &&
+              (serverBaseUrl == null || space._matchesServer(serverBaseUrl)))
+          .toList();
+
+  Future<List<SavedSpace>> listSavedSpaces(
+          {String? serverBaseUrl, SessionMode? mode}) =>
+      listAll(serverBaseUrl: serverBaseUrl, mode: mode);
+
+  Future<void> clearAll() async => _write(await _prefs, []);
 
   Future<SavedSpace?> load(
           {required String serverBaseUrl, required String spaceId}) async =>
@@ -152,11 +258,7 @@ class SpaceCredentialsStore {
       _latest(SessionMode.partyRoom, serverBaseUrl);
 
   Future<SavedSpace?> _latest(SessionMode mode, String? serverBaseUrl) async =>
-      _read(await _prefs)
-          .where((s) =>
-              s.credentials.mode == mode &&
-              (serverBaseUrl == null || s._matchesServer(serverBaseUrl)))
-          .firstOrNull;
+      (await listAll(mode: mode, serverBaseUrl: serverBaseUrl)).firstOrNull;
 
   Future<void> delete(
       {required String serverBaseUrl, required String spaceId}) async {

@@ -41,6 +41,8 @@ class _R2RecordingSpaceApiClient extends SpaceApiClient {
     required String deviceId,
     required String nickname,
     String spaceName = '',
+    String? name,
+    String description = '',
     int maxMembers = 8,
     String? controlMode,
   }) async {

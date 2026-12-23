@@ -8,15 +8,36 @@ enum ComicLayout { strip, rightToLeft, leftToRight, spread }
 
 enum ComicFit { width, height, contain, original }
 
+enum ComicPaperPreset { followTheme, pureWhite, warmSepia, pureBlack }
+
 class ComicPreferences {
   final ComicLayout layout;
   final ComicFit fit;
   final bool singleCover;
+  final bool showCornerPageBadge;
+  final ComicPaperPreset paperTheme;
 
   const ComicPreferences(
       {this.layout = ComicLayout.strip,
       this.fit = ComicFit.width,
-      this.singleCover = false});
+      this.singleCover = false,
+      this.showCornerPageBadge = true,
+      this.paperTheme = ComicPaperPreset.followTheme});
+
+  ComicPreferences copyWith({
+    ComicLayout? layout,
+    ComicFit? fit,
+    bool? singleCover,
+    bool? showCornerPageBadge,
+    ComicPaperPreset? paperTheme,
+  }) =>
+      ComicPreferences(
+        layout: layout ?? this.layout,
+        fit: fit ?? this.fit,
+        singleCover: singleCover ?? this.singleCover,
+        showCornerPageBadge: showCornerPageBadge ?? this.showCornerPageBadge,
+        paperTheme: paperTheme ?? this.paperTheme,
+      );
 
   int spreadIndex(int page) =>
       layout != ComicLayout.spread ? page : (page + (singleCover ? 1 : 0)) ~/ 2;
@@ -60,9 +81,9 @@ final _mediaFile = RegExp(
     r'\.(jpe?g|png|gif|webp|avif|bmp|svg|mp4|m3u8|webm|html?)\b',
     caseSensitive: false);
 
-final _repoIndex = RegExp(
-    r'^https://(?:[^/@:?#\s\u0085\\\[\]%]+|\[[0-9A-Fa-f:.]+\])'
-    r'(?::[0-9]+)?/[^?#\s\u0085\\]*\.json$');
+final _repoIndex =
+    RegExp(r'^https://(?:[^/@:?#\s\u0085\\\[\]%]+|\[[0-9A-Fa-f:.]+\])'
+        r'(?::[0-9]+)?/[^?#\s\u0085\\]*\.json$');
 final _invalidRepoPath = RegExp(r'/\.{1,2}/|%(?!20|[89a-fA-F][a-fA-F0-9])');
 
 final _linkText = RegExp(

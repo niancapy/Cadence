@@ -2,12 +2,15 @@ import 'dart:async';
 
 import 'package:cadence_client/core/player/local_history_store.dart';
 import 'package:cadence_client/core/player/local_player_controller.dart';
+import 'package:cadence_client/core/player/video_preferences.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'test_player.dart';
+import '../sync/test_socket.dart';
 
 class MemoryHistory implements LocalHistoryStore {
   SharedMediaDescriptor? saved;
@@ -20,6 +23,54 @@ class MemoryHistory implements LocalHistoryStore {
 }
 
 void main() {
+  testWidgets(
+      'solo speed follows changes without overriding room playback or an explicit seek',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final preferences = VideoPreferencesController();
+    await preferences.update(
+        const VideoPreferences(defaultSpeed: 1.5, rememberSoloProgress: false));
+    final player = Player(platformPlayer: TestPlayer());
+    final local = LocalPlayerController(
+      player: player,
+      resolveStream: (_) async => source,
+      videoPreferences: preferences,
+      historyStore: MemoryHistory()
+        ..saved = episode.copyWith(startPositionMs: 7300),
+    );
+    final socket = TestSocket();
+    final session =
+        SyncSessionController(localPlayer: local, createClient: (_) => socket);
+    await session.loadMedia(episode);
+    expect(local.currentPositionMs, 0);
+    expect(player.state.rate, 1.5);
+    await preferences.update(preferences.value.copyWith(defaultSpeed: 1.25));
+    expect(player.state.rate, 1.25);
+    await session.loadMedia(episode.copyWith(startPositionMs: 123));
+    expect(local.currentPositionMs, 123);
+    session.attachSpace(const SpaceCredentials(
+        serverBaseUrl: 'https://relay.test',
+        spaceId: 'room',
+        spaceName: '影院',
+        mode: SessionMode.partyRoom,
+        deviceId: 'me',
+        nickname: '甲',
+        token: 'fixture'));
+    socket.receive('ROOM_SNAPSHOT',
+        {'space_kind': 'PARTY_ROOM', 'media': episode.toJson(), 'speed': 0.75});
+    await tester.pump();
+    await preferences.update(preferences.value.copyWith(defaultSpeed: 2));
+    expect(local.baseSpeed, 0.75);
+    expect(player.state.rate, 0.75);
+    expect(socket.sent, isEmpty);
+    session.detachToSoloMode();
+    await session.loadMedia(episode);
+    expect(player.state.rate, 2);
+    session.dispose();
+    local.dispose();
+    preferences.dispose();
+    await player.dispose();
+  });
   testWidgets('guard lasts until 350 ms after the last overlapping action',
       (tester) async {
     final player = Player(platformPlayer: TestPlayer());

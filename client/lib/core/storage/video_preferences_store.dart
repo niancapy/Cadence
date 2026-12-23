@@ -1,0 +1,87 @@
+import 'dart:convert';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+class VideoPreferences {
+  static const List<double> supportedSpeeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+  static const List<int> supportedSeekSteps = [5, 10, 15, 30];
+
+  final double defaultSpeed;
+  final bool autoPlayNextEpisode;
+  final bool rememberSoloProgress;
+  final int seekStepSeconds;
+  final bool autoHideHud;
+
+  const VideoPreferences({
+    this.defaultSpeed = 1.0,
+    this.autoPlayNextEpisode = true,
+    this.rememberSoloProgress = true,
+    this.seekStepSeconds = 10,
+    this.autoHideHud = true,
+  });
+
+  VideoPreferences copyWith({
+    double? defaultSpeed,
+    bool? autoPlayNextEpisode,
+    bool? rememberSoloProgress,
+    int? seekStepSeconds,
+    bool? autoHideHud,
+  }) =>
+      VideoPreferences(
+        defaultSpeed: defaultSpeed ?? this.defaultSpeed,
+        autoPlayNextEpisode: autoPlayNextEpisode ?? this.autoPlayNextEpisode,
+        rememberSoloProgress: rememberSoloProgress ?? this.rememberSoloProgress,
+        seekStepSeconds: seekStepSeconds ?? this.seekStepSeconds,
+        autoHideHud: autoHideHud ?? this.autoHideHud,
+      );
+
+  void _validate() {
+    if (!supportedSpeeds.contains(defaultSpeed) ||
+        !supportedSeekSteps.contains(seekStepSeconds)) {
+      throw const FormatException('无效的播放倍速或快进步长');
+    }
+  }
+}
+
+class VideoPreferencesStore {
+  static const _key = 'cadence_video_preferences_v1';
+  final SharedPreferences? preferences;
+  const VideoPreferencesStore({this.preferences});
+
+  Future<VideoPreferences> load() async {
+    final prefs = preferences ?? await SharedPreferences.getInstance();
+    final raw = prefs.getString(_key);
+    if (raw == null) return const VideoPreferences();
+    try {
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      return VideoPreferences(
+        defaultSpeed: (data['default_speed'] as num?)?.toDouble() ?? 1.0,
+        autoPlayNextEpisode: data['auto_play_next_episode'] as bool? ?? true,
+        rememberSoloProgress: data['remember_solo_progress'] as bool? ?? true,
+        seekStepSeconds: data['seek_step_seconds'] as int? ?? 10,
+        autoHideHud: data['auto_hide_hud'] as bool? ?? true,
+      ).._validate();
+    } on TypeError {
+      throw const FormatException('视频偏好数据损坏');
+    }
+  }
+
+  Future<void> save(VideoPreferences value) async {
+    value._validate();
+    final prefs = preferences ?? await SharedPreferences.getInstance();
+    final data = jsonEncode({
+      'default_speed': value.defaultSpeed,
+      'auto_play_next_episode': value.autoPlayNextEpisode,
+      'remember_solo_progress': value.rememberSoloProgress,
+      'seek_step_seconds': value.seekStepSeconds,
+      'auto_hide_hud': value.autoHideHud,
+    });
+    var saved = false;
+    try {
+      saved = await prefs.setString(_key, data);
+      if (!saved) throw StateError('视频偏好保存失败');
+    } finally {
+      if (!saved) await prefs.reload();
+    }
+  }
+}

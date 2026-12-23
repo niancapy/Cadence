@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../comic/comic_models.dart';
+
 /// Three first-class runtime modes:
 /// - [solo]: Local-first standalone playback (zero server connection)
 /// - [duoPrivate]: Strictly 2-person locked private space with persistent shared resume
@@ -22,6 +24,8 @@ class SpaceCredentials {
   final String serverBaseUrl;
   final String spaceId;
   final String spaceName;
+  final String description;
+  final String ownerId;
   final SessionMode mode;
   final String controlMode;
   final String deviceId;
@@ -33,6 +37,8 @@ class SpaceCredentials {
     required this.serverBaseUrl,
     required this.spaceId,
     required this.spaceName,
+    this.description = '',
+    this.ownerId = '',
     required this.mode,
     this.controlMode = 'CO_CONTROL',
     required this.deviceId,
@@ -40,6 +46,224 @@ class SpaceCredentials {
     required this.token,
     this.inviteCode,
   });
+
+  SpaceCredentials copyWith({
+    String? spaceName,
+    String? description,
+    String? controlMode,
+    String? ownerId,
+  }) =>
+      SpaceCredentials(
+        serverBaseUrl: serverBaseUrl,
+        spaceId: spaceId,
+        spaceName: spaceName ?? this.spaceName,
+        description: description ?? this.description,
+        ownerId: ownerId ?? this.ownerId,
+        mode: mode,
+        controlMode: controlMode ?? this.controlMode,
+        deviceId: deviceId,
+        nickname: nickname,
+        token: token,
+        inviteCode: inviteCode,
+      );
+}
+
+final _unsafeRoomText = RegExp(
+    r'[\r\n]|(?:^|\s)(?:authorization|cookie|referer|user-agent)\s*:|(?:^|\s)(?:sig|signature|token)=',
+    caseSensitive: false);
+
+String? roomText(Object? raw, int limit) {
+  if (raw is! String || _unsafeRoomText.hasMatch(raw)) return null;
+  final text = raw.trim();
+  if (text.runes.length > limit) return null;
+  try {
+    return comicText(text);
+  } on FormatException {
+    return null;
+  }
+}
+
+enum DuoReactionKind {
+  heart('HEART', '比心'),
+  hug('HUG', '贴贴'),
+  nudge('NUDGE', '催一下'),
+  laugh('LAUGH', '笑哭'),
+  whisper('WHISPER', '悄悄话');
+
+  const DuoReactionKind(this.wire, this.label);
+  final String wire;
+  final String label;
+
+  static DuoReactionKind? tryParse(Object? raw) =>
+      values.where((kind) => kind.wire == raw).firstOrNull;
+
+  String? validatedText(Object? raw) {
+    final text = roomText(raw, 48);
+    return this == whisper && text == '' ? null : text;
+  }
+}
+
+class DuoReactionEvent {
+  final DuoReactionKind kind;
+  final String text;
+  final String senderId;
+  final String senderName;
+  final String colorHex;
+  final int sentTs;
+  String get id => '${sentTs}_${senderId}_${kind.wire}';
+
+  const DuoReactionEvent({
+    required this.kind,
+    required this.text,
+    required this.senderId,
+    required this.senderName,
+    required this.colorHex,
+    required this.sentTs,
+  });
+
+  static DuoReactionEvent? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final kind = DuoReactionKind.tryParse(raw['reaction']);
+    if (kind == null) return null;
+    final text = kind.validatedText(raw.containsKey('text') ? raw['text'] : '');
+    final sender = raw['sender_id'];
+    final name = raw['sender_name'];
+    final color = raw['color_hex'];
+    final ts = raw['sent_ts'];
+    if (text == null ||
+        sender is! String ||
+        sender.trim().isEmpty ||
+        name is! String ||
+        comicDisplayName(name) != name.trim() ||
+        color is! String ||
+        !RegExp(r'^#[0-9A-Fa-f]{6}$').hasMatch(color) ||
+        ts is! int ||
+        ts < 0) {
+      return null;
+    }
+    return DuoReactionEvent(
+        kind: kind,
+        text: text,
+        senderId: sender,
+        senderName: name.trim(),
+        colorHex: color,
+        sentTs: ts);
+  }
+}
+
+enum RoomSummaryStatus { ok, unauthorized, notFound, offline }
+
+class RoomSummaryItem {
+  final String serverBaseUrl;
+  final String spaceId;
+  final RoomSummaryStatus status;
+  final SessionMode mode;
+  final String spaceName;
+  final String description;
+  final String controlMode;
+  final bool isLocked;
+  final String ownerId;
+  final String presenterId;
+  final String presenterNickname;
+  final bool ownerOnline;
+  final int onlineCount;
+  final int memberCount;
+  final int maxMembers;
+  final bool isPlaying;
+  final String pauseReason;
+  final SharedMediaDescriptor? lastMedia;
+  final ComicMedia? lastComic;
+  final int lastUpdatedTs;
+
+  const RoomSummaryItem({
+    required this.serverBaseUrl,
+    required this.spaceId,
+    required this.status,
+    required this.mode,
+    this.spaceName = '',
+    this.description = '',
+    this.controlMode = 'CO_CONTROL',
+    this.isLocked = false,
+    this.ownerId = '',
+    this.presenterId = '',
+    this.presenterNickname = '',
+    this.ownerOnline = false,
+    this.onlineCount = 0,
+    this.memberCount = 0,
+    this.maxMembers = 0,
+    this.isPlaying = false,
+    this.pauseReason = '',
+    this.lastMedia,
+    this.lastComic,
+    this.lastUpdatedTs = 0,
+  });
+
+  factory RoomSummaryItem.fromJson(
+      String base, SpaceCredentials saved, Map<String, dynamic> json) {
+    final status = switch (json['status']) {
+      'ok' => RoomSummaryStatus.ok,
+      'not_found' => RoomSummaryStatus.notFound,
+      'unauthorized' => RoomSummaryStatus.unauthorized,
+      _ => RoomSummaryStatus.offline,
+    };
+    if (status != RoomSummaryStatus.ok) {
+      return RoomSummaryItem(
+          serverBaseUrl: base,
+          spaceId: saved.spaceId,
+          mode: saved.mode,
+          status: status);
+    }
+    final mode = json['kind'] == null
+        ? saved.mode
+        : SessionMode.fromSpaceKind(json['kind']);
+    final owner = json['owner_id'] ?? json['host_device_id'] ?? saved.ownerId;
+    final presenter =
+        mode == SessionMode.partyRoom ? json['presenter_id'] ?? owner : '';
+    final media = parseLastMedia(json);
+    return RoomSummaryItem(
+      serverBaseUrl: base,
+      spaceId: saved.spaceId,
+      status: status,
+      mode: mode,
+      spaceName: roomText(json['space_name'], 40) ?? saved.spaceName,
+      description: roomText(json['description'], 160) ?? '',
+      controlMode: json['control_mode'] ?? saved.controlMode,
+      isLocked: json['is_locked'] == true,
+      ownerId: owner,
+      presenterId: presenter,
+      presenterNickname: presenter == '' || json['presenter_nickname'] == null
+          ? ''
+          : comicDisplayName(json['presenter_nickname']),
+      ownerOnline: json['owner_online'] == true,
+      onlineCount: json['online_count'] ?? 0,
+      memberCount: json['member_count'] ?? 1,
+      maxMembers:
+          json['max_members'] ?? (mode == SessionMode.duoPrivate ? 2 : 8),
+      isPlaying: json['is_playing'] == true,
+      pauseReason: json['pause_reason'] == 'ALL_OFFLINE' ? 'ALL_OFFLINE' : '',
+      lastMedia: media.video,
+      lastComic: media.comic,
+      lastUpdatedTs: json['last_updated_ts'] ?? 0,
+    );
+  }
+}
+
+({SharedMediaDescriptor? video, ComicMedia? comic}) parseLastMedia(
+    Map<String, dynamic> data) {
+  final raw = data['last_media'] as Map<String, dynamic>?;
+  if (raw == null) return (video: null, comic: null);
+  if (raw['media_type'] == 'comic') {
+    return (video: null, comic: ComicMedia.fromJson(raw));
+  }
+  if (raw.containsKey('media_type') && raw['media_type'] != 'video') {
+    throw const FormatException('未知媒体类型');
+  }
+  final video = SharedMediaDescriptor.fromJson(raw);
+  return (
+    video:
+        video.copyWith(startPositionMs: (data['last_pos_ms'] as num?)?.toInt()),
+    comic: null
+  );
 }
 
 class WsEnvelope {
@@ -67,7 +291,9 @@ class WsEnvelope {
       senderId: map['sender_id'] as String? ?? '',
       seq: (map['seq'] as num?)?.toInt() ?? 0,
       serverTs: (map['server_ts'] as num?)?.toInt() ?? 0,
-      payload: (map['payload'] as Map<String, dynamic>?) ?? const {},
+      payload: map['type'] == 'DUO_REACTION' && map['payload'] is! Map
+          ? const {}
+          : (map['payload'] as Map<String, dynamic>?) ?? const {},
     );
   }
 
@@ -172,9 +398,9 @@ class RoomMemberPresence {
   factory RoomMemberPresence.fromJson(Map<String, dynamic> json) {
     return RoomMemberPresence(
       deviceId: json['device_id'] as String? ?? '',
-      nickname: json['nickname'] as String? ?? '伙伴',
-      colorHex: json['color_hex'] as String? ?? '#60A5FA',
-      role: json['role'] as String? ?? 'MEMBER',
+      nickname: comicDisplayName(json['nickname']),
+      colorHex: json['color_hex'] is String ? json['color_hex'] : '#60A5FA',
+      role: json['role'] is String ? json['role'] : 'MEMBER',
       state: json['state'] as String? ?? 'OFFLINE',
       isOnline: json['is_online'] as bool? ?? false,
     );

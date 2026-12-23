@@ -29,6 +29,8 @@ class FailingPreferences extends Fake implements SharedPreferences {
   @override
   String? getString(String key) => null;
   @override
+  bool? getBool(String key) => null;
+  @override
   Future<bool> setString(String key, String text) async => !fail;
   @override
   Future<void> reload() async {}
@@ -36,6 +38,38 @@ class FailingPreferences extends Fake implements SharedPreferences {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('legacy badge migrates with the next library write and survives restart',
+      () async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('cadence_default_corner_badge_v1', false);
+    final empty = LocalComicStore();
+    await empty.load();
+    expect(empty.settings.showCornerPageBadge, isFalse);
+    await prefs.setString(
+        'cadence_comic_library',
+        jsonEncode({
+          'layout': 'rightToLeft',
+          'fit': 'height',
+          'single_cover': true,
+          'books': [],
+        }));
+    final store = LocalComicStore();
+    await store.load();
+    expect(store.settings.showCornerPageBadge, isFalse);
+    expect(store.settings.paperTheme, ComicPaperPreset.followTheme);
+    await store.markRead(chapter(1));
+    await store.setPreferences(store.settings.copyWith(
+        showCornerPageBadge: true, paperTheme: ComicPaperPreset.warmSepia));
+    final restart = LocalComicStore();
+    await restart.load();
+    expect(restart.settings.showCornerPageBadge, isTrue);
+    expect(restart.settings.paperTheme, ComicPaperPreset.warmSepia);
+    expect(restart.settings.layout, ComicLayout.rightToLeft);
+    expect(restart.settings.fit, ComicFit.height);
+    expect(restart.settings.singleCover, isTrue);
+    expect(restart[book]!.readChapterIds, {'river:1'});
+  });
 
   test('comic metadata matches the shared protocol contract', () {
     final samples = jsonDecode(

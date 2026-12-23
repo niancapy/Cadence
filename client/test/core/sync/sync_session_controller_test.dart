@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cadence_client/core/player/local_player_controller.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/core/sync/space_credentials_store.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
@@ -37,11 +38,13 @@ void main() {
     resolve = (_) async => source;
   });
 
-  void start() {
+  void start({SpaceCredentialsStore? store}) {
     local =
         LocalPlayerController(player: player, resolveStream: (d) => resolve(d));
-    session =
-        SyncSessionController(localPlayer: local, createClient: (_) => socket);
+    session = SyncSessionController(
+        localPlayer: local,
+        credentialsStore: store,
+        createClient: (_) => socket);
   }
 
   Future<void> finish() async {
@@ -49,6 +52,213 @@ void main() {
     local.dispose();
     await player.dispose();
   }
+
+  testWidgets(
+      'owner and presenter both control but only the owner edits room settings',
+      (tester) async {
+    start();
+    session.attachSpace(credentials(SessionMode.partyRoom));
+    socket.receive('ROOM_SNAPSHOT', {
+      'space_kind': 'PARTY_ROOM',
+      'space_name': '原名',
+      'owner_id': 'owner',
+      'host_device_id': 'me',
+      'control_mode': 'HOST_ONLY',
+      'presenter_id': 'other',
+    });
+    await tester.pump();
+    expect(session.isOwner, isFalse);
+    expect(session.canControlRoom, isFalse);
+    session.forceStartBarrier();
+    session.updateRoomSettings(name: '无权限');
+    session.transferPresenter('me');
+    session.sendDuoReaction(DuoReactionKind.heart);
+    await session.loadMedia(episode);
+    expect(socket.sent, isEmpty);
+    socket.receive('TRANSFER_PRESENTER',
+        {'presenter_id': 'me', 'owner_id': 'owner', 'timekeeper_id': 'me'});
+    await tester.pump();
+    expect(session.isPresenter, isTrue);
+    expect(session.canManageRoom, isFalse);
+    expect(session.canControlRoom, isTrue);
+    expect(session.timekeeperId, 'me');
+    session.updateRoomSettings(description: '无权限');
+    session.transferPresenter('owner');
+    expect(socket.sent.single.$1, 'TRANSFER_PRESENTER');
+    expect(socket.sent.single.$2, {'target_device_id': 'owner'});
+    await session.loadMedia(episode);
+    expect(socket.sent.last.$1, 'LOAD_MEDIA');
+    await local.seekByUser(const Duration(seconds: 4));
+    expect(socket.sent.last.$1, 'PLAY_STATE');
+    socket.receive('ROOM_SNAPSHOT', {
+      'space_kind': 'PARTY_ROOM',
+      'host_device_id': 'me',
+      'control_mode': 'HOST_ONLY'
+    });
+    await tester.pump();
+    expect(session.isOwner && session.isHost && session.isPresenter, isTrue);
+    socket
+        .receive('ROSTER_UPDATE', {'presenter_id': 'other', 'owner_id': 'me'});
+    await tester.pump();
+    expect(session.isPresenter, isFalse);
+    expect(
+        session.canManageRoom &&
+            session.canTransferPresenter &&
+            session.canControlRoom,
+        isTrue);
+    socket.sent.clear();
+    session.updateRoomSettings(spaceName: ' ');
+    session.updateRoomSettings(description: 'a' * 161);
+    session.updateRoomSettings(name: 'https://private.test');
+    session.updateRoomSettings(controlMode: 'unknown');
+    session.updateRoomSettings();
+    expect(socket.sent, isEmpty);
+    session.updateRoomSettings(
+        spaceName: ' 新名 ', description: '', controlMode: 'CO_CONTROL');
+    expect(socket.sent.single.$1, 'ROOM_SETTINGS_UPDATE');
+    expect(socket.sent.single.$2,
+        {'space_name': '新名', 'description': '', 'control_mode': 'CO_CONTROL'});
+    expect(session.controlMode, 'HOST_ONLY');
+    socket.receive('ROOM_SETTINGS_UPDATE', socket.sent.single.$2);
+    await tester.pump();
+    expect(session.roomName, '新名');
+    expect(session.controlMode, 'CO_CONTROL');
+    await finish();
+  });
+
+  testWidgets(
+      'reconnect one saved room, restore frozen position and persist live metadata without resurrecting deletions',
+      (tester) async {
+    const store = SpaceCredentialsStore();
+    start(store: store);
+    const base = 'https://relay.test/cadence';
+    await store.save(
+        const SpaceCredentials(
+            serverBaseUrl: base,
+            spaceId: 'room',
+            spaceName: '原名',
+            mode: SessionMode.partyRoom,
+            deviceId: 'me',
+            nickname: '甲',
+            token: 'fixture'),
+        maxMembers: 12);
+    expect(
+        await session.reconnectSpace(serverBaseUrl: base, spaceId: 'missing'),
+        isFalse);
+    expect(
+        await session.reconnectSpace(serverBaseUrl: '$base/', spaceId: 'room'),
+        isTrue);
+    socket.receive('ROOM_SNAPSHOT', {
+      'space_kind': 'PARTY_ROOM',
+      'space_name': '影院',
+      'description': '周五',
+      'owner_id': 'owner',
+      'control_mode': 'HOST_ONLY',
+      'presenter_id': 'me',
+      'is_locked': true,
+      'members': [
+        {'device_id': 'me', 'nickname': '甲', 'is_online': true},
+        {'device_id': 'owner', 'nickname': 123, 'role': [], 'is_online': false},
+      ],
+      'media': episode.toJson(),
+      'is_playing': false,
+      'position_ms': 124000,
+      'pause_reason': 'ALL_OFFLINE',
+    });
+    await tester.pump();
+    expect(session.isDetached, isFalse);
+    expect(session.presenterMember!.nickname, '甲');
+    expect(session.members.last.nickname, '伙伴');
+    expect(session.pauseReason, 'ALL_OFFLINE');
+    expect(session.latestNotice, contains('02:04'));
+    expect(session.isWaitingRoomReady, isFalse);
+    await tester.pump(const Duration(seconds: 1));
+    expect(player.state.playing, isFalse);
+    expect(local.currentPositionMs, 124000);
+    expect(socket.sent, isEmpty);
+    final snapshot = (await store.listAll()).single;
+    expect(snapshot.lastMedia!.startPositionMs, 124000);
+    expect(snapshot.credentials.description, '周五');
+    expect(snapshot.credentials.spaceName, '影院');
+    expect(snapshot.credentials.ownerId, 'owner');
+    expect(snapshot.credentials.controlMode, 'HOST_ONLY');
+    expect(snapshot.presenterNickname, '甲');
+    expect((snapshot.onlineCount, snapshot.memberCount, snapshot.maxMembers),
+        (1, 2, 12));
+    expect(snapshot.isLocked, isTrue);
+    await player.play();
+    await tester.pump();
+    expect(socket.sent.single.$2['action'], 'PLAY');
+    socket.receive('PLAY_STATE', socket.sent.single.$2, seq: 2);
+    socket.receive('ROOM_SETTINGS_UPDATE', {
+      'space_name': '连看',
+      'description': '周末',
+      'control_mode': 'CO_CONTROL'
+    });
+    socket.receive('TRANSFER_PRESENTER',
+        {'presenter_id': 'owner', 'presenter_nickname': '乙'});
+    await tester.pump();
+    expect(session.pauseReason, '');
+    expect(session.members, hasLength(2));
+    final updated = (await store.listAll()).single;
+    expect(updated.credentials.spaceName, '连看');
+    expect(updated.credentials.description, '周末');
+    expect(updated.presenterId, 'owner');
+    expect(updated.presenterNickname, '乙');
+    expect(updated.credentials.token, 'fixture');
+    expect(updated.lastMedia!.startPositionMs, 124000);
+    await store.clearAll();
+    socket.receive('ROSTER_UPDATE', {'is_locked': false});
+    await tester.pump();
+    expect(await store.listAll(), isEmpty);
+    await finish();
+  });
+
+  testWidgets(
+      'duo reactions use a closed payload and malformed events never block playback',
+      (tester) async {
+    start();
+    session.attachSpace(credentials(SessionMode.duoPrivate));
+    final events = <DuoReactionEvent>[];
+    session.incomingDuoReactions.listen(events.add);
+    socket.receive('ROOM_SNAPSHOT',
+        {'space_kind': 'DUO_PRIVATE', 'owner_id': 'me', 'description': 42});
+    await tester.pump();
+    session.updateRoomSettings(controlMode: 'HOST_ONLY');
+    session.transferPresenter('other');
+    session.sendDuoReaction(DuoReactionKind.whisper);
+    session.sendDuoReaction(DuoReactionKind.hug, text: 'a' * 49);
+    session.sendDuoReaction(DuoReactionKind.heart, text: 'clip.mp4');
+    expect(socket.sent, isEmpty);
+    session.sendDuoReaction(DuoReactionKind.whisper, text: ' 你好 ');
+    expect(socket.sent.single.$1, 'DUO_REACTION');
+    expect(socket.sent.single.$2, {'reaction': 'WHISPER', 'text': '你好'});
+    socket.receive(
+        'DUO_REACTION', {'reaction': 'UNKNOWN', 'sender_name': false},
+        seq: 999);
+    socket.receive('DUO_REACTION', {
+      'reaction': 'HEART',
+      'sender_name': '乙',
+      'sender_id': 'other',
+      'color_hex': '#F472B6',
+      'sent_ts': 10000
+    });
+    socket.receive(
+        'PLAY_STATE',
+        {
+          'action': 'SEEK',
+          'position_ms': 9000,
+          'is_playing': false,
+          'actor_nickname': []
+        },
+        seq: 2);
+    await tester.pump();
+    expect(events.single.kind, DuoReactionKind.heart);
+    expect(events.single.senderName, '乙');
+    expect(session.isDetached, isFalse);
+    expect(local.currentPositionMs, 9000);
+    await finish();
+  });
 
   for (final mode in [SessionMode.duoPrivate, SessionMode.partyRoom]) {
     testWidgets(

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/sync/space_credentials_store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,6 +41,77 @@ SpaceCredentials member(String room,
     );
 
 void main() {
+  test(
+      'legacy aliases sort by activity and metadata edits preserve credentials and other rooms',
+      () async {
+    final prefs = MemoryPreferences();
+    final store = SpaceCredentialsStore(preferences: prefs);
+    const base = '$server/cadence';
+    prefs.values['cadence_space_credentials'] = jsonEncode([
+      for (final (url, id, timestamp) in [
+        (base, 'a', 1),
+        (server, 'b', 3),
+        ('$base/', 'a', 2)
+      ])
+        {
+          'serverBaseUrl': url,
+          'spaceId': id,
+          'spaceName': '旧房间',
+          'deviceId': 'me',
+          'nickname': '甲',
+          'token': 'fixture-$timestamp',
+          'kind': 'DUO_PRIVATE',
+          'updatedAtMs': timestamp
+        },
+    ]);
+    final legacy = await store.listSavedSpaces();
+    expect(legacy.map((s) => s.credentials.spaceId), ['b', 'a']);
+    expect(legacy.last.credentials.description, '');
+    expect(legacy.last.maxMembers, 2);
+    expect(legacy.last.memberCount, 1);
+    expect(legacy.last.onlineCount, 0);
+    expect(legacy.last.isLocked, isFalse);
+    await store.save(member('p', url: base, mode: SessionMode.partyRoom),
+        lastMedia: episode);
+    await store.updateMetadata(
+        serverBaseUrl: '$base/',
+        spaceId: 'p',
+        spaceName: '多人房',
+        description: '周五',
+        isLocked: true,
+        controlMode: 'HOST_ONLY',
+        ownerId: 'o',
+        presenterId: 'b',
+        presenterNickname: '乙',
+        onlineCount: 2,
+        memberCount: 3,
+        maxMembers: 12);
+    final party =
+        (await store.listAll(serverBaseUrl: base, mode: SessionMode.partyRoom))
+            .single;
+    expect(party.credentials.spaceName, '多人房');
+    expect(party.credentials.description, '周五');
+    expect(party.credentials.controlMode, 'HOST_ONLY');
+    expect(party.credentials.ownerId, 'o');
+    expect(party.credentials.inviteCode, '012345');
+    expect(party.lastMedia?.epId, 'ep1');
+    expect((party.presenterId, party.presenterNickname, party.isLocked),
+        ('b', '乙', true));
+    expect(
+        (party.onlineCount, party.memberCount, party.maxMembers), (2, 3, 12));
+    await store.updateMetadata(
+        serverBaseUrl: base, spaceId: 'a', spaceName: '双人房');
+    final latest = (await store.listAll()).first;
+    expect(latest.credentials.deviceId, 'me');
+    expect(latest.credentials.token, 'fixture-2');
+    await store.delete(serverBaseUrl: base, spaceId: 'a');
+    await store.updateMetadata(
+        serverBaseUrl: base, spaceId: 'a', description: '迟到的更新');
+    expect(
+        (await store.listAll()).map((s) => s.credentials.spaceId), ['p', 'b']);
+    await store.clearAll();
+    expect(await store.listAll(), isEmpty);
+  });
   test(
       'preferences survive a restart with credentials and a logical resume summary',
       () async {

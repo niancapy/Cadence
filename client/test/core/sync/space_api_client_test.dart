@@ -9,23 +9,178 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../player/test_player.dart';
+
 void main() {
   const server = 'https://relay.test';
   const store = SpaceCredentialsStore();
   late SpaceApiClient api;
   late RequestOptions request;
   late Map<String, dynamic> response;
+  late List<RequestOptions> requests;
+  int? failure;
 
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    requests = [];
+    failure = null;
     final dio = Dio();
     addTearDown(() => dio.close(force: true));
     response = {'space_id': 'party', 'kind': 'PARTY_ROOM', 'token': 'fixture'};
     dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
       request = options;
+      requests.add(options);
+      if (failure != null) {
+        handler.reject(DioException(
+            requestOptions: options,
+            type: failure == 0
+                ? DioExceptionType.connectionError
+                : DioExceptionType.badResponse,
+            response: failure == 0
+                ? null
+                : Response(requestOptions: options, statusCode: failure)));
+        return;
+      }
       handler.resolve(Response(requestOptions: options, data: response));
     }));
     api = SpaceApiClient(dio: dio, credentialsStore: store);
+  });
+
+  const base = '$server/cadence';
+  SpaceCredentials member(String id, {String url = base}) => SpaceCredentials(
+      serverBaseUrl: url,
+      spaceId: id,
+      spaceName: '影院',
+      mode: SessionMode.partyRoom,
+      deviceId: 'me',
+      nickname: '甲',
+      token: 'fixture-$id');
+
+  test('create and join persist room settings and support legacy owner fields',
+      () async {
+    response.addAll({'owner_id': 'me', 'max_members': 12});
+    final created = await api.createSpace(
+        serverBaseUrl: '$base/',
+        mode: SessionMode.partyRoom,
+        deviceId: 'me',
+        nickname: '甲',
+        name: ' 周五 ',
+        description: ' 连看 ',
+        maxMembers: 12);
+    expect(request.path, '$base/api/v1/space/create');
+    expect(request.data['space_name'], '周五');
+    expect(request.data['description'], '连看');
+    expect(created.description, '连看');
+    expect((await store.loadLatestParty())!.maxMembers, 12);
+    response.remove('owner_id');
+    response.addAll({
+      'host_device_id': 'owner',
+      'description': '周末',
+      'is_locked': true,
+      'member_count': 3
+    });
+    await api.joinSpaceByCode(
+        serverBaseUrl: base, code: '123456', deviceId: 'me', nickname: '甲');
+    final saved = (await store.loadLatestParty())!;
+    expect(saved.credentials.ownerId, 'owner');
+    expect(saved.credentials.description, '周末');
+    expect(saved.memberCount, 3);
+    expect(saved.isLocked, isTrue);
+    await expectLater(
+        api.createSpace(
+            serverBaseUrl: base,
+            mode: SessionMode.partyRoom,
+            deviceId: 'me',
+            nickname: '甲',
+            description: 'https://private.test'),
+        throwsFormatException);
+    expect(requests, hasLength(2));
+  });
+
+  test(
+      'summaries batch by 32 under the exact relay and isolate unauthorized details',
+      () async {
+    response = {
+      'items': [
+        {
+          'space_id': '0',
+          'status': 'ok',
+          'kind': 'PARTY_ROOM',
+          'space_name': '连看',
+          'description': '周五',
+          'control_mode': 'HOST_ONLY',
+          'owner_id': 'o',
+          'presenter_id': 'me',
+          'presenter_nickname': '甲',
+          'online_count': 2,
+          'member_count': 4,
+          'max_members': 8,
+          'pause_reason': 'ALL_OFFLINE',
+          'last_media': episode.toJson(),
+          'last_pos_ms': 124000,
+          'last_updated_ts': 999
+        },
+        {'space_id': '1', 'status': 'unauthorized', 'description': '隐藏'},
+        {'space_id': '2', 'status': 'not_found'},
+        {
+          'space_id': '32',
+          'status': 'ok',
+          'kind': 'DUO_PRIVATE',
+          'last_media': {
+            'media_type': 'comic',
+            'repo_url': 'local://custom',
+            'plugin_id': 'demo',
+            'media_id': 'river',
+            'chapter_id': 'river:2',
+            'page_index': 3
+          }
+        },
+      ]
+    };
+    final items = await api.fetchRoomSummaries(
+        serverBaseUrl: '$base///',
+        spaces: [
+          for (var i = 0; i < 33; i++) member('$i'),
+          member('private', url: server)
+        ]);
+    expect(requests.map((r) => (r.data['spaces'] as List).length), [32, 1]);
+    expect(request.path, '$base/api/v1/space/summaries');
+    expect(request.method, 'POST');
+    expect(request.data['spaces'].single,
+        {'space_id': '32', 'device_id': 'me', 'token': 'fixture-32'});
+    final item = items['0']!;
+    expect((item.ownerId, item.presenterId, item.presenterNickname),
+        ('o', 'me', '甲'));
+    expect((item.onlineCount, item.memberCount, item.maxMembers), (2, 4, 8));
+    expect(item.lastMedia!.startPositionMs, 124000);
+    expect(item.pauseReason, 'ALL_OFFLINE');
+    expect(item.lastUpdatedTs, 999);
+    expect(items['1']!.status, RoomSummaryStatus.unauthorized);
+    expect(items['1']!.description, '');
+    expect(items['2']!.status, RoomSummaryStatus.notFound);
+    expect(items['32']!.lastComic!.position.pageIndex, 3);
+    expect(items['32']!.lastMedia, isNull);
+  });
+
+  test(
+      'leave distinguishes disconnection and removal, old relays fall back, auth errors propagate',
+      () async {
+    final room = member('a', url: '$base/');
+    response = {'ok': true, 'removed': true};
+    expect(await api.leaveSpace(room), isTrue);
+    expect(request.path, '$base/api/v1/space/leave');
+    expect(request.data,
+        {'space_id': 'a', 'device_id': 'me', 'token': 'fixture-a'});
+    response['removed'] = false;
+    expect(await api.leaveSpace(room), isFalse);
+    for (final status in [404, 405, 0]) {
+      failure = status;
+      expect(await api.fetchSpaceSummaries(serverBaseUrl: base, spaces: [room]),
+          isEmpty);
+      expect(await api.leaveSpace(room), isFalse);
+    }
+    failure = 403;
+    await expectLater(api.leaveSpace(room), throwsA(isA<DioException>()));
   });
 
   for (final (input, base, socket) in const [

@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:cadence_client/core/comic/comic_models.dart';
 import 'package:cadence_client/core/comic/local_comic_controller.dart';
 import 'package:cadence_client/core/player/local_player_controller.dart';
+import 'package:cadence_client/core/plugin/plugin_models.dart';
+import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/storage/local_comic_store.dart';
 import 'package:cadence_client/core/sync/comic_protocol.dart';
@@ -74,6 +76,15 @@ Map<String, dynamic> snapshot(
       ],
     };
 
+class PendingAuthorization extends Fake implements PluginRepositoryService {
+  final result = Completer<PluginManifest>();
+
+  @override
+  Future<PluginManifest> checkComicAuthorization(
+          {required String repoUrl, required String pluginId}) =>
+      result.future;
+}
+
 class RecordingSocket extends TestSocket {
   final progressSeq = <int>[];
   @override
@@ -110,6 +121,7 @@ void main() {
       {String leader = 'other',
       String mode = 'VIEWPORT_FOLLOW',
       bool party = false,
+      PluginRepositoryService? repository,
       bool attach = true}) async {
     SharedPreferences.setMockInitialValues({});
     socket = RecordingSocket();
@@ -123,6 +135,7 @@ void main() {
         loadImage: (_) => Future.error(const FormatException()));
     session = SyncSessionController(
         localPlayer: video,
+        pluginRepository: repository,
         localComic: reader,
         credentialsStore: credentials,
         createClient: (_) => socket);
@@ -496,6 +509,98 @@ void main() {
     expect(socket.connected, isFalse);
     expect(socket.sent.toString(), isNot(contains('private')));
     await tick(tester, 3000);
+  });
+
+  testWidgets(
+      'party presenter may change leader and chapter while ordinary members cannot',
+      (tester) async {
+    await start(tester, party: true);
+    socket.receive('ROOM_SETTINGS_UPDATE', {
+      'control_mode': 'HOST_ONLY',
+      'owner_id': 'host',
+      'presenter_id': 'other'
+    });
+    await tester.pump();
+    final next = ComicMedia.fromJson({...media, 'chapter_id': 'river:1'});
+    comic.requestFollowMode(ComicFollowMode.viewportFollow, leaderId: 'me');
+    await comic.loadMedia(next);
+    expect(socket.sent, isEmpty);
+    socket.receive(
+        'TRANSFER_PRESENTER', {'presenter_id': 'me', 'owner_id': 'host'});
+    await tester.pump();
+    comic.requestFollowMode(ComicFollowMode.viewportFollow, leaderId: 'me');
+    expect(socket.sent.single.$1, 'COMIC_FOLLOW_MODE');
+    expect(socket.sent.single.$2['leader_id'], 'me');
+    await comic.loadMedia(next);
+    expect(socket.sent.last.$1, 'LOAD_MEDIA');
+    expect(socket.sent.last.$2['chapter_id'], 'river:1');
+    await tick(tester, 3000);
+  });
+
+  testWidgets(
+      'losing the presenter role during authorization cancels a pending chapter change',
+      (tester) async {
+    final repository = PendingAuthorization();
+    await start(tester, party: true, repository: repository);
+    socket.receive('ROOM_SETTINGS_UPDATE', {
+      'control_mode': 'HOST_ONLY',
+      'owner_id': 'host',
+      'presenter_id': 'me'
+    });
+    await tester.pump();
+    expect(session.canControlRoom, isTrue);
+    final pending = comic
+        .loadMedia(ComicMedia.fromJson({...media, 'chapter_id': 'river:1'}));
+    socket.receive(
+        'TRANSFER_PRESENTER', {'owner_id': 'host', 'presenter_id': 'other'});
+    await tester.pump();
+    expect(session.canControlRoom, isFalse);
+    repository.result.complete(const PluginManifest(
+        id: 'mock_comic_demo', name: '漫画', version: '1', type: 'comic'));
+    await pending;
+    expect(socket.sent, isEmpty);
+    expect(reader.current!.position.chapterId, 'river:2');
+  });
+
+  testWidgets(
+      'invalid room display data and reactions leave the comic anchor live',
+      (tester) async {
+    await start(tester);
+    final events = <DuoReactionEvent>[];
+    session.incomingDuoReactions.listen(events.add);
+    socket.receive(
+        'ROOM_SNAPSHOT',
+        {
+          ...snapshot(),
+          'space_name': 42,
+          'description': [],
+          'members': [
+            {
+              'device_id': 'other',
+              'is_online': true,
+              'state': 'ONLINE',
+              'nickname': {}
+            },
+          ]
+        },
+        seq: 11);
+    socket.receive('DUO_REACTION', {'reaction': 'WHISPER', 'text': 7},
+        seq: 900);
+    socket.receive('DUO_REACTION', {
+      'reaction': 'HUG',
+      'sender_name': '乙',
+      'sender_id': 'other',
+      'color_hex': '#F472B6',
+      'sent_ts': 10000
+    });
+    socket.receive('COMIC_SYNC_STATE', state(page: 2), seq: 12);
+    await tester.pump();
+    expect(events.single.kind, DuoReactionKind.hug);
+    expect(session.isDetached, isFalse);
+    expect(comic.anchor!.pageIndex, 2);
+    expect(
+        (await credentials.loadLatestDuo())!.lastComic!.position.pageIndex, 2);
+    expect(socket.sent, isEmpty);
   });
 
   testWidgets(

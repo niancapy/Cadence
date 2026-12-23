@@ -7,6 +7,7 @@ import '../plugin/plugin_models.dart';
 import '../plugin/plugin_repository_service.dart';
 import '../protocol/ws_models.dart';
 import 'local_history_store.dart';
+import 'video_preferences.dart';
 
 typedef ResolveStreamCallback = Future<PlayStreamSource> Function(
   SharedMediaDescriptor descriptor,
@@ -21,6 +22,9 @@ class LocalPlayerController extends ChangeNotifier {
 
   static const Duration _guardCooldown = Duration(milliseconds: 350);
   final LocalHistoryStore historyStore;
+  final VideoPreferencesController? videoPreferences;
+  bool syncActive = false;
+  double _defaultSpeed = 1.0;
 
   SharedMediaDescriptor? currentMedia;
   double baseSpeed = 1.0;
@@ -46,7 +50,10 @@ class LocalPlayerController extends ChangeNotifier {
     required this.player,
     required this.resolveStream,
     this.historyStore = const LocalHistoryStore(),
+    this.videoPreferences,
   }) {
+    baseSpeed = _defaultSpeed = videoPreferences?.value.defaultSpeed ?? 1.0;
+    videoPreferences?.addListener(_preferencesChanged);
     final native = player.platform;
     if (!kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android &&
@@ -72,6 +79,16 @@ class LocalPlayerController extends ChangeNotifier {
       const Duration(seconds: 8),
       (_) => _persistLocalProgress(),
     );
+  }
+
+  void _preferencesChanged() {
+    final speed = videoPreferences!.value.defaultSpeed;
+    if (speed == _defaultSpeed) return;
+    _defaultSpeed = speed;
+    if (syncActive) return;
+    baseSpeed = speed;
+    if (currentMedia != null) unawaited(player.setRate(speed));
+    notifyListeners();
   }
 
   Future<void> _useMediaCodec(NativePlayer native) async {
@@ -180,7 +197,9 @@ class LocalPlayerController extends ChangeNotifier {
     cancelPendingOpen();
     final id = _openId;
     await _persistLocalProgress();
-    if (solo && descriptor.startPositionMs == 0) {
+    if (solo &&
+        descriptor.startPositionMs == 0 &&
+        (videoPreferences?.value.rememberSoloProgress ?? true)) {
       final saved = await historyStore.load();
       if (saved != null && descriptor.sameEpisode(saved)) {
         descriptor =
@@ -218,6 +237,7 @@ class LocalPlayerController extends ChangeNotifier {
         await player.seek(Duration(milliseconds: descriptor.startPositionMs));
         if (id != _openId) return;
       }
+      if (solo && videoPreferences != null) baseSpeed = _defaultSpeed;
       await player.setRate(baseSpeed);
       if (id != _openId) return;
       if (solo) {
@@ -282,6 +302,7 @@ class LocalPlayerController extends ChangeNotifier {
 
   @override
   void dispose() {
+    videoPreferences?.removeListener(_preferencesChanged);
     _disposed = true;
     cancelPendingOpen();
     unawaited(_persistLocalProgress());
