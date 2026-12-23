@@ -13,7 +13,7 @@ client-get:
 	cd client && $(FLUTTER) pub get
 
 validate-json:
-	node -e "for (const file of process.argv.slice(1)) { JSON.parse(require('node:fs').readFileSync(file, 'utf8')); console.log(file, 'OK') }" shared/protocol/protocol.v1.json shared/protocol/media-examples.json protocol/ws_messages.schema.json plugins-repo/index.json plugins/repo/comic-index.json
+	node -e "for (const file of process.argv.slice(1)) { JSON.parse(require('node:fs').readFileSync(file, 'utf8')); console.log(file, 'OK') }" shared/protocol/protocol.v1.json shared/protocol/media-examples.json protocol/ws_messages.schema.json plugins-repo/index.json plugins/repo/comic-index.json shared/protocol/extension-index.v2.schema.json shared/protocol/extension-manifest.v2.schema.json
 
 test-server:
 	go -C server mod verify
@@ -24,6 +24,7 @@ test-server:
 test-plugins: validate-json
 	node scripts/check-plugin-syntax.mjs
 	node --test plugins-repo/test/*.test.js plugins/test/*.test.js
+	node --test tools/keiyoushi-converter/test/*.test.mjs
 	node --test scripts/comic-schema.test.mjs
 
 test-client: client-get

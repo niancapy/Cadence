@@ -3,9 +3,9 @@
 > Cadence 用 Flutter（Dart ≥3.5、<4）、QuickJS 和 Go 1.23 构建支持本地独看、私密双人和好友多人的跨端播放器。
 
 ## 环境与验证（改动后必须实跑，红灯不得宣称完成）
-- 运行环境：Go 1.23、Flutter stable、Node.js（CI 插件测试用 24，服务端 E2E 用 26），验证用隔离数据，严禁连生产库。
-- 在根目录执行 `make verify`。依次在 `server/` 运行 `go mod verify`、`go vet ./...`、`go build ./...`、`go test -race ./...`，在根目录校验协议、样例与插件索引 JSON、全部插件 JS 语法，用同一组正反例核对 Schema、Go 和 Dart 漫画元数据，运行 Node 视频和漫画插件契约测试与真实服务端 Duo/Party E2E。
-- 随后在 `client/` 执行 `flutter pub get`、严格的 `flutter analyze --no-pub`、`flutter test --no-pub`（含回环 Go 服务与 Flutter 漫画联调），最后在根目录执行 `node scripts/rule-index.mjs check`。
+- 运行环境：Go 1.23、Flutter stable、Node.js（CI 插件测试用 24，服务端 E2E 和 Flutter 联调用 26），验证用隔离数据，严禁连生产库。
+- 在根目录执行 `make verify`。依次在 `server/` 运行 `go mod verify`、`go vet ./...`、`go build ./...`、`go test -race ./...`，在根目录校验协议、样例与插件索引 JSON、Spec v2 索引与清单 Schema、全部插件 JS 语法，用同一组正反例核对 Schema、Go 和 Dart 漫画元数据，运行 Node 视频、漫画、Spec v2 契约测试、Keiyoushi 转换器离线测试与真实服务端 Duo/Party E2E。
+- 随后在 `client/` 执行 `flutter pub get`、严格的 `flutter analyze --no-pub`、`flutter test --no-pub`（含回环 Go 服务与 Flutter 漫画联调、转换器产物与 QuickJS 商店联调），最后在根目录执行 `node scripts/rule-index.mjs check`。
 - 本机 Windows 跨盘构建 Android 时，使用含 `javac` 的 JDK 21，设置 `GRADLE_OPTS=-Dorg.gradle.project.kotlin.incremental=false`（见 `LESSONS.md`）。
 - 规则变更后依次执行 `node scripts/rule-index.mjs write`、`node scripts/rule-index.mjs check`。
 - 增量/定向：在 `server/` 执行 `go test ./internal/hub`，在根目录执行 `node --check plugins-repo/examples/mock_vod_demo.js`。
