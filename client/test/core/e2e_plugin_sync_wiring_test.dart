@@ -1048,6 +1048,110 @@ void main() {
     expect(requests, [repo]);
   });
 
+  test(
+      'an already open second hub rechecks built-in permission before skipping a toggle',
+      () async {
+    const builtIn = PluginHubController.builtInDemoManifest;
+    final primary = createPluginHub(repository);
+    addTearDown(primary.dispose);
+    final reopened = PluginRepositoryService(dio: dio, storage: storage);
+    addTearDown(reopened.dispose);
+    final second = createPluginHub(reopened);
+    addTearDown(second.dispose);
+    await second.loadSavedRepositories();
+    await primary.setPluginEnabled(builtIn, false);
+    await second.setPluginEnabled(builtIn, true);
+    expect(await repository.isPluginEnabled(builtIn.id, repoUrl: ''), isTrue);
+    await primary.setPluginEnabled(builtIn, false);
+    expect(await reopened.isPluginEnabled(builtIn.id, repoUrl: ''), isFalse);
+  });
+
+  test('built-in toggle reaches an attached repository without a toggle bridge',
+      () async {
+    final hub = PluginHubController(repositoryService: repository);
+    addTearDown(hub.dispose);
+    const builtIn = PluginHubController.builtInDemoManifest;
+    final demo = SharedMediaDescriptor.fromJson({
+      ...legacy.toJson(),
+      'plugin_id': builtIn.id,
+      'ep_id': 'bbb_demo_ep1',
+    });
+    start(hub: hub);
+    addTearDown(finish);
+    session.attachSpace(room);
+    await hub.setPluginEnabled(builtIn, false);
+    await session.loadMedia(demo);
+    expect(socket.sent, isEmpty);
+    expect(session.latestNotice, unavailable);
+    await expectLater(
+        hub.resolveStream(demo), throwsA(isA<PluginDisabledError>()));
+    await hub.setPluginEnabled(builtIn, true);
+    await session.loadMedia(demo);
+    expect(await socket.exchange('LOAD_MEDIA', socket.sent.single.$2),
+        'CLIENT_READY');
+  });
+
+  for (final withRemote in [false, true]) {
+    for (final viaHub in [false, true]) {
+      test(
+          'built-in room echo uses shared storage after external toggles (same-ID remote: $withRemote, secondary hub: $viaHub)',
+          () async {
+        const builtIn = PluginHubController.builtInDemoManifest;
+        pluginId = builtIn.id;
+        final primary = createPluginHub(repository);
+        addTearDown(primary.dispose);
+        if (withRemote) await primary.subscribeRepository(repo);
+        final reopened = PluginRepositoryService(dio: dio, storage: storage);
+        addTearDown(reopened.dispose);
+        Future<void> toggle(bool enabled) async {
+          if (!viaHub) {
+            return reopened.setPluginEnabled(pluginId, enabled, repoUrl: '');
+          }
+          final second = createPluginHub(reopened);
+          try {
+            await second.loadSavedRepositories();
+            await second.setPluginEnabled(builtIn, enabled);
+          } finally {
+            second.dispose();
+          }
+        }
+
+        start(hub: primary);
+        addTearDown(finish);
+        session.attachSpace(room);
+        final demo = SharedMediaDescriptor.fromJson({
+          ...legacy.toJson(),
+          'plugin_id': pluginId,
+          'ep_id': 'bbb_demo_ep1',
+        });
+        await primary.setPluginEnabled(builtIn, false);
+        await toggle(true);
+        await session.loadMedia(demo);
+        expect(socket.sent.single.$1, 'LOAD_MEDIA');
+        final reply =
+            await socket.exchange('LOAD_MEDIA', socket.sent.single.$2);
+        expect(reply, 'CLIENT_READY');
+        expect(session.isDetached, isFalse);
+        expect(session.mediaError, isNull);
+        expect(primary.isPluginEnabled(builtIn), isTrue);
+
+        socket.sent.clear();
+        await toggle(false);
+        await session.loadMedia(demo);
+        expect(socket.sent, isEmpty);
+        expect(session.latestNotice, unavailable);
+        await expectLater(
+            primary.resolveStream(demo), throwsA(isA<PluginDisabledError>()));
+        expect(primary.isPluginEnabled(builtIn), isFalse);
+        if (withRemote) {
+          expect(
+              primary.isPluginEnabled(primary.catalogPlugins.single), isTrue);
+        }
+        expect(requests, [if (withRemote) repo]);
+      });
+    }
+  }
+
   test('legacy video ID-only enablement includes the built-in across restart',
       () async {
     const builtIn = PluginHubController.builtInDemoManifest;

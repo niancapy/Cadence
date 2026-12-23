@@ -851,7 +851,16 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   bool _setEnabled(String key, bool enabled) =>
       enabled ? _disabledPlugins.remove(key) : _disabledPlugins.add(key);
 
-  Future<void> _readEnablement(PluginManifest plugin) async {
+  PluginToggleBridge? _toggleFor(PluginManifest plugin) {
+    final service = _repositoryService;
+    if (service == null || !isBuiltInPlugin(plugin)) return onPluginToggle;
+    return onPluginToggle ??
+        (source, enabled) => service.setPluginEnabled(source.id, enabled,
+            repoUrl: source.repoUrl);
+  }
+
+  Future<void> _readEnablement(PluginManifest plugin,
+      {bool notify = false}) async {
     final service = repositoryService;
     int generation() =>
         service.registrationGeneration(plugin.repoUrl, plugin.id);
@@ -863,19 +872,22 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       enabled =
           await service.isPluginEnabled(plugin.id, repoUrl: plugin.repoUrl);
     } while (before != generation());
-    _setEnabled(_toggleKey(plugin), enabled);
+    final changed = _setEnabled(_toggleKey(plugin), enabled);
+    if (changed && notify) _notifyEnablement(enabled);
   }
 
   Future<void> _syncEnablement(Iterable<PluginManifest> plugins) async {
-    if (onPluginToggle == null || _repositoryService == null) return;
+    if (_repositoryService == null) return;
     for (final plugin in plugins) {
+      final toggle = _toggleFor(plugin);
+      if (toggle == null) continue;
       final key = _toggleKey(plugin);
       // Migrate a pre-bridge UI disable only when core has no recorded choice.
       if (_disabledPlugins.contains(key)) {
         final recorded = await repositoryService.hasEnablementSetting(plugin.id,
             repoUrl: plugin.repoUrl);
         if (!recorded && _disabledPlugins.contains(key)) {
-          await onPluginToggle!(plugin, false);
+          await toggle(plugin, false);
         }
       }
       await _readEnablement(plugin);
@@ -914,11 +926,17 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   Future<void> setPluginEnabled(PluginManifest manifest, bool enabled) async {
     final key = _toggleKey(manifest);
     final wasDisabled = _disabledPlugins.contains(key);
-    if (wasDisabled == !enabled) return;
+    if (wasDisabled == !enabled) {
+      if (_repositoryService == null || !isBuiltInPlugin(manifest)) return;
+      // A different service may have changed the persisted switch.
+      await _readEnablement(manifest, notify: true);
+      if (_disabledPlugins.contains(key) == !enabled) return;
+    }
 
-    if (onPluginToggle != null) {
+    final toggle = _toggleFor(manifest);
+    if (toggle != null) {
       try {
-        await onPluginToggle!(manifest, enabled);
+        await toggle(manifest, enabled);
       } catch (e) {
         if (e is PluginHubException) rethrow;
         throw PluginHubException(formatPluginError(e));
@@ -930,7 +948,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     try {
       await _persistDisabledPlugins();
     } catch (e) {
-      if (onPluginToggle != null) await _catalogWriteFailed(e);
+      if (toggle != null) await _catalogWriteFailed(e);
       _setEnabled(key, !wasDisabled);
       if (e is PluginHubException) rethrow;
       throw PluginHubException(formatPluginError(e));
@@ -1871,6 +1889,10 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
 
     // Built-in offline demo source (zero server / zero subscription required)
     if (effectiveRepo.isEmpty && descriptor.pluginId == builtInDemoManifest.id) {
+      // Other service instances share storage but not enablement notifications.
+      if (_repositoryService != null) {
+        await _readEnablement(builtInDemoManifest, notify: true);
+      }
       if (!isPluginEnabled(builtInDemoManifest)) {
         throw PluginDisabledError(descriptor.pluginId);
       }
