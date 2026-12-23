@@ -172,6 +172,75 @@ func TestOfflineRejectionRestoresSender(t *testing.T) {
 	}
 }
 
+func TestLegacyDisplayTextPreservesResume(t *testing.T) {
+	dir := t.TempDir()
+	const old = "A < B > C"
+	const clean = "A ＜ B ＞ C"
+	anchor := ComicPosition{"ch1", 2, 0.3}
+	spaces := map[string]Space{
+		"video": {
+			LastMedia: &MediaDescriptor{PluginID: "demo", MediaID: "film", EpID: "ep1", Title: old, EpisodeTitle: old},
+			LastPosMs: 45678, PauseReason: "ALL_OFFLINE",
+		},
+		"comic": {
+			LastMedia: &MediaDescriptor{MediaType: "comic", PluginID: "demo", RepoURL: "local://custom", ComicID: "river",
+				ComicPosition: anchor, Title: old, ChapterTitle: old},
+		},
+	}
+	for id, sp := range spaces {
+		sp.SpaceID, sp.HostDeviceID = id, "host"
+		sp.SpaceName, sp.Description = old, "X-Api-Key: example"
+		sp.Members = []Member{{DeviceID: "host", Token: "fixture"}}
+		spaces[id] = sp
+		raw, err := json.Marshal(sp.LastMedia)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := parseMedia(raw); ok {
+			t.Errorf("%s accepted legacy markup on the wire", id)
+		}
+	}
+	invalid := *spaces["comic"].LastMedia
+	invalid.RepoURL = "https://cdn.invalid/page.jpg"
+	spaces["badRepo"] = Space{SpaceID: "badRepo", LastMedia: &invalid}
+	raw, err := json.Marshal(spaces)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "spaces.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := newStore(t, dir)
+	bad, ok := store.GetSpaceSnapshot("badRepo")
+	if !ok || bad.LastMedia != nil {
+		t.Fatal("title cleanup admitted a direct image URL as a repository")
+	}
+	for _, id := range []string{"video", "comic"} {
+		t.Run(id, func(t *testing.T) {
+			want := spaces[id]
+			sp, ok := store.GetSpaceSnapshot(id)
+			if !ok || sp.LastMedia == nil || sp.LastPosMs != want.LastPosMs || sp.PauseReason != want.PauseReason {
+				t.Fatal("lost saved media, progress or pause reason")
+			}
+			if sp.LastMedia.Title != clean || sp.SpaceName != clean || sp.Description != "" {
+				t.Fatal("unsafe or lost display text")
+			}
+			room := NewRoom(sp, store)
+			snap := receive[RoomSnapshotPayload](t, readerPeer(t, room, "host"), MsgRoomSnapshot)
+			if snap.Media == nil || snap.IsPlaying || snap.PauseReason != want.PauseReason {
+				t.Fatal("lost paused media on reconnect")
+			}
+			if id == "video" {
+				if snap.Media.EpID != "ep1" || snap.PositionMs != 45678 || snap.Media.EpisodeTitle != clean {
+					t.Fatal("lost video episode or position")
+				}
+			} else if snap.ComicState == nil || snap.ComicState.Anchor != anchor || snap.Media.ChapterTitle != clean || snap.Media.ComicID != "river" {
+				t.Fatal("lost comic bookmark")
+			}
+		})
+	}
+}
+
 func TestLegacySpaceWithoutRoomFields(t *testing.T) {
 	dir := t.TempDir()
 	raw := `{"old":{"space_id":"old","kind":"PARTY_ROOM","space_name":"旧房间","host_device_id":"host","control_mode":"HOST_ONLY","members":[{"device_id":"host","token":"test"}],"last_media":{"plugin_id":"demo","media_id":"film","ep_id":"e1"},"last_pos_ms":9000}}`

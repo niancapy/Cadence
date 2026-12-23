@@ -23,7 +23,7 @@
 ## 空间凭证与共享续播
 
 - 中转服基地址可包含多级路径。客户端去掉首尾空白和末尾斜杠，再追加 `/api/v1/space/create`、`/api/v1/space/join`、`/api/v1/space/summaries`、`/api/v1/space/leave` 或 `/ws`。例如 `https://relay.example/a/b/` 对应 `wss://relay.example/a/b/ws`。凭证读写、查询和删除沿用相同规则，旧记录可直接重连，同一主机的不同路径分别保存。
-- 将同一个 [SpaceCredentialsStore](../../../client/lib/core/sync/space_credentials_store.dart) 通过 `credentialsStore` 注入 `SpaceApiClient` 和 `SyncSessionController`。默认用 `SharedPreferences` 明文保存，可用 `preferences` 注入内存实现。每个中转服地址与空间 ID 组合保留最近一次身份，`save` 更新后排在最前。`load` 和 `delete` 需要 `serverBaseUrl`、`spaceId`。删除最后一条时移除存储键。
+- 将同一个 [SpaceCredentialsStore](../../../client/lib/core/sync/space_credentials_store.dart) 通过 `credentialsStore` 注入 `SpaceApiClient` 和 `SyncSessionController`。默认用 `SharedPreferences` 明文保存，可用 `preferences` 注入内存实现。每个中转服地址与空间 ID 组合保留最近一次身份，`save` 更新后排在最前。`load` 和 `delete` 需要 `serverBaseUrl`、`spaceId`。删除最后一条时移除存储键。读旧凭证时仅净化房间名、描述、主持人昵称与媒体展示文本，保留各房间身份和最近活动顺序。
 - 创建或加入成功后，HTTP 客户端在返回前保存原始凭证、空间类型与名称、昵称、邀请码和更新时间。写入失败时从 `SpaceSaveException.credentials` 取回已签发身份，重试保存。会话也在 `attachSpace` 异步保存，失败时保留连接，通过 `credentialsSaveError` 和 `latestNotice` 提示。禁止记录令牌、邀请码和含凭证的 WebSocket URL。
 - 房间列表按同一中转服基址每批最多 32 间拉取摘要。鉴权成功的摘要通过 `updateMetadata(touchActivity: false)` 原位更新，保留列表顺序和 `updatedAtMs`。主动进入房间或交互时刷新活动时间并置顶。
 - 退出仅接受 HTTP 200、`ok: true` 和布尔值 `removed`。成功后清理本机记录，`removed: true` 表示同时注销多人房席位。负响应、缺字段、代理 401、旧服缺少接口及网络失败均保留凭证，用户可重试或明确选择「仅从本机移除」。

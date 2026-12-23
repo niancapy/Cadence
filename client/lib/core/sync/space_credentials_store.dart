@@ -85,8 +85,9 @@ class SavedSpace {
         serverBaseUrl:
             AppConfig.normalizeServerBaseUrl(data['serverBaseUrl'] as String),
         spaceId: data['spaceId'] as String,
-        spaceName: data['spaceName'] as String,
-        description: data['description'] as String? ?? '',
+        spaceName: roomText(storedDisplayText(data['spaceName']), 40) ?? '',
+        description:
+            roomText(storedDisplayText(data['description'] ?? ''), 160) ?? '',
         ownerId: data['ownerId'] as String? ?? '',
         deviceId: data['deviceId'] as String,
         nickname: data['nickname'] as String,
@@ -101,11 +102,11 @@ class SavedSpace {
       memberCount: data['memberCount'] as int? ?? 1,
       maxMembers: data['maxMembers'] as int?,
       presenterId: data['presenterId'] as String? ?? '',
-      presenterNickname: data['presenterNickname'] as String? ?? '',
+      presenterNickname: storedDisplayText(data['presenterNickname'] ?? ''),
       onlineCount: data['onlineCount'] as int? ?? 0,
       lastComic: data['lastComic'] == null
           ? null
-          : ComicMedia.fromJson(data['lastComic']),
+          : ComicMedia.fromStorage(data['lastComic']),
     );
   }
 }

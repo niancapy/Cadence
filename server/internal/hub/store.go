@@ -430,6 +430,17 @@ func (s *SpaceStore) pruneExpiredInvitesLocked() {
 	}
 }
 
+// Older clients allowed angle brackets in display text. Keep coordinates strict.
+func storedDisplayText(text string) string {
+	if unsafeRoomText.MatchString(text) {
+		text = strings.ReplaceAll(strings.ReplaceAll(text, "<", "＜"), ">", "＞")
+	}
+	if !plainComicText(text) {
+		return ""
+	}
+	return text
+}
+
 func (s *SpaceStore) load() error {
 	raw, err := os.ReadFile(s.filePath)
 	if err != nil {
@@ -444,6 +455,18 @@ func (s *SpaceStore) load() error {
 	for _, sp := range s.spaces {
 		if sp == nil {
 			return errors.New("invalid spaces.json: expected a space")
+		}
+		sp.SpaceName = storedDisplayText(sp.SpaceName)
+		sp.Description = storedDisplayText(sp.Description)
+		for i := range sp.Members {
+			sp.Members[i].Nickname = displayName(sp.Members[i].Nickname)
+		}
+		if sp.LastMedia != nil {
+			media := *sp.LastMedia
+			media.Title = storedDisplayText(media.Title)
+			media.EpisodeTitle = storedDisplayText(media.EpisodeTitle)
+			media.ChapterTitle = storedDisplayText(media.ChapterTitle)
+			sp.LastMedia = &media
 		}
 		if sp.Kind == "" {
 			sp.Kind = SpaceKindPartyRoom

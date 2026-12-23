@@ -87,6 +87,7 @@ class ComicReaderPage extends StatefulWidget {
 class _ComicReaderPageState extends State<ComicReaderPage> {
   final FocusNode _readerFocusNode = FocusNode(debugLabel: 'comic_reader_root');
   final FocusNode _pinInputFocusNode = FocusNode(debugLabel: 'comic_pin_input');
+  final FocusNode _whisperFocusNode = FocusNode(debugLabel: 'comic_whisper');
   final GlobalKey<_PersistentComicCanvasState> _canvasKey =
       GlobalKey<_PersistentComicCanvasState>();
 
@@ -122,6 +123,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
         onRequestPinComposer: _openPinComposer,
       );
     }
+    _whisperFocusNode.addListener(() => setState(() {}));
     widget.adapter.addListener(_onAdapterChanged);
     _applyRequestedViewport();
   }
@@ -131,6 +133,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
     widget.adapter.removeListener(_onAdapterChanged);
     _readerFocusNode.dispose();
     _pinInputFocusNode.dispose();
+    _whisperFocusNode.dispose();
     super.dispose();
   }
 
@@ -309,6 +312,10 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
           final paperBg =
               adapter.paperTheme.resolveBackgroundColor(colorScheme);
           final size = MediaQuery.sizeOf(themedCtx);
+          final editingWhisper = sync.isDuo &&
+              _duoReactionsOpen &&
+              (_whisperFocusNode.hasFocus ||
+                  MediaQuery.viewInsetsOf(themedCtx).bottom > 0);
           final isDesktop = size.width >= 900;
           final showDesktopDrawer =
               isDesktop && _desktopDrawer != ComicReaderDrawerKind.none;
@@ -476,6 +483,8 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                                   hudVisible: _hudVisible,
                                   pinPlacementActive: _pinPlacementMode,
                                   duoReactionsOpen: _duoReactionsOpen,
+                                  whisperFocusNode: _whisperFocusNode,
+                                  editingWhisper: editingWhisper,
                                   onBack: () =>
                                       Navigator.of(themedCtx).maybePop(),
                                   onTogglePinPlacement: _togglePlacement,
@@ -497,7 +506,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                                 ),
                               ),
                             ),
-                            if (_pendingPinAnchor == null)
+                            if (_pendingPinAnchor == null && !editingWhisper)
                               ComicReaderBottomBar(
                                 adapter: adapter,
                                 hudVisible: _hudVisible,

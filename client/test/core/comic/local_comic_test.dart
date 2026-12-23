@@ -39,6 +39,46 @@ class FailingPreferences extends Fake implements SharedPreferences {
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  test('legacy display text preserves favorites, progress and chapter names',
+      () async {
+    const title = 'A < B > C';
+    final media = chapter(1, 2).toJson()
+      ..['title'] = title
+      ..['chapter_title'] = 'X-Api-Key: example';
+    expect(() => ComicMedia.fromJson(media), throwsFormatException);
+    expect(
+        () => ComicMedia(
+            book: book, position: ComicPosition('river:1', 2), title: title),
+        throwsFormatException);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+        'cadence_comic_library',
+        jsonEncode({
+          'layout': 'rightToLeft',
+          'fit': 'height',
+          'single_cover': true,
+          'books': [
+            {
+              'media': media,
+              'favorite': true,
+              'started': true,
+              'read_chapter_ids': ['river:1'],
+              'chapters': {'river:1': title, 'river:2': '下一章'},
+            }
+          ]
+        }));
+    final library = LocalComicStore();
+    await library.load();
+    final entry = library.favorites.single;
+    expect(library.history.single, same(entry));
+    expect(entry.media.book, book);
+    expect(entry.media.position, chapter(1, 2).position);
+    expect(entry.media.title, 'A ＜ B ＞ C');
+    expect(entry.media.chapterTitle, isEmpty);
+    expect(entry.chapters, {'river:1': 'A ＜ B ＞ C', 'river:2': '下一章'});
+    expect(entry.readChapterIds, {'river:1'});
+  });
+
   test('legacy badge migrates with the next library write and survives restart',
       () async {
     final prefs = await SharedPreferences.getInstance();

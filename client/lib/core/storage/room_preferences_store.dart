@@ -30,16 +30,24 @@ class RoomPreferences {
     if (RegExp(r'\s').hasMatch(address)) {
       return '服务器地址不能包含空格，请输入以 http:// 或 https:// 开头的有效地址';
     }
-    final uri = Uri.tryParse(address);
+    const invalid = '请输入有效的 HTTP(S) 中转服务器地址';
+    final Uri uri;
+    try {
+      uri = Uri.parse(address);
+    } on RangeError {
+      // An overfull compressed IPv6 host can overflow Dart's address buffer.
+      return invalid;
+    } on FormatException {
+      return invalid;
+    }
     if (address.isNotEmpty &&
-        (uri == null ||
-            !['http', 'https'].contains(uri.scheme) ||
+        (!['http', 'https'].contains(uri.scheme) ||
             uri.host.isEmpty ||
             uri.userInfo.isNotEmpty ||
             uri.hasQuery ||
             uri.hasFragment ||
             uri.port > 65535)) {
-      return '请输入有效的 HTTP(S) 中转服务器地址';
+      return invalid;
     }
     return null;
   }

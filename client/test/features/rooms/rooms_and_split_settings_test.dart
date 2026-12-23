@@ -498,6 +498,53 @@ void main() {
       });
     }
 
+    testWidgets('landscape comic whisper stays tappable above the keyboard',
+        (tester) async {
+      mobileView(tester, const Size(844, 390));
+      final sent = <(DuoReactionKind, String)>[];
+      final adapter = ComicReaderAdapter(
+        comic: ComicHubController.builtInDemoComics.first,
+        initialSyncState: const ComicSyncSnapshot(mode: SessionMode.duoPrivate),
+        onSendDuoReaction: (kind, {text = ''}) => sent.add((kind, text)),
+      );
+      addTearDown(adapter.dispose);
+      await tester.pumpWidget(MaterialApp(
+        theme: buildCadenceLightTheme(SessionMode.duoPrivate),
+        home: ComicReaderPage(
+            adapter: adapter,
+            canvasSurfaceBuilder: (_) => const SizedBox.expand()),
+      ));
+      await tester.pumpAndSettle();
+      final canvas =
+          find.byKey(const ValueKey('cadence_persistent_comic_canvas'));
+      final original = tester.element(canvas);
+      final bar = find.byKey(const ValueKey('comic_reader_bottom_bar'));
+      await tester
+          .tap(find.byKey(const ValueKey('comic_duo_reaction_toggle_btn')));
+      await tester.pumpAndSettle();
+      final input = find.byKey(const ValueKey('duo_whisper_input'));
+      await tester.tap(input);
+      await tester.pumpAndSettle();
+      expect(bar, findsNothing);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 180);
+      await tester.enterText(input, 'hello');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(bar, findsNothing);
+      final send = find.byKey(const ValueKey('duo_whisper_send_btn'));
+      expect(send.hitTestable(), findsOneWidget);
+      expect(tester.getRect(send).bottom, lessThanOrEqualTo(390 - 180));
+      await tester.tap(send);
+      await tester.pump();
+      expect(sent, [(DuoReactionKind.whisper, 'hello')]);
+      FocusManager.instance.primaryFocus!.unfocus();
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(bar, findsOneWidget);
+      expect(tester.element(canvas), same(original));
+    });
+
     testWidgets('landscape comic shows the latest whisper above the bottom bar',
         (tester) async {
       mobileView(tester, const Size(844, 390));

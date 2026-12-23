@@ -24,13 +24,13 @@ class ComicEntry {
       chapters.keys.where((id) => !readChapterIds.contains(id)).length;
 
   factory ComicEntry.fromJson(Map<String, dynamic> data) => ComicEntry(
-        ComicMedia.fromJson(data['media']),
+        ComicMedia.fromStorage(data['media']),
         favorite: data['favorite'] as bool,
         started: data['started'] as bool,
         readChapterIds:
             ((data['read_chapter_ids'] as List?) ?? []).map(comicId).toSet(),
-        chapters: (data['chapters'] as Map<String, dynamic>)
-            .map((id, title) => MapEntry(comicId(id), comicText(title))),
+        chapters: (data['chapters'] as Map<String, dynamic>).map(
+            (id, title) => MapEntry(comicId(id), storedDisplayText(title))),
       );
 
   Map<String, dynamic> toJson() => {

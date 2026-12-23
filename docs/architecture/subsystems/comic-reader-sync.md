@@ -95,7 +95,7 @@ Wave 5 的协议、插件、阅读内核和页面已完成接线，后续真机�
 | 文件 | 唯一职责与接口 |
 | --- | --- |
 | `comic_models.dart` | 定义不可变的书键、阅读坐标与视图快照。书键为 `(repo_url, plugin_id, media_id)`，话键再加 `chapter_id`。插件 DTO 归 B，漫画线协议 DTO 位于 `core/sync/comic_protocol.dart`。 |
-| `core/storage/local_comic_store.dart` | `LocalComicStore` 用独立的 SharedPreferences 键保存书架、条漫或翻页偏好、每书最后坐标、展示标题和 `read_chapter_ids: Set<String>`。集合按字符串数组持久化，旧记录缺字段时读为空集。滚动停止、翻页、换话前、后台和退出时串行提交完整快照，写入成功再标记已保存。失败提示重试并保留上次成功值，损坏记录保留原文待显式重置。 |
+| `core/storage/local_comic_store.dart` | `LocalComicStore` 用独立的 SharedPreferences 键保存书架、条漫或翻页偏好、每书最后坐标、展示标题和 `read_chapter_ids: Set<String>`。集合按字符串数组持久化，旧记录缺字段时读为空集。书架、章节目录和房间 `lastComic` 读档时将旧标题中成对的尖括号换成全角，仍含链接、请求头或签名的展示文本清空。逻辑 ID、仓库、坐标以及网络输入和新建媒体均按原规则校验。滚动停止、翻页、换话前、后台和退出时串行提交完整快照，写入成功再标记已保存。失败提示重试并保留上次成功值，损坏记录保留原文待显式重置。 |
 | `local_comic_controller.dart` | 唯一持有当前书、话、已解析页、实际可见位置、阅读布局和错误。提供只读快照与变更通知，接受 `openChapter`、`onUserViewport`、`retryPage`。异步结果按话键和请求代次提交，失败保留原可读页。 |
 | `comic_image_preloader.dart` | 复用本机图片缓存与同页在途请求，优先可见页，再预取前后各一页。离窗释放预取引用，换话废弃过期结果。按实际解码尺寸限制内存，模式切换不清缓存。 |
 | `comic_sync_controller.dart` | 由会话持有，维护漫画房间锚点、领读者、跟随模式、成员轨与短暂气泡。接受 `requestFollowMode`、`jumpToMember`、`sendPin` 意图，消费确认包并向本地控制器下发带代次的定位请求。 |

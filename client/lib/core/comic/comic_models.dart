@@ -117,6 +117,18 @@ String comicText(Object? value) {
   return value;
 }
 
+// Legacy display fields can contain angle brackets. Never repair identifiers.
+String storedDisplayText(String value) {
+  if (unsafeRoomText.hasMatch(value)) {
+    value = value.replaceAll('<', '＜').replaceAll('>', '＞');
+  }
+  try {
+    return comicText(value);
+  } on FormatException {
+    return '';
+  }
+}
+
 double comicRatio(Object? value) {
   if (value is! num || !value.isFinite || value < 0 || value > 1) {
     throw const FormatException('漫画坐标超出范围');
@@ -231,6 +243,13 @@ class ComicMedia {
     }
     return ComicMedia._(book, next, title, chapterTitle, _usesComicId);
   }
+
+  factory ComicMedia.fromStorage(Map<String, dynamic> json) =>
+      ComicMedia.fromJson({
+        ...json,
+        for (final field in ['title', 'chapter_title'])
+          if (json[field] is String) field: storedDisplayText(json[field]),
+      });
 
   factory ComicMedia.fromJson(Map<String, dynamic> json) {
     const fields = {

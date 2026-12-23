@@ -895,14 +895,18 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('cadence_sync_server_url_v1'), isNull);
 
-      for (final suffix in ['?foo=bar', '#fragment']) {
-        final address = 'https://relay.invalid/cadence$suffix';
+      for (final address in [
+        'https://relay.invalid/cadence?foo=bar',
+        'https://relay.invalid/cadence#fragment',
+        'https://[1:2:3:4:5:6:7::8]/cadence',
+      ]) {
         final input = find.byKey(const ValueKey('sync_server_url_input'));
         await tester.enterText(input, address);
         await tester.enterText(
             find.byKey(const ValueKey('sync_nickname_input')), '新昵称');
         await tester.tap(find.byKey(const ValueKey('sync_settings_save_btn')));
         await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
         expect(tester.widget<TextField>(input).controller!.text, address);
         expect(find.textContaining('有效的 HTTP(S)'), findsOneWidget);
         expect(prefs.getString('cadence_sync_server_url_v1'), isNull);
@@ -932,6 +936,16 @@ void main() {
         'https://relay.example.com/cadence',
       );
       expect(find.text('服务就绪'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('home_sync_status_capsule')));
+      await tester.pumpAndSettle();
+      const loopback = 'https://[::1]/cadence';
+      await tester.enterText(
+          find.byKey(const ValueKey('sync_server_url_input')), loopback);
+      await tester.tap(find.byKey(const ValueKey('sync_settings_save_btn')));
+      await tester.pumpAndSettle();
+      expect(prefs.getString('cadence_sync_server_url_v1'), loopback);
+      expect(find.byKey(const ValueKey('sync_server_url_input')), findsNothing);
 
       // Clearing server URL is permitted and transitions status back to 未配置服务
       await tester.tap(find.byKey(const ValueKey('home_sync_status_capsule')));

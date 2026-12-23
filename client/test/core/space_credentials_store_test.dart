@@ -41,6 +41,54 @@ SpaceCredentials member(String room,
     );
 
 void main() {
+  test('legacy comic titles preserve every room credential across a new save',
+      () async {
+    final prefs = MemoryPreferences();
+    final store = SpaceCredentialsStore(preferences: prefs);
+    const title = 'A < B > C';
+    final comic = {
+      'media_type': 'comic',
+      'repo_url': 'local://custom',
+      'plugin_id': 'demo',
+      'comic_id': 'river',
+      'chapter_id': 'ch1',
+      'page_index': 2,
+      'viewport_ratio': 0.3,
+      'title': title,
+      'chapter_title': title,
+    };
+    final rooms = [
+      {
+        ...SavedSpace(member('comic'), 2, null).toJson(),
+        'spaceName': title,
+        'description': 'X-Amz-Signature=example',
+        'lastComic': comic,
+      },
+      SavedSpace(member('safe', token: 'safe-fixture'), 1, null).toJson(),
+    ];
+    const key = 'cadence_space_credentials';
+    prefs.values[key] = jsonEncode(rooms);
+    expect((await store.listAll()).length, 2);
+    final safe = await store.load(serverBaseUrl: server, spaceId: 'safe');
+    expect(safe!.credentials.token, 'safe-fixture');
+    await store.save(member('new'));
+    final saved = await store.listAll();
+    expect(saved.map((s) => s.credentials.spaceId), ['new', 'comic', 'safe']);
+    expect(saved.last.credentials.token, 'safe-fixture');
+    final restored = saved[1];
+    expect(restored.credentials.spaceName, 'A ＜ B ＞ C');
+    expect(restored.credentials.description, isEmpty);
+    expect(restored.credentials.token, 'fixture');
+    expect(restored.lastComic!.toJson(),
+        {...comic, 'title': 'A ＜ B ＞ C', 'chapter_title': 'A ＜ B ＞ C'});
+    for (final keyName in ['comic_id', 'repo_url']) {
+      comic[keyName] = 'https://cdn.invalid/page.jpg';
+      prefs.values[key] = jsonEncode(rooms);
+      await expectLater(store.listAll(), throwsFormatException);
+      comic[keyName] = keyName == 'comic_id' ? 'river' : 'local://custom';
+    }
+  });
+
   test(
       'legacy aliases sort by activity and metadata edits preserve credentials and other rooms',
       () async {

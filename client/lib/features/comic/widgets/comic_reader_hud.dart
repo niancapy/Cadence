@@ -18,6 +18,8 @@ class ComicReaderTopHudColumn extends StatelessWidget {
   final bool hudVisible;
   final bool pinPlacementActive;
   final bool duoReactionsOpen;
+  final FocusNode whisperFocusNode;
+  final bool editingWhisper;
   final VoidCallback onBack;
   final VoidCallback onTogglePinPlacement;
   final VoidCallback? onToggleDuoReactions;
@@ -31,6 +33,8 @@ class ComicReaderTopHudColumn extends StatelessWidget {
     required this.hudVisible,
     required this.pinPlacementActive,
     this.duoReactionsOpen = false,
+    required this.whisperFocusNode,
+    required this.editingWhisper,
     required this.onBack,
     required this.onTogglePinPlacement,
     this.onToggleDuoReactions,
@@ -438,20 +442,26 @@ class ComicReaderTopHudColumn extends StatelessWidget {
             ),
           ),
           if (sync.isDuo && duoReactionsOpen)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-              child: Align(
-                alignment: Alignment.topRight,
-                heightFactor: 1,
-                child: DuoReactionQuickBar(
-                  cinemaStyle: false,
-                  onSendReaction: (kind, {text = ''}) {
-                    adapter.sendDuoReaction(kind, text: text);
-                    if (kind != DuoReactionKind.whisper) {
-                      onToggleDuoReactions?.call();
-                    }
-                  },
-                  onClose: onToggleDuoReactions,
+            Flexible(
+              // Give the open bar its natural height until the editor needs to scroll.
+              flex: editingWhisper ? 1 : 0,
+              child: SingleChildScrollView(
+                reverse: true,
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                child: Align(
+                  alignment: Alignment.topRight,
+                  heightFactor: 1,
+                  child: DuoReactionQuickBar(
+                    cinemaStyle: false,
+                    whisperFocusNode: whisperFocusNode,
+                    onSendReaction: (kind, {text = ''}) {
+                      adapter.sendDuoReaction(kind, text: text);
+                      if (kind != DuoReactionKind.whisper) {
+                        onToggleDuoReactions?.call();
+                      }
+                    },
+                    onClose: onToggleDuoReactions,
+                  ),
                 ),
               ),
             ),
