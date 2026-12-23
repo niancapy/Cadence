@@ -1580,6 +1580,8 @@ class _WatchPageState extends State<WatchPage>
                                 // Z4: Detached Catch-Up Pill (HOST_ONLY local pause/seek)
                                 if (!session.isSolo && session.isDetached)
                                   Positioned(
+                                    key: const ValueKey(
+                                        'watch_detached_catchup_slot'),
                                     bottom: isCompactBottom
                                         ? 136
                                         : (isShortLandscape ? 88 : 104),
@@ -1612,6 +1614,8 @@ class _WatchPageState extends State<WatchPage>
                                     _gestureLabel != null &&
                                     _dragPreviewPosition == null)
                                   Positioned.fill(
+                                    key: const ValueKey(
+                                        'watch_gesture_indicator_slot'),
                                     child: Padding(
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 44,
@@ -1629,6 +1633,8 @@ class _WatchPageState extends State<WatchPage>
                                 // Horizontal drag seek preview bar
                                 if (_dragPreviewPosition != null)
                                   Center(
+                                    key: const ValueKey(
+                                        'watch_drag_preview_slot'),
                                     child: HorizontalDragSeekPreview(
                                       targetPosition: _dragPreviewPosition!,
                                       totalDuration: _duration,
@@ -1638,6 +1644,8 @@ class _WatchPageState extends State<WatchPage>
 
                                 // Z5: Bottom Cinema Controls Bar
                                 Positioned(
+                                  key: const ValueKey(
+                                      'watch_bottom_controls_slot'),
                                   left: sideHudMargin,
                                   right: hudRightInset,
                                   bottom: bottomHudMargin,
@@ -1689,6 +1697,8 @@ class _WatchPageState extends State<WatchPage>
                                 // Z6: Missing Plugin Auto-Align Loading Overlay
                                 if (failure == null && resolveState.isLoading)
                                   Positioned.fill(
+                                    key: const ValueKey(
+                                        'watch_resolve_loading_overlay_slot'),
                                     child: PluginAlignLoadingOverlay(
                                       state: resolveState,
                                       isSolo: session.isSolo,
@@ -1705,6 +1715,8 @@ class _WatchPageState extends State<WatchPage>
                                 // Z6: Parse Failure Retry Overlay
                                 if (errorMessage != null)
                                   Positioned.fill(
+                                    key: const ValueKey(
+                                        'watch_resolve_error_overlay_slot'),
                                     child: MediaResolveErrorOverlay(
                                       message: errorMessage,
                                       isSolo: session.isSolo,
@@ -1732,8 +1744,14 @@ class _WatchPageState extends State<WatchPage>
                                   ),
 
                                 // Z6: Adaptive Non-Destructive Drawers (Episodes / Hot-Promote)
+                                // Stable unique ValueKey on the outermost Positioned preserves
+                                // HotPromotePanel State/Element when sibling resolve overlays
+                                // mount or unmount in the same Stack.
                                 if (_activeDrawer != _ActiveDrawer.none)
                                   Positioned(
+                                    key: ValueKey(
+                                      'watch_active_drawer_slot_${_activeDrawer.name}',
+                                    ),
                                     top: isWideOverlay ? 0 : null,
                                     bottom: 0,
                                     right: 0,

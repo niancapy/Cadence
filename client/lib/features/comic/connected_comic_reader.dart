@@ -167,9 +167,23 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
             current.sameChapter(session.comic.media!)) {
           reader.positionAt(current.position);
         }
+        final activeMedia = session.comic.media;
+        if (activeMedia != null) {
+          widget.hub.applySavedProgress(
+            comicFromMedia(activeMedia, reader.store[activeMedia.book]),
+            reader.pages.length,
+            touchActivity: true,
+          );
+        }
         return;
       }
       if (!await reader.openChapter(widget.media) || !mounted) return;
+      final opened = reader.current ?? widget.media;
+      widget.hub.applySavedProgress(
+        comicFromMedia(opened, reader.store[opened.book]),
+        reader.pages.length,
+        touchActivity: true,
+      );
       if (widget.initialMode != SessionMode.solo) {
         await _promote(
             targetMode: widget.initialMode,

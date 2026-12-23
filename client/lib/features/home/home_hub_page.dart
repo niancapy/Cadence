@@ -721,7 +721,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
       final current = reader.current;
       if (current != null) {
         final saved = comicFromMedia(current, reader.store[current.book]);
-        _comicHub.applySavedProgress(saved, reader.pages.length);
+        _comicHub.applySavedProgress(
+          saved,
+          reader.pages.length,
+          touchActivity: true,
+        );
       }
       final latestMode = _readingModeFromLayout(reader.settings.layout);
       if (_preferredReadingMode != latestMode) {
@@ -1097,6 +1101,15 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   : 0),
           initialMode: initialMode);
       return;
+    }
+    if (comic.hasProgress) {
+      _comicHub.applySavedProgress(
+        comic,
+        comic.lastPageTotal > 0
+            ? comic.lastPageTotal
+            : (targetChapter.pageCount ?? 4),
+        touchActivity: true,
+      );
     }
     final adapter = ComicReaderAdapter(
       comic: comic,

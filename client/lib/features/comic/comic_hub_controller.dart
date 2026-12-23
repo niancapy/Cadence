@@ -233,7 +233,8 @@ class ComicHubController extends ChangeNotifier {
       readChapterIds: Set<String>.unmodifiable(nextReadIds),
     );
     _upsertComic(updated);
-    unawaited(
+    _syncPersistedRecency(
+      updated,
       const RecentActivityStore().record(
         RecentActivityStore.comicKey((
           pluginId: updated.pluginId,
@@ -251,41 +252,94 @@ class ComicHubController extends ChangeNotifier {
     );
   }
 
+  bool _disposed = false;
   VoidCallback? onDispose;
 
   @override
   void dispose() {
+    _disposed = true;
     onDispose?.call();
     super.dispose();
   }
 
-  void applySavedProgress(ComicShelfEntry saved, int pageTotal) {
-    final current = findBook(saved) ?? saved;
-    final ts = saved.hasProgress ? _nextRecencyMs() : current.lastReadAtMs;
+  static bool _sameStringSet(Set<String> a, Set<String> b) =>
+      a.length == b.length && a.containsAll(b);
+
+  void _syncPersistedRecency(
+    ComicShelfEntry target,
+    Future<int> timestampFuture,
+  ) {
+    unawaited(
+      timestampFuture.then((persistedTs) {
+        if (_disposed || persistedTs <= 0) return;
+        if (persistedTs > _lastRecencyMs) {
+          _lastRecencyMs = persistedTs;
+        }
+        final latest = findBook(target);
+        if (latest == null) return;
+        if (latest.lastReadAtMs < persistedTs) {
+          _upsertComic(latest.copyWith(lastReadAtMs: persistedTs));
+        }
+      }),
+    );
+  }
+
+  /// Applies saved reading progress from [LocalComicController] or [HomeHubPage].
+  ///
+  /// Only advances the cross-media recency timestamp when:
+  /// - [touchActivity] is `true` (explicit user open/re-read of the comic), OR
+  /// - the saved chapter, page, viewport ratio, or read-chapter set genuinely
+  ///   changed relative to the bookshelf entry.
+  ///
+  /// Unchanged background lifecycle flushes (e.g. `inactive -> resumed` while
+  /// watching a video) preserve the existing timestamp without bumping the comic
+  /// ahead of newer video history.
+  void applySavedProgress(
+    ComicShelfEntry saved,
+    int pageTotal, {
+    bool touchActivity = false,
+  }) {
+    final existing = findBook(saved);
+    final current = existing ?? saved;
+    final progressChanged = existing == null ||
+        existing.lastChapterId != saved.lastChapterId ||
+        existing.lastPageIndex != saved.lastPageIndex ||
+        (existing.lastViewportRatio - saved.lastViewportRatio).abs() > 1e-4 ||
+        !_sameStringSet(existing.readChapterIds, saved.readChapterIds);
+    final shouldBumpActivity =
+        saved.hasProgress && (touchActivity || (existing != null && progressChanged));
+    final ts = shouldBumpActivity ? _nextRecencyMs() : current.lastReadAtMs;
     final updated = current.copyWith(
-        lastChapterId: saved.lastChapterId,
-        lastPageIndex: saved.lastPageIndex,
-        lastPageTotal: pageTotal,
-        lastViewportRatio: saved.lastViewportRatio,
-        lastReadAtMs: ts,
-        readChapterIds: saved.readChapterIds);
+      lastChapterId: saved.lastChapterId,
+      lastPageIndex: saved.lastPageIndex,
+      lastPageTotal: pageTotal,
+      lastViewportRatio: saved.lastViewportRatio,
+      lastReadAtMs: ts,
+      readChapterIds: saved.readChapterIds,
+    );
     _upsertComic(updated);
-    if (saved.hasProgress && saved.lastChapterId != null) {
-      unawaited(
-        const RecentActivityStore().record(
-          RecentActivityStore.comicKey((
-          pluginId: updated.pluginId,
-          repoUrl: updated.repoUrl,
-          mediaId: updated.mediaId,
-        )),
-          RecentActivityStore.comicSignature(
-            chapterId: saved.lastChapterId!,
-            pageIndex: saved.lastPageIndex,
-            viewportRatio: saved.lastViewportRatio,
-            readCount: saved.readChapterIds.length,
-          ),
-          minTimestampMs: ts,
-        ),
+    if (!saved.hasProgress || saved.lastChapterId == null) return;
+
+    final key = RecentActivityStore.comicKey((
+      pluginId: updated.pluginId,
+      repoUrl: updated.repoUrl,
+      mediaId: updated.mediaId,
+    ));
+    final sig = RecentActivityStore.comicSignature(
+      chapterId: saved.lastChapterId!,
+      pageIndex: saved.lastPageIndex,
+      viewportRatio: saved.lastViewportRatio,
+      readCount: saved.readChapterIds.length,
+    );
+    if (shouldBumpActivity) {
+      _syncPersistedRecency(
+        updated,
+        const RecentActivityStore().record(key, sig, minTimestampMs: ts),
+      );
+    } else if (existing == null || existing.lastReadAtMs <= 0) {
+      _syncPersistedRecency(
+        updated,
+        const RecentActivityStore().syncSingle(key, sig),
       );
     }
   }
