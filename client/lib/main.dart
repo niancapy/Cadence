@@ -19,7 +19,6 @@ import 'core/sync/space_api_client.dart';
 import 'core/sync/space_credentials_store.dart';
 import 'core/sync/sync_session_controller.dart';
 import 'features/home/home_hub_page.dart';
-import 'features/home/widgets/solo_hero_section.dart';
 import 'features/plugins/plugin_hub_controller.dart';
 import 'theme/cadence_theme.dart';
 import 'theme/material_compat.dart';
@@ -49,7 +48,7 @@ PluginHubController createPluginHub(PluginRepositoryService repository) {
   return PluginHubController(
     repositoryService: repository,
     onPluginToggle: (plugin, enabled) =>
-        repository.setPluginEnabled(plugin.id, enabled),
+        repository.setPluginEnabled(plugin.id, enabled, repoUrl: plugin.repoUrl),
     onUnsubscribeRepo: repository.unsubscribe,
     onImportLocalPlugin: ({required id, required name, required code}) {
       final version = PluginHubController.extractDeclaredManifestVersion(code);
@@ -80,12 +79,6 @@ PluginHubController createPluginHub(PluginRepositoryService repository) {
     ),
     onApplyUpdates: (update) =>
         repository.updatePlugin(update.latest.id, repoUrl: update.repoUrl),
-    onSearchPlugin: (plugin, keyword) async {
-      if (PluginHubController.isBuiltInPlugin(plugin)) {
-        return LocalCatalogItem.searchBuiltIn(keyword);
-      }
-      return withRuntime(plugin, (runtime) => runtime.search(keyword));
-    },
     onGetDetail: (plugin, mediaId) =>
         withRuntime(plugin, (runtime) => runtime.getDetail(mediaId)),
     onResolveStream: repository.resolve,

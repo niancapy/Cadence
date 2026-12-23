@@ -30,8 +30,13 @@ class PluginNetworkImage extends ImageProvider<NetworkImage>
       MultiFrameImageStreamCompleter(codec: _load(decode), scale: scale);
 
   Future<ui.Codec> _load(ImageDecoderCallback decode) async {
-    final bytes = await pluginImageBytes(url, headers);
-    return decode(await ui.ImmutableBuffer.fromUint8List(bytes));
+    try {
+      final bytes = await pluginImageBytes(url, headers);
+      return await decode(await ui.ImmutableBuffer.fromUint8List(bytes));
+    } catch (_) {
+      PaintingBinding.instance.imageCache.evict(this);
+      rethrow;
+    }
   }
 
   @override

@@ -165,8 +165,7 @@ class _Document {
   String absolute(String? value) {
     if (value == null || value.trim().isEmpty) return '';
     try {
-      final uri = base?.resolve(value.trim()) ?? Uri.parse(value.trim());
-      return pluginHttpUri(uri.toString()).toString();
+      return pluginHttpUri(value, base: base, trim: true).toString();
     } on FormatException {
       return '';
     }

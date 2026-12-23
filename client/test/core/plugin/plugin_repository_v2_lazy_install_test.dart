@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/features/plugins/plugin_hub_controller.dart'
+    show PluginHubException;
 import 'package:cadence_client/main.dart' show createPluginHub;
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -24,6 +26,18 @@ const media = SharedMediaDescriptor(
 
 class _Storage extends MemoryStorage {
   final failures = <String>{};
+  final blocked = Completer<void>();
+  final resume = Completer<void>();
+
+  @override
+  Future<String?> getString(String key) async {
+    if (key.startsWith('plugin.script:') && failures.remove('pauseCache')) {
+      blocked.complete();
+      await resume.future;
+    }
+    return super.getString(key);
+  }
+
   @override
   Future<void> remove(String key) async {
     if (failures.contains('remove') && key.startsWith('plugin.script:')) {
@@ -126,6 +140,111 @@ void main() {
       service.uninstallPlugin(repoUrl: repo, pluginId: id);
   Iterable<String> scripts() =>
       storage.values.keys.where((key) => key.startsWith('plugin.script:'));
+
+  for (final legacy in [false, true]) {
+    test(
+        'R2 P0-A installing B cannot re-enable the same ID in A (legacy=$legacy)',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      const other = 'https://other.test/index.v2.json';
+      final hub = createPluginHub(service);
+      addTearDown(hub.dispose);
+      final a =
+          await hub.installPlugin((await hub.subscribeRepository(repo)).single);
+      if (legacy) {
+        await service.setPluginEnabled(id, false);
+        await hub.loadSavedRepositories();
+      } else {
+        await hub.setPluginEnabled(a, false);
+      }
+      await expectLater(
+          service.resolve(media), throwsA(isA<PluginDisabledError>()));
+      final b = await hub
+          .installPlugin((await hub.subscribeRepository(other)).single);
+      final reopened = createPluginHub(service);
+      addTearDown(reopened.dispose);
+      await reopened.loadSavedRepositories();
+      for (final view in [hub, reopened]) {
+        final hits = (await view.searchEnabled('fixture')).hits;
+        expect(
+            hits.where((h) => h.plugin.id == id).map((h) => h.plugin.repoUrl),
+            [other]);
+        expect(view.isPluginEnabled(a), isFalse);
+        expect(view.isPluginEnabled(b), isTrue);
+      }
+      expect(await service.isPluginEnabled(id), isFalse);
+      expect(await service.isPluginEnabled(id, repoUrl: repo), isFalse);
+      expect(await service.isPluginEnabled(id, repoUrl: other), isTrue);
+      await expectLater(
+          service.resolve(media), throwsA(isA<PluginDisabledError>()));
+      await reopened.setPluginEnabled(b, false);
+      await reopened.setPluginEnabled(a, true);
+      expect(
+          (await service.searchAcrossEnabledPlugins('fixture'))
+              .items
+              .single
+              .plugin
+              .repoUrl,
+          repo);
+      await reopened.uninstallPlugin(b);
+      await reopened.installPlugin(b);
+      expect((await service.searchAcrossEnabledPlugins('fixture')).items,
+          hasLength(2));
+    });
+  }
+
+  for (final reopen in [false, true]) {
+    test(
+        'R2 P0-B closing NSFW during cache lookup prevents script dispatch (reopen=$reopen)',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      release(nsfw: true, extra: '''
+        globalThis.search = async keyword => {
+          await cadence.storage.set('observed',keyword);
+          await cadence.http.get('https://probe.test/search/'+encodeURIComponent(keyword));
+          return {items:[],hasNextPage:false};
+        };
+      ''');
+      final hub = createPluginHub(service)..showNsfw = true;
+      addTearDown(hub.dispose);
+      final plugin =
+          await hub.installPlugin((await hub.subscribeRepository(repo)).single);
+      storage.failures.add('pauseCache');
+      final response = hub.searchEnabled('synthetic', onlyPlugin: plugin);
+      await storage.blocked.future.timeout(const Duration(seconds: 3));
+      if (reopen) {
+        final otherView = createPluginHub(service);
+        addTearDown(otherView.dispose);
+        otherView.showNsfw = false;
+        otherView.showNsfw = true;
+      } else {
+        hub.showNsfw = false;
+      }
+      storage.resume.complete();
+      expect((await response).hits, isEmpty);
+      expect(requests, ['/index.v2.json', '/demo.js']);
+      expect(storage.values.values, isNot(contains('synthetic')));
+    });
+  }
+
+  test('R2 P1-B subscription rejects raw controls before transport', () async {
+    SharedPreferences.setMockInitialValues({});
+    final hub = createPluginHub(service);
+    addTearDown(hub.dispose);
+    final rejected = <int>[];
+    for (final code in [0, 9, 10, 13, 127]) {
+      try {
+        await hub.subscribeRepository(
+            'https://repo.test/a${String.fromCharCode(code)}b/index.v2.json');
+      } on PluginHubException {
+        rejected.add(code);
+      }
+    }
+    expect(requests, isEmpty);
+    expect(rejected, [0, 9, 10, 13, 127]);
+    await hub.subscribeRepository('https://repo.test/漫画/index.v2.json');
+    expect(requests.single, '/%E6%BC%AB%E7%94%BB/index.v2.json');
+  });
 
   test(
       'review P1-2 a failed permission write keeps the source uninstalled and disabled',

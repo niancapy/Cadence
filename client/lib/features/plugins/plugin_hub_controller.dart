@@ -505,9 +505,8 @@ class PluginHubController extends ChangeNotifier {
   static String pluginKey(String repoUrl, String pluginId) =>
       '$repoUrl::$pluginId';
 
-  // Repository authorization is per ID, even across removal and re-subscription.
   String _toggleKey(PluginManifest plugin) =>
-      pluginKey(onPluginToggle == null ? plugin.repoUrl : '', plugin.id);
+      pluginKey(plugin.repoUrl, plugin.id);
 
   bool isPluginEnabled(PluginManifest manifest) =>
       isVisible(manifest) && !_disabledPlugins.contains(_toggleKey(manifest));
@@ -743,22 +742,7 @@ class PluginHubController extends ChangeNotifier {
               importedAtMs: dates[plugin.id] ?? 0),
       ];
     }
-    if (onPluginToggle != null && _repositoryService != null) {
-      for (final plugin in allPlugins) {
-        final key = _toggleKey(plugin);
-        final oldKey = pluginKey(plugin.repoUrl, plugin.id);
-        if (oldKey != key &&
-            _disabledPlugins.remove(oldKey) &&
-            !await repositoryService.hasEnablementSetting(plugin.id)) {
-          await onPluginToggle!(plugin, false);
-        }
-        if (await repositoryService.isPluginEnabled(plugin.id)) {
-          _disabledPlugins.remove(key);
-        } else {
-          _disabledPlugins.add(key);
-        }
-      }
-    }
+    await _syncEnablement(allPlugins);
     _availableUpdates = _availableUpdates
         .where((item) =>
             isPluginEnabled(item.latest) &&
@@ -845,6 +829,25 @@ class PluginHubController extends ChangeNotifier {
       throw const PluginHubException('保存订阅仓库记录失败，请检查存储空间或权限后重试');
     }
     _reposStorageError = null;
+  }
+
+  Future<void> _syncEnablement(Iterable<PluginManifest> plugins) async {
+    if (onPluginToggle == null || _repositoryService == null) return;
+    for (final plugin in plugins) {
+      final key = _toggleKey(plugin);
+      // Migrate a pre-bridge UI disable only when core has no recorded choice.
+      if (_disabledPlugins.contains(key) &&
+          !await repositoryService.hasEnablementSetting(plugin.id,
+              repoUrl: plugin.repoUrl)) {
+        await onPluginToggle!(plugin, false);
+      }
+      if (await repositoryService.isPluginEnabled(plugin.id,
+          repoUrl: plugin.repoUrl)) {
+        _disabledPlugins.remove(key);
+      } else {
+        _disabledPlugins.add(key);
+      }
+    }
   }
 
   Future<void> _persistDisabledPlugins() async {
@@ -1037,7 +1040,11 @@ class PluginHubController extends ChangeNotifier {
         record,
         ..._localPlugins.where((item) => item.manifest.id != trimmedId),
       ];
-      if (_disabledPlugins.remove(oldKey)) await _persistDisabledPlugins();
+      if (onPluginToggle != null) {
+        await _syncEnablement([normalizedManifest]);
+      } else if (_disabledPlugins.remove(oldKey)) {
+        await _persistDisabledPlugins();
+      }
       await _persistLocalPlugins();
       _bumpCatalogRevision();
       notifyListeners();
@@ -1107,18 +1114,19 @@ class PluginHubController extends ChangeNotifier {
   /// `PluginRepositoryService.subscribe`.
   Future<List<PluginManifest>> subscribeRepository(String rawUrl) async {
     _requireHealthyRepos();
-    final trimmed = rawUrl.trim();
-    if (trimmed.isEmpty) {
+    if (rawUrl.trim().isEmpty) {
       throw const PluginHubException('请输入 HTTPS 插件仓库 index.json 地址');
     }
-    final parsed = Uri.tryParse(trimmed);
-    if (parsed == null || parsed.host.isEmpty) {
+    final Uri parsed;
+    try {
+      parsed = pluginHttpUri(rawUrl, trim: true);
+    } on FormatException {
       throw const PluginHubException('仓库地址格式无效，请输入完整的 HTTPS 链接');
     }
     if (parsed.scheme != 'https') {
       throw const PluginHubException('仅支持 HTTPS 插件仓库地址（安全校验未通过）');
     }
-    if (parsed.hasFragment || parsed.userInfo.isNotEmpty) {
+    if (parsed.hasFragment) {
       throw const PluginHubException('仓库地址不得包含凭证或 # 片段');
     }
 
@@ -1141,6 +1149,7 @@ class PluginHubController extends ChangeNotifier {
         ..._repositories.where((r) => r.repoUrl != normalizedUrl),
       ];
       await _syncInstalledFromCore();
+      await _syncEnablement(manifests);
       await _persistRepositories();
       if (!_repositories.contains(record)) throw RepositoryNotSubscribedError();
       return manifests;
@@ -1228,7 +1237,8 @@ class PluginHubController extends ChangeNotifier {
       _installedRemotePlugins[key] = installed;
       _verifiedRemotePlugins.add(key);
       if (_repositoryService != null) {
-        if (await repositoryService.isPluginEnabled(installed.id)) {
+        if (await repositoryService.isPluginEnabled(installed.id,
+            repoUrl: installed.repoUrl)) {
           _disabledPlugins.remove(_toggleKey(installed));
         } else {
           _disabledPlugins.add(_toggleKey(installed));
@@ -1632,6 +1642,9 @@ class PluginHubController extends ChangeNotifier {
     }
   }
 
+  (int, int) get _searchRevision =>
+      (_catalogRevision, _repositoryService?.visibilityRevision ?? 0);
+
   /// Searches across all enabled plugins (or a specific [onlyPlugin] if enabled)
   /// without letting a failing source abort healthy ones.
   Future<AggregatedSearchResult> searchEnabled(
@@ -1639,7 +1652,7 @@ class PluginHubController extends ChangeNotifier {
     PluginManifest? onlyPlugin,
   }) async {
     final trimmed = keyword.trim();
-    final revision = _catalogRevision;
+    final revision = _searchRevision;
     final targets = enabledVideoPlugins
         .where((plugin) =>
             onlyPlugin == null ||
@@ -1654,7 +1667,7 @@ class PluginHubController extends ChangeNotifier {
     final failures = <PluginHubSearchFailure>[];
 
     for (final plugin in targets) {
-      if (revision != _catalogRevision) break;
+      if (revision != _searchRevision) break;
       try {
         final items = await _searchSinglePlugin(plugin, trimmed);
         for (final item in items) {
@@ -1670,7 +1683,7 @@ class PluginHubController extends ChangeNotifier {
       }
     }
 
-    if (revision != _catalogRevision) {
+    if (revision != _searchRevision) {
       return const AggregatedSearchResult(searchedSourceCount: 0);
     }
     return AggregatedSearchResult(
@@ -1687,9 +1700,11 @@ class PluginHubController extends ChangeNotifier {
   }) async {
     final target = plugin ?? builtInDemoManifest;
     if (!isPluginEnabled(target)) return const [];
+    final revision = _searchRevision;
     final trimmed = keyword.trim();
     try {
       final items = await _searchSinglePlugin(target, trimmed);
+      if (revision != _searchRevision) return const [];
       return items
           .map((item) => PluginSearchHit(plugin: target, item: item))
           .toList();
@@ -1720,7 +1735,8 @@ class PluginHubController extends ChangeNotifier {
       return LocalCatalogItem.searchBuiltIn(keyword);
     }
 
-    if (isLocalPlugin(target)) {
+    final revision = _searchRevision;
+    if (isLocalPlugin(target) && onImportLocalPlugin == null) {
       final record = _localPlugins
           .where((item) => item.manifest.id == target.id)
           .firstOrNull;
@@ -1736,6 +1752,9 @@ class PluginHubController extends ChangeNotifier {
         if (loaded.id != target.id) {
           throw const PluginHubException('本地脚本声明标识与已安装记录不一致，已拒绝执行');
         }
+        if (revision != _searchRevision || !isPluginEnabled(loaded)) {
+          return const [];
+        }
         return await runtime.search(keyword);
       } finally {
         runtime.dispose();
@@ -1747,6 +1766,9 @@ class PluginHubController extends ChangeNotifier {
       pluginId: target.id,
     );
     try {
+      if (revision != _searchRevision || !isPluginEnabled(runtime.manifest!)) {
+        return const [];
+      }
       final items = await runtime.search(keyword);
       _markInstalled(target);
       return items;

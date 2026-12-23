@@ -34,10 +34,10 @@ SDK 调用失败会拒绝 Promise。加载失败清空当前清单。宿主校�
 | 方法 | 行为 |
 | --- | --- |
 | `listPlugins()` | 返回已订阅索引内的所有清单和本地导入清单，包含禁用和待下载的插件。 |
-| `setPluginEnabled(pluginId, enabled)`、`isPluginEnabled(pluginId)` | 按 ID 跨仓库持久化开关，默认启用。禁用后聚合搜索跳过该 ID，显式安装和共看解析抛出带启用提示的 `PluginDisabledError`（兼容 `StateError`）。 |
+| `setPluginEnabled(pluginId, enabled, repoUrl: ...)`、`isPluginEnabled(pluginId, repoUrl: ...)` | 界面和运行时按仓库地址与 ID 区分授权。旧版按 ID 保存的布尔值作为未单独配置仓库的默认值。省略 `repoUrl` 写入时统一设置该 ID，读取时同 ID 的已知来源须全部启用。禁用后聚合搜索跳过该来源，共看解析抛出 `PluginDisabledError`。v2 用户主动卸载后重装，验证登记成功仅恢复当前仓库的授权。 |
 | `importLocalPlugin(id:, name:, version:, sourceCode:)` | 在 QuickJS 校验可信脚本。ID 允许字母、数字、下划线、短横线和分段用的点，禁止媒体直链标识。脚本可省略清单，已有清单须与输入匹配。通过后一次写入清单和脚本，返回 `isLocalCustom == true` 的清单。同 ID 再导入可替换本地版本，校验失败保留原件。 |
 | `unsubscribe(repoUrl)` | 先撤销仓库授权，再清理该仓库各版本的脚本缓存。清理失败时片源中心按核心登记移除仓库并提示错误。重新登记前串行抹除该仓库所有残留脚本，空值按缓存缺失处理，抹除失败则中止登记。后续安装和共看解析抛出 `RepositoryNotSubscribedError`。 |
-| `removeLocalPlugin(pluginId)` | 删除本地清单和脚本，后续点播提示重新导入。两种移除操作均保留 SDK 用户数据和按 ID 记录的启停偏好。 |
+| `removeLocalPlugin(pluginId)` | 删除本地清单和脚本，后续点播提示重新导入。两种移除操作均保留 SDK 用户数据和按仓库与 ID 记录的启停偏好。 |
 | `checkForUpdates()` | 只读检查当前快照已有缓存且已启用的插件，按仓库重取 HTTPS 索引，按点分数字逐段比较版本。发布前复核仓库、版本、登记代次和启停，片源中心丢弃目录变更前启动的过期检查。返回 `List<PluginUpdateInfo>`，含 `current`、`latest` 两份清单。索引请求或校验失败向调用方报错。 |
 | `updatePlugin(pluginId, repoUrl: ...)` | 同 ID 出现在多个订阅时需指定仓库。每次升级重新下载脚本，通过 QuickJS 和清单校验后写入独立版本缓存，再一次写回索引切换所选条目。远端版本不再高于当前版本时拒绝升级。成功返回实际安装的清单。批量操作仅持久化成功项的实际版本。远端回退、插件消失或升级期间本地版本变化时抛出 `ObsoletePluginUpdateError`，移除过期候选并提示重新检查。其他失败保留候选供重试。 |
 | `searchAcrossEnabledPlugins(keyword)` | 并行搜索已启用的订阅插件和本地插件。返回 `PluginSearchResult`，`items` 中每项含 `plugin` 和 `item`，`failures` 中每个 `PluginSearchFailure` 含 `plugin` 和 `error`。单源脚本下载和异步搜索分别限时 30 秒，失败保留其他源的结果。 |

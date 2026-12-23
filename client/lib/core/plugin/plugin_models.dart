@@ -2,13 +2,14 @@ import 'dart:convert';
 
 import '../comic/comic_models.dart' show comicId, comicText;
 
-Uri pluginHttpUri(Object? value, {Uri? base}) {
-  if (value is! String ||
-      RegExp(r'^[^:]+://@|^//@|[\x00-\x1f\x7f\\]').hasMatch(value)) {
+Uri pluginHttpUri(Object? value, {Uri? base, bool trim = false}) {
+  if (value is! String || RegExp(r'[\x00-\x1f\x7f\\]').hasMatch(value)) {
     throw const FormatException('Invalid plugin HTTP URL');
   }
-  final uri = base == null ? Uri.tryParse(value) : base.resolve(value);
+  final raw = trim ? value.trim() : value;
+  final uri = base == null ? Uri.tryParse(raw) : base.resolve(raw);
   if (uri == null ||
+      RegExp(r'^[^:]+://@|^//@').hasMatch(raw) ||
       !['http', 'https'].contains(uri.scheme) ||
       uri.host.isEmpty ||
       uri.userInfo.isNotEmpty) {

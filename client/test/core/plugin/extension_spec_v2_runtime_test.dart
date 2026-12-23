@@ -95,6 +95,19 @@ void main() {
               ? null
               : PluginManifest.validated(meta, repoUrl: repo));
 
+  test('R2 P1-B absUrl rejects raw controls before resolving relative links',
+      () async {
+    await load('''
+      globalThis.search=async()=>{
+        const doc=await cadence.html.parse('<a href="a&#9;b">bad</a><a href="漫画?q=1#page">ok</a>','https://a.test/path/');
+        const [bad,ok]=await doc.select('a');
+        return {items:[{mediaId:'ok',title:JSON.stringify([bad.attr('href').charCodeAt(1),bad.absUrl('href'),ok.absUrl('href')])}],hasNextPage:false};
+      };
+    ''');
+    expect(jsonDecode((await runtime.search('probe')).single.title),
+        [9, '', 'https://a.test/path/%E6%BC%AB%E7%94%BB?q=1#page']);
+  });
+
   test('Madara, MangaThemesia and ParsedHttpSource use real QuickJS and HTML5',
       () async {
     await load();

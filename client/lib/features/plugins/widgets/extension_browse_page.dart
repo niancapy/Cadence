@@ -337,7 +337,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
           children: [
             Flexible(
               child: Text(
-                _plugin.name,
+                _revoked ? '扩展浏览' : _plugin.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),

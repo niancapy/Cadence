@@ -81,7 +81,8 @@ void main() {
 
   final plugin = video('1');
   Future<PluginHubController> browse(WidgetTester tester,
-      {VoidCallback? onOpen}) async {
+      {VoidCallback? onOpen, bool adult = false}) async {
+    final plugin = video('1', adult: adult);
     final hub = PluginHubController(
         onListCatalogPlugins: () async => [plugin],
         onListInstalledPlugins: () async => [plugin],
@@ -90,6 +91,7 @@ void main() {
             items: [item('Version ${p.version}')], hasNextPage: false));
     addTearDown(hub.dispose);
     await hub.loadSavedRepositories();
+    hub.showNsfw = adult;
     await tester.pumpWidget(MaterialApp(
         theme: buildCadenceLightTheme(SessionMode.solo),
         home: ExtensionBrowsePage(
@@ -100,6 +102,19 @@ void main() {
     await tester.pumpAndSettle();
     return hub;
   }
+
+  testWidgets('R2 P1-C closing NSFW removes browse title and cards',
+      (tester) async {
+    final hub = await browse(tester, adult: true);
+    expect(find.text(plugin.name), findsOneWidget);
+    expect(find.text('Version 1'), findsOneWidget);
+    hub.showNsfw = false;
+    await tester.pumpAndSettle();
+    expect(find.text(plugin.name), findsNothing);
+    expect(find.byType(MihonPosterCard), findsNothing);
+    expect(find.byKey(const ValueKey('extension_browse_revoked_notice')),
+        findsOneWidget);
+  });
 
   testWidgets(
       'review P1-4 update replaces old cards and invalidates captured taps',

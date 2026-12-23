@@ -59,14 +59,18 @@ class PluginRepositoryService extends ChangeNotifier {
   // A null key component matches every plugin in a repo, or every repo for an ID.
   static final _revisions = <(String?, String?), int>{};
 
+  String _repoKey(String repoUrl) =>
+      repoUrl.isEmpty || repoUrl == PluginManifest.localRepoUrl
+          ? repoUrl
+          : pluginHttpUri(repoUrl).toString();
+
   int registrationGeneration(String repoUrl, String id) {
-    final local = repoUrl == PluginManifest.localRepoUrl;
-    final repo = local ? repoUrl : pluginHttpUri(repoUrl).toString();
+    final repo = _repoKey(repoUrl);
     return [
       _revisions[(repo, id)] ?? 0,
       _revisions[(repo, null)] ?? 0,
       _revisions[(null, id)] ?? 0,
-      if (!local) _revisions[(null, null)] ?? 0,
+      if (repo != PluginManifest.localRepoUrl) _revisions[(null, null)] ?? 0,
     ].reduce(max);
   }
 
@@ -87,6 +91,7 @@ class PluginRepositoryService extends ChangeNotifier {
   bool _showNsfw = false;
   int _visibilityRevision = 0;
   bool get showNsfw => _showNsfw;
+  int get visibilityRevision => _visibilityRevision;
 
   set showNsfw(bool value) {
     if (_showNsfw == value) return;
@@ -274,7 +279,8 @@ class PluginRepositoryService extends ChangeNotifier {
           if (!v2 &&
               next.manifest.type == 'comic' &&
               _cacheKey(old) != _cacheKey(next) &&
-              await isPluginEnabled(next.manifest.id) &&
+              await isPluginEnabled(next.manifest.id,
+                  repoUrl: next.manifest.repoUrl) &&
               await _cachedScript(_cacheKey(old)) != null) {
             replacements[next] = await _fetch(next.script);
           }
@@ -303,7 +309,7 @@ class PluginRepositoryService extends ChangeNotifier {
         }
         for (final replacement in replacements.entries) {
           final plugin = replacement.key.manifest;
-          await _requireEnabled(plugin.id);
+          await _requireEnabled(plugin.repoUrl, plugin.id);
           checkGeneration();
           final runtime = await _load(plugin, replacement.value);
           runtime.dispose();
@@ -369,21 +375,53 @@ class PluginRepositoryService extends ChangeNotifier {
         _changed(PluginManifest.localRepoUrl, pluginId);
       });
 
-  Future<void> setPluginEnabled(String pluginId, bool enabled) =>
+  // Legacy booleans remain the default for every repository without an override.
+  Future<Map<String, bool>> _enablement(String id) async {
+    final raw = await _storage.getString('plugin.enabled:$id');
+    if (raw == null) return {};
+    final value = jsonDecode(raw);
+    if (value is bool) return {'*': value};
+    return Map<String, bool>.from(value as Map);
+  }
+
+  Future<void> _writeEnablement(String id, bool enabled, String? repo) async {
+    final value = repo == null
+        ? enabled.toString()
+        : jsonEncode({...await _enablement(id), repo: enabled});
+    await _storage.setString('plugin.enabled:$id', value);
+  }
+
+  Future<void> setPluginEnabled(String pluginId, bool enabled,
+          {String? repoUrl}) =>
       _serialized(() async {
-        await _storage.setString(
-            'plugin.enabled:$pluginId', enabled.toString());
-        _changed(null, pluginId);
+        final repo = repoUrl == null ? null : _repoKey(repoUrl);
+        await _writeEnablement(pluginId, enabled, repo);
+        _changed(repo, pluginId);
       });
 
-  Future<bool> hasEnablementSetting(String id) async =>
-      await _storage.getString('plugin.enabled:$id') != null;
+  Future<bool> hasEnablementSetting(String id, {String? repoUrl}) async {
+    final settings = await _enablement(id);
+    return repoUrl == null
+        ? settings.isNotEmpty
+        : settings.containsKey('*') || settings.containsKey(_repoKey(repoUrl));
+  }
 
-  Future<bool> isPluginEnabled(String pluginId) async =>
-      await _storage.getString('plugin.enabled:$pluginId') != 'false';
+  Future<bool> isPluginEnabled(String pluginId, {String? repoUrl}) async {
+    final settings = await _enablement(pluginId);
+    final fallback = settings['*'] ?? true;
+    if (repoUrl != null) return settings[_repoKey(repoUrl)] ?? fallback;
+    // An ID-only read must not report success for a partially disabled ID.
+    if (settings.values.every((value) => value == fallback)) return fallback;
+    final matches = (await listCatalogPlugins()).where((p) => p.id == pluginId);
+    return matches.isEmpty
+        ? settings.values.every((value) => value)
+        : matches.every((p) => settings[p.repoUrl] ?? fallback);
+  }
 
-  Future<void> _requireEnabled(String pluginId) async {
-    if (!await isPluginEnabled(pluginId)) throw PluginDisabledError(pluginId);
+  Future<void> _requireEnabled(String repoUrl, String pluginId) async {
+    if (!await isPluginEnabled(pluginId, repoUrl: repoUrl)) {
+      throw PluginDisabledError(pluginId);
+    }
   }
 
   Future<String> _subscribedIndex(Uri repo) async {
@@ -551,7 +589,7 @@ class PluginRepositoryService extends ChangeNotifier {
   /// Room submissions and stream reuse need authorization without script execution.
   Future<void> checkPlaybackAuthorization(SharedMediaDescriptor media) async {
     if (media.repoUrl.isEmpty) {
-      await _serialized(() => _requireEnabled(media.pluginId));
+      await _serialized(() => _requireEnabled(media.repoUrl, media.pluginId));
       return;
     }
     await _authorization(media.repoUrl, media.pluginId, 'video');
@@ -566,7 +604,7 @@ class PluginRepositoryService extends ChangeNotifier {
   Future<PluginManifest> _authorization(
           String repoUrl, String pluginId, String type) =>
       _serialized(() async {
-        await _requireEnabled(pluginId);
+        await _requireEnabled(repoUrl, pluginId);
         final PluginManifest plugin;
         if (repoUrl == PluginManifest.localRepoUrl) {
           plugin = _localManifest(pluginId, await _localRegistration(pluginId));
@@ -662,7 +700,7 @@ class PluginRepositoryService extends ChangeNotifier {
 
     if (repoUrl == PluginManifest.localRepoUrl) {
       return _serialized(() async {
-        await _requireEnabled(pluginId);
+        await _requireEnabled(repoUrl, pluginId);
         final data = await _localRegistration(pluginId);
         final manifest = _localManifest(pluginId, data);
         checkType(manifest);
@@ -670,7 +708,7 @@ class PluginRepositoryService extends ChangeNotifier {
       });
     }
     final generation = registrationGeneration(repoUrl, pluginId);
-    if (!explicit) await _requireEnabled(pluginId);
+    if (!explicit) await _requireEnabled(repoUrl, pluginId);
     final repo = pluginHttpUri(repoUrl);
     final index = await _subscribedIndex(repo);
     final entry = _subscribedPlugin(repo, index, pluginId,
@@ -680,7 +718,7 @@ class PluginRepositoryService extends ChangeNotifier {
     final firstInstall =
         entry.manifest.schemaVersion == 2 && entry.generation == null;
     final canRestore = explicit && firstInstall;
-    if (explicit && !canRestore) await _requireEnabled(pluginId);
+    if (explicit && !canRestore) await _requireEnabled(repoUrl, pluginId);
     final cached = firstInstall ? null : await _cachedScript(key);
     if (cached != null &&
         entry.manifest.schemaVersion == 2 &&
@@ -690,7 +728,7 @@ class PluginRepositoryService extends ChangeNotifier {
     }
     final code = cached ?? await _download(entry);
     return _serialized(() async {
-      if (!canRestore) await _requireEnabled(pluginId);
+      if (!canRestore) await _requireEnabled(repoUrl, pluginId);
       final active = await _subscribedIndex(repo);
       if (generation != registrationGeneration(repoUrl, pluginId)) {
         throw StateError('Plugin changed during install');
@@ -705,7 +743,8 @@ class PluginRepositoryService extends ChangeNotifier {
         }
       }
       if (firstInstall) {
-        final restore = canRestore && !await isPluginEnabled(pluginId);
+        final restore =
+            canRestore && !await isPluginEnabled(pluginId, repoUrl: repoUrl);
         final runtime = await _activate(entry, code, jsonDecode(active),
             update: false, disabledIndex: restore ? active : null);
         if (room) _roomInstalls.add(entry.manifest);
@@ -737,9 +776,9 @@ class PluginRepositoryService extends ChangeNotifier {
       final indexKey = '$_indexPrefix${plugin.repoUrl}';
       await _storage.setString(indexKey, jsonEncode(index));
       if (disabledIndex != null) {
-        // Publish the verified registration before granting the ID permission again.
+        // Grant only this repository access after the verified registration is durable.
         try {
-          await _storage.setString('plugin.enabled:${plugin.id}', 'true');
+          await _writeEnablement(plugin.id, true, plugin.repoUrl);
         } catch (_) {
           await _storage.setString(indexKey, disabledIndex);
           rethrow;
@@ -749,9 +788,7 @@ class PluginRepositoryService extends ChangeNotifier {
       runtime.dispose();
       rethrow;
     }
-    if (disabledIndex != null) {
-      _changed(null, plugin.id);
-    } else if (update) {
+    if (disabledIndex != null || update) {
       _changed(plugin.repoUrl, plugin.id);
     } else {
       // The reader captures its generation before resolving a missing room source.
@@ -795,7 +832,8 @@ class PluginRepositoryService extends ChangeNotifier {
           if ((entry.manifest.schemaVersion == 2 ||
                   (keys.contains(_cacheKey(entry)) &&
                       await _cachedScript(_cacheKey(entry)) != null)) &&
-              await isPluginEnabled(entry.manifest.id))
+              await isPluginEnabled(entry.manifest.id,
+                  repoUrl: entry.manifest.repoUrl))
             entry,
       ];
       if (installed.isEmpty) continue;
@@ -816,7 +854,7 @@ class PluginRepositoryService extends ChangeNotifier {
       for (final update in updates) {
         final plugin = update.current;
         if (registrationGeneration(plugin.repoUrl, plugin.id) > generation ||
-            !await isPluginEnabled(plugin.id)) {
+            !await isPluginEnabled(plugin.id, repoUrl: plugin.repoUrl)) {
           continue;
         }
         final raw = await _storage.getString('$_indexPrefix${plugin.repoUrl}');
@@ -835,7 +873,6 @@ class PluginRepositoryService extends ChangeNotifier {
 
   Future<PluginManifest> updatePlugin(String pluginId,
       {String? repoUrl}) async {
-    await _requireEnabled(pluginId);
     final matches = (await listPlugins()).where((plugin) =>
         !plugin.isLocalCustom &&
         plugin.id == pluginId &&
@@ -845,6 +882,7 @@ class PluginRepositoryService extends ChangeNotifier {
     }
     if (matches.length > 1) throw StateError('多个仓库包含该插件，请指定仓库地址');
     final current = matches.single;
+    await _requireEnabled(current.repoUrl, pluginId);
     final generation = registrationGeneration(current.repoUrl, pluginId);
     final repo = pluginHttpUri(current.repoUrl);
     final latest = _parse(repo, await _fetch(repo))[pluginId];
@@ -863,7 +901,7 @@ class PluginRepositoryService extends ChangeNotifier {
 
     // Publish just the verified entry, leaving other plugins pinned.
     await _serialized(() async {
-      await _requireEnabled(pluginId);
+      await _requireEnabled(current.repoUrl, pluginId);
       final raw = await _subscribedIndex(repo);
       final index = jsonDecode(raw);
       final installed =

@@ -122,7 +122,7 @@ interface HttpResponse {
 }
 ```
 - 提供简写 `cadence.http.get(url, options?)`、`cadence.http.post(url, body, options?)`。双参数 POST 将 `{query, page}` 等业务对象完整写入正文。仅兼容同时含 `body` 和至少一个请求选项且无其他字段的旧式选项对象。正文恰与旧式对象同形时，显式传第三参 `{}`。
-- 请求地址、重定向目标和相对资源地址在 URI 解析前拒绝原始 ASCII 控制字符（`0x00–0x1F`、`0x7F`）。影视和漫画封面沿用插件 HTTP 的逐跳校验与跨源去头策略。详情替换封面 URL 时仅同源可继承列表的 `coverHeaders`。
+- 请求地址、重定向目标和相对资源地址在 URI 解析前拒绝原始 ASCII 控制字符（`0x00–0x1F`、`0x7F`）。影视和漫画封面沿用插件 HTTP 的逐跳校验与跨源去头策略。详情替换封面 URL 时仅同源可继承列表的 `coverHeaders`。图片缓存键包含 URL 和请求头，加载或解码失败时逐键驱逐，允许原请求重试。
 - **默认请求头**：若插件未显式传入 `User-Agent`，宿主自动填充标准现代浏览器 UA；若 `manifest.baseUrl` 存在且请求目标与 `baseUrl` **同源**，自动补充默认 `Referer: <baseUrl>/`（插件显式指定时可覆盖）。
 - **跨源重定向防泄漏保护（红线 6）**：宿主自行按步处理最多 5 次 `301/302/303/307/308` 重定向，每次跳转均经 `pluginHttpUri` 校验；一旦 `nextUri.origin != currentUri.origin`，宿主强制剥离 `Authorization`、`Cookie`、`Proxy-Authorization`、`X-Api-Key`、`X-Auth-Token` 及带鉴权语义的自定义头后再继续跳转，严禁私有头跨站泄漏。
 - **反盗链与大响应体保护**：拒绝非 `http`/`https` 协议及含 `userInfo` 的地址；响应体截断/拒绝阈值设为 8 MiB，防止大页面冲垮 QuickJS 64 MiB 内存上限。
@@ -243,5 +243,5 @@ Spec v2 对标 Mihon 扩展商店模型，在保持 `repo_url` 以 `.json` 结�
 | **v2 仓库**（`schemaVersion: 2`） | **仅拉取并保存轻量 `index.v2.json` 目录快照**，绝不自动下载或执行任何 JS 脚本。 | **仅限已显式安装且处于启用态的扩展**（`listInstalledPlugins()`）。 | `installPlugin(repoUrl, pluginId)`：查目录 → 下载脚本（禁重定向）→ **强制核对 `sha256`** → QuickJS 校验 `manifest` 与 `capabilities` 对应导出 → 写入受登记代次保护的脚本缓存并登记安装记录。<br>`uninstallPlugin(repoUrl, pluginId)`：立即撤权、递增 `registrationGeneration`、移除安装记录与脚本缓存，使阅读页表/搜索命中与在途下载全部失效。<br>`updatePlugin(pluginId, repoUrl)`：仅检查已安装扩展，下载新脚本并通过 `sha256` + QuickJS 校验后原子切换。 |
 
 - **共看缺源对齐（v2 仓库）**：房间 `LOAD_MEDIA` 仅可补装已订阅仓库中未停用且未主动卸载的扩展。通过同源下载、`sha256` 与 QuickJS 校验并登记后，影视和漫画均立即同步商店已安装记录并递增 `catalogRevision`。未订阅仓库抛出 `RepositoryNotSubscribedError`。
-- **主动重装**：停用后卸载保留按插件 ID 共享的禁用标记。用户主动重新安装时，宿主重新下载并验证脚本，在登记成功后恢复启用。自动对齐和后台调用始终受禁用标记约束。
+- **主动重装**：停用后卸载保留按仓库地址与插件 ID 隔离的禁用标记。用户主动重新安装时，宿主重新下载并验证脚本，在登记成功后仅恢复该仓库内的扩展。自动对齐和后台调用始终受禁用标记约束。
 - **与 Wave 4/5 撤权防回归一致**：任何 `unsubscribe`、`uninstallPlugin`、`setPluginEnabled(..., false)` 或 `updatePlugin` 均在串行区内先提交核心授权变更并递增 `registrationGeneration`，再清理缓存与通知 UI；UI 层收到 `catalogRevision` 变更后立即作废旧影视/漫画查询、清空旧详情与未授权命中。

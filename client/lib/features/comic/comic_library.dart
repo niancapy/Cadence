@@ -22,7 +22,8 @@ Future<void> initializeComicDemo(PluginHubController plugins) async {
   final installed = await repository.listPlugins();
   if (!installed.any((p) => p.id == id && p.repoUrl == 'local://custom') &&
       !plugins.localPlugins.any((p) => p.manifest.id == id) &&
-      await repository.isPluginEnabled(id)) {
+      await repository.isPluginEnabled(id,
+          repoUrl: PluginHubController.localPluginRepoUrl)) {
     await plugins.importLocalPlugin(
         id: id, name: '离线漫画演示源', code: comicDemoSource);
   }
@@ -216,7 +217,7 @@ Future<void> restoreComicLibrary(ComicHubController hub, LocalComicStore store,
   for (final plugin in plugins) {
     if (plugin.type == 'comic' &&
         (repository.showNsfw || !plugin.nsfw) &&
-        await repository.isPluginEnabled(plugin.id)) {
+        await repository.isPluginEnabled(plugin.id, repoUrl: plugin.repoUrl)) {
       enabledComicKeys.add((plugin.repoUrl, plugin.id));
     }
   }
