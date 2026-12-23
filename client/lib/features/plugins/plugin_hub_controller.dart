@@ -399,6 +399,14 @@ class PluginHubController extends ChangeNotifier {
   List<PluginManifest> get enabledVideoPlugins =>
       enabledPlugins.where((plugin) => plugin.type == 'video').toList();
 
+  List<PluginManifest> get enabledComicPlugins =>
+      enabledPlugins.where((plugin) => plugin.type == 'comic').toList();
+
+  bool isComicPluginAuthorizedAndEnabled(String repoUrl, String pluginId) =>
+      enabledComicPlugins.any(
+        (plugin) => plugin.repoUrl == repoUrl && plugin.id == pluginId,
+      );
+
   List<PluginManifest> get enabledPlugins =>
       allPlugins.where(isPluginEnabled).toList();
 
@@ -830,7 +838,7 @@ class PluginHubController extends ChangeNotifier {
               id: trimmedId,
               name: trimmedName,
               version: '1.0.0',
-              type: 'video',
+              type: declaresComic(trimmedCode) ? 'comic' : 'video',
               repoUrl: localPluginRepoUrl,
             );
 

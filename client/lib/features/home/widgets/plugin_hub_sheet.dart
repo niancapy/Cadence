@@ -206,10 +206,14 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   bool _searching = false;
   bool _hasRunSearch = false;
   String? _searchError;
+  bool _videoAllFailed = false;
+  int _videoFailedCount = 0;
+  int _lastVideoSearchedCount = 0;
   List<PluginSearchHit> _hits = const [];
   List<PluginHubSearchFailure> _partialFailures = const [];
   bool _partialBannerDismissed = false;
   int _searchGeneration = 0;
+  int _lastObservedCatalogRevision = 0;
 
   PluginSearchHit? _activeHit;
   MediaDetail? _activeDetail;
@@ -220,6 +224,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   @override
   void initState() {
     super.initState();
+    _lastObservedCatalogRevision = widget.pluginHub.catalogRevision;
     _activeSection = widget.isModal || widget.initialQuery.trim().isNotEmpty
         ? _PluginHubSection.search
         : _PluginHubSection.installed;
@@ -231,8 +236,20 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     }
   }
 
-  void _onHubChanged() {
-    if (!mounted) return;
+  void _invalidateSearchForCatalogChange() {
+    _searchGeneration++;
+    _searching = false;
+    _searchError = null;
+    _videoAllFailed = false;
+    _videoFailedCount = 0;
+    _lastVideoSearchedCount = 0;
+    _hits = const [];
+    _partialFailures = const [];
+    _partialBannerDismissed = false;
+    _activeHit = null;
+    _activeDetail = null;
+    _detailError = null;
+    widget.comicHub?.cancelSearch();
     final selected = _selectedPlugin;
     if (selected != null) {
       final stillEnabled = widget.pluginHub.enabledVideoPlugins.any(
@@ -240,6 +257,31 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
       );
       if (!stillEnabled) {
         _selectedPlugin = null;
+      }
+    }
+    if (_activeSection == _PluginHubSection.search) {
+      _hasRunSearch = true;
+      unawaited(_runSearch(_searchCtrl.text));
+    } else {
+      _hasRunSearch = false;
+    }
+  }
+
+  void _onHubChanged() {
+    if (!mounted) return;
+    final currentRevision = widget.pluginHub.catalogRevision;
+    if (currentRevision != _lastObservedCatalogRevision) {
+      _lastObservedCatalogRevision = currentRevision;
+      _invalidateSearchForCatalogChange();
+    } else {
+      final selected = _selectedPlugin;
+      if (selected != null) {
+        final stillEnabled = widget.pluginHub.enabledVideoPlugins.any(
+          (p) => p.id == selected.id && p.repoUrl == selected.repoUrl,
+        );
+        if (!stillEnabled) {
+          _selectedPlugin = null;
+        }
       }
     }
     setState(() {});
@@ -348,7 +390,6 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
       _activeDetail = null;
       _detailError = null;
     }
-    await _runSearch(_searchCtrl.text);
   }
 
   Future<void> _removeRepo(String repoUrl) async {
@@ -428,6 +469,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     setState(() {
       _searching = true;
       _searchError = null;
+      _videoAllFailed = false;
+      _videoFailedCount = 0;
+      _lastVideoSearchedCount = 0;
       _partialFailures = const [];
       _partialBannerDismissed = false;
       _activeHit = null;
@@ -447,15 +491,20 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
         onlyPlugin: _selectedPlugin,
       );
       if (!mounted || generation != _searchGeneration) return;
+      _lastVideoSearchedCount = result.searchedSourceCount;
       if (result.allFailed) {
         setState(() {
           _hits = const [];
+          _videoAllFailed = true;
+          _videoFailedCount = result.failures.length;
           _partialFailures = const [];
           _searchError = result.failures.first.message;
         });
       } else {
         setState(() {
           _hits = result.hits;
+          _videoAllFailed = false;
+          _videoFailedCount = 0;
           _partialFailures =
               result.hasPartialFailure ? result.failures : const [];
           _searchError = null;
@@ -463,11 +512,19 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
       }
     } on PluginHubException catch (e) {
       if (mounted && generation == _searchGeneration) {
-        setState(() => _searchError = e.message);
+        setState(() {
+          _videoAllFailed = true;
+          _videoFailedCount = 1;
+          _searchError = e.message;
+        });
       }
     } catch (e) {
       if (mounted && generation == _searchGeneration) {
-        setState(() => _searchError = PluginHubController.formatPluginError(e));
+        setState(() {
+          _videoAllFailed = true;
+          _videoFailedCount = 1;
+          _searchError = PluginHubController.formatPluginError(e);
+        });
       }
     } finally {
       if (mounted && generation == _searchGeneration) {
@@ -1264,319 +1321,393 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     );
   }
 
+  List<ComicShelfEntry> _authorizedComicHitsForQuery(String query) {
+    final comicHub = widget.comicHub;
+    if (comicHub == null || _selectedPlugin != null) {
+      return const [];
+    }
+    final hubHasComicManifests =
+        widget.pluginHub.allPlugins.any((p) => p.type == 'comic');
+    final enabledComics = widget.pluginHub.enabledComicPlugins;
+    if (comicHub.hasRemoteSearchCallback) {
+      if (enabledComics.isEmpty) return const [];
+      final raw = query.isEmpty
+          ? comicHub.allComics
+          : comicHub.remoteResultsForQuery(query);
+      return raw
+          .where(
+            (c) => widget.pluginHub
+                .isComicPluginAuthorizedAndEnabled(c.repoUrl, c.pluginId),
+          )
+          .toList(growable: false);
+    }
+    final raw =
+        query.isEmpty ? comicHub.allComics : comicHub.resultsForQuery(query);
+    if (!hubHasComicManifests) {
+      return raw;
+    }
+    return raw
+        .where(
+          (c) => widget.pluginHub
+              .isComicPluginAuthorizedAndEnabled(c.repoUrl, c.pluginId),
+        )
+        .toList(growable: false);
+  }
+
   Widget _buildSearchAndDetailSection(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final enabledPlugins = widget.pluginHub.enabledVideoPlugins;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('跨源聚合搜索', style: theme.textTheme.titleMedium),
-        const SizedBox(height: 12),
-        if (enabledPlugins.length > 1) ...[
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              ChoiceChip(
-                key: const ValueKey('plugin_source_chip_all'),
-                selected: _selectedPlugin == null,
-                label: const Text('全部扩展'),
-                onSelected: (_) {
-                  setState(() => _selectedPlugin = null);
-                  _runSearch(_searchCtrl.text);
-                },
-              ),
-              for (final plugin in enabledPlugins)
-                ChoiceChip(
-                  key: ValueKey(
-                    'plugin_source_chip_${plugin.repoUrl}_${plugin.id}',
-                  ),
-                  selected: _selectedPlugin != null &&
-                      plugin.id == _selectedPlugin!.id &&
-                      plugin.repoUrl == _selectedPlugin!.repoUrl,
-                  label: Text(_displayPluginName(plugin)),
-                  onSelected: (_) {
-                    setState(() => _selectedPlugin = plugin);
-                    _runSearch(_searchCtrl.text);
-                  },
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-        ],
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                key: const ValueKey('plugin_hub_search_input'),
-                controller: _searchCtrl,
-                onSubmitted: _runSearch,
-                decoration: InputDecoration(
-                  hintText: widget.comicHub != null
-                      ? '搜索全扩展影视与漫画…'
-                      : '搜索媒体名称…',
-                  filled: true,
-                  fillColor: colorScheme.surfaceContainer,
-                  prefixIcon: const Icon(Icons.search_rounded, size: 19),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(999),
-                    borderSide: BorderSide.none,
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(999),
-                    borderSide: BorderSide.none,
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(999),
-                    borderSide:
-                        BorderSide(color: colorScheme.primary, width: 1.5),
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            FilledButton(
-              key: const ValueKey('plugin_hub_search_btn'),
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(64, 48),
-              ),
-              onPressed: _searching ? null : () => _runSearch(_searchCtrl.text),
-              child: const Text('搜索'),
-            ),
-          ],
-        ),
-        if (_partialFailures.isNotEmpty && !_partialBannerDismissed) ...[
-          const SizedBox(height: 12),
-          PartialSearchFailureBanner(
-            failedCount: _partialFailures.length,
-            onRetry: () => _runSearch(_searchCtrl.text),
-            onDismiss: () => setState(() => _partialBannerDismissed = true),
-          ),
-        ],
-        const SizedBox(height: 16),
-        if (_activeHit != null)
-          _buildDetailView(context, _activeHit!)
-        else
-          _buildSearchResultsList(context),
-      ],
-    );
-  }
-
-  Widget _buildComicSearchGroup(BuildContext context) {
-    final comicHub = widget.comicHub;
-    if (comicHub == null || _selectedPlugin != null) {
-      return const SizedBox.shrink();
-    }
     return AnimatedBuilder(
-      animation: comicHub,
+      animation: Listenable.merge([
+        widget.pluginHub,
+        if (widget.comicHub != null) widget.comicHub!,
+      ]),
       builder: (context, _) {
         final query = _searchCtrl.text.trim();
-        final comics = query.isEmpty
-            ? comicHub.allComics
-            : comicHub.resultsForQuery(query);
-        if (comics.isEmpty && !comicHub.isSearching) {
-          return const SizedBox.shrink();
-        }
-        final theme = Theme.of(context);
-        final colorScheme = theme.colorScheme;
-        return Padding(
-          key: const ValueKey('plugin_hub_comic_results'),
-          padding: const EdgeInsets.only(top: 18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+        final comicHub = widget.comicHub;
+        final includeComics = comicHub != null && _selectedPlugin == null;
+        final comicSearching = includeComics && comicHub.isSearching;
+        final anySearching = _searching || comicSearching;
+
+        final enabledComicPlugins = widget.pluginHub.enabledComicPlugins;
+        final hasOfflineDemoComics = includeComics &&
+            !comicHub.hasRemoteSearchCallback &&
+            widget.pluginHub.allPlugins.every((p) => p.type != 'comic') &&
+            comicHub.allComics.isNotEmpty;
+        final hasAnyComicSources =
+            includeComics && (enabledComicPlugins.isNotEmpty || hasOfflineDemoComics);
+        final hasAnyVideoSources = _selectedPlugin != null
+            ? widget.pluginHub.isPluginEnabled(_selectedPlugin!)
+            : enabledPlugins.isNotEmpty;
+        final hasAnyEnabledSources = hasAnyVideoSources || hasAnyComicSources;
+
+        final comicHits = _authorizedComicHitsForQuery(query);
+        final hasVideoHits = _hits.isNotEmpty;
+        final hasComicHits = comicHits.isNotEmpty;
+        final hasAnyHits = hasVideoHits || hasComicHits;
+
+        final videoFailureCount =
+            _videoAllFailed ? _videoFailedCount : _partialFailures.length;
+        final comicFailureCount = (includeComics &&
+                query.isNotEmpty &&
+                comicHub.lastRemoteQuery.toLowerCase() == query.toLowerCase())
+            ? comicHub.searchFailureCount
+            : 0;
+        final totalFailureCount = videoFailureCount + comicFailureCount;
+
+        final searchedComicCount = includeComics && query.isNotEmpty
+            ? (enabledComicPlugins.isNotEmpty
+                ? enabledComicPlugins.length
+                : (comicFailureCount > 0 ? comicFailureCount : 0))
+            : 0;
+        final totalSearchedSources =
+            _lastVideoSearchedCount + searchedComicCount;
+        final allSearchedFailed = !anySearching &&
+            !hasAnyHits &&
+            totalFailureCount > 0 &&
+            (totalSearchedSources == 0 ||
+                totalFailureCount >= totalSearchedSources);
+        final showPartialBanner = totalFailureCount > 0 &&
+            !_partialBannerDismissed &&
+            !allSearchedFailed;
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('跨源聚合搜索', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 12),
+            if (enabledPlugins.length > 1) ...[
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
-                  Text('漫画扩展', style: theme.textTheme.titleSmall),
-                  const SizedBox(width: 8),
-                  Text(
-                    '${comics.length} 部',
-                    style: CadenceTypography.tabular(
-                      theme.textTheme.labelSmall ?? const TextStyle(),
-                    ),
+                  ChoiceChip(
+                    key: const ValueKey('plugin_source_chip_all'),
+                    selected: _selectedPlugin == null,
+                    label: const Text('全部扩展'),
+                    onSelected: (_) {
+                      setState(() => _selectedPlugin = null);
+                      _runSearch(_searchCtrl.text);
+                    },
                   ),
+                  for (final plugin in enabledPlugins)
+                    ChoiceChip(
+                      key: ValueKey(
+                        'plugin_source_chip_${plugin.repoUrl}_${plugin.id}',
+                      ),
+                      selected: _selectedPlugin != null &&
+                          plugin.id == _selectedPlugin!.id &&
+                          plugin.repoUrl == _selectedPlugin!.repoUrl,
+                      label: Text(_displayPluginName(plugin)),
+                      onSelected: (_) {
+                        setState(() => _selectedPlugin = plugin);
+                        _runSearch(_searchCtrl.text);
+                      },
+                    ),
                 ],
               ),
-              const SizedBox(height: 10),
-              if (comicHub.isSearching && comics.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 16),
-                  child: Center(
-                    child: SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+              const SizedBox(height: 12),
+            ],
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('plugin_hub_search_input'),
+                    controller: _searchCtrl,
+                    onSubmitted: _runSearch,
+                    decoration: InputDecoration(
+                      hintText: widget.comicHub != null
+                          ? '搜索全扩展影视与漫画…'
+                          : '搜索媒体名称…',
+                      filled: true,
+                      fillColor: colorScheme.surfaceContainer,
+                      prefixIcon: const Icon(Icons.search_rounded, size: 19),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(999),
+                        borderSide: BorderSide.none,
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(999),
+                        borderSide: BorderSide.none,
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(999),
+                        borderSide:
+                            BorderSide(color: colorScheme.primary, width: 1.5),
+                      ),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
                     ),
                   ),
-                )
-              else
-                Material(
-                  color: colorScheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(16),
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    children: [
-                      for (var i = 0; i < comics.length; i++) ...[
-                        if (i > 0)
-                          const Divider(height: 1, indent: 68, endIndent: 16),
-                        ListTile(
-                          key: ValueKey(
-                            'plugin_comic_hit_${comics[i].mediaId}',
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 4,
-                          ),
-                          onTap: () {
-                            if (widget.onOpenComicDetail != null) {
-                              widget.onOpenComicDetail!(comics[i]);
-                            } else if (widget.onOpenComicReader != null) {
-                              widget.onOpenComicReader!(comics[i]);
-                            }
-                          },
-                          leading: ClipRRect(
-                            borderRadius: BorderRadius.circular(7),
-                            child: SizedBox(
-                              width: 36,
-                              height: 50,
-                              child: ComicCoverArtwork(
-                                comic: comics[i],
-                                showMonogram: false,
-                              ),
-                            ),
-                          ),
-                          title: Text(
-                            comics[i].title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: Text(
-                            [
-                              if (comics[i].author.isNotEmpty) comics[i].author,
-                              comics[i].sourceLabel,
-                            ].join(' · '),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          trailing: Icon(
-                            Icons.chevron_right_rounded,
-                            size: 20,
-                            color: colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
                 ),
+                const SizedBox(width: 10),
+                FilledButton(
+                  key: const ValueKey('plugin_hub_search_btn'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(64, 48),
+                  ),
+                  onPressed:
+                      anySearching ? null : () => _runSearch(_searchCtrl.text),
+                  child: const Text('搜索'),
+                ),
+              ],
+            ),
+            if (showPartialBanner) ...[
+              const SizedBox(height: 12),
+              PartialSearchFailureBanner(
+                failedCount: totalFailureCount,
+                onRetry: () => _runSearch(_searchCtrl.text),
+                onDismiss: () =>
+                    setState(() => _partialBannerDismissed = true),
+              ),
             ],
-          ),
+            const SizedBox(height: 16),
+            if (_activeHit != null)
+              _buildDetailView(context, _activeHit!)
+            else
+              _buildSearchResultsList(
+                context,
+                hasAnyEnabledSources: hasAnyEnabledSources,
+                anySearching: anySearching,
+                comicSearching: comicSearching,
+                allSearchedFailed: allSearchedFailed,
+                comicHits: comicHits,
+              ),
+          ],
         );
       },
     );
   }
 
-  Widget _buildSearchResultsList(BuildContext context) {
+  Widget _buildComicSearchGroup(
+    BuildContext context, {
+    required List<ComicShelfEntry> comics,
+    required bool comicSearching,
+    required bool topPadding,
+  }) {
+    if (comics.isEmpty && !comicSearching) {
+      return const SizedBox.shrink();
+    }
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final comicSection = _buildComicSearchGroup(context);
-
-    if (widget.pluginHub.enabledVideoPlugins.isEmpty) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Padding(
+      key: const ValueKey('plugin_hub_comic_results'),
+      padding: EdgeInsets.only(top: topPadding ? 18 : 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            key: const ValueKey('plugin_hub_no_enabled_sources'),
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
-            decoration: BoxDecoration(
+          Row(
+            children: [
+              Text('漫画扩展', style: theme.textTheme.titleSmall),
+              const SizedBox(width: 8),
+              Text(
+                '${comics.length} 部',
+                style: CadenceTypography.tabular(
+                  theme.textTheme.labelSmall ?? const TextStyle(),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (comicSearching && comics.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Center(
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            )
+          else
+            Material(
               color: colorScheme.surfaceContainerLow,
               borderRadius: BorderRadius.circular(16),
-            ),
-            child: Column(
-              children: [
-                Text('暂无已启用的扩展', style: theme.textTheme.titleSmall),
-                const SizedBox(height: 4),
-                Text(
-                  '开启「已安装扩展」中的任意开关即可恢复检索',
-                  style: theme.textTheme.bodySmall,
-                ),
-              ],
-            ),
-          ),
-          comicSection,
-        ],
-      );
-    }
-
-    if (_searching) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 28),
-            child: Center(
-              child: SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  for (var i = 0; i < comics.length; i++) ...[
+                    if (i > 0)
+                      const Divider(height: 1, indent: 68, endIndent: 16),
+                    ListTile(
+                      key: ValueKey('plugin_comic_hit_${comics[i].bookKey}'),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 4,
+                      ),
+                      onTap: () {
+                        if (widget.onOpenComicDetail != null) {
+                          widget.onOpenComicDetail!(comics[i]);
+                        } else if (widget.onOpenComicReader != null) {
+                          widget.onOpenComicReader!(comics[i]);
+                        }
+                      },
+                      leading: ClipRRect(
+                        borderRadius: BorderRadius.circular(7),
+                        child: SizedBox(
+                          width: 36,
+                          height: 50,
+                          child: ComicCoverArtwork(
+                            comic: comics[i],
+                            showMonogram: false,
+                          ),
+                        ),
+                      ),
+                      title: Text(
+                        comics[i].title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        [
+                          if (comics[i].author.isNotEmpty) comics[i].author,
+                          comics[i].sourceLabel,
+                        ].join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: Icon(
+                        Icons.chevron_right_rounded,
+                        size: 20,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
-          ),
-          comicSection,
         ],
+      ),
+    );
+  }
+
+  Widget _buildSearchResultsList(
+    BuildContext context, {
+    required bool hasAnyEnabledSources,
+    required bool anySearching,
+    required bool comicSearching,
+    required bool allSearchedFailed,
+    required List<ComicShelfEntry> comicHits,
+  }) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final hasVideoHits = _hits.isNotEmpty;
+    final hasComicHits = comicHits.isNotEmpty;
+    final hasAnyHits = hasVideoHits || hasComicHits;
+
+    if (!hasAnyEnabledSources) {
+      return Container(
+        key: const ValueKey('plugin_hub_no_enabled_sources'),
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Column(
+          children: [
+            Text('暂无已启用的扩展', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 4),
+            Text(
+              '开启「已安装扩展」中的任意开关即可恢复检索',
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
+        ),
       );
     }
 
-    if (_searchError != null) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            key: const ValueKey('plugin_hub_search_error'),
-            width: double.infinity,
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: colorScheme.errorContainer,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    _searchError!,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onErrorContainer,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                OutlinedButton(
-                  onPressed: () => _runSearch(_searchCtrl.text),
-                  child: const Text('重试'),
-                ),
-              ],
-            ),
+    if (anySearching && !hasAnyHits) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 28),
+        child: Center(
+          child: SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(strokeWidth: 2),
           ),
-          comicSection,
-        ],
+        ),
       );
     }
 
-    if (_hits.isEmpty) {
-      final hasComicHits = widget.comicHub != null &&
-          _selectedPlugin == null &&
-          (_searchCtrl.text.trim().isEmpty
-              ? widget.comicHub!.allComics.isNotEmpty
-              : widget.comicHub!.resultsForQuery(_searchCtrl.text).isNotEmpty);
-      if (hasComicHits) {
-        return comicSection;
-      }
+    if (allSearchedFailed) {
+      final errorText = _searchError ??
+          widget.comicHub?.searchError ??
+          '扩展检索失败，请检查授权与网络连接';
+      return Container(
+        key: const ValueKey('plugin_hub_search_error'),
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: colorScheme.errorContainer,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                errorText,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onErrorContainer,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            OutlinedButton(
+              onPressed: () => _runSearch(_searchCtrl.text),
+              child: const Text('重试'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (!hasAnyHits) {
       return Container(
         key: const ValueKey('plugin_hub_empty_search'),
         width: double.infinity,
@@ -1604,54 +1735,75 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Material(
-          key: const ValueKey('plugin_hub_results'),
-          color: colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(16),
-          clipBehavior: Clip.antiAlias,
-          child: Column(
-            children: [
-              for (int i = 0; i < _hits.length; i++) ...[
-                if (i > 0) const Divider(height: 1, indent: 16, endIndent: 16),
-                Builder(
-                  builder: (context) {
-                    final hit = _hits[i];
-                    final subtitleParts = <String>[
-                      if (hit.item.remark.isNotEmpty) hit.item.remark,
-                      if (showSourceLabel) _displayPluginName(hit.plugin),
-                    ];
-                    return ListTile(
-                      key: ValueKey('plugin_search_hit_${hit.item.mediaId}'),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 4,
-                      ),
-                      onTap: () => _openHitDetail(hit),
-                      title: Text(
-                        hit.item.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: subtitleParts.isNotEmpty
-                          ? Text(
-                              subtitleParts.join(' · '),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            )
-                          : null,
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        size: 20,
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    );
-                  },
-                ),
+        if (hasVideoHits)
+          Material(
+            key: const ValueKey('plugin_hub_results'),
+            color: colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(16),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (int i = 0; i < _hits.length; i++) ...[
+                  if (i > 0)
+                    const Divider(height: 1, indent: 16, endIndent: 16),
+                  Builder(
+                    builder: (context) {
+                      final hit = _hits[i];
+                      final subtitleParts = <String>[
+                        if (hit.item.remark.isNotEmpty) hit.item.remark,
+                        if (showSourceLabel) _displayPluginName(hit.plugin),
+                      ];
+                      return ListTile(
+                        key: ValueKey(
+                          'plugin_search_hit_${hit.plugin.repoUrl}::${hit.plugin.id}::${hit.item.mediaId}',
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 18,
+                          vertical: 4,
+                        ),
+                        onTap: () => _openHitDetail(hit),
+                        title: Text(
+                          hit.item.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: subtitleParts.isNotEmpty
+                            ? Text(
+                                subtitleParts.join(' · '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              )
+                            : null,
+                        trailing: Icon(
+                          Icons.chevron_right_rounded,
+                          size: 20,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      );
+                    },
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
-        ),
-        comicSection,
+        if (hasComicHits || comicSearching)
+          _buildComicSearchGroup(
+            context,
+            comics: comicHits,
+            comicSearching: comicSearching,
+            topPadding: hasVideoHits,
+          ),
+        if (_searching && hasComicHits && !hasVideoHits)
+          const Padding(
+            padding: EdgeInsets.only(top: 16),
+            child: Center(
+              child: SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            ),
+          ),
       ],
     );
   }

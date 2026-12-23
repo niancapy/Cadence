@@ -1,15 +1,59 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:cadence_client/core/comic/comic_models.dart';
+import 'package:cadence_client/core/plugin/comic_demo.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
+import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:cadence_client/features/comic/comic_detail_page.dart';
 import 'package:cadence_client/features/comic/comic_hub_controller.dart';
+import 'package:cadence_client/features/comic/comic_library.dart';
+import 'package:cadence_client/features/comic/comic_ui_models.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
+import 'package:cadence_client/features/home/widgets/plugin_hub_sheet.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
+import 'package:cadence_client/main.dart' show createPluginHub;
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/plugin/test_runtime.dart';
 import '../test_helpers.dart';
+
+class _FailingListWritePrefs extends Fake implements SharedPreferences {
+  final Map<String, Object> _store = <String, Object>{};
+  bool failSetStringList = false;
+
+  @override
+  String? getString(String key) => _store[key] as String?;
+
+  @override
+  List<String>? getStringList(String key) =>
+      (_store[key] as List<String>?)?.toList();
+
+  @override
+  Future<bool> setString(String key, String value) async {
+    _store[key] = value;
+    return true;
+  }
+
+  @override
+  Future<bool> setStringList(String key, List<String> value) async {
+    if (failSetStringList) return false;
+    _store[key] = List<String>.from(value);
+    return true;
+  }
+
+  @override
+  Future<bool> remove(String key) async {
+    _store.remove(key);
+    return true;
+  }
+}
 
 void main() {
   setUp(() {
@@ -346,14 +390,22 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.byKey(const ValueKey('plugin_comic_hit_river')),
+        find.byKey(
+          const ValueKey('plugin_comic_hit_local://custom::mock_comic_demo::river'),
+        ),
         findsOneWidget,
       );
 
       await tester.ensureVisible(
-        find.byKey(const ValueKey('plugin_comic_hit_river')),
+        find.byKey(
+          const ValueKey('plugin_comic_hit_local://custom::mock_comic_demo::river'),
+        ),
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_comic_hit_river')));
+      await tester.tap(
+        find.byKey(
+          const ValueKey('plugin_comic_hit_local://custom::mock_comic_demo::river'),
+        ),
+      );
       await tester.pumpAndSettle();
 
       expect(find.byType(ComicDetailPage), findsOneWidget);
@@ -440,6 +492,790 @@ void main() {
           await player.dispose();
         }
       }
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      tester.view.resetViewPadding();
+      tester.view.resetPadding();
+    });
+  });
+
+  group('UI/UX v2 independent review P1 regressions (all 5 items)', () {
+    setUpAll(buildQuickJs);
+
+    Future<void> settleQuickJsSearch(
+      WidgetTester tester,
+      ComicHubController hub,
+    ) async {
+      for (var i = 0; i < 60 && hub.isSearching; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 15)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    testWidgets(
+        'P1-1: delayed remote comic hit renders after empty video search, works with empty local shelf, and comic-only mode does not report no enabled extensions',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final comicGate = Completer<ComicSearchResult>();
+      final pluginHub = PluginHubController(
+        onSearchPlugin: (plugin, keyword) async => const [],
+      );
+      await pluginHub.importLocalPlugin(
+        name: '远端漫画扩展',
+        id: 'remote_comic_ext',
+        code:
+            "globalThis.manifest = { id: 'remote_comic_ext', name: '远端漫画扩展', version: '1.0.0', type: 'comic' };\n"
+            'async function search(){} async function getDetail(){} async function getChapterPages(){}',
+      );
+
+      // Empty local bookshelf; remote comic resolves AFTER video returns empty.
+      final comicHub = ComicHubController(
+        initialComics: const [],
+        onSearchComicsDetailed: (query) => comicGate.future,
+      );
+      addTearDown(() {
+        comicHub.dispose();
+        pluginHub.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: pluginHub,
+              comicHub: comicHub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        '星夜',
+      );
+      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Video already returned empty, comic is still in-flight -> MUST NOT show empty state
+      expect(find.byKey(const ValueKey('plugin_hub_empty_search')), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      // Delayed remote comic resolves -> immediately renders hit
+      comicGate.complete(
+        const ComicSearchResult(
+          items: [
+            ComicShelfEntry(
+              pluginId: 'remote_comic_ext',
+              repoUrl: 'local://custom',
+              mediaId: 'star_train',
+              title: '星夜列车',
+              sourceLabel: '远端漫画扩展',
+              isFavorited: false,
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('plugin_hub_empty_search')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('plugin_hub_comic_results')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(
+          const ValueKey(
+            'plugin_comic_hit_local://custom::remote_comic_ext::star_train',
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('星夜列车'), findsOneWidget);
+
+      // Disable all video extensions leaving ONLY the comic extension enabled ->
+      // MUST NOT show「暂无已启用的扩展」
+      await pluginHub.setPluginEnabled(
+        PluginHubController.builtInDemoManifest,
+        false,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('plugin_hub_no_enabled_sources')),
+        findsNothing,
+      );
+      expect(find.text('暂无已启用的扩展'), findsNothing);
+      expect(find.text('星夜列车'), findsOneWidget);
+    });
+
+    testWidgets(
+        'P1-2a: unsubscribing comic repo while update check is pending invalidates stale comic search hits cleanly',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      const repoUrl = 'https://comics.cadence.test/index.json';
+      const scriptUrl = 'https://comics.cadence.test/star.js';
+      const starScript = '''
+globalThis.manifest = { id: 'star_comic', name: '星夜漫画源', version: '1.0.0', type: 'comic' };
+globalThis.search = async (q) => {
+  return [{ mediaId: 'star_01', title: '星夜列车', cover: '', remark: '连载中' }];
+};
+globalThis.getDetail = async (id) => {
+  return { title: '星夜列车', cover: '', desc: '', chapters: [{ chapter_id: 'c1', title: '第1话', index: 0 }] };
+};
+globalThis.getChapterPages = async (c) => ({ pages: [] });
+''';
+
+      Completer<void>? updateGate;
+      var indexCalls = 0;
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) async {
+            final url = options.uri.toString();
+            if (url == repoUrl) {
+              indexCalls++;
+              final gate = updateGate;
+              if (indexCalls == 2 && gate != null) {
+                await gate.future;
+              }
+              handler.resolve(
+                Response<String>(
+                  requestOptions: options,
+                  statusCode: 200,
+                  data: jsonEncode({
+                    'plugins': [
+                      {
+                        'id': 'star_comic',
+                        'name': '星夜漫画源',
+                        'version': indexCalls >= 2 ? '2.0.0' : '1.0.0',
+                        'type': 'comic',
+                        'script_url': './star.js',
+                      },
+                    ],
+                  }),
+                ),
+              );
+              return;
+            }
+            if (url == scriptUrl) {
+              handler.resolve(
+                Response<String>(
+                  requestOptions: options,
+                  statusCode: 200,
+                  data: starScript,
+                ),
+              );
+              return;
+            }
+            handler.resolve(
+              Response<String>(
+                requestOptions: options,
+                statusCode: 404,
+                data: 'not found',
+              ),
+            );
+          },
+        ),
+      );
+
+      final storage = MemoryStorage();
+      final repo = PluginRepositoryService(dio: dio, storage: storage);
+      final pluginHub = createPluginHub(repo);
+      final localComic = createLocalComic(repo);
+      final comicHub = createComicHub(repo, localComic);
+      addTearDown(() {
+        comicHub.dispose();
+        localComic.dispose();
+        pluginHub.dispose();
+        repo.dispose();
+        dio.close(force: true);
+      });
+
+      await tester.runAsync(() async {
+        await pluginHub.subscribeRepository(repoUrl);
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: pluginHub,
+              comicHub: comicHub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Search in 探索与搜索 -> finds 星夜列车
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        '星夜',
+      );
+      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.pump();
+      await settleQuickJsSearch(tester, comicHub);
+      expect(find.text('星夜列车'), findsOneWidget);
+
+      // Go back to 已安装扩展 -> start update check (suspended) -> unsubscribe repo
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_installed')));
+      await tester.pumpAndSettle();
+
+      await tester.runAsync(() async {
+        updateGate = Completer<void>();
+        final updateFuture = pluginHub.checkForUpdates();
+        // Yield so checkForUpdates() reaches the suspended index request.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await pluginHub.removeRepository(repoUrl);
+        updateGate!.complete();
+        await updateFuture;
+      });
+      await restoreComicLibrary(comicHub, localComic.store, repo);
+      await tester.pumpAndSettle();
+
+      // Return to 探索与搜索 -> stale hit MUST be 0
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester.pumpAndSettle();
+      expect(find.text('星夜列车'), findsNothing);
+      expect(
+        find.byKey(
+          const ValueKey('plugin_comic_hit_$repoUrl::star_comic::star_01'),
+        ),
+        findsNothing,
+      );
+    });
+
+    testWidgets(
+        'P1-2b: removing local comic, disabling comic with failing SharedPreferences write, and disabling favorited comic source all exclude hits from Extensions while keeping user Favorites',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final prefsStore = _FailingListWritePrefs();
+
+      final storage = MemoryStorage();
+      final repo = PluginRepositoryService(storage: storage);
+      final pluginHub = PluginHubController(
+        repositoryService: repo,
+        prefsProvider: () async => prefsStore,
+        onPluginToggle: (plugin, enabled) =>
+            repo.setPluginEnabled(plugin.id, enabled),
+        onUnsubscribeRepo: repo.unsubscribe,
+        onImportLocalPlugin: ({required id, required name, required code}) =>
+            repo.importComicDemo(),
+        onRemoveLocalPlugin: (plugin) => repo.removeLocalPlugin(plugin.id),
+      );
+      late final localComic = createLocalComic(repo);
+      late final comicHub = createComicHub(repo, localComic);
+      final player = FakePlayer();
+      final localPlayer = createTestLocalPlayer(player: player);
+      late final session = SyncSessionController(
+        localPlayer: localPlayer,
+        localComic: localComic,
+      );
+
+      await tester.runAsync(() async {
+        await pluginHub.importLocalPlugin(
+          id: 'mock_comic_demo',
+          name: '离线漫画演示源',
+          code: comicDemoSource,
+        );
+        // Initialize LocalComicStore in the same async zone as restoreComicLibrary.
+        final riverMedia = ComicMedia(
+          book: (
+            pluginId: 'mock_comic_demo',
+            repoUrl: 'local://custom',
+            mediaId: 'river',
+          ),
+          position: ComicPosition('river:1', 0),
+          title: '沿河',
+        );
+        await localComic.store.cacheBook(riverMedia, {'river:1': '第一话'});
+        await localComic.store.setFavorite(riverMedia, true);
+        await restoreComicLibrary(comicHub, localComic.store, repo);
+      });
+      addTearDown(() async {
+        session.dispose();
+        localPlayer.dispose();
+        comicHub.dispose();
+        localComic.dispose();
+        pluginHub.dispose();
+        repo.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: HomeHubPage(
+            localPlayer: localPlayer,
+            syncSession: session,
+            deviceId: 'dev_p1_2b',
+            pluginHub: pluginHub,
+            comicHub: comicHub,
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open Extensions -> 探索与搜索 -> search「沿河」-> hit visible
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text('扩展'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        '沿河',
+      );
+      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.pump();
+      await settleQuickJsSearch(tester, comicHub);
+      expect(
+        find.byKey(
+          const ValueKey(
+            'plugin_comic_hit_local://custom::mock_comic_demo::river',
+          ),
+        ),
+        findsOneWidget,
+      );
+
+      // 1) Disable local comic extension while SharedPreferences.setStringList returns false
+      prefsStore.failSetStringList = true;
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_installed')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('plugin_switch_local://custom_mock_comic_demo')),
+      );
+      await tester.pump();
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pumpAndSettle();
+      prefsStore.failSetStringList = false;
+
+      // Return to 探索与搜索 -> even though 'river' is favorited, disabled source MUST NOT appear in Extensions hits
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester.pump();
+      await settleQuickJsSearch(tester, comicHub);
+      expect(
+        find.byKey(
+          const ValueKey(
+            'plugin_comic_hit_local://custom::mock_comic_demo::river',
+          ),
+        ),
+        findsNothing,
+      );
+
+      // User's favorite in 发现 -> 收藏 MUST still be preserved!
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text('发现'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('home_discovery_favorites_segment')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('comic_shelf_card_river')), findsOneWidget);
+
+      // 2) Re-enable, search again, then remove local comic extension directly -> hit cleared
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text('扩展'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await pluginHub.setPluginEnabled(
+          pluginHub.localPlugins.single.manifest,
+          true,
+        );
+      });
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        '沿河',
+      );
+      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.pump();
+      await settleQuickJsSearch(tester, comicHub);
+      expect(
+        find.byKey(
+          const ValueKey(
+            'plugin_comic_hit_local://custom::mock_comic_demo::river',
+          ),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.runAsync(() async {
+        await pluginHub.removeLocalPlugin('mock_comic_demo');
+      });
+      await tester.pump();
+      await settleQuickJsSearch(tester, comicHub);
+      expect(
+        find.byKey(
+          const ValueKey(
+            'plugin_comic_hit_local://custom::mock_comic_demo::river',
+          ),
+        ),
+        findsNothing,
+      );
+    });
+
+    testWidgets(
+        'P1-3: comic extension failure merges into partial_search_failure_banner alongside healthy video & comic hits without leaking raw script errors',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final pluginHub = PluginHubController();
+      await pluginHub.importLocalPlugin(
+        name: '健康漫画源',
+        id: 'healthy_comic',
+        code:
+            "globalThis.manifest = { id: 'healthy_comic', name: '健康漫画源', version: '1.0.0', type: 'comic' };\n"
+            'async function search(){} async function getDetail(){} async function getChapterPages(){}',
+      );
+      await pluginHub.importLocalPlugin(
+        name: '故障漫画源',
+        id: 'broken_comic',
+        code:
+            "globalThis.manifest = { id: 'broken_comic', name: '故障漫画源', version: '1.0.0', type: 'comic' };\n"
+            'async function search(){} async function getDetail(){} async function getChapterPages(){}',
+      );
+
+      var mode = 0; // 0: single comic fails; 1: healthy comic hits + other fails; 2: recovered
+      final comicHub = ComicHubController(
+        initialComics: const [],
+        onSearchComicsDetailed: (query) async {
+          if (mode == 0) {
+            return const ComicSearchResult(
+              items: [],
+              failureCount: 1,
+              errorMessage: '请检查漫画扩展授权与网络连接',
+            );
+          }
+          if (mode == 1) {
+            return const ComicSearchResult(
+              items: [
+                ComicShelfEntry(
+                  pluginId: 'healthy_comic',
+                  repoUrl: 'local://custom',
+                  mediaId: 'bunny_comic',
+                  title: 'Bunny 番外漫',
+                  sourceLabel: '健康漫画源',
+                  isFavorited: false,
+                ),
+              ],
+              failureCount: 1,
+            );
+          }
+          return const ComicSearchResult(
+            items: [
+              ComicShelfEntry(
+                pluginId: 'healthy_comic',
+                repoUrl: 'local://custom',
+                mediaId: 'bunny_comic',
+                title: 'Bunny 番外漫',
+                sourceLabel: '健康漫画源',
+                isFavorited: false,
+              ),
+            ],
+            failureCount: 0,
+          );
+        },
+      );
+      addTearDown(() {
+        comicHub.dispose();
+        pluginHub.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: pluginHub,
+              comicHub: comicHub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester.pumpAndSettle();
+
+      // Scenario A: video hits (Bunny) + comic failure -> partial banner shown & video hit preserved
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        'Bunny',
+      );
+      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('partial_search_failure_banner')),
+        findsOneWidget,
+      );
+      expect(find.text('部分扩展暂不可用'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
+        findsOneWidget,
+      );
+
+      // Scenario B: video hits + healthy comic hits + another comic fails -> banner + BOTH healthy results visible
+      mode = 1;
+      await tester.tap(find.byKey(const ValueKey('partial_search_retry_btn')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('partial_search_failure_banner')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(
+          const ValueKey(
+            'plugin_comic_hit_local://custom::healthy_comic::bunny_comic',
+          ),
+        ),
+        findsOneWidget,
+      );
+
+      // Retry after recovery -> banner clears cleanly
+      mode = 2;
+      await tester.tap(find.byKey(const ValueKey('partial_search_retry_btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('partial_search_failure_banner')),
+        findsNothing,
+      );
+      expect(find.text('Bunny 番外漫'), findsOneWidget);
+    });
+
+    testWidgets(
+        'P1-4: two distinct comic extensions returning identical mediaId render both rows with unique composite keys and zero Duplicate keys exception',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final storage = MemoryStorage();
+      final repo = PluginRepositoryService(storage: storage);
+      final pluginHub = createPluginHub(repo);
+      final localComic = createLocalComic(repo);
+      final comicHub = createComicHub(repo, localComic);
+      addTearDown(() {
+        comicHub.dispose();
+        localComic.dispose();
+        pluginHub.dispose();
+        repo.dispose();
+      });
+
+      final secondComicSource = comicDemoSource
+          .replaceFirst("id: 'mock_comic_demo'", "id: 'mock_comic_demo_alt'")
+          .replaceFirst("name: '离线漫画演示源'", "name: '离线漫画演示源 B'");
+
+      await tester.runAsync(() async {
+        await pluginHub.importLocalPlugin(
+          id: 'mock_comic_demo',
+          name: '离线漫画演示源',
+          code: comicDemoSource,
+        );
+        await pluginHub.importLocalPlugin(
+          id: 'mock_comic_demo_alt',
+          name: '离线漫画演示源 B',
+          code: secondComicSource,
+        );
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: pluginHub,
+              comicHub: comicHub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        '沿河',
+      );
+      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.pump();
+      await settleQuickJsSearch(tester, comicHub);
+
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(
+          const ValueKey(
+            'plugin_comic_hit_local://custom::mock_comic_demo::river',
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(
+          const ValueKey(
+            'plugin_comic_hit_local://custom::mock_comic_demo_alt::river',
+          ),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets(
+        'P1-5: 390x844 bottom NavigationBar clears 48dp Android 3-button nav bar without double-padding under both padding.bottom=0 and padding.bottom=48',
+        (tester) async {
+      const screenSize = Size(390, 844);
+      const navBarClearance = 48.0;
+      final safeBottomY = screenSize.height - navBarClearance; // 796.0
+
+      for (final reportedBottomPadding in const [0.0, 48.0]) {
+        tester.view.physicalSize = screenSize;
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.viewPadding = const FakeViewPadding(
+          top: 32,
+          bottom: navBarClearance,
+        );
+        tester.view.padding = FakeViewPadding(
+          top: 32,
+          bottom: reportedBottomPadding,
+        );
+
+        final player = FakePlayer();
+        final localPlayer = createTestLocalPlayer(player: player);
+        final session = TestSyncSessionController(localPlayer: localPlayer);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildCadenceLightTheme(SessionMode.solo),
+            home: HomeHubPage(
+              localPlayer: localPlayer,
+              syncSession: session,
+              deviceId: 'dev_p1_5_$reportedBottomPadding',
+              videoSurfaceBuilder: (_) => const SizedBox.expand(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'padding.bottom=$reportedBottomPadding',
+        );
+
+        final navBarFinder = find.byType(NavigationBar);
+        expect(navBarFinder, findsOneWidget);
+        final navBarRect = tester.getRect(navBarFinder);
+        expect(
+          navBarRect.bottom,
+          lessThanOrEqualTo(safeBottomY),
+          reason: 'NavigationBar bottom must clear 48dp nav bar (padding.bottom=$reportedBottomPadding)',
+        );
+        // Guard against accidental double-padding (96dp instead of 48dp)
+        expect(
+          navBarRect.top,
+          greaterThanOrEqualTo(safeBottomY - 80.0),
+          reason: 'NavigationBar must not double-pad (padding.bottom=$reportedBottomPadding)',
+        );
+
+        for (final label in const ['发现', '同看', '扩展', '设置']) {
+          final labelFinder = find.descendant(
+            of: navBarFinder,
+            matching: find.text(label),
+          );
+          expect(labelFinder, findsOneWidget);
+          final labelRect = tester.getRect(labelFinder);
+          expect(
+            labelRect.bottom,
+            lessThanOrEqualTo(safeBottomY),
+            reason: 'Label $label occluded (padding.bottom=$reportedBottomPadding)',
+          );
+        }
+
+        final iconFinders = find.descendant(
+          of: navBarFinder,
+          matching: find.byType(Icon),
+        );
+        expect(iconFinders, findsNWidgets(4));
+        for (var i = 0; i < 4; i++) {
+          final iconRect = tester.getRect(iconFinders.at(i));
+          expect(
+            iconRect.bottom,
+            lessThanOrEqualTo(safeBottomY),
+            reason: 'Icon #$i occluded (padding.bottom=$reportedBottomPadding)',
+          );
+        }
+
+        await tester.pumpWidget(const SizedBox());
+        session.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      }
+
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();
       tester.view.resetViewPadding();

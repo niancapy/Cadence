@@ -104,14 +104,12 @@ ComicHubController createComicHub(
   final store = reader.store;
   final hub = ComicHubController(
     initialComics: const [],
-    onSearchComics: (query) async {
+    onSearchComicsDetailed: (query) async {
       final result = await repository.searchComicsAcrossEnabledPlugins(query);
-      if (result.items.isEmpty && result.failures.isNotEmpty) {
-        throw StateError('请检查漫画源授权与网络连接');
-      }
-      return [
-        for (final hit in result.items)
-          ComicShelfEntry(
+      return ComicSearchResult(
+        items: [
+          for (final hit in result.items)
+            ComicShelfEntry(
               pluginId: hit.plugin.id,
               repoUrl: hit.plugin.repoUrl,
               mediaId: hit.item.mediaId,
@@ -119,8 +117,14 @@ ComicHubController createComicHub(
               coverUrl: hit.item.cover,
               statusText: hit.item.remark,
               sourceLabel: hit.plugin.name,
-              isFavorited: false),
-      ];
+              isFavorited: false,
+            ),
+        ],
+        failureCount: result.failures.length,
+        errorMessage: result.items.isEmpty && result.failures.isNotEmpty
+            ? '请检查漫画扩展授权与网络连接'
+            : null,
+      );
     },
     onLoadComicDetail: (comic) async {
       final detail = await repository.getComicDetail(

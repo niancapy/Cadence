@@ -231,6 +231,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     final currentRevision = _pluginHub.catalogRevision;
     if (currentRevision != _lastObservedCatalogRevision) {
       _lastObservedCatalogRevision = currentRevision;
+      _comicHub.cancelSearch();
       if (_searchCtrl.text.trim().isNotEmpty &&
           _discoveryFilter != DiscoveryMediaFilter.favorites) {
         _triggerSearchForActiveFilter(_searchCtrl.text);
@@ -1188,7 +1189,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           final useSideRail = isDesktop || isCompactLandscape;
 
           return Scaffold(
-            bottomNavigationBar: useSideRail ? null : _buildBottomNav(),
+            bottomNavigationBar: useSideRail ? null : _buildBottomNav(context),
             body: SafeArea(
               bottom: useSideRail,
               child: Row(
@@ -1432,33 +1433,40 @@ class _HomeHubPageState extends State<HomeHubPage> {
     );
   }
 
-  Widget _buildBottomNav() {
-    return NavigationBar(
-      selectedIndex: _activeTab.index,
-      onDestinationSelected: (i) =>
-          setState(() => _activeTab = _HomeTab.values[i]),
-      destinations: const [
-        NavigationDestination(
-          icon: Icon(Icons.explore_outlined),
-          selectedIcon: Icon(Icons.explore_rounded),
-          label: '发现',
+  Widget _buildBottomNav(BuildContext context) {
+    return ColoredBox(
+      color: context.cadence.surfacePanel,
+      child: SafeArea(
+        top: false,
+        maintainBottomViewPadding: true,
+        child: NavigationBar(
+          selectedIndex: _activeTab.index,
+          onDestinationSelected: (i) =>
+              setState(() => _activeTab = _HomeTab.values[i]),
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(Icons.explore_outlined),
+              selectedIcon: Icon(Icons.explore_rounded),
+              label: '发现',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.people_outline_rounded),
+              selectedIcon: Icon(Icons.people_rounded),
+              label: '同看',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.extension_outlined),
+              selectedIcon: Icon(Icons.extension_rounded),
+              label: '扩展',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.tune_outlined),
+              selectedIcon: Icon(Icons.tune_rounded),
+              label: '设置',
+            ),
+          ],
         ),
-        NavigationDestination(
-          icon: Icon(Icons.people_outline_rounded),
-          selectedIcon: Icon(Icons.people_rounded),
-          label: '同看',
-        ),
-        NavigationDestination(
-          icon: Icon(Icons.extension_outlined),
-          selectedIcon: Icon(Icons.extension_rounded),
-          label: '扩展',
-        ),
-        NavigationDestination(
-          icon: Icon(Icons.tune_outlined),
-          selectedIcon: Icon(Icons.tune_rounded),
-          label: '设置',
-        ),
-      ],
+      ),
     );
   }
 

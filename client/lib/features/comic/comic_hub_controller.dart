@@ -4,7 +4,27 @@ import '../../theme/material_compat.dart';
 import '../home/recent_activity_store.dart';
 import 'comic_ui_models.dart';
 
+/// Structured comic search result preserving partial extension failures
+/// alongside healthy hits without leaking raw script exception text.
+@immutable
+class ComicSearchResult {
+  final List<ComicShelfEntry> items;
+  final int failureCount;
+  final String? errorMessage;
+
+  const ComicSearchResult({
+    this.items = const [],
+    this.failureCount = 0,
+    this.errorMessage,
+  });
+
+  bool get hasFailures => failureCount > 0;
+}
+
 typedef ComicSearchCallback = Future<List<ComicShelfEntry>> Function(
+  String query,
+);
+typedef ComicDetailedSearchCallback = Future<ComicSearchResult> Function(
   String query,
 );
 typedef ComicDetailLoaderCallback = Future<ComicShelfEntry> Function(
@@ -32,6 +52,7 @@ typedef ComicProgressSaveCallback = Future<void> Function({
 /// `LocalComicHistoryStore` directly without altering widgets.
 class ComicHubController extends ChangeNotifier {
   final ComicSearchCallback? onSearchComics;
+  final ComicDetailedSearchCallback? onSearchComicsDetailed;
   final ComicDetailLoaderCallback? onLoadComicDetail;
   final ComicFavoriteToggleCallback? onToggleFavorite;
   final ComicProgressSaveCallback? onRecordReadProgress;
@@ -39,6 +60,7 @@ class ComicHubController extends ChangeNotifier {
   List<ComicShelfEntry> _comics;
   bool _searching = false;
   String? _searchError;
+  int _searchFailureCount = 0;
   List<ComicShelfEntry> _remoteSearchResults = const [];
   String _lastRemoteQuery = '';
   int _searchGeneration = 0;
@@ -53,6 +75,7 @@ class ComicHubController extends ChangeNotifier {
   ComicHubController({
     List<ComicShelfEntry>? initialComics,
     this.onSearchComics,
+    this.onSearchComicsDetailed,
     this.onLoadComicDetail,
     this.onToggleFavorite,
     this.onRecordReadProgress,
@@ -73,6 +96,11 @@ class ComicHubController extends ChangeNotifier {
 
   bool get isSearching => _searching;
   String? get searchError => _searchError;
+  int get searchFailureCount => _searchFailureCount;
+  bool get hasSearchFailures => _searchFailureCount > 0;
+  bool get hasRemoteSearchCallback =>
+      onSearchComicsDetailed != null || onSearchComics != null;
+  String get lastRemoteQuery => _lastRemoteQuery;
   String? libraryError;
 
   void reportError(String message) {
@@ -91,9 +119,16 @@ class ComicHubController extends ChangeNotifier {
   }
 
   /// Replaces the full comic list (e.g., when Track C's `LocalComicHistoryStore`
-  /// emits a fresh bookshelf snapshot).
+  /// emits a fresh bookshelf snapshot) and invalidates stale remote search cache
+  /// so revoked/unsubscribed extensions never linger in search results.
   void replaceComics(List<ComicShelfEntry> comics) {
     libraryError = null;
+    _searchGeneration++;
+    _lastRemoteQuery = '';
+    _searching = false;
+    _searchError = null;
+    _searchFailureCount = 0;
+    _remoteSearchResults = const [];
     for (final c in comics) {
       if (c.lastReadAtMs > _lastRecencyMs) {
         _lastRecencyMs = c.lastReadAtMs;
@@ -104,14 +139,26 @@ class ComicHubController extends ChangeNotifier {
   }
 
   /// Synchronously invalidates any in-flight remote comic search and clears
-  /// pending loading/result state (e.g. when switching into local-only Favorites).
+  /// pending loading/result state (e.g. when switching into local-only Favorites
+  /// or when extension catalog authorization changes).
   void cancelSearch() {
     _searchGeneration++;
     _lastRemoteQuery = '';
     _searching = false;
     _searchError = null;
+    _searchFailureCount = 0;
     _remoteSearchResults = const [];
     notifyListeners();
+  }
+
+  /// Returns only remote search hits for [rawQuery] without mixing in local
+  /// favorites/history entries.
+  List<ComicShelfEntry> remoteResultsForQuery(String rawQuery) {
+    final q = rawQuery.trim().toLowerCase();
+    if (q.isEmpty || _lastRemoteQuery.toLowerCase() != q) {
+      return const [];
+    }
+    return _remoteSearchResults;
   }
 
   /// Filters local bookshelf comics or combines with remote plugin search hits.
@@ -144,13 +191,15 @@ class ComicHubController extends ChangeNotifier {
     if (query.isEmpty) {
       _searching = false;
       _searchError = null;
+      _searchFailureCount = 0;
       _remoteSearchResults = const [];
       notifyListeners();
       return;
     }
-    if (onSearchComics == null) {
+    if (onSearchComicsDetailed == null && onSearchComics == null) {
       _searching = false;
       _searchError = null;
+      _searchFailureCount = 0;
       _remoteSearchResults = const [];
       notifyListeners();
       return;
@@ -158,18 +207,33 @@ class ComicHubController extends ChangeNotifier {
 
     _searching = true;
     _searchError = null;
+    _searchFailureCount = 0;
     notifyListeners();
     try {
+      if (onSearchComicsDetailed != null) {
+        final result = await onSearchComicsDetailed!(query);
+        if (generation != _searchGeneration) return;
+        _searching = false;
+        _remoteSearchResults = List<ComicShelfEntry>.unmodifiable(result.items);
+        _searchFailureCount = result.failureCount;
+        _searchError = result.items.isEmpty && result.failureCount > 0
+            ? (result.errorMessage ?? '请检查漫画扩展授权与网络连接')
+            : null;
+        notifyListeners();
+        return;
+      }
       final hits = await onSearchComics!(query);
       if (generation != _searchGeneration) return;
       _searching = false;
       _remoteSearchResults = List<ComicShelfEntry>.unmodifiable(hits);
+      _searchFailureCount = 0;
       notifyListeners();
-    } catch (e) {
+    } catch (_) {
       if (generation != _searchGeneration) return;
       _searching = false;
       _remoteSearchResults = const [];
-      _searchError = '搜索漫画源失败：$e';
+      _searchFailureCount = 1;
+      _searchError = '部分漫画扩展暂不可用，请检查授权与网络连接';
       notifyListeners();
     }
   }

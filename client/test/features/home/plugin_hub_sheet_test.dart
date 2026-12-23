@@ -258,14 +258,14 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
+        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
         findsOneWidget,
       );
 
       await tester.ensureVisible(
-        find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
+        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_search_hit_bbb_demo')));
+      await tester.tap(find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('plugin_hub_detail_panel')),
@@ -324,7 +324,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
+        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
         findsOneWidget,
       );
 
@@ -345,7 +345,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
+        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
         findsNothing,
       );
       expect(
@@ -361,7 +361,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
+        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
         findsOneWidget,
       );
     });
@@ -509,7 +509,7 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
 
       // Healthy result renders normally; no full-page error; soft banner visible
       expect(
-        find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
+        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
         findsOneWidget,
       );
       expect(
@@ -530,7 +530,7 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
         findsNothing,
       );
       expect(
-        find.byKey(const ValueKey('plugin_search_hit_bbb_demo')),
+        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
         findsOneWidget,
       );
 
@@ -550,7 +550,7 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
         findsNothing,
       );
       expect(
-        find.byKey(const ValueKey('plugin_search_hit_remote_99')),
+        find.byKey(const ValueKey('plugin_search_hit_local://custom::flaky_local::remote_99')),
         findsOneWidget,
       );
     });
