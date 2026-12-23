@@ -1,6 +1,8 @@
 import 'dart:convert';
 
+import 'package:cadence_client/core/comic/comic_models.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/core/storage/local_comic_store.dart';
 import 'package:cadence_client/core/sync/space_credentials_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -41,6 +43,41 @@ SpaceCredentials member(String room,
     );
 
 void main() {
+  test('namespaced chapter survives a library restart and other room writes',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    const chapter = 'book:ws:1';
+    final media = ComicMedia(
+      book: (repoUrl: 'local://custom', pluginId: 'demo', mediaId: 'book'),
+      position: ComicPosition(chapter, 2, 0.3),
+      title: 'Book',
+    );
+    final library = LocalComicStore();
+    await library.cacheBook(media, {chapter: 'Chapter 1'});
+    await library.saveProgress(media, reachedEnd: true);
+    await library.setFavorite(media, true);
+    const rooms = SpaceCredentialsStore();
+    await rooms.save(member('comic'), lastComic: media);
+    await rooms.save(member('safe', token: 'safe-fixture'));
+
+    final restored = LocalComicStore();
+    await restored.load();
+    final entry = restored.favorites.single;
+    expect(restored.history.single, same(entry));
+    expect(entry.media.position, ComicPosition(chapter, 2, 0.3));
+    expect(entry.media.toJson(), media.toJson());
+    expect(entry.chapters, {chapter: 'Chapter 1'});
+    expect(entry.readChapterIds, {chapter});
+    expect((await rooms.listAll()).length, 2);
+    final safe = await rooms.load(serverBaseUrl: server, spaceId: 'safe');
+    expect(safe!.credentials.token, 'safe-fixture');
+    await rooms.save(member('new'));
+    final saved = await rooms.listAll();
+    expect(saved.map((s) => s.credentials.spaceId), ['new', 'safe', 'comic']);
+    expect(saved[1].credentials.token, 'safe-fixture');
+    expect(saved.last.lastComic!.toJson(), media.toJson());
+  });
+
   test('legacy comic titles preserve every room credential across a new save',
       () async {
     final prefs = MemoryPreferences();

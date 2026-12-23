@@ -88,9 +88,12 @@ func parseMedia(raw json.RawMessage) (MediaDescriptor, bool) {
 	return m, m.hasLogicalIDs()
 }
 
+const uriScheme = `(?:data|javascript|file|blob|https?|wss?):`
+
 var comicKey = regexp.MustCompile(`^[\pL\pN_][\pL\pN_.:-]*$`)
+var unsafeComicKey = regexp.MustCompile(`(?i)^` + uriScheme + `|www\.`)
 var mediaFile = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|webp|avif|bmp|svg|mp4|m3u8|webm|html?)(\b|$)`)
-var linkText = regexp.MustCompile(`(?i)://|(?:^|[^a-z0-9_+-])(?:(?:data|javascript|file|blob|https?|wss?):|(?:www\.|//)\S)`)
+var linkText = regexp.MustCompile(`(?i)://|(?:^|[^a-z0-9_+-])(?:` + uriScheme + `|(?:www\.|//)\S)`)
 var plainTextExclusions = regexp.MustCompile(`(?i)//|\\|www\.|<script`)
 
 var repoIndex = regexp.MustCompile(`^https://(?:[^/@:?#\\\[\]%]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?/[^?#\\]*\.json$`)
@@ -105,14 +108,14 @@ func displayName(name string) string {
 }
 
 func validDisplayText(s string) bool {
-	return !unsafeRoomText.MatchString(s) && !linkText.MatchString(s)
+	return !unsafeText.MatchString(s) && !linkText.MatchString(s)
 }
 
 func plainComicText(s string) bool {
 	return !plainTextExclusions.MatchString(s) && !mediaFile.MatchString(s) && validDisplayText(s)
 }
 
-var unsafeRoomText = regexp.MustCompile(`(?i)[\p{Cc}\x{2028}\x{2029}]|<[^>]*>|` +
+var unsafeText = regexp.MustCompile(`(?i)[\p{Cc}\x{2028}\x{2029}]|<[^>]*>|` +
 	`(?:^|[^a-z0-9_])(?:(?:sig|signature|token|expires|x-amz-(?:signature|credential|security-token|expires)|` +
 	`x-goog-(?:signature|credential|expires)|access[_-]token|api[_-]key)[\s\p{Z}\x{feff}]*=|` +
 	`(?:authorization|cookie|referer|user-agent|headers|x-api-key|x-auth-token|x-token|api-key|x-access-token)[\s\p{Z}\x{feff}]*[:：])`)
@@ -137,7 +140,9 @@ func (m MediaDescriptor) validComic() bool {
 		return false
 	}
 	for _, id := range []string{m.PluginID, m.MediaID + m.ComicID, m.ChapterID} {
-		if !comicKey.MatchString(id) || !plainComicText(id) {
+		// Colons and dots separate namespaces inside a key.
+		if !comicKey.MatchString(id) || unsafeComicKey.MatchString(id) ||
+			unsafeText.MatchString(id) || mediaFile.MatchString(id) {
 			return false
 		}
 	}

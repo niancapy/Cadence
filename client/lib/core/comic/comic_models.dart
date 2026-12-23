@@ -71,10 +71,12 @@ class ComicPageSource {
 String comicId(Object? value) {
   if (value is! String ||
       !RegExp(r'^[\p{L}\p{N}_][\p{L}\p{N}_.:-]*$', unicode: true)
-          .hasMatch(value)) {
+          .hasMatch(value) ||
+      _unsafeComicKey.hasMatch(value) ||
+      _mediaFile.hasMatch(value)) {
     throw const FormatException('漫画标识无效');
   }
-  return comicText(value);
+  return value;
 }
 
 final _mediaFile = RegExp(
@@ -89,12 +91,19 @@ final _invalidRepoPath = RegExp(r'/\.{1,2}/|%(?!20|[89a-fA-F][a-fA-F0-9])');
 final _plainTextExclusions =
     RegExp(r'//|\\|www\.|<script', caseSensitive: false);
 
-final unsafeRoomText = RegExp(
-    r'[\x00-\x1f\x7f-\x9f\u2028\u2029]|<[^>]*>|://|'
-    r'(?:^|[^a-z0-9_+-])(?:(?:data|javascript|file|blob|https?|wss?):|(?:www\.|//)\S)|'
+const _uriScheme = r'(?:data|javascript|file|blob|https?|wss?):';
+const _unsafeText = r'[\x00-\x1f\x7f-\x9f\u2028\u2029]|<[^>]*>|'
     r'(?:^|[^a-z0-9_])(?:(?:sig|signature|token|expires|x-amz-(?:signature|credential|security-token|expires)|'
     r'x-goog-(?:signature|credential|expires)|access[_-]token|api[_-]key)\s*=|'
-    r'(?:authorization|cookie|referer|user-agent|headers|x-api-key|x-auth-token|x-token|api-key|x-access-token)\s*[:：])',
+    r'(?:authorization|cookie|referer|user-agent|headers|x-api-key|x-auth-token|x-token|api-key|x-access-token)\s*[:：])';
+
+// Colons and dots separate namespaces inside a key.
+final _unsafeComicKey =
+    RegExp('^$_uriScheme|$_unsafeText|' r'www\.', caseSensitive: false);
+
+final unsafeRoomText = RegExp(
+    '$_unsafeText|://|(?:^|[^a-z0-9_+-])(?:$_uriScheme|'
+    r'(?:www\.|//)\S)',
     caseSensitive: false);
 
 String comicDisplayName(Object? raw) {

@@ -156,6 +156,31 @@ func TestComicLoadValidation(t *testing.T) {
 	}
 }
 
+func TestNamespacedChapterSurvivesLoadAndRestart(t *testing.T) {
+	dir := t.TempDir()
+	store := newStore(t, dir)
+	sp, _ := createSpace(t, store, SpaceKindPartyRoom)
+	room := NewRoom(sp, store)
+	host := readerPeer(t, room, "host")
+	receive[RoomSnapshotPayload](t, host, MsgRoomSnapshot)
+	want := ComicPosition{"book:ws:1", 2, 0.3}
+	send(room, host, MsgLoadMedia, `{"media_type":"comic","plugin_id":"demo","repo_url":"local://custom","media_id":"book","chapter_id":"book:ws:1","page_index":2,"viewport_ratio":0.3}`)
+	if len(messages(t, host, MsgError)) != 0 || room.media == nil || room.media.ComicPosition != want {
+		t.Fatal("LOAD_MEDIA rejected or changed the namespaced chapter")
+	}
+
+	restarted := newStore(t, dir)
+	saved, ok := restarted.GetSpaceSnapshot(sp.SpaceID)
+	if !ok || saved.LastMedia == nil || saved.LastMedia.ComicPosition != want {
+		t.Fatal("lost namespaced chapter on disk reload")
+	}
+	restored := NewRoom(saved, restarted)
+	snap := receive[RoomSnapshotPayload](t, readerPeer(t, restored, "host"), MsgRoomSnapshot)
+	if snap.Media == nil || snap.Media.ComicPosition != want || snap.ComicState == nil || snap.ComicState.Anchor != want {
+		t.Fatal("reconnect lost the original chapter or anchor")
+	}
+}
+
 func TestComicInvalidIPv6PreservesBookmarkOnRestart(t *testing.T) {
 	r, host, peer := comicDuo(t)
 	progress(r, host, 1, progressJSON)
