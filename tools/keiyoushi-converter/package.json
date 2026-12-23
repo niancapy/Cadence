@@ -1,0 +1,10 @@
+{
+  "name": "keiyoushi-converter",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "keiyoushi-converter": "./cli.mjs",
+    "cadence-plugin-check": "./cadence-plugin-check.mjs"
+  }
+}
