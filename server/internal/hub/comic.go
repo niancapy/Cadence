@@ -42,8 +42,9 @@ type comicPin struct {
 
 type comicSession struct {
 	comicMode
-	changedAt uint64
-	pins      []comicPin
+	designated bool
+	changedAt  uint64
+	pins       []comicPin
 }
 
 type comicReader struct {
@@ -68,6 +69,7 @@ func (r *Room) startComic(sender string) {
 	if r.comic != nil {
 		c.Mode = r.comic.Mode
 		c.LeaderID = r.comic.LeaderID
+		c.designated = r.comic.designated
 	} else if r.spaceKind == SpaceKindDuoPrivate {
 		c.Mode = "VIEWPORT_FOLLOW"
 		c.LeaderID = sender
@@ -95,13 +97,26 @@ func (r *Room) activeReader(id string) bool {
 	return p != nil && p.State == "ONLINE"
 }
 
+func (r *Room) canDesignateComicLeaderLocked(id string) bool {
+	return r.spaceKind == SpaceKindDuoPrivate || r.isOwnerOrPresenter(id)
+}
+
+func (r *Room) followPresenter(previous string) bool {
+	if previous != r.presenterID && r.comic.LeaderID == previous && r.activeReader(r.presenterID) {
+		r.comic.designated = false
+	}
+	return r.electLeader()
+}
+
 func (r *Room) electLeader() bool {
 	c := r.comic
-	if r.activeReader(c.LeaderID) {
+	if (r.spaceKind == SpaceKindDuoPrivate || c.designated) && r.activeReader(c.LeaderID) {
 		return false
 	}
 	next := ""
-	if r.activeReader(r.hostDeviceID) {
+	if r.activeReader(r.presenterID) {
+		next = r.presenterID
+	} else if r.activeReader(r.hostDeviceID) {
 		next = r.hostDeviceID
 	} else if r.spaceKind == SpaceKindDuoPrivate {
 		for _, id := range r.peerOrder {
@@ -115,6 +130,7 @@ func (r *Room) electLeader() bool {
 		return false
 	}
 	c.LeaderID = next
+	c.designated = false
 	c.changedAt = r.seq + 1
 	if next != "" {
 		r.peers[next].reader.cancelProgress()
@@ -215,11 +231,12 @@ func (r *Room) changeFollowMode(p *PeerConn, req comicMode) {
 		}
 		r.electLeader()
 	case req.Mode == "VIEWPORT_FOLLOW" || req.Mode == "FREE_READ":
-		if p.State != "ONLINE" || (r.spaceKind == SpaceKindPartyRoom && p.DeviceID != r.hostDeviceID) || !r.activeReader(req.LeaderID) {
-			r.sendError(p, "请由房主指定在线领读者")
+		if p.State != "ONLINE" || !r.canDesignateComicLeaderLocked(p.DeviceID) || !r.activeReader(req.LeaderID) {
+			r.sendError(p, "请由房主或主持人指定在线领读者")
 			return
 		}
 		c.comicMode = req
+		c.designated = true
 		c.changedAt = r.seq + 2
 		for _, peer := range r.peers {
 			peer.reader.cancelProgress()

@@ -17,6 +17,9 @@ import (
 )
 
 var ErrInvalidControlMode = errors.New("invalid control_mode for space kind")
+var ErrInvalidRoomText = errors.New("房间名或描述含非法内容或超长")
+var ErrInvalidDeviceID = errors.New("invalid device_id")
+var ErrUnauthorized = errors.New("无效的成员凭证")
 var ErrComicRequired = errors.New("COMIC_CAPABILITY_REQUIRED: 漫画共读需要升级客户端")
 
 var memberPalette = []string{
@@ -59,6 +62,13 @@ func NewSpaceStore(dataDir string) (*SpaceStore, error) {
 }
 
 func (s *SpaceStore) CreateSpace(kind SpaceKind, mode ControlMode, deviceID, nickname, spaceName string, maxMembers, ttlMinutes int) (*Space, *Member, string, time.Time, error) {
+	return s.CreateSpaceWithDescription(kind, mode, deviceID, nickname, spaceName, "", maxMembers, ttlMinutes)
+}
+
+func (s *SpaceStore) CreateSpaceWithDescription(kind SpaceKind, mode ControlMode, deviceID, nickname, spaceName, description string, maxMembers, ttlMinutes int) (*Space, *Member, string, time.Time, error) {
+	if !validDeviceID(deviceID) {
+		return nil, nil, "", time.Time{}, ErrInvalidDeviceID
+	}
 	nickname = displayName(nickname)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -73,15 +83,19 @@ func (s *SpaceStore) CreateSpace(kind SpaceKind, mode ControlMode, deviceID, nic
 		}
 	}
 
-	if mode != ControlCoControl && !(kind == SpaceKindPartyRoom && mode == ControlHostOnly) {
+	if !validControlMode(kind, mode) {
 		return nil, nil, "", time.Time{}, ErrInvalidControlMode
+	}
+	if !validRoomText(spaceName, 40) || !validRoomText(description, 160) {
+		return nil, nil, "", time.Time{}, ErrInvalidRoomText
+	}
+	spaceName = strings.TrimSpace(spaceName)
+	if spaceName == "" {
+		spaceName = defaultRoomName(kind, nickname)
 	}
 
 	if kind == SpaceKindDuoPrivate {
 		maxMembers = 2
-		if spaceName == "" {
-			spaceName = nickname + " 的私密双人空间"
-		}
 		if ttlMinutes <= 0 {
 			ttlMinutes = 1440 // 24h pairing window until partner binds
 		}
@@ -91,9 +105,6 @@ func (s *SpaceStore) CreateSpace(kind SpaceKind, mode ControlMode, deviceID, nic
 		}
 		if maxMembers > 24 {
 			maxMembers = 24
-		}
-		if spaceName == "" {
-			spaceName = nickname + " 的好友放映厅"
 		}
 		if ttlMinutes <= 0 {
 			ttlMinutes = 120
@@ -126,6 +137,7 @@ func (s *SpaceStore) CreateSpace(kind SpaceKind, mode ControlMode, deviceID, nic
 		SpaceID:      prefix + rawID,
 		Kind:         kind,
 		SpaceName:    spaceName,
+		Description:  strings.TrimSpace(description),
 		HostDeviceID: deviceID,
 		ControlMode:  mode,
 		IsLocked:     false,
@@ -173,6 +185,9 @@ func (s *SpaceStore) JoinByCode(code, deviceID, nickname string) (*Space, *Membe
 }
 
 func (s *SpaceStore) JoinWithCapability(code, deviceID, nickname string, comic bool) (*Space, *Member, error) {
+	if !validDeviceID(deviceID) {
+		return nil, nil, ErrInvalidDeviceID
+	}
 	nickname = displayName(nickname)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -251,20 +266,58 @@ func (s *SpaceStore) SetRoomLocked(spaceID string, locked bool) error {
 	return s.saveLocked(&next)
 }
 
-func (s *SpaceStore) UpdateControlMode(spaceID string, mode ControlMode) error {
+func validDeviceID(id string) bool {
+	return strings.TrimSpace(id) != "" && !linkText.MatchString(id) && !unsafeRoomText.MatchString(id)
+}
+
+func validControlMode(kind SpaceKind, mode ControlMode) bool {
+	return mode == ControlCoControl || (kind == SpaceKindPartyRoom && mode == ControlHostOnly)
+}
+
+func (s *SpaceStore) UpdateRoomSettings(spaceID, name, description string, mode ControlMode) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sp, ok := s.spaces[spaceID]
 	if !ok {
 		return errors.New("space not found")
 	}
+	if !validControlMode(sp.Kind, mode) {
+		return ErrInvalidControlMode
+	}
+	if strings.TrimSpace(name) == "" || !validRoomText(name, 40) || !validRoomText(description, 160) {
+		return ErrInvalidRoomText
+	}
 	next := *sp
+	next.SpaceName = strings.TrimSpace(name)
+	next.Description = strings.TrimSpace(description)
 	next.ControlMode = mode
 	return s.saveLocked(&next)
 }
 
+func (s *SpaceStore) RemovePartyMember(spaceID, deviceID, token string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sp := s.spaces[spaceID]
+	if sp == nil || sp.authenticate(deviceID, token) == nil {
+		return false, ErrUnauthorized
+	}
+	if sp.Kind != SpaceKindPartyRoom || deviceID == sp.HostDeviceID {
+		return false, nil
+	}
+	next := *sp
+	next.Members = slices.DeleteFunc(slices.Clone(sp.Members), func(m Member) bool { return m.DeviceID == deviceID })
+	if err := s.saveLocked(&next); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // Comic bookmarks live in the descriptor itself.
 func (s *SpaceStore) SaveWatchProgress(spaceID string, media *MediaDescriptor, posMs int64) error {
+	return s.saveProgress(spaceID, media, posMs, "")
+}
+
+func (s *SpaceStore) saveProgress(spaceID string, media *MediaDescriptor, posMs int64, pauseReason string) error {
 	if media == nil {
 		return nil
 	}
@@ -282,6 +335,7 @@ func (s *SpaceStore) SaveWatchProgress(spaceID string, media *MediaDescriptor, p
 	next := *sp
 	next.LastMedia = &cp
 	next.LastPosMs = posMs
+	next.PauseReason = pauseReason
 	next.LastUpdatedTS = time.Now().UnixMilli()
 	return s.saveLocked(&next)
 }
@@ -313,11 +367,18 @@ func (s *SpaceStore) GetSpaceSnapshot(spaceID string) (*Space, bool) {
 func (sp *Space) snapshot() *Space {
 	cp := *sp
 	cp.Members = slices.Clone(sp.Members)
+	if !validRoomText(cp.SpaceName, 40) || strings.TrimSpace(cp.SpaceName) == "" {
+		cp.SpaceName = defaultRoomName(cp.Kind, "伙伴")
+	}
+	if !validRoomText(cp.Description, 160) {
+		cp.Description = ""
+	}
 	if sp.LastMedia != nil {
 		// Older plugins used stream URLs as episode IDs. Keep them out of REST and WS responses.
 		if !sp.LastMedia.hasLogicalIDs() {
 			cp.LastMedia = nil
 			cp.LastPosMs = 0
+			cp.PauseReason = ""
 			return &cp
 		}
 		media := *sp.LastMedia
@@ -379,6 +440,17 @@ func (s *SpaceStore) load() error {
 	}
 	if s.spaces == nil {
 		return errors.New("invalid spaces.json: expected a space map")
+	}
+	for _, sp := range s.spaces {
+		if sp == nil {
+			return errors.New("invalid spaces.json: expected a space")
+		}
+		if sp.Kind == "" {
+			sp.Kind = SpaceKindPartyRoom
+		}
+		if sp.ControlMode == "" {
+			sp.ControlMode = ControlCoControl
+		}
 	}
 	return nil
 }
