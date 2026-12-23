@@ -15,6 +15,12 @@ import 'plugin_models.dart';
 
 typedef _Entry = ({PluginManifest manifest, Uri script, String? generation});
 
+/// The playing hub owns its source order, even when several hubs share storage.
+abstract interface class LegacyVideoCatalog {
+  int get catalogRevision;
+  ({String repoUrl, bool enabled})? legacyVideoSource(String pluginId);
+}
+
 String _cacheKey(_Entry entry) {
   final plugin = entry.manifest;
   final identity = [
@@ -102,9 +108,6 @@ class PluginRepositoryService extends ChangeNotifier {
   final Dio _dio;
   final SharedPreferencesAsync _storage;
   final bool _ownsDio;
-
-  // Only the hub knows the user's subscription order for legacy video IDs.
-  String? Function(String pluginId)? legacyVideoRepo;
 
   PluginRepositoryService({Dio? dio, SharedPreferencesAsync? storage})
       : _dio = dio ??
@@ -593,21 +596,41 @@ class PluginRepositoryService extends ChangeNotifier {
     return entry;
   }
 
-  /// Room submissions and stream reuse need authorization without script execution.
-  Future<void> checkPlaybackAuthorization(SharedMediaDescriptor media) async {
+  /// Check without running scripts. Recheck the returned guard synchronously
+  /// before sending, since the playing hub can reorder sources during storage I/O.
+  Future<bool Function()> checkPlaybackAuthorization(
+    SharedMediaDescriptor media, {
+    LegacyVideoCatalog? videoCatalog,
+  }) {
     final id = media.pluginId;
-    var repo = media.repoUrl;
-    if (repo.isEmpty) {
-      if (id == PluginManifest.builtInDemoId) {
-        await _serialized(() => _requireEnabled('', id));
-        return;
+    final requestedAt = _nextGeneration;
+    final catalog = media.repoUrl.isEmpty ? videoCatalog : null;
+    final revision = catalog?.catalogRevision;
+    return _serialized(() async {
+      final String? selected;
+      if (catalog != null) {
+        selected = catalog.legacyVideoSource(id)?.repoUrl;
+      } else if (media.repoUrl.isEmpty && id != PluginManifest.builtInDemoId) {
+        selected = await _catalogVideoRepo(id);
+      } else {
+        selected = media.repoUrl;
       }
-      final lookup = legacyVideoRepo;
-      final source = lookup == null ? await _catalogVideoRepo(id) : lookup(id);
-      if (source == null) throw RepositoryNotSubscribedError();
-      repo = source;
-    }
-    await _authorization(repo, id, 'video');
+      final repo = selected ?? (throw RepositoryNotSubscribedError());
+      bool current() =>
+          catalog?.catalogRevision == revision &&
+          (catalog == null ||
+              catalog.legacyVideoSource(id) ==
+                  (repoUrl: repo, enabled: true)) &&
+          registrationGeneration(repo, id) <= requestedAt;
+
+      if (repo.isEmpty && id == PluginManifest.builtInDemoId) {
+        await _requireEnabled(repo, id);
+      } else {
+        await _authorizedManifest(repo, id, 'video');
+      }
+      if (!current()) throw StateError('Video source changed');
+      return current;
+    });
   }
 
   Future<String?> _catalogVideoRepo(String id) async {
@@ -625,20 +648,22 @@ class PluginRepositoryService extends ChangeNotifier {
 
   Future<PluginManifest> _authorization(
           String repoUrl, String pluginId, String type) =>
-      _serialized(() async {
-        await _requireEnabled(repoUrl, pluginId);
-        final PluginManifest plugin;
-        if (repoUrl == PluginManifest.localRepoUrl) {
-          plugin = _localManifest(pluginId, await _localRegistration(pluginId));
-        } else {
-          final repo = pluginHttpUri(repoUrl);
-          plugin =
-              _subscribedPlugin(repo, await _subscribedIndex(repo), pluginId)
-                  .manifest;
-        }
-        if (plugin.type != type) throw StateError('Expected $type plugin');
-        return plugin;
-      });
+      _serialized(() => _authorizedManifest(repoUrl, pluginId, type));
+
+  Future<PluginManifest> _authorizedManifest(
+      String repoUrl, String pluginId, String type) async {
+    await _requireEnabled(repoUrl, pluginId);
+    final PluginManifest plugin;
+    if (repoUrl == PluginManifest.localRepoUrl) {
+      plugin = _localManifest(pluginId, await _localRegistration(pluginId));
+    } else {
+      final repo = pluginHttpUri(repoUrl);
+      plugin = _subscribedPlugin(repo, await _subscribedIndex(repo), pluginId)
+          .manifest;
+    }
+    if (plugin.type != type) throw StateError('Expected $type plugin');
+    return plugin;
+  }
 
   Future<bool> isPluginInstalled(String repoUrl, String pluginId) async {
     if (repoUrl == PluginManifest.localRepoUrl) {

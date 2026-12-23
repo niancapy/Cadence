@@ -176,6 +176,7 @@ class _CadenceAppState extends State<CadenceApp> {
       localComic: _localComic,
       credentialsStore: credentials,
       pluginRepository: _pluginRepository,
+      videoCatalog: _pluginHub,
     );
   }
 

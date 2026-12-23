@@ -44,6 +44,7 @@ void main() {
       localPlayer: local,
       credentialsStore: store,
       pluginRepository: repository,
+      videoCatalog: hub,
       createClient: (_) => socket = TestSocket(),
     );
     addTearDown(() async {

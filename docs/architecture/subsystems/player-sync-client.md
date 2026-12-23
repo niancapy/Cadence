@@ -7,6 +7,7 @@
 - [LocalPlayerController](../../../client/lib/core/player/local_player_controller.dart) 复用调用方持有并最终释放的 `media_kit` 播放器。独看通过 `openAndPlaySolo` 使用原有 `ResolveStreamCallback`，或通过 `playResolvedMedia(descriptor, repository: repository)` 调用本机[插件服务](plugin-sdk.md)，将地址和原始请求头交给 `Media`。插件播放成功后立即保存逻辑坐标，包括零进度首播。首次从零播放允许时长未知，续播定位和同步准备需要可用时长。
 - [LocalHistoryStore](../../../client/lib/core/player/local_history_store.dart) 沿用 `SharedPreferences` 的 `cadence_solo_last_media`，只保存最近一集的逻辑坐标和毫秒进度。每 8 秒、播放状态切换、手动定位、换片及释放时保存。独看优先使用显式正数起点，否则按完整坐标匹配续播。损坏记录会输出不含原文的诊断，允许从头播放。共看起点由房间指定。
 - [SyncSessionController](../../../client/lib/core/sync/sync_session_controller.dart) 管理可选的房间连接、成员、暂离和屏障状态。创建与加入由 [SpaceApiClient](../../../client/lib/core/sync/space_api_client.dart) 处理，心跳与重连由 [WsClient](../../../client/lib/core/sync/ws_client.dart) 处理。共享续播取自[服务端快照](sync-server.md)。
+- 创建会话时将提供播放器 `resolveStream` 的同一插件中心传给 `videoCatalog`。房间换片与独看转房间共用[发包授权检查](plugin-sdk.md)，在异步授权结束和同步监听器返回后复核来源，失效时提示检查订阅或启用扩展。
 
 ## Android 视频输出
 

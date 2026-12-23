@@ -291,7 +291,7 @@ typedef PluginBrowsePageBridge = Future<MediaPageResult> Function(
 /// Feature-layer coordinator bridging `PluginRepositoryService`, built-in
 /// offline demo catalog, UI search/detail panels, local script imports,
 /// enable/disable toggles, read-only update checks, and `LocalPlayerController`.
-class PluginHubController extends ChangeNotifier {
+class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   static const String _reposStorageKey = 'cadence_subscribed_plugin_repos_v1';
   static const String _disabledPluginsStorageKey =
       'cadence_disabled_plugins_v1';
@@ -377,7 +377,6 @@ class PluginHubController extends ChangeNotifier {
         _readOnlyDio = readOnlyHttpClient,
         _prefsProvider = prefsProvider ?? SharedPreferences.getInstance {
     _roomInstalls = repositoryService?.roomInstalls.listen(_onRoomInstall);
-    repositoryService?.legacyVideoRepo = _legacyVideoRepo;
   }
 
   void _onRoomInstall(PluginManifest plugin) {
@@ -391,9 +390,7 @@ class PluginHubController extends ChangeNotifier {
   PluginRepositoryService get repositoryService {
     final existing = _repositoryService;
     if (existing != null) return existing;
-    final created = PluginRepositoryService()
-      ..showNsfw = _showNsfw
-      ..legacyVideoRepo = _legacyVideoRepo;
+    final created = PluginRepositoryService()..showNsfw = _showNsfw;
     _roomInstalls = created.roomInstalls.listen(_onRoomInstall);
     _repositoryService = created;
     _ownsRepositoryService = true;
@@ -420,6 +417,7 @@ class PluginHubController extends ChangeNotifier {
   /// Monotonically increasing revision bumped ONLY when the installed/enabled
   /// source catalog changes (add/remove/toggle/subscribe/update). Never bumped
   /// by search or detail calls, preventing listener re-search loops.
+  @override
   int get catalogRevision => _catalogRevision;
 
   bool get showNsfw => _repositoryService?.showNsfw ?? _showNsfw;
@@ -1996,6 +1994,17 @@ class PluginHubController extends ChangeNotifier {
     }
   }
 
+  // A disabled first match must not fall through to a same-ID source.
+  @override
+  ({String repoUrl, bool enabled})? legacyVideoSource(String pluginId) {
+    final repo = _legacyVideoRepo(pluginId);
+    if (repo == null) return null;
+    return (
+      repoUrl: repo,
+      enabled: !_disabledPlugins.contains(pluginKey(repo, pluginId)),
+    );
+  }
+
   String? _legacyVideoRepo(String pluginId) {
     if (pluginId == builtInDemoManifest.id) return '';
     if (_localPlugins.any((p) => p.manifest.id == pluginId)) {
@@ -2249,9 +2258,6 @@ class PluginHubController extends ChangeNotifier {
   @override
   void dispose() {
     _roomInstalls?.cancel();
-    if (_repositoryService?.legacyVideoRepo == _legacyVideoRepo) {
-      _repositoryService?.legacyVideoRepo = null;
-    }
     if (_ownsRepositoryService) {
       _repositoryService?.dispose();
     }

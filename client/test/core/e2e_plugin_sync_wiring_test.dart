@@ -21,6 +21,7 @@ import 'plugin/test_runtime.dart';
 import 'sync/test_socket.dart';
 
 const repo = 'https://example.org/index.json';
+const other = 'https://z.test/index.json';
 const script = 'https://example.org/video.js';
 const relay = 'https://relay.test';
 const coordinates = {
@@ -43,6 +44,33 @@ const room = SpaceCredentials(
   nickname: '甲',
   token: 'fixture',
 );
+
+class _PausedStorage extends MemoryStorage {
+  final pauseWrite = <String>{};
+  final pauseRead = <String>{};
+  final writing = Completer<void>();
+  final resumeWrite = Completer<void>();
+  final reading = Completer<void>();
+  final resumeRead = Completer<void>();
+
+  @override
+  Future<void> setString(String key, String value) async {
+    if (pauseWrite.remove(key)) {
+      writing.complete();
+      await resumeWrite.future;
+    }
+    await super.setString(key, value);
+  }
+
+  @override
+  Future<String?> getString(String key) async {
+    if (pauseRead.remove(key)) {
+      reading.complete();
+      await resumeRead.future;
+    }
+    return super.getString(key);
+  }
+}
 
 class _GuardedPlayer extends TestPlayer {
   late LocalPlayerController controller;
@@ -86,7 +114,7 @@ void main() {
 
   late Dio dio;
   late PluginRepositoryService repository;
-  late MemoryStorage storage;
+  late _PausedStorage storage;
   late String version;
   late String pluginId;
   late List<String> requests;
@@ -136,7 +164,7 @@ void main() {
       handler.resolve(
           Response(requestOptions: options, statusCode: 200, data: data));
     }));
-    storage = MemoryStorage();
+    storage = _PausedStorage();
     repository = PluginRepositoryService(dio: dio, storage: storage);
     platform = _GuardedPlayer();
     socket = TestSocket();
@@ -144,11 +172,11 @@ void main() {
 
   void start(
       {bool useRepository = true,
-      ResolveStreamCallback? resolveStream,
+      PluginHubController? hub,
       SpaceCredentialsStore credentialsStore = store}) {
     local = LocalPlayerController(
       player: Player(platformPlayer: platform),
-      resolveStream: resolveStream ??
+      resolveStream: hub?.resolveStream ??
           ((_) async =>
               useRepository ? fail('Unexpected legacy resolver') : source),
     );
@@ -157,6 +185,7 @@ void main() {
       localPlayer: local,
       createClient: (_) => socket,
       pluginRepository: useRepository ? repository : null,
+      videoCatalog: hub,
       credentialsStore: credentialsStore,
     );
   }
@@ -605,7 +634,7 @@ void main() {
         if (schema == 2) serveV2Video();
         final hub = createPluginHub(repository);
         addTearDown(hub.dispose);
-        start(resolveStream: hub.resolveStream);
+        start(hub: hub);
         addTearDown(finish);
         final plugin = (await hub.subscribeRepository(repo)).single;
         if (schema == 2) await hub.installPlugin(plugin);
@@ -638,7 +667,7 @@ void main() {
       () async {
     final hub = createPluginHub(repository);
     addTearDown(hub.dispose);
-    start(resolveStream: hub.resolveStream);
+    start(hub: hub);
     addTearDown(finish);
     session.attachSpace(room);
     await session.loadMedia(legacy);
@@ -665,22 +694,200 @@ void main() {
     expect(requests, [repo]);
   });
 
+  void serveOther() {
+    dio.interceptors.insert(0,
+        InterceptorsWrapper(onRequest: (options, handler) {
+      if (options.uri.host != 'z.test') return handler.next(options);
+      final data = switch (options.uri.path) {
+        '/index.json' =>
+          '{"plugins":[{"id":"demo","name":"Other","version":"1","type":"video","script_url":"video.js"}]}',
+        '/video.js' => '''
+          globalThis.manifest={id:'demo',name:'Other',version:'1',type:'video'};
+          globalThis.search=async()=>[];
+          globalThis.getDetail=async()=>({});
+          globalThis.getPlayUrl=async()=>({url:'https://cdn.test/other.mp4',format:'mp4'});
+        ''',
+        _ => fail('Unexpected network request: ${options.uri}'),
+      };
+      handler.resolve(
+          Response(requestOptions: options, statusCode: 200, data: data));
+    }));
+  }
+
+  for (final schema in [1, 2]) {
+    for (final pauseRead in [false, true]) {
+      test(
+          'legacy video v$schema rejects a disabled source promoted during authorization (paused read: $pauseRead)',
+          () async {
+        if (schema == 2) serveV2Video();
+        serveOther();
+        final hub = createPluginHub(repository);
+        addTearDown(hub.dispose);
+        final disabled = (await hub.subscribeRepository(other)).single;
+        await hub.setPluginEnabled(disabled, false);
+        final allowed = (await hub.subscribeRepository(repo)).single;
+        if (schema == 2) await hub.installPlugin(allowed);
+        expect((await hub.resolveStream(legacy)).headers, headers);
+        start(hub: hub);
+        addTearDown(finish);
+        session.attachSpace(room);
+
+        storage.pauseWrite.add('plugin.index:$other');
+        final refresh = hub.subscribeRepository(other);
+        await storage.writing.future;
+        expect(hub.repositories.first.repoUrl, repo);
+        if (pauseRead) storage.pauseRead.add('plugin.enabled:demo');
+        final pending = session.loadMedia(legacy);
+        storage.resumeWrite.complete();
+        if (pauseRead) await storage.reading.future;
+        await refresh;
+        expect(hub.repositories.first.repoUrl, other);
+        expect(hub.isPluginEnabled(disabled), isFalse);
+        if (pauseRead) {
+          expect(socket.sent, isEmpty);
+          storage.resumeRead.complete();
+        }
+        await pending;
+        await expectLater(
+            hub.resolveStream(legacy), throwsA(isA<PluginDisabledError>()));
+        expect(socket.sent, isEmpty);
+        expect(session.latestNotice, unavailable);
+      });
+    }
+  }
+
+  for (final queued in [false, true]) {
+    test(
+        'legacy video cancels a pending send even when both sources are enabled (queued: $queued)',
+        () async {
+      serveOther();
+      final hub = createPluginHub(repository);
+      addTearDown(hub.dispose);
+      await hub.subscribeRepository(other);
+      await hub.subscribeRepository(repo);
+      final second = createPluginHub(repository);
+      addTearDown(second.dispose);
+      await second.loadSavedRepositories();
+      await second.subscribeRepository(other);
+      start(hub: hub);
+      addTearDown(finish);
+      session.attachSpace(room);
+      expect(hub.repositories.first.repoUrl, repo);
+      Future<void>? blocker;
+      if (queued) {
+        storage.pauseWrite.add('plugin.enabled:unrelated');
+        blocker = repository.setPluginEnabled('unrelated', false);
+        await storage.writing.future;
+      } else {
+        storage.pauseRead.add('plugin.enabled:demo');
+      }
+      final pending = session.loadMedia(legacy);
+      if (!queued) await storage.reading.future;
+      await hub.loadSavedRepositories();
+      expect(hub.repositories.first.repoUrl, other);
+      if (queued) {
+        storage.resumeWrite.complete();
+        await blocker;
+      } else {
+        storage.resumeRead.complete();
+      }
+      await pending;
+      expect(socket.sent, isEmpty);
+      expect(session.latestNotice, unavailable);
+      await session.loadMedia(legacy);
+      expect(socket.sent.single.$1, 'LOAD_MEDIA');
+    });
+  }
+
+  test('legacy video rechecks authorization after offline-pause listeners run',
+      () async {
+    final hub = createPluginHub(repository);
+    addTearDown(hub.dispose);
+    await hub.subscribeRepository(repo);
+    start(hub: hub);
+    addTearDown(finish);
+    session.attachSpace(room);
+    socket.receive('ROOM_SNAPSHOT', {
+      'space_kind': 'DUO_PRIVATE',
+      'pause_reason': 'ALL_OFFLINE',
+    });
+    await Future<void>.delayed(Duration.zero);
+    expect(session.pauseReason, 'ALL_OFFLINE');
+    void revoke() {
+      session.removeListener(revoke);
+      repository.quarantineSubscriptions();
+    }
+
+    session.addListener(revoke);
+    await session.loadMedia(legacy);
+    expect(socket.sent, isEmpty);
+    expect(session.latestNotice, unavailable);
+  });
+
+  test(
+      'legacy video rejects a source whose registration changed while reading the index',
+      () async {
+    final hub = createPluginHub(repository);
+    addTearDown(hub.dispose);
+    await hub.subscribeRepository(repo);
+    start(hub: hub);
+    addTearDown(finish);
+    session.attachSpace(room);
+    storage.pauseRead.add('plugin.index:$repo');
+    final pending = session.loadMedia(legacy);
+    await storage.reading.future;
+    repository.quarantineSubscriptions();
+    storage.resumeRead.complete();
+    await pending;
+    expect(socket.sent, isEmpty);
+    expect(session.latestNotice, unavailable);
+  });
+
+  for (final disableFirst in [false, true]) {
+    test(
+        'legacy video keeps the primary hub selection across secondary refresh and disposal (disabled: $disableFirst)',
+        () async {
+      serveOther();
+      final hub = createPluginHub(repository);
+      addTearDown(hub.dispose);
+      await hub.subscribeRepository(repo);
+      final preferred = (await hub.subscribeRepository(other)).single;
+      if (disableFirst) await hub.setPluginEnabled(preferred, false);
+      start(hub: hub);
+      addTearDown(finish);
+      session.attachSpace(room);
+      await session.loadMedia(legacy);
+      expect(socket.sent.length, disableFirst ? 0 : 1);
+      socket.sent.clear();
+      final second = createPluginHub(repository);
+      try {
+        await second.loadSavedRepositories();
+        await second.subscribeRepository(repo);
+        expect(hub.repositories.first.repoUrl, other);
+        expect(second.repositories.first.repoUrl, repo);
+        expect((await second.resolveStream(legacy)).headers, headers);
+        await session.loadMedia(legacy);
+        expect(socket.sent.length, disableFirst ? 0 : 1);
+        if (disableFirst) expect(session.latestNotice, unavailable);
+        socket.sent.clear();
+      } finally {
+        second.dispose();
+      }
+      if (disableFirst) await hub.setPluginEnabled(preferred, true);
+      expect(
+          (await hub.resolveStream(legacy)).url, 'https://cdn.test/other.mp4');
+      await session.loadMedia(legacy);
+      expect(socket.sent.single.$1, 'LOAD_MEDIA');
+    });
+  }
+
   test(
       'legacy video follows subscription order when two repositories share an ID',
       () async {
-    const other = 'https://z.test/index.json';
-    dio.interceptors.insert(0,
-        InterceptorsWrapper(onRequest: (options, handler) {
-      if (options.uri.toString() != other) return handler.next(options);
-      handler.resolve(Response(
-          requestOptions: options,
-          statusCode: 200,
-          data:
-              '{"plugins":[{"id":"demo","name":"Other","version":"1","type":"video","script_url":"video.js"}]}'));
-    }));
+    serveOther();
     final hub = createPluginHub(repository);
     addTearDown(hub.dispose);
-    start(resolveStream: hub.resolveStream);
+    start(hub: hub);
     addTearDown(finish);
     session.attachSpace(room);
     await hub.subscribeRepository(repo);
@@ -717,7 +924,7 @@ void main() {
       expect(await service.isPluginEnabled(pluginId, repoUrl: repo), isTrue);
       expect(await service.isPluginEnabled(pluginId), isFalse);
     }
-    start(resolveStream: hub.resolveStream);
+    start(hub: hub);
     addTearDown(finish);
     session.attachSpace(room);
     final demo = SharedMediaDescriptor.fromJson({

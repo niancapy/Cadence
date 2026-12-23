@@ -27,6 +27,7 @@ class SyncSessionController extends ChangeNotifier {
   late final ComicSyncController comic = ComicSyncController._(this);
   void _comicChanged() => notifyListeners();
   final PluginRepositoryService? pluginRepository;
+  final LegacyVideoCatalog? videoCatalog;
   final SpaceCredentialsStore? credentialsStore;
 
   ({MediaFailure code, SharedMediaDescriptor media, Type cause})? mediaError;
@@ -119,6 +120,7 @@ class SyncSessionController extends ChangeNotifier {
     this.localComic,
     this.createClient = WsClient.forSpace,
     this.pluginRepository,
+    this.videoCatalog,
     this.credentialsStore,
   }) {
     _wireLocalPlayerHooks();
@@ -306,10 +308,14 @@ class SyncSessionController extends ChangeNotifier {
       return;
     }
     final repository = pluginRepository;
+    bool Function()? canEmitMedia;
+    final generation = _generation;
     if (repository != null) {
-      final generation = _generation;
       try {
-        await repository.checkPlaybackAuthorization(descriptor);
+        canEmitMedia = await repository.checkPlaybackAuthorization(
+          descriptor,
+          videoCatalog: videoCatalog,
+        );
       } on StateError {
         if (generation == _generation) _setNotice('视频源不可用，请检查订阅或启用该扩展');
         return;
@@ -324,6 +330,11 @@ class SyncSessionController extends ChangeNotifier {
       }
     }
     _clearOfflinePause();
+    if (generation != _generation) return;
+    if (canEmitMedia != null && !canEmitMedia()) {
+      _setNotice('视频源不可用，请检查订阅或启用该扩展');
+      return;
+    }
     _wsClient?.send('LOAD_MEDIA', descriptor.toJson(), seq: ++_clientSeq);
   }
 

@@ -705,6 +705,7 @@ void main() {
         localPlayer: localPlayer,
         localComic: localComic,
         pluginRepository: repoService,
+        videoCatalog: hub,
       );
 
       addTearDown(() async {
@@ -917,6 +918,7 @@ void main() {
         localPlayer: localPlayer,
         localComic: localComic,
         pluginRepository: repoService,
+        videoCatalog: hub,
       );
 
       addTearDown(() async {
