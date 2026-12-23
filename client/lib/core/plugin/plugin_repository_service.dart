@@ -410,16 +410,30 @@ class PluginRepositoryService extends ChangeNotifier {
           pluginId, enabled, repoUrl == null ? null : _repoKey(repoUrl)));
 
   Future<bool> hasEnablementSetting(String id, {String? repoUrl}) async {
-    final settings = await _enablement(id);
-    return repoUrl == null
-        ? settings.isNotEmpty
-        : settings.containsKey('*') || settings.containsKey(_repoKey(repoUrl));
+    if (repoUrl == null) return (await _enablement(id)).isNotEmpty;
+    return await recordedEnablement(id, repoUrl: repoUrl) != null;
   }
 
+  Future<bool?> recordedEnablement(String id, {required String repoUrl}) async {
+    final settings = await _enablement(id);
+    return settings[_repoKey(repoUrl)] ?? settings['*'];
+  }
+
+  // An explicit choice from another service always wins over old UI preferences.
+  Future<bool> migrateBuiltInDisable() => _serialized(() async {
+        const id = PluginManifest.builtInDemoId;
+        final recorded = await recordedEnablement(id, repoUrl: '');
+        if (recorded != null) return recorded;
+        await _writeEnablement(id, false, '');
+        return false;
+      });
+
   Future<bool> isPluginEnabled(String pluginId, {String? repoUrl}) async {
+    if (repoUrl != null) {
+      return await recordedEnablement(pluginId, repoUrl: repoUrl) ?? true;
+    }
     final settings = await _enablement(pluginId);
     final fallback = settings['*'] ?? true;
-    if (repoUrl != null) return settings[_repoKey(repoUrl)] ?? fallback;
     // An ID-only read must not report success for a partially disabled ID.
     if (settings.values.every((value) => value == fallback)) return fallback;
     final sources = [
@@ -620,16 +634,22 @@ class PluginRepositoryService extends ChangeNotifier {
         selected = media.repoUrl;
       }
       final repo = selected ?? (throw RepositoryNotSubscribedError());
-      bool current() =>
-          catalog?.catalogRevision == revision &&
-          (catalog == null || catalog.legacyVideoSource(id)?.repoUrl == repo) &&
-          registrationGeneration(repo, id) <= requestedAt;
-
+      var useLegacySwitch = false;
       if (repo.isEmpty && id == PluginManifest.builtInDemoId) {
-        await _requireEnabled(repo, id);
+        final recorded = await recordedEnablement(id, repoUrl: repo);
+        if (recorded == false) throw PluginDisabledError(id);
+        useLegacySwitch = recorded == null;
       } else {
         await _authorizedManifest(repo, id, 'video');
       }
+      bool current() {
+        final source = catalog?.legacyVideoSource(id);
+        return catalog?.catalogRevision == revision &&
+            (catalog == null || source?.repoUrl == repo) &&
+            (!useLegacySwitch || source?.enabled != false) &&
+            registrationGeneration(repo, id) <= requestedAt;
+      }
+
       if (!current()) throw StateError('Video source changed');
       return current;
     });

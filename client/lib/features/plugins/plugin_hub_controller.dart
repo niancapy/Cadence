@@ -403,10 +403,13 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     notifyListeners();
   }
 
+  @protected
+  PluginRepositoryService createRepositoryService() => PluginRepositoryService();
+
   PluginRepositoryService get repositoryService {
     final existing = _repositoryService;
     if (existing != null) return existing;
-    final created = PluginRepositoryService()..showNsfw = _showNsfw;
+    final created = createRepositoryService()..showNsfw = _showNsfw;
     _listenToRepository(created);
     _repositoryService = created;
     _ownsRepositoryService = true;
@@ -862,6 +865,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   Future<void> _readEnablement(PluginManifest plugin,
       {bool notify = false}) async {
     final service = repositoryService;
+    final key = _toggleKey(plugin);
     int generation() =>
         service.registrationGeneration(plugin.repoUrl, plugin.id);
     // A newer commit may already have reached this hub through the stream.
@@ -869,10 +873,17 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     bool enabled;
     do {
       before = generation();
-      enabled =
-          await service.isPluginEnabled(plugin.id, repoUrl: plugin.repoUrl);
+      final recorded =
+          await service.recordedEnablement(plugin.id, repoUrl: plugin.repoUrl);
+      if (recorded == null &&
+          isBuiltInPlugin(plugin) &&
+          _disabledPlugins.contains(key)) {
+        enabled = await service.migrateBuiltInDisable();
+      } else {
+        enabled = recorded ?? true;
+      }
     } while (before != generation());
-    final changed = _setEnabled(_toggleKey(plugin), enabled);
+    final changed = _setEnabled(key, enabled);
     if (changed && notify) _notifyEnablement(enabled);
   }
 
@@ -883,7 +894,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       if (toggle == null) continue;
       final key = _toggleKey(plugin);
       // Migrate a pre-bridge UI disable only when core has no recorded choice.
-      if (_disabledPlugins.contains(key)) {
+      if (!isBuiltInPlugin(plugin) && _disabledPlugins.contains(key)) {
         final recorded = await repositoryService.hasEnablementSetting(plugin.id,
             repoUrl: plugin.repoUrl);
         if (!recorded && _disabledPlugins.contains(key)) {

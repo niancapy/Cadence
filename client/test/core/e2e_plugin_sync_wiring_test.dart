@@ -8,6 +8,7 @@ import 'package:cadence_client/core/sync/space_api_client.dart';
 import 'package:cadence_client/core/sync/space_credentials_store.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:cadence_client/core/sync/ws_client.dart';
+import 'package:cadence_client/features/home/widgets/solo_hero_section.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/main.dart' show createPluginHub;
 import 'package:crypto/crypto.dart';
@@ -45,6 +46,12 @@ const room = SpaceCredentials(
   token: 'fixture',
 );
 
+class _LazyHub extends PluginHubController {
+  @override
+  PluginRepositoryService createRepositoryService() =>
+      PluginRepositoryService(storage: MemoryStorage());
+}
+
 class _PausedStorage extends MemoryStorage {
   final pauseWrite = <String>{};
   final pauseRead = <String>{};
@@ -52,6 +59,15 @@ class _PausedStorage extends MemoryStorage {
   final resumeWrite = Completer<void>();
   final reading = Completer<void>();
   final resumeRead = Completer<void>();
+
+  @override
+  Future<Set<String>> getKeys({Set<String>? allowList}) async {
+    if (pauseRead.remove('getKeys')) {
+      reading.complete();
+      await resumeRead.future;
+    }
+    return super.getKeys(allowList: allowList);
+  }
 
   @override
   Future<void> setString(String key, String value) async {
@@ -1046,6 +1062,137 @@ void main() {
     await session.loadMedia(legacy);
     expect(socket.sent.single.$1, 'LOAD_MEDIA');
     expect(requests, [repo]);
+  });
+
+  group('built-in disable migration', () {
+    const builtIn = PluginHubController.builtInDemoManifest;
+    final demo = LocalCatalogItem.builtInCatalog.first.descriptor;
+    const disabledKey = 'cadence_disabled_plugins_v1';
+    final key = PluginHubController.pluginKey('', builtIn.id);
+    final disabled = throwsA(isA<PluginDisabledError>());
+
+    for (final recorded in <bool?>[null, false, true]) {
+      test('resolving while the catalog loads honors core setting $recorded',
+          () async {
+        final old = PluginHubController();
+        await old.setPluginEnabled(builtIn, false);
+        old.dispose();
+        if (recorded != null) {
+          await repository.setPluginEnabled(builtIn.id, recorded, repoUrl: '');
+        }
+        final hub = createPluginHub(repository);
+        addTearDown(hub.dispose);
+        storage.pauseRead.add('getKeys');
+        final loading = hub.loadSavedRepositories();
+        await storage.reading.future;
+        final prefs = await SharedPreferences.getInstance();
+        try {
+          expect(hub.isPluginEnabled(builtIn), isFalse);
+          if (recorded == true) {
+            expect((await hub.resolveStream(demo)).url, isNotEmpty);
+          } else {
+            await expectLater(hub.resolveStream(demo), disabled);
+            expect(prefs.getStringList(disabledKey), contains(key));
+          }
+          expect(hub.isPluginEnabled(builtIn), recorded == true);
+        } finally {
+          storage.resumeRead.complete();
+          await loading;
+        }
+        expect(await repository.hasEnablementSetting(builtIn.id, repoUrl: ''),
+            isTrue);
+        expect(await repository.isPluginEnabled(builtIn.id, repoUrl: ''),
+            recorded == true);
+        expect(
+            prefs.getStringList(disabledKey)!.contains(key), recorded != true);
+        final restarted = createPluginHub(repository);
+        addTearDown(restarted.dispose);
+        await restarted.loadSavedRepositories();
+        expect(restarted.isPluginEnabled(builtIn), recorded == true);
+      });
+    }
+
+    test('resolution preserves a disable restored during the core read',
+        () async {
+      final old = PluginHubController();
+      await old.setPluginEnabled(builtIn, false);
+      old.dispose();
+      final readingCatalog = Completer<void>();
+      final resumeCatalog = Completer<void>();
+      final hub = PluginHubController(
+        repositoryService: repository,
+        onListCatalogPlugins: () async {
+          readingCatalog.complete();
+          await resumeCatalog.future;
+          return repository.listCatalogPlugins();
+        },
+      );
+      addTearDown(hub.dispose);
+      storage.pauseRead.add('plugin.enabled:${builtIn.id}');
+      final pending = hub.resolveStream(demo);
+      await storage.reading.future;
+      final loading = hub.loadSavedRepositories();
+      await readingCatalog.future;
+      storage.resumeRead.complete();
+      try {
+        await expectLater(pending, disabled);
+        expect(hub.isPluginEnabled(builtIn), isFalse);
+      } finally {
+        resumeCatalog.complete();
+        await loading;
+      }
+      expect(
+          await repository.isPluginEnabled(builtIn.id, repoUrl: ''), isFalse);
+    });
+
+    test(
+        'room checks the old disable before migration and skips same-ID remote',
+        () async {
+      final old = PluginHubController();
+      await old.setPluginEnabled(builtIn, false);
+      old.dispose();
+      await repository.setPluginEnabled(builtIn.id, true, repoUrl: repo);
+      final hub = createPluginHub(repository);
+      addTearDown(hub.dispose);
+      start(hub: hub);
+      addTearDown(finish);
+      session.attachSpace(room);
+      storage.pauseRead.add('getKeys');
+      final loading = hub.loadSavedRepositories();
+      await storage.reading.future;
+      try {
+        await session.loadMedia(demo);
+        expect(socket.sent, isEmpty);
+        expect(session.latestNotice, unavailable);
+      } finally {
+        storage.resumeRead.complete();
+        await loading;
+      }
+      expect(
+          await repository.isPluginEnabled(builtIn.id, repoUrl: repo), isTrue);
+      expect(
+          await repository.isPluginEnabled(builtIn.id, repoUrl: ''), isFalse);
+    });
+
+    test(
+        'lazy repository creation preserves the preference until explicitly enabled',
+        () async {
+      final hub = _LazyHub();
+      addTearDown(hub.dispose);
+      await hub.loadSavedRepositories();
+      await hub.setPluginEnabled(builtIn, false);
+      await expectLater(hub.resolveStream(demo), disabled);
+      final core = hub.repositoryService;
+      await core.listPlugins();
+      await expectLater(hub.resolveStream(demo), disabled);
+      expect(hub.isPluginEnabled(builtIn), isFalse);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getStringList(disabledKey), contains(key));
+      expect(await core.isPluginEnabled(builtIn.id, repoUrl: ''), isFalse);
+      await core.setPluginEnabled(builtIn.id, true, repoUrl: '');
+      expect((await hub.resolveStream(demo)).url, isNotEmpty);
+      expect(hub.isPluginEnabled(builtIn), isTrue);
+    });
   });
 
   test(
