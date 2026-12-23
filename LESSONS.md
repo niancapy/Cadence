@@ -37,16 +37,6 @@
 - **做法**：在 `Stack` 的直接子节点上按抽屉类型设稳定的 `ValueKey`。`f382607` 的[邀请回归 P1-1](client/test/features/home/mihon_r3_review_regressions_test.dart)在等待时改表单，分别走解析成功和失败重试，核对面板 Element 身份与首次建房参数。
 - **计数**：Seen 1× (2026-12-23) | 状态：active
 
-### 按当前路由是否已挂载视频区分冷进房与热升级
-- **证据**：`843105a` 等待房间快照时卸载了独看视频。`f8e8a82` 用共享播放器的 `currentMedia` 判断是否保留画面，冷进漫画房时闪现上次独看的视频。
-- **做法**：路由首次展示 `WatchPage` 后才记录已挂载。延迟首个快照 200 ms，按 `a15ab8a` 的[冷进房测试 P1-2](client/test/features/home/mihon_r2_review_regressions_test.dart)核对双人、多人房只显示加载页，按[热升级测试 P1-1](client/test/features/home/mihon_review_regressions_test.dart)核对原播放器页面和视频组件身份。
-- **计数**：Seen 1× (2026-12-23) | 状态：active
-
-### 跨媒体最近排序只在真实阅读活动发生时更新时间
-- **证据**：`f8e8a82` 重建书架后丢失漫画阅读时间。`a15ab8a` 播放视频时应用失焦，后台重复保存旧漫画进度，把它排到了新视频前面。
-- **做法**：持久化真实活动时间。主动重读同一页或进度变化时推进时间，重复落盘沿用原值。用[重建测试 P1-4](client/test/features/home/mihon_r2_review_regressions_test.dart)交替读看并重载目录，再按 `f382607` 的[失焦与重读对照 P1-4](client/test/features/home/mihon_r3_review_regressions_test.dart)核对「全部」和「收藏」的顺序。
-- **计数**：Seen 1× (2026-12-23) | 状态：active
-
 ### 插件撤权或切入本地收藏时作废旧查询，隔离本地筛选词
 - **证据**：`3d3f1cd` 用[退订回归](client/test/core/e2e_plugin_sync_wiring_test.dart)阻止迟到索引写回。`f8e8a82` 切页后仍会外发收藏词并接受旧漫画结果，`fb2f185` 撤权后仍能点击旧命中。
 - **做法**：目录变更或进入收藏时作废影视、漫画查询和详情，按当前授权过滤扩展命中。外搜只读允许外发的查询，离开收藏时清除本地词。用[隐私回归 P1-3](client/test/features/home/mihon_r2_review_regressions_test.dart)核对两类插件回调和迟到结果，用[撤权回归 P1-2a/b](client/test/features/home/uiux_skeleton_v2_test.dart)核对退订、移除或停用写盘失败后旧命中消失、收藏保留。
@@ -67,19 +57,19 @@
 - **做法**：完整快照清空后逐条恢复。增量只从帧前实例中一对一消耗匹配项，保留原计时，未匹配项独立计时。`1049054` 的[同步测试](client/test/core/sync/comic_sync_test.dart)重放同一帧，断言 2.1 秒时只剩新实例，10 秒时清空。
 - **计数**：Seen 1× (2026-12-23) | 状态：active
 
-### REST、WebSocket 和本地凭证共用保留子路径的中转服基址
-- **证据**：`6faf907` 修复了 `replace(path: '/ws')` 覆盖 `/cadence`、REST 拼出双斜杠、旧凭证因尾斜杠不同而失配的问题。
-- **做法**：读写凭证和拼接端点前统一用 `AppConfig.normalizeServerBaseUrl`，避免 `resolve('/…')` 重置路径。用 `/cadence` 建房、`/cadence/` 重连，核对 `/cadence/api/v1/space/create` 和 `/cadence/ws`，再确认其他前缀取不到该凭证。
-- **计数**：Seen 1× (2026-12-22) | 状态：active
+### 连接设置、REST、WebSocket 和凭证共用中转服地址规则
+- **证据**：`6faf907` 修复了子路径丢失和尾斜杠导致的凭证失配。`423bc4f` 中弹窗接受了存储层拒绝的查询串，`29e19b0` 解析非法 IPv6 时抛出范围异常。
+- **做法**：弹窗和存储共用 `RoomPreferences.validateServerUrl`，保存成功后才更新页面。凭证和端点统一用 `AppConfig.normalizeServerBaseUrl`。[连接设置回归](client/test/features/home/mihon_review_regressions_test.dart)核对错误输入可修改、原配置保留，[接口测试](client/test/core/sync/space_api_client_test.dart)核对尾斜杠归一、子路径保留和不同前缀的凭证隔离。
+- **计数**：Seen 2× (2026-12-22, 2026-12-23) | 状态：active
 
 ### Dart 接口新增可选命名参数时，同步检查跨目录测试替身
 - **证据**：`7f88582` 给 `SpaceApiClient.createSpace` 增加 `controlMode`，首页测试的 `_StubSpaceApiClient` 漏接，触发 `invalid_override`。`47c7687` 在并行分支补齐了签名。
 - **做法**：在 `client/` 用 `rg 'extends SpaceApiClient|implements SpaceApiClient|createSpace\(' lib test` 核对覆写和调用，合并后跑 `flutter analyze --no-pub --no-fatal-infos`。
 - **计数**：Seen 1× (2026-12-22) | 状态：active
 
-### Android 窄屏按工具栏实际高度排列提示，为底部操作留出导航栏空间
-- **证据**：`29ea1e3` 实测换行工具栏盖住就绪条、三键栏盖住建房按钮（`dd8cc4f`）。`fb2f185` 中父层消耗底部 `padding` 后，「扩展」标签落入三键栏。
-- **做法**：工具栏、同步条和通知放在同一 `Column`。弹窗和抽屉用 `cadenceExtraBottomClearance` 补足安全区差额，底部导航外层用 `SafeArea(maintainBottomViewPadding: true)`。`ba258ea` 的[导航回归 P1-5](client/test/features/home/uiux_skeleton_v2_test.dart)固定 `viewPadding.bottom=48`，分别取 `padding.bottom=0/48`，核对四个图标和标签均可见且只避让一次。
+### 窄屏按实际可用高度排布，横屏编辑时底栏给软键盘让位
+- **证据**：`29ea1e3` 中换行工具栏和三键栏遮挡操作，`fb2f185` 中父层消耗底部 `padding` 后导航标签被遮住。`29e19b0` 中横屏漫画悄悄话溢出 39 px，底栏挡住发送键。
+- **做法**：工具栏与提示顺排，弹窗补足安全区差额，底部导航用 `SafeArea(maintainBottomViewPadding: true)`。[导航回归](client/test/features/home/uiux_skeleton_v2_test.dart)覆盖 48 dp 三键栏和两种底部 padding。编辑时收起底栏，按 `09af611` 的[视频与漫画回归](client/test/features/rooms/rooms_and_split_settings_test.dart)在 844×390、键盘高 180 dp 时实点发送，收起后核对底栏恢复、画布实例保留。
 - **计数**：Seen 2× (2026-12-22, 2026-12-23) | 状态：active
 
 ### Windows 构建 Android 时先核对 JDK、Pub 缓存和工程所在盘符
@@ -103,6 +93,18 @@
 - **计数**：Seen 1× (2026-12-22) | 状态：active
 
 ## 已固化的 P0 回归（移出活跃清单）
+
+### 房间分享、播控和凭证删除都要核对目标房间及操作依据
+- **活动排序**：`a15ab8a` 失焦时重复落盘把旧漫画排到新视频前，`423bc4f` 按摘要返回顺序改写最近情侣房，分享发错房。仅真实活动推进时间，[重建书架](client/test/features/home/mihon_r2_review_regressions_test.dart)和[失焦、主动重读](client/test/features/home/mihon_r3_review_regressions_test.dart)分别验证。被动刷新保留顺序与 `updatedAtMs`，分享前显示目标。[双房回环](client/test/e2e_comic_reader_test.dart)核对只有选定房收到漫画。
+- **冷切空房**：`f8e8a82` 用共享 `currentMedia` 闪现旧视频，`423bc4f` 还把旧进度广播给空房成员。[冷进房](client/test/features/home/mihon_r2_review_regressions_test.dart)等首个快照，[热升级](client/test/features/home/mihon_review_regressions_test.dart)保留本路由已挂载的视频。空房暂停并隐藏旧媒体，[客户端](client/test/core/sync/sync_session_controller_test.dart)阻断双向播控，[服务端](server/internal/hub/room_test.go)拒绝无媒体的 `PLAY_STATE`。[回环测试](client/test/e2e_rooms_and_settings_wiring_test.dart)拖到 9 秒后核对旁观者仍为 0、摘要未播放。
+- **退出确认**：`423bc4f` 把负响应和反代 401 当作退出成功，删除唯一重连凭证。[接口](client/test/core/sync/space_api_client_test.dart)要求 HTTP 200、`ok: true` 和布尔型 `removed`，后者仅表示席位是否移除。[房间页](client/test/features/rooms/rooms_and_split_settings_test.dart)遇到 401、500 或 `ok: false` 保留凭证，除非用户点「仅从本机移除」。
+- **计数**：三项各 Seen 1× (2026-12-23) | 状态：已固化（`29e19b0`）
+
+### 入站按字段严格校验，读旧档只净化失效的展示文本
+- **证据**：`423bc4f` 放行请求头和签名参数，`29e19b0` 又因旧标题阻断整库读写。`09af611` 把 `Metadata:` 尾部识别为 URI，改写另一房间时清空合法片名。`dd4fce8` 把章节键 `book:ws:1` 中的命名空间当作链接。
+- **做法**：用[共享正反例](shared/protocol/media-examples.json)对齐 Go、Dart 和 Schema。视频标题按 `DisplayText` 保留原值，房间与漫画展示字段按 `PlainText` 检查 URI 起始边界、请求头和签名，`ComicKey` 按完整键判断 URI。读旧档仅净化展示字段，逻辑标识仍严格校验。
+- **回归**：[旧书架](client/test/core/comic/local_comic_test.dart)与[多房凭证](client/test/core/space_credentials_store_test.dart)读取旧标题后再保存新房。[Go 读盘](server/internal/hub/offline_test.go)、[跨房写回](server/internal/hub/store_test.go)与[章节重连](server/internal/hub/comic_test.go)核对标题、45678 ms 进度和原章节锚点。
+- **计数**：Seen 1× (2026-12-23) | 状态：已固化（`29e19b0`、`09af611`、`dd4fce8`、`29013ff`）
 
 ### 插件授权、页表与脚本缓存按注册代次隔离
 - **证据**：`933ac57` 撤权后仍能带请求头取图。`d3b8d8b` 同版本重订后，在途下载可覆盖新脚本，退订清理失败也会留下可执行缓存。
