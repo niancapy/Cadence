@@ -12,6 +12,26 @@
 
 ## 活跃条目
 
+### 聚合搜索的整个结果区要同时监听影视和漫画
+- **证据**：`fb2f185` 中影视先返回空时，空态替换了唯一监听漫画的组件，迟到的漫画命中无法显示。部分漫画源失败时，横幅也只统计了影视错误。
+- **做法**：用 `Listenable.merge` 包住包括空态在内的结果区。先展示本轮已有命中，合计两类失败，等所选范围内的搜索都结束后再判空。`ba258ea` 的[聚合回归 P1-1、P1-3](client/test/features/home/uiux_skeleton_v2_test.dart)覆盖空书架、仅漫画、延迟返回和部分失败。
+- **计数**：Seen 1× (2026-12-23) | 状态：active
+
+### 切换查询词或来源时立即清空旧命中并作废旧详情
+- **证据**：`ba258ea` 等待新查询时仍可点击上轮影视行，打开旧详情并播放其他来源的影片。
+- **做法**：发请求前同步清空命中和详情，递增搜索与详情代次，异步返回时分别复核。`7017fb7` 的[换源与换词回归 R2 P1-1a/b](client/test/features/home/uiux_skeleton_v2_test.dart)暂挂新请求，先确认旧行消失，再放行并核对新结果。
+- **计数**：Seen 1× (2026-12-23) | 状态：active
+
+### 多源结果行的 Key 要包含仓库、插件和媒体 ID
+- **证据**：`fb2f185` 中两个漫画扩展都返回 `river`，仅用 `mediaId` 生成的行键触发 Flutter 重复 Key 断言。
+- **做法**：漫画行复用 `bookKey`，影视行组合 `repoUrl`、`pluginId` 和 `mediaId`。按 `ba258ea` 的[同 ID 回归 P1-4](client/test/features/home/uiux_skeleton_v2_test.dart)让两个扩展返回同一媒体 ID，分别按键定位两行。
+- **计数**：Seen 1× (2026-12-23) | 状态：active
+
+### 本地书架恢复与远端搜索代次分开维护
+- **证据**：`ba258ea` 中首页已按新目录重新搜索，扩展面板和异步书架恢复又分别取消了新请求。停用影视扩展后，「发现」的漫画查询词还在，结果却消失了。
+- **做法**：由共享控制器的持有方在 `catalogRevision` 变化时取消一次旧搜索，页面可见时恢复有效查询。`replaceComics` 只替换书架。`7017fb7` 的[书架回归 R2 P1-2a/b](client/test/features/home/uiux_skeleton_v2_test.dart)分别停用无关扩展、在请求中途恢复空书架，核对远端漫画结果仍能到达。
+- **计数**：Seen 1× (2026-12-23) | 状态：active
+
 ### Stack 中的抽屉要把稳定的 Key 放在最外层 Positioned
 - **证据**：`a15ab8a` 中解析遮层消失时，Flutter 重新匹配了相邻的无键 `Positioned`，卸载邀请表单，用户刚填的控场方式和昵称恢复成默认值。
 - **做法**：在 `Stack` 的直接子节点上按抽屉类型设稳定的 `ValueKey`。`f382607` 的[邀请回归 P1-1](client/test/features/home/mihon_r3_review_regressions_test.dart)在等待时改表单，分别走解析成功和失败重试，核对面板 Element 身份与首次建房参数。
@@ -27,10 +47,10 @@
 - **做法**：持久化真实活动时间。主动重读同一页或进度变化时推进时间，重复落盘沿用原值。用[重建测试 P1-4](client/test/features/home/mihon_r2_review_regressions_test.dart)交替读看并重载目录，再按 `f382607` 的[失焦与重读对照 P1-4](client/test/features/home/mihon_r3_review_regressions_test.dart)核对「全部」和「收藏」的顺序。
 - **计数**：Seen 1× (2026-12-23) | 状态：active
 
-### 本地收藏筛选词与外部插件查询分开维护
-- **证据**：`843105a` 把收藏词发给插件。`f8e8a82` 在收藏页停止外搜后，切到片源仍会带出筛选词，先前的漫画搜索也能迟到写回。
-- **做法**：片源页只读取允许外搜的查询。进入收藏时同时作废影视与漫画搜索代次，清空外搜状态，离开时清除本地词。`a15ab8a` 的[搜索回归 P1-3](client/test/features/home/mihon_r2_review_regressions_test.dart)核对切页后两类插件均未收到筛选词，放行旧请求后结果仍为空。
-- **计数**：Seen 1× (2026-12-23) | 状态：active
+### 插件撤权或切入本地收藏时作废旧查询，隔离本地筛选词
+- **证据**：`3d3f1cd` 用[退订回归](client/test/core/e2e_plugin_sync_wiring_test.dart)阻止迟到索引写回。`f8e8a82` 切页后仍会外发收藏词并接受旧漫画结果，`fb2f185` 撤权后仍能点击旧命中。
+- **做法**：目录变更或进入收藏时作废影视、漫画查询和详情，按当前授权过滤扩展命中。外搜只读允许外发的查询，离开收藏时清除本地词。用[隐私回归 P1-3](client/test/features/home/mihon_r2_review_regressions_test.dart)核对两类插件回调和迟到结果，用[撤权回归 P1-2a/b](client/test/features/home/uiux_skeleton_v2_test.dart)核对退订、移除或停用写盘失败后旧命中消失、收藏保留。
+- **计数**：Seen 2× (2026-12-22, 2026-12-23) | 状态：active
 
 ### Go、Dart 和 JSON Schema 共用原始 URL 与 IPv6 正反例
 - **证据**：`933ac57` 的 Schema 放行了两端拒绝的图片路径。`d3b8d8b`、`3589c05` 复审又发现路径规范化会抹去非法片段，Go 1.23 能把非法主机 `[abcd]` 写入书签，过长的压缩地址会让 Dart 抛出范围异常。
@@ -58,9 +78,9 @@
 - **计数**：Seen 1× (2026-12-22) | 状态：active
 
 ### Android 窄屏按工具栏实际高度排列提示，为底部操作留出导航栏空间
-- **证据**：`cadence-wave4-android-e2e.md`（`29ea1e3`）记录了换行工具栏盖住就绪条、三键导航栏盖住建房按钮。固定顶部偏移和已被父层消耗的底部 `padding` 都会漏算空间（`dd8cc4f`）。
-- **做法**：工具栏、同步条和通知放在同一 `Column`。弹窗和抽屉用 `SafeArea(top: false)`，通过 `cadenceExtraBottomClearance` 补足 `viewPadding.bottom` 差额。用窄屏和 48 dp 三键栏断言提示在工具栏下方、按钮下沿在导航栏上方。
-- **计数**：Seen 1× (2026-12-22) | 状态：active
+- **证据**：`29ea1e3` 实测换行工具栏盖住就绪条、三键栏盖住建房按钮（`dd8cc4f`）。`fb2f185` 中父层消耗底部 `padding` 后，「扩展」标签落入三键栏。
+- **做法**：工具栏、同步条和通知放在同一 `Column`。弹窗和抽屉用 `cadenceExtraBottomClearance` 补足安全区差额，底部导航外层用 `SafeArea(maintainBottomViewPadding: true)`。`ba258ea` 的[导航回归 P1-5](client/test/features/home/uiux_skeleton_v2_test.dart)固定 `viewPadding.bottom=48`，分别取 `padding.bottom=0/48`，核对四个图标和标签均可见且只避让一次。
+- **计数**：Seen 2× (2026-12-22, 2026-12-23) | 状态：active
 
 ### Windows 构建 Android 时先核对 JDK、Pub 缓存和工程所在盘符
 - **证据**：`cadence-wave3-ci-apk-retry.log` 报缺少 `JAVA_COMPILER`。`e9c25b8` 记录了 C 盘 Pub 缓存和 E 盘工程导致 Kotlin 增量编译报 `this and base files have different roots`。Wave 4 联调报告确认用完整 JDK 21 关闭增量编译后构建成功。
