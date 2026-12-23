@@ -14,6 +14,7 @@ class ComicShelfSection extends StatelessWidget {
   final ComicHubController controller;
   final String searchQuery;
   final DiscoverySortOrder sortOrder;
+  final CadenceGridDensity gridDensity;
   final bool showTypeBadge;
   final ValueChanged<ComicShelfEntry> onOpenDetail;
   final ValueChanged<ComicShelfEntry> onQuickResume;
@@ -26,6 +27,7 @@ class ComicShelfSection extends StatelessWidget {
     required this.controller,
     required this.searchQuery,
     this.sortOrder = DiscoverySortOrder.recent,
+    this.gridDensity = CadenceGridDensity.comfortable,
     this.showTypeBadge = false,
     required this.onOpenDetail,
     required this.onQuickResume,
@@ -124,7 +126,7 @@ class ComicShelfSection extends StatelessWidget {
               Text('书架还是空的', style: theme.textTheme.titleMedium),
               const SizedBox(height: 6),
               Text(
-                '去发现喜欢的漫画，或前往片源添加漫画订阅',
+                '去发现喜欢的漫画，或前往扩展添加漫画订阅',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodySmall,
               ),
@@ -132,7 +134,7 @@ class ComicShelfSection extends StatelessWidget {
                 const SizedBox(height: 18),
                 FilledButton.tonal(
                   onPressed: onOpenSourcesTab,
-                  child: const Text('管理漫画来源'),
+                  child: const Text('管理扩展'),
                 ),
               ],
             ],
@@ -227,7 +229,7 @@ class ComicShelfSection extends StatelessWidget {
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final isDesktop = width >= 820;
-        final columns = mihonGridColumnCount(width);
+        final columns = mihonGridColumnCount(width, density: gridDensity);
         final gap = isDesktop ? 16.0 : 10.0;
         final cardWidth = (width - gap * (columns - 1)) / columns;
 
@@ -346,7 +348,7 @@ class ComicShelfSection extends StatelessWidget {
                   const SizedBox(height: 14),
                   FilledButton.tonal(
                     onPressed: onOpenSourcesTab,
-                    child: const Text('前往片源管理'),
+                    child: const Text('前往扩展管理'),
                   ),
                 ],
               ],

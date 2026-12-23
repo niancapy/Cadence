@@ -101,6 +101,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
   static const _favoriteVideosPrefKey = 'cadence_favorite_videos_v1';
   static const _defaultReadingModePrefKey = 'cadence_default_reading_mode_v1';
   static const _defaultCornerBadgePrefKey = 'cadence_default_corner_badge_v1';
+  static const _gridDensityPrefKey = 'cadence_grid_density_v1';
 
   late final SpaceApiClient _api;
   late final SoloHistoryController _historyController;
@@ -128,6 +129,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
   _HomeTab _activeTab = _HomeTab.discover;
   late DiscoveryMediaFilter _discoveryFilter;
   DiscoverySortOrder _sortOrder = DiscoverySortOrder.recent;
+  CadenceGridDensity _gridDensity = CadenceGridDensity.comfortable;
+  bool _railExpanded = true;
   bool _searchExpanded = false;
   String _externalSearchQuery = '';
   ComicReadingMode _preferredReadingMode = ComicReadingMode.webtoon;
@@ -399,6 +402,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     final storedFavVideos = prefs.getStringList(_favoriteVideosPrefKey);
     final storedReadingMode = prefs.getString(_defaultReadingModePrefKey);
     final storedCornerBadge = prefs.getBool(_defaultCornerBadgePrefKey);
+    final storedGridDensity = prefs.getString(_gridDensityPrefKey);
     final ComicReadingMode resolvedReadingMode;
     if (localComic != null) {
       resolvedReadingMode = switch (localComic.settings.layout) {
@@ -429,6 +433,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
       _preferredReadingMode = resolvedReadingMode;
       if (storedCornerBadge != null) {
         _preferredCornerBadge = storedCornerBadge;
+      }
+      if (storedGridDensity != null) {
+        _gridDensity = CadenceGridDensity.parse(storedGridDensity);
       }
     });
     await _refreshDuo(widget.initialServerUrl ?? storedServer);
@@ -489,6 +496,13 @@ class _HomeHubPageState extends State<HomeHubPage> {
     setState(() => _preferredCornerBadge = show);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_defaultCornerBadgePrefKey, show);
+  }
+
+  Future<void> _setGridDensity(CadenceGridDensity density) async {
+    if (_gridDensity == density) return;
+    setState(() => _gridDensity = density);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_gridDensityPrefKey, density.name);
   }
 
   SharedMediaDescriptor _resumeDescriptorForVideo(LocalCatalogItem item) {
@@ -1167,6 +1181,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final isDesktop = constraints.maxWidth >= 900;
+          final isWideDesktop = constraints.maxWidth >= 1160;
           final isCompactLandscape = !isDesktop &&
               constraints.maxWidth >= 600 &&
               constraints.maxHeight < 500;
@@ -1183,6 +1198,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                     _buildNavigationRail(
                       context,
                       compact: isCompactLandscape,
+                      canExpand: isWideDesktop,
                     ),
                     const VerticalDivider(width: 1, thickness: 1),
                   ],
@@ -1206,33 +1222,114 @@ class _HomeHubPageState extends State<HomeHubPage> {
   Widget _buildNavigationRail(
     BuildContext context, {
     bool compact = false,
+    bool canExpand = false,
   }) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final extended = !compact && canExpand && _railExpanded;
     final rail = NavigationRail(
+      extended: extended,
       minWidth: compact ? 72 : 84,
+      minExtendedWidth: 204,
       groupAlignment: compact ? 0.0 : -0.88,
-      labelType: NavigationRailLabelType.all,
+      labelType:
+          extended ? NavigationRailLabelType.none : NavigationRailLabelType.all,
       selectedIndex: _activeTab.index,
       onDestinationSelected: (index) =>
           setState(() => _activeTab = _HomeTab.values[index]),
       leading: compact
           ? null
-          : Padding(
-              padding: const EdgeInsets.only(top: 12, bottom: 20),
-              child: Tooltip(
-                message: 'Cadence',
-                child: Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    color: colorScheme.primary,
-                    borderRadius: BorderRadius.circular(11),
+          : extended
+              ? SizedBox(
+                  width: 180,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 10, 0, 18),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: colorScheme.primary,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(
+                            Icons.play_arrow_rounded,
+                            color: colorScheme.onPrimary,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Cadence',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              letterSpacing: -0.2,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        IconButton(
+                          key: const ValueKey('home_rail_expand_btn'),
+                          tooltip: '收起侧栏',
+                          constraints: const BoxConstraints(
+                            minWidth: 40,
+                            minHeight: 40,
+                          ),
+                          onPressed: () =>
+                              setState(() => _railExpanded = false),
+                          icon: Icon(
+                            Icons.menu_open_rounded,
+                            size: 19,
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                  child: Icon(
-                    Icons.play_arrow_rounded,
-                    color: colorScheme.onPrimary,
-                    size: 22,
+                )
+              : Padding(
+                  padding: const EdgeInsets.only(top: 12, bottom: 20),
+                  child: Tooltip(
+                    message: canExpand ? '展开侧栏' : 'Cadence',
+                    child: InkWell(
+                      key: canExpand
+                          ? const ValueKey('home_rail_expand_btn')
+                          : null,
+                      borderRadius: BorderRadius.circular(11),
+                      onTap: canExpand
+                          ? () => setState(() => _railExpanded = true)
+                          : null,
+                      child: Container(
+                        width: 38,
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: colorScheme.primary,
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                        child: Icon(
+                          Icons.play_arrow_rounded,
+                          color: colorScheme.onPrimary,
+                          size: 22,
+                        ),
+                      ),
+                    ),
                   ),
+                ),
+      trailing: compact
+          ? null
+          : Expanded(
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    extended ? 12 : 0,
+                    0,
+                    extended ? 12 : 0,
+                    16,
+                  ),
+                  child: _buildRailThemeControl(context, extended: extended),
                 ),
               ),
             ),
@@ -1248,9 +1345,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
           label: Text('同看'),
         ),
         NavigationRailDestination(
-          icon: Icon(Icons.layers_outlined),
-          selectedIcon: Icon(Icons.layers_rounded),
-          label: Text('片源'),
+          icon: Icon(Icons.extension_outlined),
+          selectedIcon: Icon(Icons.extension_rounded),
+          label: Text('扩展'),
         ),
         NavigationRailDestination(
           icon: Icon(Icons.tune_outlined),
@@ -1274,6 +1371,67 @@ class _HomeHubPageState extends State<HomeHubPage> {
     );
   }
 
+  Widget _buildRailThemeControl(
+    BuildContext context, {
+    required bool extended,
+  }) {
+    if (!extended) {
+      return _buildThemeToggleButton(context);
+    }
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final themeCtrl = widget.themeController;
+    final themeIcon = themeCtrl?.icon ??
+        (theme.brightness == Brightness.dark
+            ? Icons.dark_mode_outlined
+            : Icons.light_mode_outlined);
+    final themeLabel = themeCtrl?.label ??
+        (theme.brightness == Brightness.dark ? '暗黑' : '明亮');
+    final tooltip = themeCtrl?.toggleTooltip ?? '切换明暗主题';
+
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: colorScheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const ValueKey('home_theme_toggle_btn'),
+          onTap: themeCtrl == null
+              ? null
+              : () => unawaited(themeCtrl.cycleThemeMode()),
+          child: SizedBox(
+            width: 176,
+            height: 48,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                children: [
+                  Icon(
+                    themeIcon,
+                    size: 19,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '外观 · $themeLabel',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: colorScheme.onSurface,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildBottomNav() {
     return NavigationBar(
       selectedIndex: _activeTab.index,
@@ -1291,9 +1449,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
           label: '同看',
         ),
         NavigationDestination(
-          icon: Icon(Icons.layers_outlined),
-          selectedIcon: Icon(Icons.layers_rounded),
-          label: '片源',
+          icon: Icon(Icons.extension_outlined),
+          selectedIcon: Icon(Icons.extension_rounded),
+          label: '扩展',
         ),
         NavigationDestination(
           icon: Icon(Icons.tune_outlined),
@@ -1343,9 +1501,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
           child: Center(
             child: DecoratedBox(
               decoration: BoxDecoration(
-                color: colorScheme.surfaceContainerLow,
+                color: colorScheme.surfaceContainerHigh,
                 borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: colorScheme.outlineVariant),
               ),
               child: Padding(
                 padding:
@@ -1400,11 +1557,15 @@ class _HomeHubPageState extends State<HomeHubPage> {
         ),
       _HomeTab.sources => PluginHubPanel(
           pluginHub: _pluginHub,
+          comicHub: _comicHub,
           initialQuery: _externalSearchQuery,
-          trailingHeaderAction: _buildThemeToggleButton(context),
+          trailingHeaderAction:
+              isDesktop ? null : _buildThemeToggleButton(context),
           onPlayEpisode: (descriptor, lines) {
             unawaited(_openSolo(descriptor, lines: lines));
           },
+          onOpenComicDetail: (comic) => unawaited(_openComicDetail(comic)),
+          onOpenComicReader: (comic) => unawaited(_openComicReader(comic)),
         ),
       _HomeTab.settings => _buildSettingsView(
           context,
@@ -1421,21 +1582,25 @@ class _HomeHubPageState extends State<HomeHubPage> {
       (
         filter: DiscoveryMediaFilter.all,
         label: '全部',
+        icon: Icons.grid_view_rounded,
         key: ValueKey('home_discovery_all_segment'),
       ),
       (
         filter: DiscoveryMediaFilter.video,
         label: '影视',
+        icon: Icons.movie_outlined,
         key: ValueKey('home_discovery_video_segment'),
       ),
       (
         filter: DiscoveryMediaFilter.comic,
         label: '漫画',
+        icon: Icons.auto_stories_outlined,
         key: ValueKey('home_discovery_comic_segment'),
       ),
       (
         filter: DiscoveryMediaFilter.favorites,
         label: '收藏',
+        icon: Icons.favorite_outline_rounded,
         key: ValueKey('home_discovery_favorites_segment'),
       ),
     ];
@@ -1451,6 +1616,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
               builder: (context) {
                 final item = filters[i];
                 final selected = _discoveryFilter == item.filter;
+                final fg = selected
+                    ? colorScheme.onPrimaryContainer
+                    : colorScheme.onSurfaceVariant;
                 return Material(
                   color: selected
                       ? colorScheme.primaryContainer
@@ -1477,18 +1645,23 @@ class _HomeHubPageState extends State<HomeHubPage> {
                     },
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
+                        horizontal: 13,
                         vertical: 7,
                       ),
-                      child: Text(
-                        item.label,
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          color: selected
-                              ? colorScheme.onPrimaryContainer
-                              : colorScheme.onSurfaceVariant,
-                          fontWeight:
-                              selected ? FontWeight.w600 : FontWeight.w500,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(item.icon, size: 15, color: fg),
+                          const SizedBox(width: 6),
+                          Text(
+                            item.label,
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: fg,
+                              fontWeight:
+                                  selected ? FontWeight.w600 : FontWeight.w500,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -1540,7 +1713,94 @@ class _HomeHubPageState extends State<HomeHubPage> {
     );
   }
 
-  Widget _buildDiscoverTopBar(BuildContext context) {
+  Future<void> _openDisplayOptionsSheet(BuildContext context) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (sheetCtx) {
+        final extraBottom = cadenceExtraBottomClearance(sheetCtx);
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final theme = Theme.of(ctx);
+            final colorScheme = theme.colorScheme;
+            return SafeArea(
+              top: false,
+              child: SingleChildScrollView(
+                key: const ValueKey('home_display_options_sheet'),
+                padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + extraBottom),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('显示与排序', style: theme.textTheme.titleMedium),
+                    const SizedBox(height: 16),
+                    Text(
+                      '网格舒适度',
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<CadenceGridDensity>(
+                        key: const ValueKey('home_grid_density_segmented'),
+                        showSelectedIcon: false,
+                        segments: [
+                          for (final d in CadenceGridDensity.values)
+                            ButtonSegment<CadenceGridDensity>(
+                              value: d,
+                              label: Text(
+                                d.label,
+                                key: ValueKey('home_density_option_${d.name}'),
+                              ),
+                            ),
+                        ],
+                        selected: {_gridDensity},
+                        onSelectionChanged: (sel) {
+                          unawaited(_setGridDensity(sel.first));
+                          setSheetState(() {});
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Text(
+                      '排序方式',
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final order in DiscoverySortOrder.values)
+                          ChoiceChip(
+                            selected: _sortOrder == order,
+                            label: Text(order.label),
+                            onSelected: (_) {
+                              setState(() => _sortOrder = order);
+                              setSheetState(() {});
+                            },
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildDiscoverTopBar(
+    BuildContext context, {
+    required bool isDesktop,
+  }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
@@ -1598,7 +1858,21 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   ),
                 ),
                 _buildSortMenuButton(context),
-                _buildThemeToggleButton(context),
+                IconButton(
+                  key: const ValueKey('home_display_options_btn'),
+                  tooltip: '显示与网格密度（当前：${_gridDensity.label}）',
+                  constraints: const BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                  ),
+                  onPressed: () => unawaited(_openDisplayOptionsSheet(context)),
+                  icon: Icon(
+                    Icons.view_comfy_alt_outlined,
+                    size: 21,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+                if (!isDesktop) _buildThemeToggleButton(context),
               ],
             ),
     );
@@ -1609,7 +1883,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     required bool isDesktop,
     required bool isCompactLandscape,
   }) {
-    final horizontalPad = isDesktop ? 28.0 : 14.0;
+    final horizontalPad = isDesktop ? 28.0 : 12.0;
     final topPad = isCompactLandscape ? 8.0 : 12.0;
     final bottomPad = isCompactLandscape ? 20.0 : 32.0;
     final builtInEnabled =
@@ -1625,7 +1899,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildDiscoverTopBar(context),
+              _buildDiscoverTopBar(context, isDesktop: isDesktop),
               const SizedBox(height: 8),
               _buildDiscoveryFilterRow(context),
               SizedBox(height: isCompactLandscape ? 12 : 16),
@@ -1650,6 +1924,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   searchError: _homeSearchError,
                   detailError: _homeDetailError,
                   sortOrder: _sortOrder,
+                  gridDensity: _gridDensity,
                   onPlaySolo: (desc) => _openSolo(desc),
                   onOpenVideoDetail: (item) =>
                       unawaited(_openVideoDetail(item)),
@@ -1675,6 +1950,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   controller: _comicHub,
                   searchQuery: _searchCtrl.text,
                   sortOrder: _sortOrder,
+                  gridDensity: _gridDensity,
                   onOpenDetail: (comic) => unawaited(_openComicDetail(comic)),
                   onQuickResume: (comic) => unawaited(_openComicReader(comic)),
                   onCoRead: (comic) => unawaited(
@@ -1717,6 +1993,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
             searchError: _homeSearchError,
             detailError: _homeDetailError,
             sortOrder: _sortOrder,
+            gridDensity: _gridDensity,
             showTypeBadge: true,
             onPlaySolo: (desc) => _openSolo(desc),
             onOpenVideoDetail: (item) => unawaited(_openVideoDetail(item)),
@@ -1746,6 +2023,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   controller: _comicHub,
                   searchQuery: query,
                   sortOrder: _sortOrder,
+                  gridDensity: _gridDensity,
                   showTypeBadge: true,
                   onOpenDetail: (comic) => unawaited(_openComicDetail(comic)),
                   onQuickResume: (comic) => unawaited(_openComicReader(comic)),
@@ -1857,18 +2135,18 @@ class _HomeHubPageState extends State<HomeHubPage> {
                 child: Column(
                   children: [
                     Icon(
-                      Icons.layers_clear_outlined,
+                      Icons.extension_off_outlined,
                       size: 30,
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
                     const SizedBox(height: 10),
-                    Text('当前没有已启用的片源', style: theme.textTheme.titleSmall),
+                    Text('当前没有已启用的扩展', style: theme.textTheme.titleSmall),
                     const SizedBox(height: 14),
                     FilledButton.tonal(
                       key: const ValueKey('home_disabled_source_manage_btn'),
                       onPressed: () =>
                           setState(() => _activeTab = _HomeTab.sources),
-                      child: const Text('前往片源开启'),
+                      child: const Text('前往扩展开启'),
                     ),
                   ],
                 ),
@@ -1878,7 +2156,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
                 builder: (context, constraints) {
                   final width = constraints.maxWidth;
                   final isDesktop = width >= 820;
-                  final columns = mihonGridColumnCount(width);
+                  final columns = mihonGridColumnCount(
+                    width,
+                    density: _gridDensity,
+                  );
                   final gap = isDesktop ? 16.0 : 10.0;
                   final cardWidth = (width - gap * (columns - 1)) / columns;
 
@@ -1991,7 +2272,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   void _handleDisabledSourceTap(String mediaTitle) {
-    _showSnack('「$mediaTitle」所属片源已停用，正在前往片源管理');
+    _showSnack('「$mediaTitle」所属扩展已停用，正在前往扩展管理');
     setState(() => _activeTab = _HomeTab.sources);
   }
 
@@ -2102,7 +2383,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
         showMonogram: false,
       ),
       title: media.title.isNotEmpty ? media.title : media.mediaId,
-      subtitle: sourceEnabled ? timeBadge : '片源已停用 · 点击恢复',
+      subtitle: sourceEnabled ? timeBadge : '扩展已停用 · 点击恢复',
       badgeLabel: !sourceEnabled
           ? '已停用'
           : (showTypeBadge ? '影视' : null),
@@ -2184,6 +2465,13 @@ class _HomeHubPageState extends State<HomeHubPage> {
                     textAlign: TextAlign.center,
                     style: theme.textTheme.bodySmall,
                   ),
+                  const SizedBox(height: 16),
+                  FilledButton.tonalIcon(
+                    onPressed: () =>
+                        setState(() => _activeTab = _HomeTab.sources),
+                    icon: const Icon(Icons.extension_outlined, size: 17),
+                    label: const Text('前往扩展探索'),
+                  ),
                 ],
               ),
             ),
@@ -2202,7 +2490,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
           builder: (context, constraints) {
             final width = constraints.maxWidth;
             final isDesktop = width >= 820;
-            final columns = mihonGridColumnCount(width);
+            final columns = mihonGridColumnCount(
+              width,
+              density: _gridDensity,
+            );
             final gap = isDesktop ? 16.0 : 10.0;
             final cardWidth = (width - gap * (columns - 1)) / columns;
 
@@ -2411,8 +2702,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
                     context,
                     hasServerUrl: hasServerUrl,
                   ),
-                  const SizedBox(width: 8),
-                  _buildThemeToggleButton(context),
+                  if (!isDesktop) ...[
+                    const SizedBox(width: 8),
+                    _buildThemeToggleButton(context),
+                  ],
                 ],
               ),
               SizedBox(height: isCompactLandscape ? 20 : 32),
@@ -2475,7 +2768,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                 children: [
                   Text('设置', style: theme.textTheme.headlineSmall),
                   const Spacer(),
-                  _buildThemeToggleButton(context),
+                  if (!isDesktop) _buildThemeToggleButton(context),
                 ],
               ),
               const SizedBox(height: 22),
@@ -2488,48 +2781,93 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   ),
                 ),
               ),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: colorScheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(16),
-                ),
+              Material(
+                color: colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(16),
+                clipBehavior: Clip.antiAlias,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('主题模式', style: theme.textTheme.bodyMedium),
-                    const SizedBox(height: 12),
-                    SizedBox(
-                      width: double.infinity,
-                      child: SegmentedButton<ThemeMode>(
-                        key: const ValueKey('settings_theme_mode_segmented'),
-                        segments: const [
-                          ButtonSegment<ThemeMode>(
-                            value: ThemeMode.system,
-                            icon:
-                                Icon(Icons.brightness_auto_outlined, size: 17),
-                            label: Text('跟随系统'),
-                          ),
-                          ButtonSegment<ThemeMode>(
-                            value: ThemeMode.light,
-                            icon: Icon(Icons.light_mode_outlined, size: 17),
-                            label: Text('明亮'),
-                          ),
-                          ButtonSegment<ThemeMode>(
-                            value: ThemeMode.dark,
-                            icon: Icon(Icons.dark_mode_outlined, size: 17),
-                            label: Text('暗黑'),
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('主题模式', style: theme.textTheme.bodyMedium),
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            width: double.infinity,
+                            child: SegmentedButton<ThemeMode>(
+                              key: const ValueKey(
+                                'settings_theme_mode_segmented',
+                              ),
+                              segments: const [
+                                ButtonSegment<ThemeMode>(
+                                  value: ThemeMode.system,
+                                  icon: Icon(
+                                    Icons.brightness_auto_outlined,
+                                    size: 17,
+                                  ),
+                                  label: Text('跟随系统'),
+                                ),
+                                ButtonSegment<ThemeMode>(
+                                  value: ThemeMode.light,
+                                  icon: Icon(
+                                    Icons.light_mode_outlined,
+                                    size: 17,
+                                  ),
+                                  label: Text('明亮'),
+                                ),
+                                ButtonSegment<ThemeMode>(
+                                  value: ThemeMode.dark,
+                                  icon: Icon(
+                                    Icons.dark_mode_outlined,
+                                    size: 17,
+                                  ),
+                                  label: Text('暗黑'),
+                                ),
+                              ],
+                              selected: {selectedMode},
+                              onSelectionChanged: themeCtrl == null
+                                  ? null
+                                  : (selection) {
+                                      unawaited(
+                                        themeCtrl.setThemeMode(selection.first),
+                                      );
+                                    },
+                            ),
                           ),
                         ],
-                        selected: {selectedMode},
-                        onSelectionChanged: themeCtrl == null
-                            ? null
-                            : (selection) {
-                                unawaited(
-                                  themeCtrl.setThemeMode(selection.first),
-                                );
-                              },
+                      ),
+                    ),
+                    const Divider(height: 1, indent: 16, endIndent: 16),
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('书架网格密度', style: theme.textTheme.bodyMedium),
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            width: double.infinity,
+                            child: SegmentedButton<CadenceGridDensity>(
+                              key: const ValueKey(
+                                'settings_grid_density_segmented',
+                              ),
+                              showSelectedIcon: false,
+                              segments: [
+                                for (final d in CadenceGridDensity.values)
+                                  ButtonSegment<CadenceGridDensity>(
+                                    value: d,
+                                    label: Text(d.label),
+                                  ),
+                              ],
+                              selected: {_gridDensity},
+                              onSelectionChanged: (sel) =>
+                                  unawaited(_setGridDensity(sel.first)),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],

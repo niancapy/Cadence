@@ -183,7 +183,7 @@ void main() {
         find.byKey(const ValueKey('plugin_repo_success_banner')),
         findsOneWidget,
       );
-      expect(find.text('订阅成功，已加载 2 个片源'), findsOneWidget);
+      expect(find.text('订阅成功，已加载 2 个扩展'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('plugin_repo_card_$repoUrl')),
         findsOneWidget,
@@ -248,7 +248,7 @@ void main() {
         find.byKey(const ValueKey('plugin_hub_empty_search')),
         findsOneWidget,
       );
-      expect(find.text('未搜索到匹配影片'), findsOneWidget);
+      expect(find.text('未搜索到匹配内容'), findsOneWidget);
 
       // Search Big Buck Bunny -> open detail -> switch play line -> tap episode
       await tester.enterText(
@@ -520,7 +520,7 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
         find.byKey(const ValueKey('partial_search_failure_banner')),
         findsOneWidget,
       );
-      expect(find.text('部分片源暂不可用'), findsOneWidget);
+      expect(find.text('部分扩展暂不可用'), findsOneWidget);
 
       // Dismiss hides the banner without losing healthy hits
       await tester.tap(find.byKey(const ValueKey('partial_search_dismiss_btn')));
@@ -625,13 +625,13 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
       simulateUpdate = true;
       await tester.tap(find.byKey(const ValueKey('plugin_check_updates_btn')));
       await tester.pumpAndSettle();
-      expect(find.text('片源更新'), findsOneWidget);
+      expect(find.text('扩展更新'), findsOneWidget);
       expect(find.text('v1.0.0 → v2.0.0'), findsOneWidget);
       expect(find.byKey(const ValueKey('plugin_updates_badge')), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('plugin_apply_updates_btn')));
       await tester.pumpAndSettle();
-      expect(find.text('已更新 1 个片源'), findsOneWidget);
+      expect(find.text('已更新 1 个扩展'), findsOneWidget);
       expect(find.byKey(const ValueKey('plugin_updates_badge')), findsNothing);
     });
 
@@ -688,7 +688,7 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
       await tester.pumpAndSettle();
       expect(find.textContaining('不高于已安装版本'), findsOneWidget);
       expect(hub.availableUpdates, isEmpty);
-      expect(find.text('所有片源均为最新版本'), findsNothing);
+      expect(find.text('所有扩展均为最新版本'), findsNothing);
 
       versions[second] = '3';
       await tester.tap(find.text('重新检查'));

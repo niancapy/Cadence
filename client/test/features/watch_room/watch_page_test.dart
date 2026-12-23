@@ -835,7 +835,7 @@ void main() {
         find.byKey(const ValueKey('watch_plugin_align_overlay')),
         findsOneWidget,
       );
-      expect(find.text('正在准备所需片源'), findsOneWidget);
+      expect(find.text('正在准备所需扩展'), findsOneWidget);
       expect(find.text('2. 自动拉取安装'), findsOneWidget);
 
       // Parse failure overlay + Retry action

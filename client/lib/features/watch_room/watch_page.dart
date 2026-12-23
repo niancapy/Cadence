@@ -1118,10 +1118,10 @@ class _WatchPageState extends State<WatchPage>
         final errorMessage = switch (failure?.code) {
           MediaFailure.repositoryNotSubscribed =>
             '尚未订阅插件「${failure!.media.pluginId}」的仓库，请在插件中心确认来源并订阅后重试',
-          MediaFailure.resolutionFailed => '媒体解析或加载失败，请检查插件和片源后重试',
+          MediaFailure.resolutionFailed => '媒体解析或加载失败，请检查扩展后重试',
           MediaFailure.timeout => '媒体准备超时，请检查网络后重试',
           null => resolveState.hasError
-              ? resolveState.message ?? '片源解析失败，请重试'
+              ? resolveState.message ?? '媒体解析失败，请重试'
               : null,
         };
         final reconnectMsg = _effectiveReconnectMessage(session);

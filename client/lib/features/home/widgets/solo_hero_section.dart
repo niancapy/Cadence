@@ -276,6 +276,7 @@ class SoloHeroSection extends StatelessWidget {
   final String? searchError;
   final String? detailError;
   final DiscoverySortOrder sortOrder;
+  final CadenceGridDensity gridDensity;
   final bool showTypeBadge;
   final ValueChanged<SharedMediaDescriptor> onPlaySolo;
   final ValueChanged<LocalCatalogItem>? onOpenVideoDetail;
@@ -301,6 +302,7 @@ class SoloHeroSection extends StatelessWidget {
     this.searchError,
     this.detailError,
     this.sortOrder = DiscoverySortOrder.recent,
+    this.gridDensity = CadenceGridDensity.comfortable,
     this.showTypeBadge = false,
     required this.onPlaySolo,
     this.onOpenVideoDetail,
@@ -413,15 +415,15 @@ class SoloHeroSection extends StatelessWidget {
             child: Column(
               children: [
                 Icon(
-                  Icons.layers_clear_outlined,
+                  Icons.extension_off_outlined,
                   size: 30,
                   color: colorScheme.onSurfaceVariant,
                 ),
                 const SizedBox(height: 10),
-                Text('内置示例片库已停用', style: theme.textTheme.titleSmall),
+                Text('内置示例库已停用', style: theme.textTheme.titleSmall),
                 const SizedBox(height: 4),
                 Text(
-                  '前往片源重新开启，或添加新的影视订阅',
+                  '前往扩展重新开启，或添加新的影视订阅',
                   style: theme.textTheme.bodySmall,
                 ),
                 if (onOpenPluginTab != null) ...[
@@ -429,7 +431,7 @@ class SoloHeroSection extends StatelessWidget {
                   FilledButton.tonal(
                     key: const ValueKey('home_disabled_source_manage_btn'),
                     onPressed: onOpenPluginTab,
-                    child: const Text('前往片源开启'),
+                    child: const Text('前往扩展开启'),
                   ),
                 ],
               ],
@@ -573,20 +575,20 @@ class SoloHeroSection extends StatelessWidget {
             child: Column(
               children: [
                 Icon(
-                  Icons.layers_clear_outlined,
+                  Icons.extension_off_outlined,
                   size: 30,
                   color: colorScheme.onSurfaceVariant,
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  '当前未启用任何片源',
+                  '当前未启用任何扩展',
                   style: theme.textTheme.titleSmall,
                 ),
                 if (onOpenPluginTab != null) ...[
                   const SizedBox(height: 14),
                   FilledButton.tonal(
                     onPressed: onOpenPluginTab,
-                    child: const Text('前往片源开启'),
+                    child: const Text('前往扩展开启'),
                   ),
                 ],
               ],
@@ -621,14 +623,14 @@ class SoloHeroSection extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  '片库中未找到「$query」',
+                  '媒体库中未找到「$query」',
                   style: theme.textTheme.titleSmall,
                 ),
                 if (onOpenPluginTab != null) ...[
                   const SizedBox(height: 14),
                   FilledButton.tonal(
                     onPressed: onOpenPluginTab,
-                    child: const Text('前往片源搜索'),
+                    child: const Text('前往扩展搜索'),
                   ),
                 ],
               ],
@@ -736,7 +738,7 @@ class SoloHeroSection extends StatelessWidget {
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final isDesktop = width >= 820;
-        final columns = mihonGridColumnCount(width);
+        final columns = mihonGridColumnCount(width, density: gridDensity);
         final gap = isDesktop ? 16.0 : 10.0;
         final cardWidth = (width - gap * (columns - 1)) / columns;
 
@@ -817,7 +819,7 @@ class _ContinueWatchingCard extends StatelessWidget {
         showMonogram: false,
       ),
       title: media.title.isNotEmpty ? media.title : media.mediaId,
-      subtitle: isDisabled ? '片源已停用 · 点击恢复' : timeBadge,
+      subtitle: isDisabled ? '扩展已停用 · 点击恢复' : timeBadge,
       badgeLabel: isDisabled ? '已停用' : null,
       progress: entry.progressFraction,
       onTap: isDisabled && onOpenPluginTab != null ? onOpenPluginTab! : onTap,

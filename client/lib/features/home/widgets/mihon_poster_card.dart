@@ -2,15 +2,31 @@ import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
 /// Computes Mihon-style responsive poster grid column count:
-/// - Mobile portrait (`< 520dp`): 3 columns
+/// - Mobile portrait (`< 520dp`): 3 columns (comfortable), 4 (compact), 2 (spacious)
 /// - Compact tablet / narrow landscape (`520..739dp`): 4 columns
 /// - Mobile landscape / tablet (`740..899dp`): 5 columns
-/// - Desktop wide (`>= 900dp`): adaptive 4–7 columns
-int mihonGridColumnCount(double availableWidth) {
-  if (availableWidth < 520) return 3;
-  if (availableWidth < 740) return 4;
-  if (availableWidth < 900) return 5;
-  return (availableWidth / 172).floor().clamp(4, 7);
+/// - Desktop wide (`>= 900dp`): adaptive 4–7 columns (shifted ±1 by [density])
+int mihonGridColumnCount(
+  double availableWidth, {
+  CadenceGridDensity density = CadenceGridDensity.comfortable,
+}) {
+  final int base;
+  if (availableWidth < 520) {
+    base = 3;
+  } else if (availableWidth < 740) {
+    base = 4;
+  } else if (availableWidth < 900) {
+    base = 5;
+  } else {
+    base = (availableWidth / 172).floor().clamp(4, 7);
+  }
+  return switch (density) {
+    CadenceGridDensity.compact =>
+      (base + 1).clamp(availableWidth < 520 ? 3 : 4, 8),
+    CadenceGridDensity.comfortable => base,
+    CadenceGridDensity.spacious =>
+      (base - 1).clamp(2, availableWidth >= 900 ? 6 : 4),
+  };
 }
 
 /// Curated low-saturation cinema poster palettes matching `ComicCoverArtwork`.

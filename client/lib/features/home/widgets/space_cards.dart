@@ -244,7 +244,7 @@ class PrivateDuoCard extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            '两人专属影院，配对后永久锁房',
+            '两人专属同看空间，支持影视与漫画，配对后永久锁房',
             style: theme.textTheme.bodyMedium?.copyWith(
               color: colorScheme.onSurfaceVariant,
             ),
@@ -612,7 +612,7 @@ class PartyRoomCard extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            '多人实时同步，自由协同或房主控场',
+            '多人实时同步观影与共读，自由协同或房主控场',
             style: theme.textTheme.bodyMedium?.copyWith(
               color: colorScheme.onSurfaceVariant,
             ),

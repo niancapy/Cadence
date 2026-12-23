@@ -131,7 +131,7 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
                       widget.canControl &&
                       !isEmptyRoomMode)
                     IconButton(
-                      tooltip: '搜索片源',
+                      tooltip: '搜索扩展',
                       constraints: const BoxConstraints(
                         minWidth: 48,
                         minHeight: 48,
@@ -323,7 +323,7 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
               key: const ValueKey('episode_empty_search_plugin_btn'),
               onPressed: widget.onOpenPluginSearch,
               icon: const Icon(Icons.search_rounded, size: 17),
-              label: const Text('搜索片源'),
+              label: const Text('搜索扩展'),
             ),
           ),
           const SizedBox(height: 20),

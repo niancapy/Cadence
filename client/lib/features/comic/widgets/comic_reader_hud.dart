@@ -1926,7 +1926,7 @@ class ComicReaderErrorOverlay extends StatelessWidget {
                         OutlinedButton(
                           key: const ValueKey('comic_reader_open_sources_btn'),
                           onPressed: onOpenSources,
-                          child: const Text('前往片源'),
+                          child: const Text('前往扩展'),
                         ),
                     ],
                   ),

@@ -767,7 +767,7 @@ class PluginAlignLoadingOverlay extends StatelessWidget {
   });
 
   static const _steps = [
-    '1. 校验片源插件',
+    '1. 校验媒体扩展',
     '2. 自动拉取安装',
     '3. 解析播放地址',
   ];
@@ -813,7 +813,7 @@ class PluginAlignLoadingOverlay extends StatelessWidget {
                         Expanded(
                           child: Text(
                             state.isMissingPluginAlignment
-                                ? '正在准备所需片源'
+                                ? '正在准备所需扩展'
                                 : '正在解析播放地址',
                             style: theme.textTheme.titleMedium,
                           ),
@@ -925,7 +925,7 @@ class MediaResolveErrorOverlay extends StatelessWidget {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            '片源解析失败',
+                            '媒体解析失败',
                             style: theme.textTheme.titleMedium,
                           ),
                         ),
@@ -1044,7 +1044,7 @@ class WatchEmptyMediaGuide extends StatelessWidget {
                     TextButton(
                       key: const ValueKey('watch_empty_open_plugin_search_btn'),
                       onPressed: onOpenPluginSearch,
-                      child: const Text('搜索更多片源'),
+                      child: const Text('搜索更多扩展'),
                     ),
                   ],
                 ],

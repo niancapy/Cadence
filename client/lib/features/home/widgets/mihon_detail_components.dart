@@ -294,13 +294,13 @@ class _MihonListRowState extends State<MihonListRow> {
     final titleColor = widget.isCurrent
         ? colorScheme.onPrimaryContainer
         : widget.isCompleted
-            ? colorScheme.onSurfaceVariant.withValues(alpha: 0.56)
+            ? colorScheme.onSurfaceVariant.withValues(alpha: 0.48)
             : colorScheme.onSurface;
 
     final metaColor = widget.isCurrent
         ? colorScheme.onPrimaryContainer.withValues(alpha: 0.80)
         : widget.isCompleted
-            ? colorScheme.onSurfaceVariant.withValues(alpha: 0.50)
+            ? colorScheme.onSurfaceVariant.withValues(alpha: 0.44)
             : colorScheme.onSurfaceVariant;
 
     final bgColor = widget.isCurrent

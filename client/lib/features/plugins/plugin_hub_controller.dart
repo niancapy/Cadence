@@ -493,12 +493,12 @@ class PluginHubController extends ChangeNotifier {
         _localPlugins = const [];
         _localPluginsStorageCorrupted = true;
         _localPluginsStorageError =
-            '本机自定义片源清单已损坏，为保留原始数据已暂停本地导入，请先确认重置';
+            '本机自定义扩展清单已损坏，为保留原始数据已暂停本地导入，请先确认重置';
       } on TypeError {
         _localPlugins = const [];
         _localPluginsStorageCorrupted = true;
         _localPluginsStorageError =
-            '本机自定义片源清单已损坏，为保留原始数据已暂停本地导入，请先确认重置';
+            '本机自定义扩展清单已损坏，为保留原始数据已暂停本地导入，请先确认重置';
       }
     }
 
@@ -608,7 +608,7 @@ class PluginHubController extends ChangeNotifier {
     final prefs = await _prefsProvider();
     final removed = await prefs.remove(_localPluginsStorageKey);
     if (!removed) {
-      throw const PluginHubException('重置损坏的本地片源清单失败，请检查存储权限后重试');
+      throw const PluginHubException('重置损坏的本地扩展清单失败，请检查存储权限后重试');
     }
     _localPlugins = const [];
     _localPluginsStorageCorrupted = false;
@@ -677,14 +677,14 @@ class PluginHubController extends ChangeNotifier {
       _disabledPlugins.toList()..sort(),
     );
     if (!saved) {
-      throw const PluginHubException('保存片源启停状态失败，请检查存储空间或权限后重试');
+      throw const PluginHubException('保存扩展启停状态失败，请检查存储空间或权限后重试');
     }
   }
 
   Future<void> _persistLocalPlugins() async {
     if (_localPluginsStorageCorrupted) {
       throw PluginHubException(
-        _localPluginsStorageError ?? '本机自定义片源清单已损坏，请先重置后再写入',
+        _localPluginsStorageError ?? '本机自定义扩展清单已损坏，请先重置后再写入',
       );
     }
     final prefs = await _prefsProvider();
@@ -693,7 +693,7 @@ class PluginHubController extends ChangeNotifier {
       jsonEncode(_localPlugins.map((r) => r.toJson()).toList()),
     );
     if (!saved) {
-      throw const PluginHubException('保存本地片源清单失败，请检查存储空间或权限后重试');
+      throw const PluginHubException('保存本地扩展清单失败，请检查存储空间或权限后重试');
     }
   }
 
@@ -751,25 +751,25 @@ class PluginHubController extends ChangeNotifier {
   }) {
     if (_localPluginsStorageCorrupted) {
       return LocalPluginDraftValidation.invalid(
-        _localPluginsStorageError ?? '本机自定义片源清单已损坏，请先重置后再导入',
+        _localPluginsStorageError ?? '本机自定义扩展清单已损坏，请先重置后再导入',
       );
     }
     final trimmedName = name.trim();
     if (trimmedName.isEmpty) {
-      return LocalPluginDraftValidation.invalid('请输入片源名称');
+      return LocalPluginDraftValidation.invalid('请输入扩展名称');
     }
     final trimmedId = id.trim();
     if (trimmedId.isEmpty) {
-      return LocalPluginDraftValidation.invalid('请输入片源标识');
+      return LocalPluginDraftValidation.invalid('请输入扩展标识');
     }
     if (!RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{1,47}$').hasMatch(trimmedId)) {
       return LocalPluginDraftValidation.invalid(
-        '片源标识需为 2–48 位字母、数字、下划线或连字符',
+        '扩展标识需为 2–48 位字母、数字、下划线或连字符',
       );
     }
     if (trimmedId == builtInDemoManifest.id ||
         _localPlugins.any((item) => item.manifest.id == trimmedId)) {
-      return LocalPluginDraftValidation.invalid('已存在相同标识的片源，请更换标识');
+      return LocalPluginDraftValidation.invalid('已存在相同标识的扩展，请更换标识');
     }
 
     final trimmedCode = code.trim();
@@ -793,7 +793,7 @@ class PluginHubController extends ChangeNotifier {
     }
     if (declaredManifestId != trimmedId) {
       return LocalPluginDraftValidation.invalid(
-        '脚本内声明的 manifest.id（$declaredManifestId）与填写的片源标识（$trimmedId）不一致，已拒绝导入',
+        '脚本内声明的 manifest.id（$declaredManifestId）与填写的扩展标识（$trimmedId）不一致，已拒绝导入',
       );
     }
 
@@ -837,7 +837,7 @@ class PluginHubController extends ChangeNotifier {
       if (onImportLocalPlugin != null) registered = manifest;
       if (manifest.id != trimmedId) {
         throw PluginHubException(
-          '脚本内声明的 manifest.id（${manifest.id}）与填写的片源标识（$trimmedId）不一致，已拒绝导入',
+          '脚本内声明的 manifest.id（${manifest.id}）与填写的扩展标识（$trimmedId）不一致，已拒绝导入',
         );
       }
 
@@ -1304,7 +1304,7 @@ class PluginHubController extends ChangeNotifier {
           .where((item) => item.manifest.id == target.id)
           .firstOrNull;
       if (record == null) {
-        throw const PluginHubException('未找到该本地片源脚本');
+        throw const PluginHubException('未找到该本地扩展脚本');
       }
       final runtime = JsPluginRuntime();
       try {
@@ -1360,7 +1360,7 @@ class PluginHubController extends ChangeNotifier {
           .where((item) => item.manifest.id == plugin.id)
           .firstOrNull;
       if (record == null) {
-        throw const PluginHubException('未找到该本地片源脚本');
+        throw const PluginHubException('未找到该本地扩展脚本');
       }
       final runtime = JsPluginRuntime();
       try {
@@ -1412,7 +1412,7 @@ class PluginHubController extends ChangeNotifier {
       resolveState.value = MediaResolveState(
         phase: MediaResolvePhase.resolvingStream,
         descriptor: descriptor,
-        message: '正在解析内置演示源片源…',
+        message: '正在解析内置演示扩展…',
       );
       final source = LocalCatalogItem.resolveBuiltInStream(descriptor.epId);
       if (source == null) {
@@ -1434,7 +1434,7 @@ class PluginHubController extends ChangeNotifier {
           .where((item) => item.manifest.id == descriptor.pluginId)
           .firstOrNull;
       if (record == null) {
-        final msg = '本地片源「${descriptor.pluginId}」已被移除，请重新导入';
+        final msg = '本地扩展「${descriptor.pluginId}」已被移除，请重新导入';
         resolveState.value = MediaResolveState(
           phase: MediaResolvePhase.error,
           descriptor: descriptor,

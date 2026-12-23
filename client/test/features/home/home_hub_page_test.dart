@@ -288,7 +288,7 @@ void main() {
             expect(find.byType(NavigationRail), findsNothing);
           }
 
-          for (final tabLabel in const ['同看', '片源', '设置', '发现']) {
+          for (final tabLabel in const ['同看', '扩展', '设置', '发现']) {
             await tester.tap(find.text(tabLabel).last);
             await tester.pumpAndSettle();
             expect(
@@ -832,7 +832,7 @@ void main() {
         find.byKey(const ValueKey('partial_search_failure_banner')),
         findsOneWidget,
       );
-      expect(find.text('部分片源暂不可用'), findsOneWidget);
+      expect(find.text('部分扩展暂不可用'), findsOneWidget);
 
       // Disable built-in source via plugin Switch -> built-in card filtered out from Home search
       await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
@@ -911,7 +911,7 @@ void main() {
           expect(themeBtnSize.width, greaterThanOrEqualTo(48));
           expect(themeBtnSize.height, greaterThanOrEqualTo(48));
 
-          for (final tabLabel in const ['同看', '片源', '设置', '发现']) {
+          for (final tabLabel in const ['同看', '扩展', '设置', '发现']) {
             await tester.tap(find.text(tabLabel).last);
             await tester.pumpAndSettle();
             expect(
@@ -1006,8 +1006,8 @@ void main() {
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
 
-      // 3. Sources tab -> Add subscription & Import local bottom sheets clear 48dp nav bar
-      await tester.tap(find.text('片源').last);
+      // 3. Extensions tab -> Add subscription & Import local bottom sheets clear 48dp nav bar
+      await tester.tap(find.text('扩展').last);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('plugin_open_subscribe_btn')));
       await tester.pumpAndSettle();

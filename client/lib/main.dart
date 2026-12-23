@@ -166,7 +166,7 @@ class _CadenceAppState extends State<CadenceApp> {
       _onCatalogChanged();
     } on Object catch (error) {
       if (mounted) {
-        _comicHub.reportError('漫画源初始化失败，请检查片源设置（${error.runtimeType}）');
+        _comicHub.reportError('漫画源初始化失败，请检查扩展设置（${error.runtimeType}）');
       }
     }
   }
@@ -179,7 +179,7 @@ class _CadenceAppState extends State<CadenceApp> {
         restoreComicLibrary(_comicHub, _localComic.store, _pluginRepository)
             .catchError((Object error) {
       if (mounted) {
-        _comicHub.reportError('漫画书架加载失败，请检查片源与本机记录（${error.runtimeType}）');
+        _comicHub.reportError('漫画书架加载失败，请检查扩展与本机记录（${error.runtimeType}）');
       }
     }));
   }

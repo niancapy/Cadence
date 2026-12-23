@@ -8,6 +8,25 @@ import 'material_compat.dart';
 /// Refined, low-saturation deep slate-indigo seed color for Material 3.
 const Color kCadenceSeedColor = Color(0xFF3A4F7A);
 
+/// Poster wall grid density preference shared across Discovery and Settings.
+enum CadenceGridDensity {
+  compact,
+  comfortable,
+  spacious;
+
+  String get label => switch (this) {
+        CadenceGridDensity.compact => '紧凑',
+        CadenceGridDensity.comfortable => '舒适',
+        CadenceGridDensity.spacious => '宽松',
+      };
+
+  static CadenceGridDensity parse(String? raw) => switch (raw) {
+        'compact' => CadenceGridDensity.compact,
+        'spacious' => CadenceGridDensity.spacious,
+        _ => CadenceGridDensity.comfortable,
+      };
+}
+
 /// Persistent theme mode controller supporting Light / Dark / System switching.
 class CadenceThemeController extends ChangeNotifier {
   static const String storageKey = 'cadence_theme_mode_v1';
@@ -907,7 +926,11 @@ ThemeData buildCadenceTheme(
         minimumSize: const Size(48, 44),
         tapTargetSize: MaterialTapTargetSize.padded,
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-        side: BorderSide(color: colorScheme.outlineVariant),
+        side: BorderSide(
+          color: colorScheme.outlineVariant.withValues(
+            alpha: isDark ? 0.72 : 0.90,
+          ),
+        ),
         textStyle: const TextStyle(
           fontSize: 13.5,
           fontWeight: FontWeight.w500,
@@ -923,11 +946,25 @@ ThemeData buildCadenceTheme(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       ),
     ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: isDark
+          ? colorScheme.surfaceContainerHigh
+          : colorScheme.surfaceContainerLowest,
+      surfaceTintColor: Colors.transparent,
+      elevation: isDark ? 6 : 3,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+      ),
+    ),
     segmentedButtonTheme: SegmentedButtonThemeData(
       style: ButtonStyle(
         shape: WidgetStatePropertyAll(controlShape),
         side: WidgetStatePropertyAll(
-          BorderSide(color: colorScheme.outlineVariant),
+          BorderSide(
+            color: colorScheme.outlineVariant.withValues(
+              alpha: isDark ? 0.52 : 0.78,
+            ),
+          ),
         ),
         visualDensity: VisualDensity.comfortable,
       ),

@@ -704,8 +704,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(videoSearches, isEmpty);
 
-      // Switch directly to「片源」tab -> private_filter MUST NOT leak to ext_source
-      await tester.tap(find.text('片源'));
+      // Switch directly to「扩展」tab -> private_filter MUST NOT leak to ext_source
+      await tester.tap(find.text('扩展'));
       await tester.pumpAndSettle();
       expect(videoSearches, isEmpty);
     });
