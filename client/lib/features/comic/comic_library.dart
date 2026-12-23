@@ -203,11 +203,16 @@ Future<void> restoreComicLibrary(ComicHubController hub, LocalComicStore store,
   ];
   hub.replaceComics(books);
   final plugins = await repository.listPlugins();
-  if (!plugins.any((p) =>
-          p.repoUrl == 'local://custom' &&
-          p.id == 'mock_comic_demo' &&
-          p.type == 'comic') ||
-      !await repository.isPluginEnabled('mock_comic_demo')) {
+  final enabledComicKeys = <(String, String)>{};
+  for (final plugin in plugins) {
+    if (plugin.type == 'comic' && await repository.isPluginEnabled(plugin.id)) {
+      enabledComicKeys.add((plugin.repoUrl, plugin.id));
+    }
+  }
+  hub.pruneRemoteResults(
+    (entry) => enabledComicKeys.contains((entry.repoUrl, entry.pluginId)),
+  );
+  if (!enabledComicKeys.contains(('local://custom', 'mock_comic_demo'))) {
     return;
   }
   final demo = await repository.searchComics(

@@ -139,6 +139,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   // Multi-source Home search state (external/local plugins + partial/all failures)
   int _lastObservedCatalogRevision = 0;
+  bool _needsDiscoverSearchRefresh = false;
   bool _homeExternalSearching = false;
   List<PluginSearchHit> _homeExternalHits = const [];
   List<PluginHubSearchFailure> _homePartialFailures = const [];
@@ -231,17 +232,50 @@ class _HomeHubPageState extends State<HomeHubPage> {
     final currentRevision = _pluginHub.catalogRevision;
     if (currentRevision != _lastObservedCatalogRevision) {
       _lastObservedCatalogRevision = currentRevision;
+      _homeSearchGeneration++;
+      _homeExternalSearching = false;
+      _homeExternalHits = const [];
+      _homePartialFailures = const [];
+      _homeSearchError = null;
       _comicHub.cancelSearch();
-      if (_searchCtrl.text.trim().isNotEmpty &&
-          _discoveryFilter != DiscoveryMediaFilter.favorites) {
-        _triggerSearchForActiveFilter(_searchCtrl.text);
+      final hasActiveDiscoverQuery = _searchCtrl.text.trim().isNotEmpty &&
+          _discoveryFilter != DiscoveryMediaFilter.favorites;
+      if (_activeTab == _HomeTab.discover) {
+        _needsDiscoverSearchRefresh = false;
+        if (hasActiveDiscoverQuery) {
+          _triggerSearchForActiveFilter(_searchCtrl.text);
+        }
+      } else {
+        _needsDiscoverSearchRefresh = hasActiveDiscoverQuery;
       }
     }
     setState(() {});
   }
 
+  void _selectTab(_HomeTab next) {
+    if (_activeTab == next) return;
+    setState(() => _activeTab = next);
+    if (next == _HomeTab.discover) {
+      final query = _searchCtrl.text.trim();
+      if (query.isNotEmpty &&
+          _discoveryFilter != DiscoveryMediaFilter.favorites) {
+        final comicNeedsSync =
+            (_discoveryFilter == DiscoveryMediaFilter.comic ||
+                    _discoveryFilter == DiscoveryMediaFilter.all) &&
+                _comicHub.lastRemoteQuery.toLowerCase() != query.toLowerCase();
+        if (_needsDiscoverSearchRefresh || comicNeedsSync) {
+          _needsDiscoverSearchRefresh = false;
+          _triggerSearchForActiveFilter(_searchCtrl.text);
+        }
+      } else {
+        _needsDiscoverSearchRefresh = false;
+      }
+    }
+  }
+
   void _invalidateExternalSearch() {
     _homeSearchGeneration++;
+    _needsDiscoverSearchRefresh = false;
     _homeExternalSearching = false;
     _homeExternalHits = const [];
     _homePartialFailures = const [];
@@ -1236,8 +1270,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
       labelType:
           extended ? NavigationRailLabelType.none : NavigationRailLabelType.all,
       selectedIndex: _activeTab.index,
-      onDestinationSelected: (index) =>
-          setState(() => _activeTab = _HomeTab.values[index]),
+      onDestinationSelected: (index) => _selectTab(_HomeTab.values[index]),
       leading: compact
           ? null
           : extended
@@ -1441,8 +1474,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
         maintainBottomViewPadding: true,
         child: NavigationBar(
           selectedIndex: _activeTab.index,
-          onDestinationSelected: (i) =>
-              setState(() => _activeTab = _HomeTab.values[i]),
+          onDestinationSelected: (i) => _selectTab(_HomeTab.values[i]),
           destinations: const [
             NavigationDestination(
               icon: Icon(Icons.explore_outlined),
@@ -1567,6 +1599,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           pluginHub: _pluginHub,
           comicHub: _comicHub,
           initialQuery: _externalSearchQuery,
+          invalidateComicOnCatalogChange: false,
           trailingHeaderAction:
               isDesktop ? null : _buildThemeToggleButton(context),
           onPlayEpisode: (descriptor, lines) {

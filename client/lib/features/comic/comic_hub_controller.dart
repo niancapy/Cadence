@@ -118,23 +118,27 @@ class ComicHubController extends ChangeNotifier {
     return null;
   }
 
-  /// Replaces the full comic list (e.g., when Track C's `LocalComicHistoryStore`
-  /// emits a fresh bookshelf snapshot) and invalidates stale remote search cache
-  /// so revoked/unsubscribed extensions never linger in search results.
+  /// Replaces the local bookshelf list (e.g., when Track C's
+  /// `LocalComicHistoryStore` emits a fresh bookshelf snapshot) without
+  /// cancelling or invalidating an active remote search generation.
   void replaceComics(List<ComicShelfEntry> comics) {
     libraryError = null;
-    _searchGeneration++;
-    _lastRemoteQuery = '';
-    _searching = false;
-    _searchError = null;
-    _searchFailureCount = 0;
-    _remoteSearchResults = const [];
     for (final c in comics) {
       if (c.lastReadAtMs > _lastRecencyMs) {
         _lastRecencyMs = c.lastReadAtMs;
       }
     }
     _comics = List<ComicShelfEntry>.unmodifiable(comics);
+    notifyListeners();
+  }
+
+  /// Filters cached remote search hits against current extension authorization
+  /// without cancelling or invalidating an in-flight search generation.
+  void pruneRemoteResults(bool Function(ComicShelfEntry entry) keep) {
+    if (_remoteSearchResults.isEmpty) return;
+    final filtered = _remoteSearchResults.where(keep).toList(growable: false);
+    if (filtered.length == _remoteSearchResults.length) return;
+    _remoteSearchResults = List<ComicShelfEntry>.unmodifiable(filtered);
     notifyListeners();
   }
 
@@ -206,6 +210,7 @@ class ComicHubController extends ChangeNotifier {
     }
 
     _searching = true;
+    _remoteSearchResults = const [];
     _searchError = null;
     _searchFailureCount = 0;
     notifyListeners();

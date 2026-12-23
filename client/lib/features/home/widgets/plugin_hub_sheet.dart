@@ -171,6 +171,12 @@ class PluginHubPanel extends StatefulWidget {
   final bool isModal;
   final Widget? trailingHeaderAction;
 
+  /// Whether this panel owns cancelling [comicHub] search when
+  /// [pluginHub.catalogRevision] changes. Set to `false` when hosted inside
+  /// [HomeHubPage], which performs a single centralized invalidation so an
+  /// inactive panel cannot cancel another view's refreshed comic search.
+  final bool invalidateComicOnCatalogChange;
+
   const PluginHubPanel({
     super.key,
     required this.pluginHub,
@@ -182,6 +188,7 @@ class PluginHubPanel extends StatefulWidget {
     this.initialQuery = '',
     this.isModal = false,
     this.trailingHeaderAction,
+    this.invalidateComicOnCatalogChange = true,
   });
 
   @override
@@ -213,6 +220,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   List<PluginHubSearchFailure> _partialFailures = const [];
   bool _partialBannerDismissed = false;
   int _searchGeneration = 0;
+  int _detailGeneration = 0;
   int _lastObservedCatalogRevision = 0;
 
   PluginSearchHit? _activeHit;
@@ -238,7 +246,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
 
   void _invalidateSearchForCatalogChange() {
     _searchGeneration++;
+    _detailGeneration++;
     _searching = false;
+    _loadingDetail = false;
     _searchError = null;
     _videoAllFailed = false;
     _videoFailedCount = 0;
@@ -249,7 +259,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     _activeHit = null;
     _activeDetail = null;
     _detailError = null;
-    widget.comicHub?.cancelSearch();
+    if (widget.invalidateComicOnCatalogChange) {
+      widget.comicHub?.cancelSearch();
+    }
     final selected = _selectedPlugin;
     if (selected != null) {
       final stillEnabled = widget.pluginHub.enabledVideoPlugins.any(
@@ -466,8 +478,11 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
 
   Future<void> _runSearch(String query) async {
     final generation = ++_searchGeneration;
+    _detailGeneration++;
+    final targetPlugin = _selectedPlugin;
     setState(() {
       _searching = true;
+      _hits = const [];
       _searchError = null;
       _videoAllFailed = false;
       _videoFailedCount = 0;
@@ -477,8 +492,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
       _activeHit = null;
       _activeDetail = null;
       _detailError = null;
+      _loadingDetail = false;
     });
-    if (_selectedPlugin == null && widget.comicHub != null) {
+    if (targetPlugin == null && widget.comicHub != null) {
       if (query.trim().isNotEmpty) {
         unawaited(widget.comicHub!.search(query));
       } else {
@@ -488,7 +504,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     try {
       final result = await widget.pluginHub.searchEnabled(
         query,
-        onlyPlugin: _selectedPlugin,
+        onlyPlugin: targetPlugin,
       );
       if (!mounted || generation != _searchGeneration) return;
       _lastVideoSearchedCount = result.searchedSourceCount;
@@ -501,8 +517,17 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
           _searchError = result.failures.first.message;
         });
       } else {
+        final scopedHits = targetPlugin == null
+            ? result.hits
+            : result.hits
+                .where(
+                  (hit) =>
+                      hit.plugin.id == targetPlugin.id &&
+                      hit.plugin.repoUrl == targetPlugin.repoUrl,
+                )
+                .toList(growable: false);
         setState(() {
-          _hits = result.hits;
+          _hits = scopedHits;
           _videoAllFailed = false;
           _videoFailedCount = 0;
           _partialFailures =
@@ -513,6 +538,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     } on PluginHubException catch (e) {
       if (mounted && generation == _searchGeneration) {
         setState(() {
+          _hits = const [];
           _videoAllFailed = true;
           _videoFailedCount = 1;
           _searchError = e.message;
@@ -521,6 +547,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     } catch (e) {
       if (mounted && generation == _searchGeneration) {
         setState(() {
+          _hits = const [];
           _videoAllFailed = true;
           _videoFailedCount = 1;
           _searchError = PluginHubController.formatPluginError(e);
@@ -534,6 +561,17 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   }
 
   Future<void> _openHitDetail(PluginSearchHit hit) async {
+    final targetPlugin = _selectedPlugin;
+    if (targetPlugin != null &&
+        (hit.plugin.id != targetPlugin.id ||
+            hit.plugin.repoUrl != targetPlugin.repoUrl)) {
+      return;
+    }
+    if (!widget.pluginHub.isPluginEnabled(hit.plugin)) {
+      return;
+    }
+    final searchGen = _searchGeneration;
+    final detailGen = ++_detailGeneration;
     setState(() {
       _activeHit = hit;
       _activeDetail = null;
@@ -544,16 +582,30 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     try {
       final detail =
           await widget.pluginHub.getDetail(hit.plugin, hit.item.mediaId);
-      if (!mounted) return;
+      if (!mounted ||
+          searchGen != _searchGeneration ||
+          detailGen != _detailGeneration) {
+        return;
+      }
       setState(() => _activeDetail = detail);
     } on PluginHubException catch (e) {
-      if (mounted) setState(() => _detailError = e.message);
+      if (mounted &&
+          searchGen == _searchGeneration &&
+          detailGen == _detailGeneration) {
+        setState(() => _detailError = e.message);
+      }
     } catch (e) {
-      if (mounted) {
+      if (mounted &&
+          searchGen == _searchGeneration &&
+          detailGen == _detailGeneration) {
         setState(() => _detailError = PluginHubController.formatPluginError(e));
       }
     } finally {
-      if (mounted) setState(() => _loadingDetail = false);
+      if (mounted &&
+          searchGen == _searchGeneration &&
+          detailGen == _detailGeneration) {
+        setState(() => _loadingDetail = false);
+      }
     }
   }
 
@@ -1384,7 +1436,15 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
         final hasAnyEnabledSources = hasAnyVideoSources || hasAnyComicSources;
 
         final comicHits = _authorizedComicHitsForQuery(query);
-        final hasVideoHits = _hits.isNotEmpty;
+        final visibleVideoHits = _hits.where((hit) {
+          if (_selectedPlugin != null &&
+              (hit.plugin.id != _selectedPlugin!.id ||
+                  hit.plugin.repoUrl != _selectedPlugin!.repoUrl)) {
+            return false;
+          }
+          return widget.pluginHub.isPluginEnabled(hit.plugin);
+        }).toList(growable: false);
+        final hasVideoHits = visibleVideoHits.isNotEmpty;
         final hasComicHits = comicHits.isNotEmpty;
         final hasAnyHits = hasVideoHits || hasComicHits;
 
@@ -1515,6 +1575,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                 anySearching: anySearching,
                 comicSearching: comicSearching,
                 allSearchedFailed: allSearchedFailed,
+                videoHits: visibleVideoHits,
                 comicHits: comicHits,
               ),
           ],
@@ -1632,11 +1693,12 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     required bool anySearching,
     required bool comicSearching,
     required bool allSearchedFailed,
+    required List<PluginSearchHit> videoHits,
     required List<ComicShelfEntry> comicHits,
   }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final hasVideoHits = _hits.isNotEmpty;
+    final hasVideoHits = videoHits.isNotEmpty;
     final hasComicHits = comicHits.isNotEmpty;
     final hasAnyHits = hasVideoHits || hasComicHits;
 
@@ -1743,12 +1805,12 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
             clipBehavior: Clip.antiAlias,
             child: Column(
               children: [
-                for (int i = 0; i < _hits.length; i++) ...[
+                for (int i = 0; i < videoHits.length; i++) ...[
                   if (i > 0)
                     const Divider(height: 1, indent: 16, endIndent: 16),
                   Builder(
                     builder: (context) {
-                      final hit = _hits[i];
+                      final hit = videoHits[i];
                       final subtitleParts = <String>[
                         if (hit.item.remark.isNotEmpty) hit.item.remark,
                         if (showSourceLabel) _displayPluginName(hit.plugin),
@@ -1825,11 +1887,15 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
         children: [
           TextButton.icon(
             key: const ValueKey('plugin_detail_back_btn'),
-            onPressed: () => setState(() {
-              _activeHit = null;
-              _activeDetail = null;
-              _detailError = null;
-            }),
+            onPressed: () {
+              _detailGeneration++;
+              setState(() {
+                _activeHit = null;
+                _activeDetail = null;
+                _detailError = null;
+                _loadingDetail = false;
+              });
+            },
             style: TextButton.styleFrom(
               minimumSize: const Size(48, 48),
               padding: const EdgeInsets.symmetric(horizontal: 8),

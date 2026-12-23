@@ -1281,5 +1281,429 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       tester.view.resetViewPadding();
       tester.view.resetPadding();
     });
+
+    testWidgets(
+        'R2 P1-1a: switching to single video extension alt_video while suspended immediately clears stale Bunny hits and renders only alt_video result',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      Completer<void>? altSearchGate;
+      final pluginHub = PluginHubController(
+        onSearchPlugin: (plugin, keyword) async {
+          if (PluginHubController.isBuiltInPlugin(plugin)) {
+            if (keyword.trim().toLowerCase().contains('bunny')) {
+              return const [
+                MediaSearchItem(
+                  mediaId: 'bbb_demo',
+                  title: 'Big Buck Bunny',
+                  cover: '',
+                  remark: '1080P',
+                ),
+              ];
+            }
+            return const [];
+          }
+          if (plugin.id == 'alt_video') {
+            final gate = altSearchGate;
+            if (gate != null && !gate.isCompleted) {
+              await gate.future;
+            }
+            return const [
+              MediaSearchItem(
+                mediaId: 'alt_bunny',
+                title: 'Alt Video Bunny',
+                cover: '',
+                remark: 'HD',
+              ),
+            ];
+          }
+          return const [];
+        },
+        onGetDetail: (plugin, mediaId) async => MediaDetail(
+          title: 'Detail $mediaId',
+          cover: '',
+          desc: '',
+          lines: const [],
+        ),
+      );
+      addTearDown(pluginHub.dispose);
+
+      await pluginHub.importLocalPlugin(
+        id: 'alt_video',
+        name: '备用影视扩展',
+        code:
+            'globalThis.manifest = { id: "alt_video", name: "备用影视扩展", version: "1.0.0" }; function search() { return []; } function getDetail() { return {}; } function getPlayUrl() { return {}; }',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: pluginHub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        'Bunny',
+      );
+      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.pumpAndSettle();
+
+      final builtIn = PluginHubController.builtInDemoManifest;
+      final builtInBunnyKey = ValueKey(
+        'plugin_search_hit_${builtIn.repoUrl}::${builtIn.id}::bbb_demo',
+      );
+      const altBunnyKey = ValueKey(
+        'plugin_search_hit_local://custom::alt_video::alt_bunny',
+      );
+      expect(find.byKey(builtInBunnyKey), findsOneWidget);
+      expect(find.byKey(altBunnyKey), findsOneWidget);
+
+      // Switch to single-source alt_video while its search is suspended
+      altSearchGate = Completer<void>();
+      await tester.tap(
+        find.byKey(const ValueKey('plugin_source_chip_local://custom_alt_video')),
+      );
+      await tester.pump();
+
+      // While in-flight, stale built-in Bunny row MUST NOT be visible or clickable
+      expect(find.byKey(builtInBunnyKey), findsNothing);
+      expect(find.byKey(altBunnyKey), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      // Release suspended single-source search -> only alt_video result renders
+      altSearchGate.complete();
+      await tester.pumpAndSettle();
+      expect(find.byKey(builtInBunnyKey), findsNothing);
+      expect(find.byKey(altBunnyKey), findsOneWidget);
+      expect(find.text('Alt Video Bunny'), findsOneWidget);
+    });
+
+    testWidgets(
+        'R2 P1-1b: changing query from Bunny to Sintel while suspended immediately clears stale Bunny hits and renders only Sintel results',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      Completer<void>? sintelGate;
+      final pluginHub = PluginHubController(
+        onSearchPlugin: (plugin, keyword) async {
+          if (PluginHubController.isBuiltInPlugin(plugin)) {
+            if (keyword.trim().toLowerCase().contains('bunny')) {
+              return const [
+                MediaSearchItem(
+                  mediaId: 'bbb_demo',
+                  title: 'Big Buck Bunny',
+                  cover: '',
+                  remark: '1080P',
+                ),
+              ];
+            }
+            return const [];
+          }
+          if (plugin.id == 'alt_video') {
+            if (keyword.trim().toLowerCase() == 'sintel') {
+              final gate = sintelGate;
+              if (gate != null && !gate.isCompleted) {
+                await gate.future;
+              }
+              return const [
+                MediaSearchItem(
+                  mediaId: 'alt_sintel',
+                  title: 'Alt Sintel 4K',
+                  cover: '',
+                  remark: '4K',
+                ),
+              ];
+            }
+            return const [];
+          }
+          return const [];
+        },
+        onGetDetail: (plugin, mediaId) async => MediaDetail(
+          title: 'Detail $mediaId',
+          cover: '',
+          desc: '',
+          lines: const [],
+        ),
+      );
+      addTearDown(pluginHub.dispose);
+
+      await pluginHub.importLocalPlugin(
+        id: 'alt_video',
+        name: '备用影视扩展',
+        code:
+            'globalThis.manifest = { id: "alt_video", name: "备用影视扩展", version: "1.0.0" }; function search() { return []; } function getDetail() { return {}; } function getPlayUrl() { return {}; }',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: pluginHub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        'Bunny',
+      );
+      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.pumpAndSettle();
+
+      final builtIn = PluginHubController.builtInDemoManifest;
+      final builtInBunnyKey = ValueKey(
+        'plugin_search_hit_${builtIn.repoUrl}::${builtIn.id}::bbb_demo',
+      );
+      const altSintelKey = ValueKey(
+        'plugin_search_hit_local://custom::alt_video::alt_sintel',
+      );
+      expect(find.byKey(builtInBunnyKey), findsOneWidget);
+
+      // Change query to Sintel while alt_video search is suspended
+      sintelGate = Completer<void>();
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        'Sintel',
+      );
+      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.pump();
+
+      // While in-flight, old Bunny row MUST be cleared (0 clickable hits)
+      expect(find.byKey(builtInBunnyKey), findsNothing);
+      expect(find.byKey(altSintelKey), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      // Release suspended search -> only Sintel hits render
+      sintelGate.complete();
+      await tester.pumpAndSettle();
+      expect(find.byKey(builtInBunnyKey), findsNothing);
+      expect(find.byKey(altSintelKey), findsOneWidget);
+      expect(find.text('Alt Sintel 4K'), findsOneWidget);
+    });
+
+    testWidgets(
+        'R2 P1-2a: empty bookshelf Discover comic search survives disabling unrelated built-in video extension in Extensions',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      const anotherComicScript = '''
+globalThis.manifest = { id: 'another_demo', name: '星夜漫画扩展', version: '1.0.0', type: 'comic' };
+globalThis.search = async (q) => {
+  if (!q || String(q).indexOf('星夜') !== -1) {
+    return [{ mediaId: 'star_01', title: '星夜之舟', cover: '', remark: '第1话' }];
+  }
+  return [];
+};
+globalThis.getDetail = async (id) => ({
+  title: '星夜之舟',
+  cover: '',
+  desc: '',
+  chapters: [{ chapter_id: 'c1', title: '第1话', index: 0 }],
+});
+globalThis.getChapterPages = async (c) => ({ pages: [] });
+''';
+
+      final storage = MemoryStorage();
+      final repo = PluginRepositoryService(storage: storage);
+      final pluginHub = createPluginHub(repo);
+      final localComic = createLocalComic(repo);
+      final comicHub = createComicHub(repo, localComic);
+      final player = FakePlayer();
+      final localPlayer = createTestLocalPlayer(player: player);
+      final session = SyncSessionController(
+        localPlayer: localPlayer,
+        localComic: localComic,
+      );
+
+      // Mirror main.dart's catalogRevision -> restoreComicLibrary listener.
+      var observedRevision = -1;
+      void onCatalogChanged() {
+        if (observedRevision == pluginHub.catalogRevision) return;
+        observedRevision = pluginHub.catalogRevision;
+        unawaited(restoreComicLibrary(comicHub, localComic.store, repo));
+      }
+
+      await tester.runAsync(() async {
+        await pluginHub.importLocalPlugin(
+          id: 'another_demo',
+          name: '星夜漫画扩展',
+          code: anotherComicScript,
+        );
+      });
+      await restoreComicLibrary(comicHub, localComic.store, repo);
+      pluginHub.addListener(onCatalogChanged);
+
+      addTearDown(() async {
+        pluginHub.removeListener(onCatalogChanged);
+        session.dispose();
+        localPlayer.dispose();
+        comicHub.dispose();
+        localComic.dispose();
+        pluginHub.dispose();
+        repo.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: HomeHubPage(
+            localPlayer: localPlayer,
+            syncSession: session,
+            deviceId: 'dev_r2_p1_2a',
+            pluginHub: pluginHub,
+            comicHub: comicHub,
+            initialDiscoveryFilter: DiscoveryMediaFilter.comic,
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Search「星夜」in 发现 → 漫画 with empty local bookshelf -> 1 comic hit
+      await tester.tap(find.byKey(const ValueKey('home_search_toggle_btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('home_search_input')),
+        '星夜',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      await settleQuickJsSearch(tester, comicHub);
+      expect(find.text('星夜之舟'), findsOneWidget);
+
+      // Switch to 扩展 → 已安装扩展 and disable unrelated built-in video extension
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text('扩展'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_installed')));
+      await tester.pumpAndSettle();
+      final builtIn = PluginHubController.builtInDemoManifest;
+      await tester.tap(
+        find.byKey(
+          ValueKey('plugin_switch_${builtIn.repoUrl}_${builtIn.id}'),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+      });
+      await tester.pumpAndSettle();
+
+      // Return to 发现 -> search input is still「星夜」and the 1 comic hit MUST remain
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationRail),
+          matching: find.text('发现'),
+        ),
+      );
+      await tester.pump();
+      await settleQuickJsSearch(tester, comicHub);
+
+      final searchField = tester.widget<TextField>(
+        find.byKey(const ValueKey('home_search_input')),
+      );
+      expect(searchField.controller?.text, '星夜');
+      expect(find.text('星夜之舟'), findsOneWidget);
+      expect(comicHub.resultsForQuery('星夜'), hasLength(1));
+    });
+
+    test(
+        'R2 P1-2b: async restoreComicLibrary during an in-flight remote comic search does not cancel search and result lands cleanly',
+        () async {
+      final storage = MemoryStorage();
+      final repo = PluginRepositoryService(storage: storage);
+      final localComic = createLocalComic(repo);
+
+      const starScript = '''
+globalThis.manifest = { id: 'another_demo', name: '星夜漫画扩展', version: '1.0.0', type: 'comic' };
+globalThis.search = async () => [{ mediaId: 'star_01', title: '星夜之舟', cover: '', remark: '第1话' }];
+globalThis.getDetail = async () => ({ title: '星夜之舟', cover: '', desc: '', chapters: [] });
+globalThis.getChapterPages = async () => ({ pages: [] });
+''';
+
+      await repo.importLocalComicPlugin(
+        id: 'another_demo',
+        name: '星夜漫画扩展',
+        version: '1.0.0',
+        sourceCode: starScript,
+      );
+
+      final searchGate = Completer<ComicSearchResult>();
+      final comicHub = ComicHubController(
+        onSearchComicsDetailed: (_) => searchGate.future,
+      );
+      addTearDown(() {
+        comicHub.dispose();
+        localComic.dispose();
+        repo.dispose();
+      });
+
+      // Kick off a valid remote search while it stays in-flight
+      final searchFuture = comicHub.search('星夜');
+      expect(comicHub.isSearching, isTrue);
+
+      // Run restoreComicLibrary asynchronously while the search is still in-flight
+      await restoreComicLibrary(comicHub, localComic.store, repo);
+
+      // Search generation MUST NOT have been cancelled by replaceComics
+      expect(comicHub.isSearching, isTrue);
+
+      searchGate.complete(
+        const ComicSearchResult(
+          items: [
+            ComicShelfEntry(
+              pluginId: 'another_demo',
+              repoUrl: 'local://custom',
+              mediaId: 'star_01',
+              title: '星夜之舟',
+              sourceLabel: '星夜漫画扩展',
+              isFavorited: false,
+            ),
+          ],
+        ),
+      );
+      await searchFuture;
+
+      expect(comicHub.isSearching, isFalse);
+      expect(comicHub.lastRemoteQuery, '星夜');
+      final hits = comicHub.remoteResultsForQuery('星夜');
+      expect(hits, hasLength(1));
+      expect(hits.single.title, '星夜之舟');
+    });
   });
 }
