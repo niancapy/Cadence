@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,41 +13,46 @@ import (
 )
 
 type PeerConn struct {
-	Comic    bool
-	reader   comicReader
-	pinTimes []time.Time
-	DeviceID string
-	Nickname string
-	ColorHex string
-	Role     string
-	State    string // ONLINE | BUFFERING | READY | BACKGROUND | DETACHED
-	Conn     *websocket.Conn
-	SendCh   chan []byte
+	Comic         bool
+	reader        comicReader
+	pinTimes      []time.Time
+	reactionTimes []time.Time
+	DeviceID      string
+	Nickname      string
+	ColorHex      string
+	Role          string
+	State         string // ONLINE | BUFFERING | READY | BACKGROUND | DETACHED
+	Conn          *websocket.Conn
+	SendCh        chan []byte
 }
 
 type Room struct {
 	SpaceID string
 	store   *SpaceStore
 
-	mu             sync.Mutex
-	spaceKind      SpaceKind
-	spaceName      string
-	isLocked       bool
-	hostDeviceID   string
-	timekeeperID   string
-	controlMode    ControlMode
-	peers          map[string]*PeerConn
-	peerOrder      []string
-	seq            uint64
-	media          *MediaDescriptor
-	comic          *comicSession
-	anchorPosMs    int64
-	anchorServerTS int64
-	isPlaying      bool
-	isBuffering    bool
-	speed          float64
-	readyPeers     map[string]bool
-	barrierTimer   *time.Timer
+	mu                        sync.Mutex
+	spaceKind                 SpaceKind
+	spaceName                 string
+	description               string
+	presenterID               string
+	presenterDelegatedByOwner bool
+	pauseReason               string
+	isLocked                  bool
+	hostDeviceID              string
+	timekeeperID              string
+	controlMode               ControlMode
+	peers                     map[string]*PeerConn
+	peerOrder                 []string
+	seq                       uint64
+	media                     *MediaDescriptor
+	comic                     *comicSession
+	anchorPosMs               int64
+	anchorServerTS            int64
+	isPlaying                 bool
+	isBuffering               bool
+	speed                     float64
+	readyPeers                map[string]bool
+	barrierTimer              *time.Timer
 }
 
 func NewRoom(sp *Space, store *SpaceStore) *Room {
@@ -63,6 +69,8 @@ func NewRoom(sp *Space, store *SpaceStore) *Room {
 		store:          store,
 		spaceKind:      kind,
 		spaceName:      sp.SpaceName,
+		description:    sp.Description,
+		pauseReason:    sp.PauseReason,
 		isLocked:       sp.IsLocked,
 		hostDeviceID:   sp.HostDeviceID,
 		controlMode:    mode,
@@ -78,6 +86,46 @@ func NewRoom(sp *Space, store *SpaceStore) *Room {
 		r.startComic("")
 	}
 	return r
+}
+
+// Take the room lock before reading membership, as in Leave and AddAuthenticatedPeer.
+func (s *SpaceStore) Summary(room *Room, spaceID, deviceID, token string) map[string]any {
+	if room != nil {
+		room.mu.Lock()
+		defer room.mu.Unlock()
+	}
+	sp, _, ok := s.ValidateMember(spaceID, deviceID, token)
+	if !ok {
+		status := "unauthorized"
+		if _, exists := s.GetSpaceSnapshot(spaceID); !exists {
+			status = "not_found"
+		}
+		return map[string]any{"space_id": spaceID, "status": status}
+	}
+	item := map[string]any{
+		"space_id": spaceID, "status": "ok", "kind": sp.Kind,
+		"space_name": sp.SpaceName, "description": sp.Description, "control_mode": sp.ControlMode,
+		"is_locked": sp.IsLocked, "owner_id": sp.HostDeviceID, "host_device_id": sp.HostDeviceID,
+		"presenter_id": "", "presenter_nickname": "", "owner_online": false, "online_count": 0,
+		"member_count": len(sp.Members), "max_members": sp.MaxMembers, "is_playing": false,
+		"pause_reason": sp.PauseReason, "last_pos_ms": sp.LastPosMs, "last_updated_ts": sp.LastUpdatedTS,
+	}
+	if room != nil {
+		item["online_count"] = len(room.peers)
+		item["owner_online"] = room.peers[sp.HostDeviceID] != nil
+		item["presenter_id"] = room.presenterID
+		if presenter := room.peers[room.presenterID]; presenter != nil {
+			item["presenter_nickname"] = presenter.Nickname
+		}
+		item["is_playing"] = room.isPlaying
+		item["pause_reason"] = room.pauseReason
+		item["last_pos_ms"] = room.currentPositionLocked(time.Now().UnixMilli())
+		sp.LastMedia = room.media
+	}
+	if sp.LastMedia != nil {
+		item["last_media"] = *sp.LastMedia
+	}
+	return item
 }
 
 func (r *Room) currentPositionLocked(nowMs int64) int64 {
@@ -99,12 +147,11 @@ func (r *Room) electTimekeeperLocked() string {
 	isEligible := func(p *PeerConn) bool {
 		return p != nil && (p.State == "ONLINE" || p.State == "READY")
 	}
-	if hostPeer, ok := r.peers[r.hostDeviceID]; ok && isEligible(hostPeer) {
-		r.timekeeperID = r.hostDeviceID
-		return r.timekeeperID
-	}
-	if cur, ok := r.peers[r.timekeeperID]; ok && isEligible(cur) {
-		return r.timekeeperID
+	for _, id := range []string{r.presenterID, r.hostDeviceID, r.timekeeperID} {
+		if isEligible(r.peers[id]) {
+			r.timekeeperID = id
+			return id
+		}
 	}
 	for _, id := range r.peerOrder {
 		if p, ok := r.peers[id]; ok && isEligible(p) {
@@ -154,16 +201,48 @@ func (r *Room) buildRosterLocked() []MemberPresence {
 }
 
 func (r *Room) canControlTimelineLocked(deviceID string) bool {
-	if r.controlMode == ControlCoControl {
-		return true
+	return r.controlMode == ControlCoControl || r.isOwnerOrPresenter(deviceID)
+}
+
+func (r *Room) isOwnerOrPresenter(id string) bool {
+	return id == r.hostDeviceID || (r.presenterID != "" && id == r.presenterID)
+}
+
+func (r *Room) electPresenterLocked(ownerConnected bool) {
+	if r.spaceKind != SpaceKindPartyRoom {
+		return
 	}
-	return deviceID == r.hostDeviceID
+	if ownerConnected || r.peers[r.hostDeviceID] == nil || r.peers[r.presenterID] == nil {
+		r.presenterDelegatedByOwner = false
+	}
+	switch {
+	case len(r.peerOrder) == 0:
+		r.presenterID = ""
+	case r.peers[r.hostDeviceID] != nil && !r.presenterDelegatedByOwner:
+		r.presenterID = r.hostDeviceID
+	case r.peers[r.presenterID] == nil:
+		r.presenterID = r.peerOrder[0]
+	}
+}
+
+// A concurrent leave may revoke the credential during the HTTP upgrade.
+func (r *Room) AddAuthenticatedPeer(peer *PeerConn, token string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, _, ok := r.store.ValidateMember(r.SpaceID, peer.DeviceID, token); !ok {
+		return ErrUnauthorized
+	}
+	return r.addPeerLocked(peer)
 }
 
 // Serialize each transition and its nonblocking sends with peer replacement and removal.
 func (r *Room) AddPeer(peer *PeerConn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.addPeerLocked(peer)
+}
+
+func (r *Room) addPeerLocked(peer *PeerConn) error {
 	if r.comic != nil && !peer.Comic {
 		return ErrComicRequired
 	}
@@ -177,10 +256,12 @@ func (r *Room) AddPeer(peer *PeerConn) error {
 	peer.Nickname = displayName(peer.Nickname)
 	peer.State = "ONLINE"
 	r.peers[peer.DeviceID] = peer
+	oldPresenter := r.presenterID
+	r.electPresenterLocked(peer.DeviceID == r.hostDeviceID)
 	r.electTimekeeperLocked()
 	if r.comic != nil {
 		r.initReader(peer)
-		r.electLeader()
+		r.followPresenter(oldPresenter)
 		r.broadcastComicState(peer.DeviceID)
 	}
 	r.sendSnapshot(peer)
@@ -195,6 +276,10 @@ func (r *Room) sendSnapshot(peer *PeerConn) {
 		Comic:        peer.Comic,
 		SpaceKind:    r.spaceKind,
 		SpaceName:    r.spaceName,
+		Description:  r.description,
+		OwnerID:      r.hostDeviceID,
+		PresenterID:  r.presenterID,
+		PauseReason:  r.pauseReason,
 		IsLocked:     r.isLocked,
 		ControlMode:  r.controlMode,
 		HostDeviceID: r.hostDeviceID,
@@ -219,12 +304,33 @@ func (r *Room) RemovePeer(deviceID string, conn *websocket.Conn) {
 	if !ok || cur.Conn != conn {
 		return
 	}
+	r.removePeerLocked(cur)
+}
+
+func (r *Room) Leave(deviceID, token string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	removed, err := r.store.RemovePartyMember(r.SpaceID, deviceID, token)
+	if err != nil {
+		return false, err
+	}
+	if peer := r.peers[deviceID]; peer != nil {
+		r.removePeerLocked(peer)
+	} else if removed {
+		r.broadcastRoster()
+	}
+	return removed, nil
+}
+
+func (r *Room) removePeerLocked(cur *PeerConn) {
+	deviceID := cur.DeviceID
 	delete(r.peers, deviceID)
 	cur.reader.cancelProgress()
 	delete(r.readyPeers, deviceID)
 	i := slices.Index(r.peerOrder, deviceID)
 	r.peerOrder = slices.Delete(r.peerOrder, i, i+1)
 	close(cur.SendCh)
+	r.electPresenterLocked(false)
 	r.electTimekeeperLocked()
 	if r.comic != nil {
 		if len(r.peers) == 0 {
@@ -242,12 +348,18 @@ func (r *Room) RemovePeer(deviceID string, conn *websocket.Conn) {
 		now := time.Now().UnixMilli()
 		r.anchorPosMs = r.currentPositionLocked(now)
 		r.anchorServerTS = now
+		if r.isPlaying || r.isBuffering {
+			r.pauseReason = "ALL_OFFLINE"
+		}
 		r.isPlaying = false
 		r.isBuffering = false
+		r.seq++
+		clear(r.readyPeers)
 		if r.barrierTimer != nil {
 			r.barrierTimer.Stop()
+			r.barrierTimer = nil
 		}
-		if err := r.store.SaveWatchProgress(r.SpaceID, r.media, r.anchorPosMs); err != nil {
+		if err := r.store.saveProgress(r.SpaceID, r.media, r.anchorPosMs, r.pauseReason); err != nil {
 			log.Printf("[room %s] save progress on disconnect: %v", r.SpaceID, err)
 		}
 		return
@@ -269,6 +381,15 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 	now := time.Now().UnixMilli()
 
 	switch env.Type {
+	case MsgDuoReaction:
+		r.handleReaction(sender, env.Payload)
+		return
+	case MsgTransferPresenter:
+		r.transferPresenter(sender, env.Payload)
+		return
+	case MsgRoomSettingsUpdate:
+		r.updateSettings(sender, env)
+		return
 	case MsgComicProgress, MsgComicFollowMode, MsgComicPinBubble, MsgComicSyncState:
 		r.handleComic(sender, env)
 		return
@@ -313,32 +434,11 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		}, "")
 
 	case MsgRoomMode:
-		var req RoomModePayload
-		if err := json.Unmarshal(env.Payload, &req); err != nil {
-			return
-		}
-		if sender.DeviceID != r.hostDeviceID {
-			r.sendError(sender, "仅房主可切换房间控场模式")
-			return
-		}
-		if req.ControlMode == ControlCoControl || req.ControlMode == ControlHostOnly {
-			if err := r.store.UpdateControlMode(r.SpaceID, req.ControlMode); err != nil {
-				r.storageError(sender, err)
-				return
-			}
-			r.controlMode = req.ControlMode
-		}
-		r.seq++
-		out := RoomModePayload{
-			ControlMode:  r.controlMode,
-			HostDeviceID: r.hostDeviceID,
-			TimekeeperID: r.electTimekeeperLocked(),
-		}
-		r.broadcast(MsgRoomMode, sender.DeviceID, r.seq, out, "")
+		r.updateSettings(sender, env)
 
 	case MsgLoadMedia:
 		if !r.canControlTimelineLocked(sender.DeviceID) {
-			r.sendError(sender, "当前为房主控场模式，仅房主可切集换片")
+			r.sendError(sender, "仅房主或主持人可切集换片")
 			return
 		}
 		media, valid := parseMedia(env.Payload)
@@ -379,6 +479,7 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		}
 		r.seq++
 		r.media = &media
+		r.pauseReason = ""
 		r.anchorPosMs = media.StartPositionMs
 		r.anchorServerTS = now
 		r.isPlaying = false
@@ -474,8 +575,12 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 			r.sendError(sender, "当前为房主控场模式，普通成员暂停仅在本地生效")
 			return
 		}
-		if !st.IsPlaying || st.Action == "SEEK" {
-			if err := r.store.SaveWatchProgress(r.SpaceID, r.media, st.PositionMs); err != nil {
+		reason := r.pauseReason
+		if st.IsPlaying {
+			reason = ""
+		}
+		if !st.IsPlaying || st.Action == "SEEK" || reason != r.pauseReason {
+			if err := r.store.saveProgress(r.SpaceID, r.media, st.PositionMs, reason); err != nil {
 				r.storageError(sender, err)
 				return
 			}
@@ -488,6 +593,7 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		r.anchorPosMs = st.PositionMs
 		r.anchorServerTS = now
 		r.isPlaying = st.IsPlaying
+		r.pauseReason = reason
 		if st.Speed > 0 {
 			r.speed = st.Speed
 		}
@@ -561,6 +667,126 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		bubble.ColorHex = sender.ColorHex
 		r.broadcast(MsgChatBubble, sender.DeviceID, r.seq, bubble, sender.DeviceID)
 	}
+}
+
+func decodeRoomPayload(raw json.RawMessage, required, optional string, dst any) bool {
+	var fields map[string]json.RawMessage
+	return json.Unmarshal(raw, &fields) == nil && len(fields) > 0 &&
+		validFields(fields, required, optional) && json.Unmarshal(raw, dst) == nil
+}
+
+func (r *Room) updateSettings(sender *PeerConn, env Envelope) {
+	if sender.DeviceID != r.hostDeviceID {
+		r.sendError(sender, "仅房主可修改房间设置")
+		return
+	}
+	var settings struct {
+		Name        string      `json:"space_name"`
+		Description string      `json:"description"`
+		Mode        ControlMode `json:"control_mode"`
+	}
+	settings.Name, settings.Description, settings.Mode = r.spaceName, r.description, r.controlMode
+	if env.Type == MsgRoomMode {
+		var req RoomModePayload
+		if json.Unmarshal(env.Payload, &req) != nil {
+			r.sendError(sender, "无效的操作模式")
+			return
+		}
+		settings.Mode = req.ControlMode
+	} else if !decodeRoomPayload(env.Payload, "", "space_name description control_mode", &settings) {
+		r.sendError(sender, "无效的房间设置")
+		return
+	}
+	if err := r.store.UpdateRoomSettings(r.SpaceID, settings.Name, settings.Description, settings.Mode); err != nil {
+		if err == ErrInvalidRoomText || err == ErrInvalidControlMode {
+			r.sendError(sender, err.Error())
+		} else {
+			r.storageError(sender, err)
+		}
+		return
+	}
+	r.spaceName = strings.TrimSpace(settings.Name)
+	r.description = strings.TrimSpace(settings.Description)
+	r.controlMode = settings.Mode
+	r.seq++
+	out := map[string]any{
+		"owner_id": r.hostDeviceID, "host_device_id": r.hostDeviceID, "presenter_id": r.presenterID,
+		"control_mode": r.controlMode, "timekeeper_id": r.timekeeperID,
+	}
+	if env.Type == MsgRoomSettingsUpdate {
+		out["space_name"] = r.spaceName
+		out["description"] = r.description
+		out["actor_nickname"] = sender.Nickname
+	}
+	r.broadcast(env.Type, sender.DeviceID, r.seq, out, "")
+}
+
+func (r *Room) transferPresenter(sender *PeerConn, raw json.RawMessage) {
+	if r.spaceKind != SpaceKindPartyRoom {
+		r.sendError(sender, "情侣房无需移交主持人")
+		return
+	}
+	if !r.isOwnerOrPresenter(sender.DeviceID) {
+		r.sendError(sender, "仅当前主持人或房主可移交主持权")
+		return
+	}
+	var req struct {
+		Target string `json:"target_device_id"`
+	}
+	if !decodeRoomPayload(raw, "target_device_id", "", &req) || r.peers[req.Target] == nil {
+		r.sendError(sender, "目标成员当前不在线，无法移交主持人")
+		return
+	}
+	previous, target := r.presenterID, req.Target
+	r.presenterID = target
+	r.presenterDelegatedByOwner = r.peers[r.hostDeviceID] != nil && target != r.hostDeviceID
+	reason := "MANUAL_TRANSFER"
+	if sender.DeviceID == r.hostDeviceID && target == r.hostDeviceID {
+		reason = "OWNER_RECLAIM"
+	}
+	out := map[string]string{
+		"previous_presenter_id": previous, "presenter_id": target, "presenter_nickname": r.peers[target].Nickname,
+		"owner_id": r.hostDeviceID, "host_device_id": r.hostDeviceID, "actor_id": sender.DeviceID,
+		"actor_nickname": sender.Nickname, "reason": reason, "timekeeper_id": r.electTimekeeperLocked(),
+	}
+	if previous == target {
+		r.sendDirect(sender, MsgTransferPresenter, sender.DeviceID, r.seq, out)
+		return
+	}
+	r.seq++
+	r.broadcast(MsgTransferPresenter, sender.DeviceID, r.seq, out, "")
+	r.broadcastRoster()
+	if r.comic != nil && r.followPresenter(previous) {
+		r.broadcastComicState("")
+	}
+}
+
+func (r *Room) handleReaction(sender *PeerConn, raw json.RawMessage) {
+	if r.spaceKind != SpaceKindDuoPrivate {
+		r.sendError(sender, "亲密互动仅在情侣房可用")
+		return
+	}
+	var req struct {
+		Reaction string `json:"reaction"`
+		Text     string `json:"text"`
+	}
+	if !decodeRoomPayload(raw, "reaction", "text", &req) ||
+		!slices.Contains([]string{"HEART", "HUG", "NUDGE", "LAUGH", "WHISPER"}, req.Reaction) ||
+		!validRoomText(req.Text, 48) || (req.Reaction == "WHISPER" && strings.TrimSpace(req.Text) == "") {
+		r.sendError(sender, "无效的亲密互动")
+		return
+	}
+	now := time.Now()
+	sender.reactionTimes = slices.DeleteFunc(sender.reactionTimes, func(t time.Time) bool { return now.Sub(t) >= 5*time.Second })
+	if len(sender.reactionTimes) >= 3 {
+		r.sendError(sender, "互动太频繁啦，稍等片刻再发")
+		return
+	}
+	sender.reactionTimes = append(sender.reactionTimes, now)
+	r.broadcast(MsgDuoReaction, sender.DeviceID, r.seq, map[string]any{
+		"reaction": req.Reaction, "text": strings.TrimSpace(req.Text), "sender_id": sender.DeviceID,
+		"sender_name": sender.Nickname, "color_hex": sender.ColorHex, "sent_ts": now.UnixMilli(),
+	}, "")
 }
 
 func (r *Room) sendCatchUp(peer *PeerConn, now int64) {
@@ -643,6 +869,10 @@ func (r *Room) evaluateBarrier(forceStart bool) {
 func (r *Room) broadcastRoster() {
 	roster := r.buildRosterLocked()
 	r.broadcast(MsgRosterUpdate, "server", r.seq, map[string]any{
+		"space_name":     r.spaceName,
+		"description":    r.description,
+		"owner_id":       r.hostDeviceID,
+		"presenter_id":   r.presenterID,
 		"is_locked":      r.isLocked,
 		"control_mode":   r.controlMode,
 		"host_device_id": r.hostDeviceID,

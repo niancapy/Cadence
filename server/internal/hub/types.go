@@ -8,28 +8,31 @@ import (
 type MsgType string
 
 const (
-	MsgPing            MsgType = "PING"
-	MsgPong            MsgType = "PONG"
-	MsgRoomSnapshot    MsgType = "ROOM_SNAPSHOT"
-	MsgRosterUpdate    MsgType = "ROSTER_UPDATE"
-	MsgRoomMode        MsgType = "ROOM_MODE"
-	MsgRoomLock        MsgType = "ROOM_LOCK"
-	MsgLoadMedia       MsgType = "LOAD_MEDIA"
-	MsgComicProgress   MsgType = "COMIC_PROGRESS"
-	MsgComicSyncState  MsgType = "COMIC_SYNC_STATE"
-	MsgComicFollowMode MsgType = "COMIC_FOLLOW_MODE"
-	MsgComicPinBubble  MsgType = "COMIC_PIN_BUBBLE"
-	MsgClientReady     MsgType = "CLIENT_READY"
-	MsgBarrierStatus   MsgType = "BARRIER_STATUS"
-	MsgForceStart      MsgType = "FORCE_START"
-	MsgPlayAt          MsgType = "PLAY_AT"
-	MsgPlayState       MsgType = "PLAY_STATE"
-	MsgProgressTick    MsgType = "PROGRESS_TICK"
-	MsgSyncTick        MsgType = "SYNC_TICK"
-	MsgResyncMe        MsgType = "RESYNC_ME"
-	MsgPeerStatus      MsgType = "PEER_STATUS"
-	MsgChatBubble      MsgType = "CHAT_BUBBLE"
-	MsgError           MsgType = "ERROR"
+	MsgPing               MsgType = "PING"
+	MsgPong               MsgType = "PONG"
+	MsgRoomSnapshot       MsgType = "ROOM_SNAPSHOT"
+	MsgRosterUpdate       MsgType = "ROSTER_UPDATE"
+	MsgRoomMode           MsgType = "ROOM_MODE"
+	MsgRoomSettingsUpdate MsgType = "ROOM_SETTINGS_UPDATE"
+	MsgTransferPresenter  MsgType = "TRANSFER_PRESENTER"
+	MsgDuoReaction        MsgType = "DUO_REACTION"
+	MsgRoomLock           MsgType = "ROOM_LOCK"
+	MsgLoadMedia          MsgType = "LOAD_MEDIA"
+	MsgComicProgress      MsgType = "COMIC_PROGRESS"
+	MsgComicSyncState     MsgType = "COMIC_SYNC_STATE"
+	MsgComicFollowMode    MsgType = "COMIC_FOLLOW_MODE"
+	MsgComicPinBubble     MsgType = "COMIC_PIN_BUBBLE"
+	MsgClientReady        MsgType = "CLIENT_READY"
+	MsgBarrierStatus      MsgType = "BARRIER_STATUS"
+	MsgForceStart         MsgType = "FORCE_START"
+	MsgPlayAt             MsgType = "PLAY_AT"
+	MsgPlayState          MsgType = "PLAY_STATE"
+	MsgProgressTick       MsgType = "PROGRESS_TICK"
+	MsgSyncTick           MsgType = "SYNC_TICK"
+	MsgResyncMe           MsgType = "RESYNC_ME"
+	MsgPeerStatus         MsgType = "PEER_STATUS"
+	MsgChatBubble         MsgType = "CHAT_BUBBLE"
+	MsgError              MsgType = "ERROR"
 )
 
 type SpaceKind string
@@ -131,6 +134,8 @@ type SyncTickPayload struct {
 type RoomModePayload struct {
 	ControlMode  ControlMode `json:"control_mode"`
 	HostDeviceID string      `json:"host_device_id"`
+	OwnerID      string      `json:"owner_id"`
+	PresenterID  string      `json:"presenter_id"`
 	TimekeeperID string      `json:"timekeeper_id"`
 }
 
@@ -169,6 +174,10 @@ type MemberPresence struct {
 }
 
 type RoomSnapshotPayload struct {
+	Description  string           `json:"description,omitempty"`
+	OwnerID      string           `json:"owner_id"`
+	PresenterID  string           `json:"presenter_id"`
+	PauseReason  string           `json:"pause_reason,omitempty"`
 	Comic        bool             `json:"comic,omitempty"`
 	ComicState   *ComicState      `json:"comic_state,omitempty"`
 	SpaceKind    SpaceKind        `json:"space_kind"`
@@ -186,6 +195,8 @@ type RoomSnapshotPayload struct {
 }
 
 type Space struct {
+	Description   string           `json:"description,omitempty"`
+	PauseReason   string           `json:"pause_reason,omitempty"`
 	SpaceID       string           `json:"space_id"`
 	Kind          SpaceKind        `json:"kind"`
 	SpaceName     string           `json:"space_name"`

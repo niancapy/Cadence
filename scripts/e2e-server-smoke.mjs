@@ -97,7 +97,7 @@ async function connect({ space_id, device_id, token, kind }, comic = false) {
       assert.ok(!done, `${device_id} disconnected before ${type}`);
       const message = JSON.parse(value[0].data);
       assert.equal(message.space_id, space_id);
-      if (message.type === "ROSTER_UPDATE") continue;
+      if (message.type === "ROSTER_UPDATE" && type !== message.type) continue;
       assert.equal(message.type, type, `${device_id} expected ${type}, got ${message.type}`);
       applied = message.seq;
       return message.payload;
@@ -106,7 +106,157 @@ async function connect({ space_id, device_id, token, kind }, comic = false) {
   const snapshot = await expect("ROOM_SNAPSHOT");
   assert.equal(snapshot.space_kind, kind);
   assert.equal(snapshot.comic, comic || undefined);
-  return { send, expect, snapshot, get seq() { return applied; } };
+  async function expectClosed() {
+    if (socket.readyState !== WebSocket.CLOSED) {
+      await once(socket, "close", { signal: AbortSignal.timeout(5000) });
+    }
+  }
+  return { send, expect, snapshot, expectClosed, close: () => socket.close(), get seq() { return applied; } };
+}
+
+function credentials({ space_id, device_id, token }) {
+  return { space_id, device_id, token };
+}
+
+async function postRoom(action, body) {
+  const response = await fetch(`http://${address}/api/v1/space/${action}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(response.status, 200, action);
+  return response.json();
+}
+
+async function leave(member, peer, removed) {
+  assert.deepEqual(await postRoom("leave", credentials(member)), { ok: true, removed });
+  await peer.expectClosed();
+}
+
+async function summary(member) {
+  const { items } = await postRoom("summaries", { spaces: [credentials(member)] });
+  assert.equal(items[0].status, "ok");
+  return items[0];
+}
+
+const play = { action: "PLAY", position_ms: 5000, is_playing: true, speed: 1 };
+
+async function checkOffline(owner) {
+  const offline = await summary(owner);
+  assert.equal(offline.online_count, 0);
+  assert.equal(offline.presenter_id, "");
+  assert.equal(offline.is_playing, false);
+  assert.equal(offline.pause_reason, "ALL_OFFLINE");
+  assert.ok(offline.last_pos_ms >= 5000);
+  await delay(500);
+  const peer = await connect(owner);
+  assert.equal(peer.snapshot.is_playing, false);
+  assert.equal(peer.snapshot.is_buffering, false);
+  assert.equal(peer.snapshot.pause_reason, "ALL_OFFLINE");
+  assert.equal(peer.snapshot.position_ms, offline.last_pos_ms);
+  peer.send("PLAY_STATE", { ...play, position_ms: offline.last_pos_ms });
+  peer.send("PING");
+  await peer.expect("PONG");
+  const resumed = await summary(owner);
+  assert.equal(resumed.pause_reason, "");
+  assert.equal(resumed.is_playing, true);
+}
+
+async function duoReactions() {
+  const owner = await register("lover", { kind: "DUO_PRIVATE" });
+  const partner = await register("partner", { code: owner.code });
+  const host = await connect(owner);
+  const guest = await connect(partner);
+  host.send("LOAD_MEDIA", media);
+  for (const peer of [host, guest]) {
+    await peer.expect("LOAD_MEDIA");
+    await peer.expect("BARRIER_STATUS");
+  }
+  host.send("PLAY_STATE", play);
+  await guest.expect("PLAY_STATE");
+  for (const reaction of ["HEART", "HUG", "LAUGH"]) {
+    host.send("DUO_REACTION", { reaction });
+    const event = await guest.expect("DUO_REACTION");
+    assert.equal(event.reaction, reaction);
+    assert.equal(event.sender_id, "lover");
+    assert.equal(event.sender_name, "lover");
+    assert.equal(event.color_hex, owner.color_hex);
+    assert.ok(Number.isInteger(event.sent_ts));
+    assert.deepEqual(await host.expect("DUO_REACTION"), event);
+  }
+  host.send("DUO_REACTION", { reaction: "NUDGE" });
+  assert.match((await host.expect("ERROR")).message, /频繁/);
+  guest.send("DUO_REACTION", { reaction: "WHISPER", text: " 晚安 " });
+  const reply = await host.expect("DUO_REACTION");
+  assert.equal(reply.text, "晚安");
+  assert.equal(reply.sender_id, "partner");
+  assert.deepEqual(await guest.expect("DUO_REACTION"), reply);
+  await leave(partner, guest, false);
+  await leave(owner, host, false);
+  const room = await summary(partner);
+  assert.equal(room.member_count, 2);
+  assert.equal(room.is_locked, true);
+  await checkOffline(owner);
+  console.log("PASS DUO reactions, throttle, locked seats, offline pause and manual resume");
+}
+
+async function partySettings() {
+  const owner = await register("owner", { kind: "PARTY_ROOM", space_name: "周末", description: "旧描述" });
+  const first = await register("first", { code: owner.code });
+  const second = await register("second", { code: owner.code });
+  assert.equal(first.owner_id, owner.host_device_id);
+  assert.equal(first.description, "旧描述");
+  const host = await connect(owner);
+  const a = await connect(first);
+  const b = await connect(second);
+  const settings = { space_name: "新名称", description: "新描述", control_mode: "HOST_ONLY" };
+  host.send("ROOM_SETTINGS_UPDATE", settings);
+  for (const peer of [host, a, b]) {
+    const update = await peer.expect("ROOM_SETTINGS_UPDATE");
+    assert.deepEqual(update, { ...settings, owner_id: "owner", host_device_id: "owner", presenter_id: "owner",
+      actor_nickname: "owner", timekeeper_id: "owner" });
+  }
+  host.close();
+  const roster = await a.expect("ROSTER_UPDATE");
+  assert.equal(roster.presenter_id, "first");
+  assert.equal(roster.owner_id, "owner");
+  assert.equal(roster.space_name, "新名称");
+  a.send("LOAD_MEDIA", media);
+  for (const peer of [a, b]) {
+    assert.deepEqual(await peer.expect("LOAD_MEDIA"), media);
+    await peer.expect("BARRIER_STATUS");
+  }
+  a.send("PLAY_STATE", play);
+  assert.deepEqual(await b.expect("PLAY_STATE"), { ...play, actor_nickname: "first" });
+  a.send("TRANSFER_PRESENTER", { target_device_id: "second" });
+  for (const peer of [a, b]) {
+    const transfer = await peer.expect("TRANSFER_PRESENTER");
+    assert.equal(transfer.reason, "MANUAL_TRANSFER");
+    assert.equal(transfer.previous_presenter_id, "first");
+    assert.equal(transfer.presenter_id, "second");
+    assert.equal((await peer.expect("ROSTER_UPDATE")).presenter_id, "second");
+  }
+  const live = await summary(first);
+  assert.equal(live.presenter_nickname, "second");
+  assert.equal(live.owner_online, false);
+  assert.equal(live.online_count, 2);
+  assert.equal(live.is_playing, true);
+  assert.equal(live.last_media.ep_id, media.ep_id);
+  const returned = await connect(owner);
+  assert.equal(returned.snapshot.presenter_id, "owner");
+  assert.equal(returned.snapshot.description, "新描述");
+  returned.send("TRANSFER_PRESENTER", { target_device_id: "second" });
+  assert.equal((await b.expect("TRANSFER_PRESENTER")).presenter_id, "second");
+  await leave(second, b, true);
+  assert.equal((await summary(owner)).presenter_id, "owner");
+  await leave(first, a, true);
+  const { items } = await postRoom("summaries", { spaces: [credentials(first), credentials(owner)] });
+  assert.deepEqual(items[0], { space_id: owner.space_id, status: "unauthorized" });
+  assert.equal(items[1].member_count, 1);
+  await leave(owner, returned, false);
+  await checkOffline(owner);
+  console.log("PASS PARTY settings, presenter succession and transfer, owner return, summaries, leave, offline pause");
 }
 
 async function pairDuo() {
@@ -355,6 +505,8 @@ try {
   await withServer(async () => {
     await resumeComic(readers);
     await comicParty();
+    await duoReactions();
+    await partySettings();
   });
 } finally {
   rmSync(temp, { recursive: true, force: true, maxRetries: 3 });

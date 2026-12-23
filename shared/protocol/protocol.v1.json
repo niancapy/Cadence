@@ -9,6 +9,7 @@
     "type": {
       "enum": [
         "PING", "PONG", "ROOM_SNAPSHOT", "ROSTER_UPDATE", "ROOM_MODE", "ROOM_LOCK",
+        "ROOM_SETTINGS_UPDATE", "TRANSFER_PRESENTER", "DUO_REACTION",
         "LOAD_MEDIA", "CLIENT_READY", "BARRIER_STATUS", "FORCE_START", "PLAY_AT",
         "PLAY_STATE", "PROGRESS_TICK", "SYNC_TICK", "RESYNC_ME", "PEER_STATUS", "CHAT_BUBBLE",
         "COMIC_PROGRESS", "COMIC_SYNC_STATE", "COMIC_FOLLOW_MODE", "COMIC_PIN_BUBBLE", "ERROR"
@@ -21,6 +22,22 @@
     "payload": { "type": "object" }
   },
   "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "ROOM_SETTINGS_UPDATE" } } },
+      "then": { "properties": { "payload": { "oneOf": [{ "$ref": "#/$defs/SettingsRequest" }, { "$ref": "#/$defs/SettingsEvent" }] } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "TRANSFER_PRESENTER" } } },
+      "then": { "properties": { "payload": { "oneOf": [{ "$ref": "#/$defs/TransferRequest" }, { "$ref": "#/$defs/TransferEvent" }] } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "DUO_REACTION" } } },
+      "then": { "properties": { "payload": { "oneOf": [{ "$ref": "#/$defs/ReactionRequest" }, { "$ref": "#/$defs/ReactionEvent" }] } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "ROSTER_UPDATE" } } },
+      "then": { "properties": { "payload": { "$ref": "#/$defs/RoomFields" } } }
+    },
     {
       "if": { "properties": { "type": { "const": "LOAD_MEDIA" } } },
       "then": { "properties": { "payload": { "$ref": "#/$defs/MediaDescriptor" } } }
@@ -48,6 +65,151 @@
   ],
   "$defs": {
     "SpaceKind": { "enum": ["DUO_PRIVATE", "PARTY_ROOM"] },
+    "RoomText": {
+      "$ref": "#/$defs/PlainText",
+      "not": { "pattern": "[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]|<[^>]*>|(?:^|[\\s?&;])(?:(?:[sS][iI][gG]|[tT][oO][kK][eE][nN]|[sS][iI][gG][nN][aA][tT][uU][rR][eE])\\s*=|(?:[aA][uU][tT][hH][oO][rR][iI][zZ][aA][tT][iI][oO][nN]|[cC][oO][oO][kK][iI][eE]|[rR][eE][fF][eE][rR][eE][rR]|[uU][sS][eE][rR]-[aA][gG][eE][nN][tT]|[hH][eE][aA][dD][eE][rR][sS])\\s*:)" }
+    },
+    "SpaceName": { "$ref": "#/$defs/RoomText", "pattern": "\\S", "maxLength": 40 },
+    "Description": { "$ref": "#/$defs/RoomText", "maxLength": 160 },
+    "ControlMode": { "enum": ["CO_CONTROL", "HOST_ONLY"] },
+    "SpaceCredentials": {
+      "type": "object", "required": ["space_id", "device_id", "token"],
+      "properties": {
+        "space_id": { "type": "string" },
+        "device_id": { "type": "string" },
+        "token": { "type": "string" }
+      }
+    },
+    "SpaceCreate": {
+      "description": "POST /api/v1/space/create. Omitted or blank name uses the room default. name is an alias for space_name.",
+      "type": "object", "required": ["device_id"],
+      "properties": {
+        "device_id": { "$ref": "#/$defs/LogicalID" },
+        "kind": { "$ref": "#/$defs/SpaceKind" },
+        "space_name": { "$ref": "#/$defs/RoomText", "maxLength": 40 },
+        "name": { "$ref": "#/$defs/RoomText", "maxLength": 40 },
+        "description": { "$ref": "#/$defs/Description" },
+        "control_mode": { "$ref": "#/$defs/ControlMode" }
+      },
+      "if": { "required": ["kind"], "properties": { "kind": { "const": "DUO_PRIVATE" } } },
+      "then": { "properties": { "control_mode": { "const": "CO_CONTROL" } } }
+    },
+    "SpaceSummariesRequest": {
+      "description": "POST /api/v1/space/summaries. Each credential is checked separately. Responses preserve request order.",
+      "type": "object", "required": ["spaces"],
+      "properties": { "spaces": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/SpaceCredentials" } } }
+    },
+    "SpaceSummariesResponse": {
+      "type": "object", "required": ["items"],
+      "properties": { "items": { "type": "array", "items": { "$ref": "#/$defs/RoomSummary" } } }
+    },
+    "RoomSummary": {
+      "oneOf": [
+        {
+          "type": "object", "required": ["space_id", "status"], "additionalProperties": false,
+          "properties": { "space_id": { "type": "string" }, "status": { "enum": ["unauthorized", "not_found"] } }
+        },
+        {
+          "$ref": "#/$defs/RoomFields", "unevaluatedProperties": false,
+          "required": ["space_id", "status", "kind", "space_name", "description", "control_mode", "is_locked", "owner_id", "host_device_id", "presenter_id", "presenter_nickname", "owner_online", "online_count", "member_count", "max_members", "is_playing", "pause_reason", "last_pos_ms", "last_updated_ts"],
+          "properties": {
+            "space_id": { "type": "string" },
+            "status": { "const": "ok" },
+            "kind": { "$ref": "#/$defs/SpaceKind" },
+            "is_locked": { "type": "boolean" },
+            "presenter_nickname": { "type": "string" },
+            "owner_online": { "type": "boolean" },
+            "online_count": { "type": "integer" },
+            "member_count": { "type": "integer" },
+            "max_members": { "type": "integer" },
+            "is_playing": { "type": "boolean" },
+            "pause_reason": { "enum": ["", "ALL_OFFLINE"] },
+            "last_media": { "$ref": "#/$defs/MediaDescriptor" },
+            "last_pos_ms": { "type": "integer" },
+            "last_updated_ts": { "type": "integer" }
+          }
+        }
+      ]
+    },
+    "SpaceLeaveRequest": {
+      "description": "POST /api/v1/space/leave. Disconnect the device. Only non-owner party members lose their seat.",
+      "$ref": "#/$defs/SpaceCredentials"
+    },
+    "SpaceLeaveResponse": {
+      "type": "object", "required": ["ok", "removed"], "additionalProperties": false,
+      "properties": { "ok": { "const": true }, "removed": { "type": "boolean" } }
+    },
+    "RoomFields": {
+      "type": "object",
+      "description": "owner_id equals host_device_id. Only party rooms have a presenter. Empty means nobody online.",
+      "properties": {
+        "space_name": { "$ref": "#/$defs/SpaceName" },
+        "description": { "$ref": "#/$defs/Description" },
+        "control_mode": { "$ref": "#/$defs/ControlMode" },
+        "owner_id": { "type": "string" },
+        "host_device_id": { "type": "string" },
+        "presenter_id": { "type": "string" },
+        "timekeeper_id": { "type": "string" }
+      }
+    },
+    "SettingsRequest": {
+      "description": "Owner only. Provide at least one change. Duo rooms only accept CO_CONTROL.",
+      "type": "object", "minProperties": 1, "additionalProperties": false,
+      "properties": {
+        "space_name": { "$ref": "#/$defs/SpaceName" },
+        "description": { "$ref": "#/$defs/Description" },
+        "control_mode": { "$ref": "#/$defs/ControlMode" }
+      }
+    },
+    "SettingsEvent": {
+      "$ref": "#/$defs/RoomFields",
+      "required": ["space_name", "description", "control_mode", "owner_id", "host_device_id", "presenter_id", "timekeeper_id", "actor_nickname"],
+      "properties": { "actor_nickname": { "$ref": "#/$defs/Pin/properties/sender_name" } },
+      "unevaluatedProperties": false
+    },
+    "TransferRequest": {
+      "description": "Only owner or current presenter may select an online party member.",
+      "type": "object", "required": ["target_device_id"], "additionalProperties": false,
+      "properties": { "target_device_id": { "$ref": "#/$defs/LogicalID" } }
+    },
+    "TransferEvent": {
+      "type": "object", "additionalProperties": false,
+      "required": ["previous_presenter_id", "presenter_id", "presenter_nickname", "owner_id", "host_device_id", "actor_id", "actor_nickname", "reason", "timekeeper_id"],
+      "properties": {
+        "previous_presenter_id": { "type": "string" },
+        "presenter_id": { "type": "string" },
+        "presenter_nickname": { "$ref": "#/$defs/Pin/properties/sender_name" },
+        "owner_id": { "type": "string" },
+        "host_device_id": { "type": "string" },
+        "actor_id": { "type": "string" },
+        "actor_nickname": { "$ref": "#/$defs/Pin/properties/sender_name" },
+        "reason": { "enum": ["MANUAL_TRANSFER", "OWNER_RECLAIM"] },
+        "timekeeper_id": { "type": "string" }
+      }
+    },
+    "Reaction": {
+      "description": "DUO_PRIVATE only. Three per connection in a sliding five-second window. Echoed to both peers with current seq and never persisted.",
+      "type": "object", "required": ["reaction"],
+      "properties": {
+        "reaction": { "enum": ["HEART", "HUG", "NUDGE", "LAUGH", "WHISPER"] },
+        "text": { "$ref": "#/$defs/RoomText", "maxLength": 48 }
+      },
+      "if": { "properties": { "reaction": { "const": "WHISPER" } } },
+      "then": { "required": ["text"], "properties": { "text": { "pattern": "\\S" } } }
+    },
+    "ReactionRequest": {
+      "$ref": "#/$defs/Reaction", "unevaluatedProperties": false
+    },
+    "ReactionEvent": {
+      "$ref": "#/$defs/Reaction", "unevaluatedProperties": false,
+      "required": ["sender_id", "sender_name", "color_hex", "sent_ts"],
+      "properties": {
+        "sender_id": { "type": "string" },
+        "sender_name": { "$ref": "#/$defs/Pin/properties/sender_name" },
+        "color_hex": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "sent_ts": { "type": "integer" }
+      }
+    },
     "RoomLockPayload": {
       "type": "object", "required": ["is_locked"],
       "properties": { "is_locked": { "type": "boolean" } }
@@ -179,8 +341,10 @@
       "additionalProperties": false
     },
     "Snapshot": {
+      "$ref": "#/$defs/RoomFields",
       "type": "object",
       "properties": {
+        "pause_reason": { "const": "ALL_OFFLINE" },
         "comic": { "const": true },
         "media": { "$ref": "#/$defs/MediaDescriptor" },
         "comic_state": { "$ref": "#/$defs/ComicState" }

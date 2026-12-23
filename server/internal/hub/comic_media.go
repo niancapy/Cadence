@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 type ComicPosition struct {
@@ -96,7 +97,7 @@ var invalidRepo = regexp.MustCompile(`(?i)[\s\v\pZ\x{0085}\x{feff}]|/\.{1,2}/|%(
 
 func displayName(name string) string {
 	name = strings.TrimSpace(name)
-	if name == "" || strings.ContainsAny(name, "/\r\n") || linkText.MatchString(name) {
+	if name == "" || strings.Contains(name, "/") || linkText.MatchString(name) || unsafeRoomText.MatchString(name) {
 		return "伙伴"
 	}
 	return name
@@ -104,6 +105,23 @@ func displayName(name string) string {
 
 func plainComicText(s string) bool {
 	return !linkText.MatchString(s) && !mediaFile.MatchString(s)
+}
+
+var unsafeRoomText = regexp.MustCompile(`(?i)[\p{Cc}\x{2028}\x{2029}]|<[^>]*>|(?:^|[\s?&;])(?:(?:sig|token|signature)\s*=|(?:authorization|cookie|referer|user-agent|headers)\s*:)`)
+
+func validRoomText(s string, limit int) bool {
+	return utf8.RuneCountInString(strings.TrimSpace(s)) <= limit && plainComicText(s) && !unsafeRoomText.MatchString(s)
+}
+
+func defaultRoomName(kind SpaceKind, nickname string) string {
+	suffix := " 的多人房"
+	if kind == SpaceKindDuoPrivate {
+		suffix = " 的情侣房"
+	}
+	if !validRoomText(nickname+suffix, 40) {
+		nickname = "伙伴"
+	}
+	return nickname + suffix
 }
 
 func (m MediaDescriptor) validComic() bool {
