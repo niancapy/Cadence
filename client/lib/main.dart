@@ -5,11 +5,13 @@ import 'package:media_kit/media_kit.dart';
 import 'package:uuid/uuid.dart';
 
 import 'core/comic/local_comic_controller.dart';
+import 'core/config/room_preferences.dart';
 import 'core/plugin/comic_demo.dart';
 import 'features/comic/comic_hub_controller.dart';
 import 'features/comic/comic_library.dart';
 import 'core/player/local_history_store.dart';
 import 'core/player/local_player_controller.dart';
+import 'core/player/video_preferences.dart';
 import 'core/plugin/js_plugin_runtime.dart';
 import 'core/plugin/plugin_models.dart';
 import 'core/plugin/plugin_repository_service.dart';
@@ -106,6 +108,8 @@ class _CadenceAppState extends State<CadenceApp> {
   late final String _deviceId;
   late final Player _player;
   late final LocalHistoryStore _historyStore;
+  late final VideoPreferencesController _videoPreferences;
+  late final RoomPreferencesController _roomPreferences;
   late final PluginRepositoryService _pluginRepository;
   late final PluginHubController _pluginHub;
   late final LocalPlayerController _localPlayer;
@@ -122,6 +126,10 @@ class _CadenceAppState extends State<CadenceApp> {
     _deviceId = 'dev_${const Uuid().v4().substring(0, 8)}';
     _player = Player();
     _historyStore = const LocalHistoryStore();
+    _videoPreferences = VideoPreferencesController();
+    _roomPreferences = RoomPreferencesController();
+    unawaited(_videoPreferences.load());
+    unawaited(_roomPreferences.load());
     _pluginRepository = PluginRepositoryService();
     _pluginHub = createPluginHub(_pluginRepository);
     _localComic = createLocalComic(_pluginRepository);
@@ -142,6 +150,7 @@ class _CadenceAppState extends State<CadenceApp> {
     _localPlayer = LocalPlayerController(
       player: _player,
       historyStore: _historyStore,
+      videoPreferences: _videoPreferences,
       resolveStream: _pluginHub.resolveStream,
     );
 
@@ -192,6 +201,8 @@ class _CadenceAppState extends State<CadenceApp> {
     _syncSession.dispose();
     _localComic.dispose();
     _localPlayer.dispose();
+    _videoPreferences.dispose();
+    _roomPreferences.dispose();
     _pluginHub.dispose();
     _pluginRepository.dispose();
     _player.dispose();
@@ -223,6 +234,8 @@ class _CadenceAppState extends State<CadenceApp> {
         pluginHub: _pluginHub,
         comicHub: _comicHub,
         themeController: _themeController,
+        videoPreferences: _videoPreferences,
+        roomPreferences: _roomPreferences,
       ),
     );
   }

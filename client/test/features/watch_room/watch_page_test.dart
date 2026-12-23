@@ -482,7 +482,7 @@ void main() {
       );
       expect(find.text('+1'), findsOneWidget);
       expect(find.text('482 910'), findsOneWidget);
-      expect(find.text('房主控场'), findsOneWidget);
+      expect(find.text('主持人模式'), findsOneWidget);
       expect(find.text('锁房'), findsOneWidget);
 
       // Barrier roll-call HUD + Force Start button
@@ -521,13 +521,13 @@ void main() {
       expect(bubbleRect.right, greaterThan(900));
       expect(bubbleRect.bottom, lessThan(800 * 0.78));
 
-      // Open members dialog -> verify natural Chinese labels (no "Timekeeper" jargon)
+      // Open members panel -> verify natural Chinese labels (no "Timekeeper" jargon)
       await tester.tap(find.byKey(const ValueKey('watch_party_roster_pill')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.text('时间基准'), findsOneWidget);
       expect(find.text('Timekeeper'), findsNothing);
-      await tester.tap(find.text('关闭'));
+      await tester.tap(find.byKey(const ValueKey('party_manage_close_btn')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
 
@@ -1050,7 +1050,7 @@ void main() {
         find.byKey(const ValueKey('watch_empty_media_guide')),
         findsOneWidget,
       );
-      expect(find.text('等待房主选择影片'), findsOneWidget);
+      expect(find.text('等待主持人选择影片'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('watch_empty_open_episodes_btn')),
         findsNothing,

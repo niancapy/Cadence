@@ -548,14 +548,12 @@ void main() {
           await tester.tap(find.byKey(const ValueKey('video_detail_back_btn')));
           await tester.pumpAndSettle();
 
-          // Cold-enter Duo「继续上次阅读」or Party「返回」with 200ms delayed comic snapshot
-          await tester.tap(find.text('同看'));
+          // Cold-enter Duo or Party comic room with 200ms delayed comic snapshot
+          await tester.tap(find.text('房间'));
           await tester.pumpAndSettle();
-          if (mode == SessionMode.duoPrivate) {
-            await tester.tap(find.byKey(const ValueKey('home_duo_resume_cta')));
-          } else {
-            await tester.tap(find.text('返回'));
-          }
+          await tester.tap(
+            find.byKey(const ValueKey('room_card_enter_room')),
+          );
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 200));
 
@@ -926,8 +924,10 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Settings -> pick 单页 and turn off corner badge
+          // Settings -> 漫画阅读设置 -> pick 单页 and turn off corner badge
           await tester.tap(find.text('设置'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('settings_cat_comic')));
           await tester.pumpAndSettle();
           await tester.tap(
             find.descendant(
@@ -943,13 +943,11 @@ void main() {
           expect(reader.settings.layout, ComicLayout.leftToRight);
 
           // Enter Duo or Party comic room
-          await tester.tap(find.text('同看'));
+          await tester.tap(find.text('房间'));
           await tester.pumpAndSettle();
-          if (mode == SessionMode.duoPrivate) {
-            await tester.tap(find.byKey(const ValueKey('home_duo_resume_cta')));
-          } else {
-            await tester.tap(find.text('返回'));
-          }
+          await tester.tap(
+            find.byKey(const ValueKey('room_card_enter_room')),
+          );
           await tester.pump();
           socket.receive('ROOM_SNAPSHOT', {
             'comic': true,
@@ -1000,6 +998,8 @@ void main() {
               matching: find.text('设置'),
             ),
           );
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const ValueKey('settings_cat_comic')));
           await tester.pumpAndSettle();
 
           final seg = tester.widget<SegmentedButton<ComicReadingMode>>(

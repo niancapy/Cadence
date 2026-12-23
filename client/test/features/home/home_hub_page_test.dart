@@ -148,8 +148,8 @@ void main() {
       expect(find.byKey(const ValueKey('home_solo_primary_cta')), findsOneWidget);
 
       // Zero raw forms or co-watch fields stacked on the Discover canvas
-      expect(find.byKey(const ValueKey('home_private_duo_card')), findsNothing);
-      expect(find.byKey(const ValueKey('home_party_room_card')), findsNothing);
+      expect(find.byKey(const ValueKey('rooms_empty_state')), findsNothing);
+      expect(find.byType(TextField), findsNothing);
     });
 
     testWidgets(
@@ -200,48 +200,42 @@ void main() {
     });
 
     testWidgets(
-        'Together tab renders two balanced cards with zero inline forms and opens clean progressive-disclosure modals',
+        'Rooms tab renders empty state with zero inline forms and opens clean progressive-disclosure Create/Join modals',
         (tester) async {
       await pumpHomeHub(tester, surfaceSize: const Size(1280, 800));
 
-      await tester.tap(find.text('同看'));
+      await tester.tap(find.text('房间'));
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      expect(find.byKey(const ValueKey('home_private_duo_card')), findsOneWidget);
-      expect(find.byKey(const ValueKey('home_party_room_card')), findsOneWidget);
+      expect(find.byKey(const ValueKey('rooms_empty_state')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('home_sync_status_capsule')),
         findsOneWidget,
       );
-      // No raw TextFields stacked on the Together main canvas
+      // No raw TextFields stacked on the Rooms main canvas
       expect(find.byType(TextField), findsNothing);
 
-      // Duo card sits side-by-side with Party card on 1280px desktop
-      final duoRect =
-          tester.getRect(find.byKey(const ValueKey('home_private_duo_card')));
-      final partyRect =
-          tester.getRect(find.byKey(const ValueKey('home_party_room_card')));
-      expect(duoRect.top, closeTo(partyRect.top, 2.0));
-      expect(duoRect.right, lessThan(partyRect.left));
-
-      // Tapping 「输入邀请码」 opens Duo join dialog
-      await tester.tap(find.byKey(const ValueKey('home_duo_join_btn')));
+      // Tapping 「加入房间」 opens unified join dialog
+      await tester.tap(find.byKey(const ValueKey('rooms_join_btn')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('duo_join_code_input')), findsOneWidget);
+      expect(find.byKey(const ValueKey('join_room_code_input')), findsOneWidget);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
 
-      // Tapping 「创建放映厅」 opens Party creation dialog with SegmentedButton
-      await tester.tap(find.byKey(const ValueKey('home_party_create_btn')));
+      // Tapping 「创建房间」 opens room creation dialog with 情侣房/多人房 + 操作模式
+      await tester.tap(find.byKey(const ValueKey('rooms_create_btn')));
       await tester.pumpAndSettle();
-      expect(find.text('创建好友放映厅'), findsOneWidget);
-      expect(find.text('自由协同'), findsOneWidget);
-      expect(find.text('房主控场'), findsOneWidget);
+      expect(find.byKey(const ValueKey('create_room_mode_duo')), findsOneWidget);
+      expect(find.byKey(const ValueKey('create_room_mode_party')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('create_room_mode_party')));
+      await tester.pumpAndSettle();
+      expect(find.text('共同操作'), findsOneWidget);
+      expect(find.text('主持人模式'), findsOneWidget);
       expect(find.text('16 人'), findsOneWidget);
     });
 
-    testWidgets('renders bound Private Duo "继续上次观看" card cleanly',
+    testWidgets('renders bound Private Duo room card cleanly on Rooms tab',
         (tester) async {
       await pumpHomeHub(
         tester,
@@ -260,15 +254,15 @@ void main() {
         ),
       );
 
-      await tester.tap(find.text('同看'));
+      await tester.tap(find.text('房间'));
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
       expect(find.text('我们的二人影院'), findsOneWidget);
-      expect(find.text('小葵 正在房间等你'), findsOneWidget);
-      expect(find.text('上次看到：第08集'), findsOneWidget);
+      expect(find.text('Big Buck Bunny 开源测试片'), findsOneWidget);
+      expect(find.text('第08集'), findsOneWidget);
       expect(find.text('18:42'), findsOneWidget);
-      expect(find.byKey(const ValueKey('home_duo_resume_cta')), findsOneWidget);
+      expect(find.byKey(const ValueKey('room_card_enter_duo_01')), findsOneWidget);
     });
 
     testWidgets(
@@ -290,7 +284,7 @@ void main() {
             expect(find.byType(NavigationRail), findsNothing);
           }
 
-          for (final tabLabel in const ['同看', '扩展', '设置', '发现']) {
+          for (final tabLabel in const ['房间', '扩展', '设置', '发现']) {
             await tester.tap(find.text(tabLabel).last);
             await tester.pumpAndSettle();
             expect(
@@ -336,13 +330,13 @@ void main() {
         initialServerUrl: '',
       );
 
-      await tester.tap(find.text('同看'));
+      await tester.tap(find.text('房间'));
       await tester.pumpAndSettle();
       expect(find.text('未配置服务'), findsOneWidget);
 
-      await tester.tap(find.byKey(const ValueKey('home_duo_create_cta')));
+      await tester.tap(find.byKey(const ValueKey('rooms_create_btn')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('duo_create_submit_btn')));
+      await tester.tap(find.byKey(const ValueKey('create_room_submit_btn')));
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
@@ -365,17 +359,17 @@ void main() {
         apiClient: stubApi,
       );
 
-      await tester.tap(find.text('同看'));
+      await tester.tap(find.text('房间'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('home_party_join_btn')));
+      await tester.tap(find.byKey(const ValueKey('rooms_join_btn')));
       await tester.pumpAndSettle();
       await tester.enterText(
-        find.byKey(const ValueKey('party_join_code_input')),
+        find.byKey(const ValueKey('join_room_code_input')),
         '482910',
       );
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('party_join_submit_btn')));
+      await tester.tap(find.byKey(const ValueKey('join_room_submit_btn')));
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
@@ -387,7 +381,7 @@ void main() {
     });
 
     testWidgets(
-        'displays copyable invite code on unbound Private Duo summary card',
+        'displays copyable invite code on unbound Private Duo room card',
         (tester) async {
       await pumpHomeHub(
         tester,
@@ -401,12 +395,14 @@ void main() {
         ),
       );
 
-      await tester.tap(find.text('同看'));
+      await tester.tap(find.text('房间'));
       await tester.pumpAndSettle();
 
       expect(find.text('邀请码 482 910'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('room_card_menu_duo_new')));
+      await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('home_duo_copy_code_btn')),
+        find.byKey(const ValueKey('room_card_copy_duo_new')),
         findsOneWidget,
       );
     });
@@ -462,15 +458,17 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Navigate to 同看 -> open Party creation dialog -> select HOST_ONLY -> submit
-      await tester.tap(find.text('同看'));
+      // Navigate to 房间 -> open Create Room dialog -> select 多人房 + HOST_ONLY -> submit
+      await tester.tap(find.text('房间'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('home_party_create_btn')));
+      await tester.tap(find.byKey(const ValueKey('rooms_create_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('create_room_mode_party')));
       await tester.pumpAndSettle();
       await tester
-          .tap(find.byKey(const ValueKey('party_create_mode_host_only')));
+          .tap(find.byKey(const ValueKey('create_room_mode_host_only')));
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('party_create_submit_btn')));
+      await tester.tap(find.byKey(const ValueKey('create_room_submit_btn')));
       await tester.pumpAndSettle();
 
       expect(stubApi.requestedControlMode, 'HOST_ONLY');
@@ -479,7 +477,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('watch_party_control_mode_btn')),
-          matching: find.text('房主控场'),
+          matching: find.text('主持人模式'),
         ),
         findsOneWidget,
       );
@@ -574,14 +572,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('同看'));
+      await tester.tap(find.text('房间'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('home_party_create_btn')));
+      await tester.tap(find.byKey(const ValueKey('rooms_create_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('create_room_mode_party')));
       await tester.pumpAndSettle();
       await tester
-          .tap(find.byKey(const ValueKey('party_create_mode_co_control')));
+          .tap(find.byKey(const ValueKey('create_room_mode_co_control')));
       await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('party_create_submit_btn')));
+      await tester.tap(find.byKey(const ValueKey('create_room_submit_btn')));
       await tester.pumpAndSettle();
 
       expect(stubApi.requestedControlMode, 'CO_CONTROL');
@@ -590,7 +590,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('watch_party_control_mode_btn')),
-          matching: find.text('自由协同'),
+          matching: find.text('共同操作'),
         ),
         findsOneWidget,
       );
@@ -913,7 +913,7 @@ void main() {
           expect(themeBtnSize.width, greaterThanOrEqualTo(48));
           expect(themeBtnSize.height, greaterThanOrEqualTo(48));
 
-          for (final tabLabel in const ['同看', '扩展', '设置', '发现']) {
+          for (final tabLabel in const ['房间', '扩展', '设置', '发现']) {
             await tester.tap(find.text(tabLabel).last);
             await tester.pumpAndSettle();
             expect(
@@ -970,40 +970,40 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 1. Together tab -> Party create bottom sheet submit button clears 48dp nav bar
-      await tester.tap(find.text('同看').last);
+      // 1. Rooms tab -> Create room bottom sheet submit button clears 48dp nav bar
+      await tester.tap(find.text('房间').last);
       await tester.pumpAndSettle();
       await tester.ensureVisible(
-        find.byKey(const ValueKey('home_party_create_btn')),
+        find.byKey(const ValueKey('rooms_create_btn')),
       );
-      await tester.tap(find.byKey(const ValueKey('home_party_create_btn')));
+      await tester.tap(find.byKey(const ValueKey('rooms_create_btn')));
       await tester.pumpAndSettle();
 
-      final partySubmitRect = tester.getRect(
-        find.byKey(const ValueKey('party_create_submit_btn')),
+      final createSubmitRect = tester.getRect(
+        find.byKey(const ValueKey('create_room_submit_btn')),
       );
       expect(
-        partySubmitRect.bottom,
+        createSubmitRect.bottom,
         lessThanOrEqualTo(screenSize.height - navBarHeight),
-        reason: 'Party create CTA must stay strictly above 48dp 3-button nav bar',
+        reason: 'Create room CTA must stay strictly above 48dp 3-button nav bar',
       );
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
 
-      // 2. Duo create bottom sheet submit button clears 48dp nav bar
+      // 2. Join room bottom sheet submit button clears 48dp nav bar
       await tester.ensureVisible(
-        find.byKey(const ValueKey('home_duo_create_cta')),
+        find.byKey(const ValueKey('rooms_join_btn')),
       );
-      await tester.tap(find.byKey(const ValueKey('home_duo_create_cta')));
+      await tester.tap(find.byKey(const ValueKey('rooms_join_btn')));
       await tester.pumpAndSettle();
 
-      final duoSubmitRect = tester.getRect(
-        find.byKey(const ValueKey('duo_create_submit_btn')),
+      final joinSubmitRect = tester.getRect(
+        find.byKey(const ValueKey('join_room_submit_btn')),
       );
       expect(
-        duoSubmitRect.bottom,
+        joinSubmitRect.bottom,
         lessThanOrEqualTo(screenSize.height - navBarHeight),
-        reason: 'Duo create CTA must stay strictly above 48dp 3-button nav bar',
+        reason: 'Join room CTA must stay strictly above 48dp 3-button nav bar',
       );
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();

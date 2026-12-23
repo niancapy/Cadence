@@ -10,49 +10,61 @@
 - [交互原型](../../design/preview.html)用于浏览器预览与交互核对。
 
 ## 主题层与 Mihon 级 Material 3 Tonal 体系（v2）
-- **应用入口与数据流**：[main.dart](../../../client/lib/main.dart) 挂载 `CadenceThemeController`、`LocalHistoryStore`、`PluginRepositoryService`、[PluginHubController](../../../client/lib/features/plugins/plugin_hub_controller.dart)、`LocalPlayerController`、`LocalComicController`、`ComicHubController` 与 `SyncSessionController`，在 `MaterialApp` 中同时配置 `theme`（明亮）、`darkTheme`（暗黑）与 `themeMode`，默认以 `SessionMode.solo` 零网络门槛直达「发现」内容墙。
+- **应用入口与数据流**：[main.dart](../../../client/lib/main.dart) 挂载 `CadenceThemeController`、`VideoPreferencesController`、`RoomPreferencesController`、`LocalHistoryStore`、`PluginRepositoryService`、[PluginHubController](../../../client/lib/features/plugins/plugin_hub_controller.dart)、`LocalPlayerController(videoPreferences: ...)`、`LocalComicController`、`ComicHubController` 与 `SyncSessionController`，在 `MaterialApp` 中同时配置 `theme`（明亮）、`darkTheme`（暗黑）与 `themeMode`，默认以 `SessionMode.solo` 零网络门槛直达「发现」内容墙。
 - **去硬框与纯正 Material 3 Tonal 层次**：[cadence_theme.dart](../../../client/lib/theme/cadence_theme.dart) 基于 `buildCadenceColorScheme`（低饱和深靛灰 `#3A4F7A` 种子与明暗中性层级 `surface` / `surfaceContainerLowest` / `Low` / `Default` / `High` / `Highest`）表达结构，去除卡片、搜索框、状态胶囊与提示横幅的冗余 `Border.all` 硬边框；提供 `CadenceGridDensity`（`紧凑 / 舒适 / 宽松`，持久化至 `cadence_grid_density_v1`）、无边框 tonal `CadenceHoverSurface`（桌面悬停轻抬升与柔阴影）、`CadenceHudSurface`（明暗双主题半透明毛玻璃感浮层胶囊色板与柔和描边/阴影）、`CadenceThemeController`（持久化 `ThemeMode` 至 `cadence_theme_mode_v1`）、`CadenceModePalette`、`CadenceModeTheme`、`ComicPaperTheme`（跟随主题 / 纯白 / 护眼米黄 / 纯黑）与 `CadenceTypography`（全数字强制 `FontFeature.tabularFigures()` 与 `3+3` 邀请码分组）。[material_compat.dart](../../../client/lib/theme/material_compat.dart) 集中承载 Flutter 3.47+ `material.dart` 兼容导出。
 
-## v2 全端原生自适应四视图骨架（跨媒体命名统一）
-[HomeHubPage](../../../client/lib/features/home/home_hub_page.dart) 按跨媒体心智统一四个一级视图为 **「发现」「同看」「扩展」「设置」**（全仓清除跨媒体语境下的「片源」偏视频文案）：
+## 全端原生自适应四视图骨架（跨媒体命名统一）
+[HomeHubPage](../../../client/lib/features/home/home_hub_page.dart) 按跨媒体心智统一四个一级视图为 **「发现」「房间」「扩展」「设置」**（彻底移除旧「同看」一级标签，全仓清除跨媒体语境下的「片源」偏视频文案）：
 - **桌面宽屏（`>= 1160dp`）**：左侧精致可收展 `NavigationRail`（展开态 `204dp` 含品牌字标与折叠按钮 `home_rail_expand_btn`，收起态 `84dp`），**全局唯一的明暗切换控件（`home_theme_toggle_btn`）固定于侧栏底部 `trailing`**，四个内容页顶栏彻底零重复按钮；主内容画布最大宽 `1320dp`。
 - **桌面中屏（`900..1159dp`）**：左侧紧凑 `84dp` `NavigationRail` + 底部固定明暗切换按钮。
 - **移动紧凑横屏（宽 `>= 600dp` 且高 `< 500dp`，如 `844×390`）**：左侧紧凑 `72dp` `NavigationRail`（`SafeArea` 避让刘海与手势条），明暗切换按钮保留在活动页顶栏以保证零滚遮直达。
-- **移动竖屏（`< 900dp`，如 `390×844` / `320×700`）**：底部 Material 3 `NavigationBar`（「发现」「同看」「扩展」「设置」），活动页顶栏保留 `>= 48×48dp` 明暗切换按钮。
+- **移动竖屏（`< 900dp`，如 `390×844` / `320×700`）**：底部 Material 3 `NavigationBar`（「发现」「房间」「扩展」「设置」），外层保持 `SafeArea(top: false, maintainBottomViewPadding: true)` 避让 Android 48dp 三键导航栏；活动页顶栏保留 `>= 48×48dp` 明暗切换按钮。
 
 ### 1.「发现」主屏 — 打开即干净海报墙
-- **极简一行顶栏 + Mihon 内联展开搜索 + 显示与排序面板**：常态仅呈现标题「发现」+ 搜索按钮（`home_search_toggle_btn`）+ 排序菜单（`home_sort_btn`：最近阅读/观看 · 标题 · 最近更新）+ 网格显示选项面板（`home_display_options_btn`：切换 `紧凑 / 舒适 / 宽松` 网格密度与排序，与「设置」双向持久化同步）；点击搜索平滑展开内联输入框（`home_search_input`），`Esc` 与移动端 `PopScope` 系统返回收起并清空；在「收藏」视图下搜索严格限定本地过滤并同步作废影视与漫画异步外搜，绝不泄漏本地过滤词至「扩展」页。
+- **极简一行顶栏 + Mihon 内联展开搜索 + 显示与排序面板**：常态仅呈现标题「发现」+ 搜索按钮（`home_search_toggle_btn`）+ 排序菜单（`home_sort_btn`：最近阅读/观看 · 标题 · 最近更新）+ 网格显示选项面板（`home_display_options_btn`：切换 `紧凑 / 舒适 / 宽松` 网格密度与排序，与「设置 → 外观与显示」双向持久化同步）；点击搜索平滑展开内联输入框（`home_search_input`），`Esc` 与移动端 `PopScope` 系统返回收起并清空；在「收藏」视图下搜索严格限定本地过滤并同步作废影视与漫画异步外搜，绝不泄漏本地过滤词至「扩展」页。
 - **极轻带图标 tonal 筛选胶囊行**（`home_discovery_filter_segmented`）：`全部` · `影视` · `漫画` · `收藏`，将首屏 80%+ 面积交还给封面墙。
 - **紧凑横滑「继续看 / 继续读」条**：仅在存在本地历史时出现，复用 [MihonContinueCard](../../../client/lib/features/home/widgets/mihon_poster_card.dart)（`2:3` 缩略图 + 标题 + 等宽进度话/时间 + 2.5px 底部细进度线），严格由 [RecentActivityStore](../../../client/lib/features/home/recent_activity_store.dart) 维护跨媒体真实活动时间，区分主动重读/观看与后台失焦重复落盘。
 - **影视 & 漫画统一 Mihon `2:3` 海报网格**：[mihon_poster_card.dart](../../../client/lib/features/home/widgets/mihon_poster_card.dart) 统一驱动 [SoloHeroSection](../../../client/lib/features/home/widgets/solo_hero_section.dart)、[ComicShelfSection](../../../client/lib/features/comic/widgets/comic_shelf_section.dart) 与 [ComicCoverCard](../../../client/lib/features/comic/widgets/comic_cover_art.dart)：
   - 响应式列数（`mihonGridColumnCount(width, density: gridDensity)`）：移动竖屏 2–4 列、横屏 4–5 列、桌面宽屏按宽与舒适度自适应 4–8 列；
   - 纯净 `12px` 圆角 `2:3` 封面（零外框、封面外零按钮与杂乱文案），左上角轻 tonal 未读/剧集徽标（漫画严格按 `read_chapter_ids` 差集计算且归零隐藏，影视展示续播/集数；停用扩展自动隐藏或提供清晰恢复入口），仅混合视图右上角附极轻 `影视`/`漫画` 微标，底部自然渐暗 scrim 叠放 2 行标题；桌面悬停微抬升并淡现半透明快捷微钮（继续 / 一起看）。
 
-### 2. 影视 & 漫画统一 Mihon 招牌详情页
+### 2.「房间」主屏 — 已加入房间列表与渐进披露弹窗
+[RoomsHubPage](../../../client/lib/features/rooms/rooms_hub_page.dart)、[RoomListCard](../../../client/lib/features/rooms/widgets/room_list_card.dart) 与 [room_modals.dart](../../../client/lib/features/rooms/widgets/room_modals.dart) 取代旧版双卡硬分区：
+- **极简顶栏（零主页表单堆叠）**：标题「房间」+ **「创建房间」**与**「加入房间」**清晰入口 + 刷新按钮 + 无硬框 tonal 中转服务状态胶囊（`home_sync_status_capsule`，点击配置 HTTP(S) 与 `/cadence` 子路径）；窄屏（`< 680dp`）自动分两行避免 320dp 窄屏挤压。
+- **已加入房间列表**：读取 `SpaceCredentialsStore.listSavedSpaces`，进入与下拉刷新时调用 `SpaceApiClient.fetchRoomSummaries` 拉取在线人数、当前媒体、房间名/描述、房主与主持人状态并同步回写本地元数据；离线或旧服降级时优雅展示本地已保存列表与轻离线提示。
+- **无硬框 Material 3 Tonal 房间卡片**：支持 `全部 / 情侣房 / 多人房` 轻筛选；清晰区分玫瑰粉 tonal **「情侣房」**（`2/2 已锁房` / `待配对`）与靛蓝 tonal **「多人房」**（`共同操作` / `主持人模式`、房主与当前主持人标识），展示房间名、简短描述、当前播放/阅读媒体与状态（含 `全员离线已暂停` 提示）及在线人数；点击卡片或「进入房间」一键 `reconnectSpace`（冷进房按路由挂载标志严防闪现旧独看视频，按快照媒体智能进 `WatchPage` 或 `ConnectedComicReader`）；更多菜单支持复制邀请码与二次确认退出/移出（调用 `leaveSpace` 并清理本地记录，情侣房提示不影响服务端双人锁房）。
+- **渐进披露弹窗**（桌面居中 `AlertDialog`，移动/横屏安全滚动 `ModalBottomSheet`，严格 `SafeArea(top: false)` + `cadenceExtraBottomClearance`）：
+  - `CreateRoomDialog`：顶部 `SegmentedButton` 清晰二选一 **「情侣房」** vs **「多人房」**，支持可选房间名与房间描述（多人房），选多人房时显式选择人数上限（`4/8/12/16`）与操作模式 **「共同操作」**（`CO_CONTROL`）/ **「主持人模式」**（`HOST_ONLY`）并一路透传至首个 `createSpace` REST 请求；
+  - `JoinRoomDialog`：统一 6 位房间码输入（自动去空格转大写）与昵称一键加入。
+
+### 3. 影视 & 漫画统一 Mihon 招牌详情页
 [mihon_detail_components.dart](../../../client/lib/features/home/widgets/mihon_detail_components.dart) 抽离共享细节组件，驱动 [ComicDetailPage](../../../client/lib/features/comic/comic_detail_page.dart) 与 [VideoDetailPage](../../../client/lib/features/home/video_detail_page.dart) 达到 100% 一致体验：
-- **轻虚化氛围头图**（`MihonAmbientBackdrop`）：低不透明度柔和渐变融入 `surface` + `2:3` 封面 + 标题 / 作者或年份 / 来源 / 状态；
-- **Mihon 标志性 4 项无框横排动作条**（`MihonDetailActionBar`）：图标在上 + 精简短字在下（`收藏 / 在书架`、`继续 / 开始`、`一起看`、`来源`），影视「开始 / 继续 / 一起看」严格贯通所选线路并在解析就绪前阻断建房；
-- **可折叠简介与无边框轻标签**（`MihonCollapsibleSynopsis` 默认 3 行点击平滑展开、`MihonTagWrap`）；
-- **清爽单列章节 / 剧集列表**（`MihonListRow`）：列表头含 `共 N 话/集` + `全部 / 未读(未看)` 快捷胶囊（`MihonInlineFilterPills`）+ `正序 / 倒序` 切换；无硬边框单列行高 `≥ 58dp`，**已读/已看项自然降淡约 `0.48` 不透明度**，当前项以 `primaryContainer` 轻底与播放圆标高亮，`updated_at_ms` 缺省或非法时优雅隐藏；
-- **全端自适应**：桌面宽屏（`>= 900dp`）采用左固定 `356dp` 信息动作栏 + 右独立滚动单列列表；移动端（`< 900dp`）采用单列垂直流 + 右下角 `ExtendedFloatingActionButton`，底部按钮与同看弹窗均包裹 `SafeArea(top: false)` + `cadenceExtraBottomClearance` 严格避让 Android 48dp 三键导航栏。
+- **轻虚化氛围头图**（`MihonAmbientBackdrop`）+ **4 项无框横排动作条**（`MihonDetailActionBar`：`收藏 / 在书架`、`继续 / 开始`、`一起看`、`来源`）+ **可折叠简介与无边框轻标签** + **清爽单列章节 / 剧集列表**（已读/已看自然降淡，桌面双栏 / 移动单列 + FAB，底部严格 `SafeArea(top: false)` + `cadenceExtraBottomClearance`）。
 
-### 3. 沉浸阅读器（`ComicReaderPage`）与沉浸播放器（`WatchPage`）统一悬浮胶囊 HUD
-- **漫画沉浸阅读器**（[comic_reader_page.dart](../../../client/lib/features/comic/comic_reader_page.dart)、[comic_reader_hud.dart](../../../client/lib/features/comic/widgets/comic_reader_hud.dart)、[comic_pin_bubble_layer.dart](../../../client/lib/features/comic/widgets/comic_pin_bubble_layer.dart)）：
-  - 支持**条漫纵向滚动**、**单页翻页（LTR/RTL）**与**桌面宽屏双页对开（含封面单页偏移）**，保留全部桌面快捷键（`←/→/A/D/↑/↓/J/K/Space/F/C/B/P/Esc`，输入框聚焦时不抢占）与移动手势（条漫中心点按切 HUD、分页边缘翻页）；
-  - **严守红线 1**：阅读画布在 `initState` 中一次性创建并常驻固定 `Stack` 槽位，单人 / 私密双人 / 好友多人热升降级、明暗主题切换、右侧 `340dp` 非阻塞抽屉开关全程不重建画布；完整保留 Wave 5 缩放/补齐尺寸重排防回环、小步滚动透传、换话「留在旧话独看」热降级恢复原页原比例、多人 `FREE_READ` 独立归队与返回原页、窄屏单页按实际可见页标读及草稿生命周期绑定；
-  - **悬浮胶囊 HUD 与分组抽屉**：HUD 收起时 100% 通透仅可选角落微页码；顶部半透明轻顶栏与重连/戳一戳/全员切话通知统一收口在顶部 `SafeArea` 纵向 `Column`（零重叠）；底部 Mihon 悬浮圆角胶囊操作坞严格 `SafeArea(top: false)` + `cadenceExtraBottomClearance`；桌面端右侧 `340dp` 非阻塞侧抽屉并自动预留 HUD 右侧宽度，移动端带拖柄圆角 `ModalBottomSheet`，阅读设置分为 **`阅读` · `画面` · `同看`** 三组；分镜气泡默认半透明展开、点击折圆点，原始 `[0.0, 1.0]` 坐标不改写，渲染层自动边缘翻转。
-- **影视沉浸播放器**（[watch_page.dart](../../../client/lib/features/watch_room/watch_page.dart)、[watch_top_hud.dart](../../../client/lib/features/watch_room/widgets/watch_top_hud.dart)、[watch_bottom_controls.dart](../../../client/lib/features/watch_room/widgets/watch_bottom_controls.dart)、[watch_sync_overlays.dart](../../../client/lib/features/watch_room/widgets/watch_sync_overlays.dart)、[episode_selector_sheet.dart](../../../client/lib/features/watch_room/widgets/episode_selector_sheet.dart)、[hot_promote_sheet.dart](../../../client/lib/features/watch_room/widgets/hot_promote_sheet.dart)）：
-  - 纯黑画布与红线 1 常驻 `Video` 子树不变，冷进房按当前路由挂载标志绝不闪现旧独看视频；`WatchPage` `Stack` 抽屉最外层 `Positioned` 保持稳定 `ValueKey` 不丢热建房预填表单；底部悬浮半透明暗色胶囊操作坞全量 `≥ 48×48dp` 触控热区，顶部 `SafeArea` 纵向流与底部 `SafeArea(top: false)` + `cadenceExtraBottomClearance` 严防窄屏重叠与三键导航栏遮挡；宽屏右侧非阻塞选集/热升级抽屉自动预留右侧 HUD 宽度。
+### 4. 房内情侣亲密互动、多人房主管理与双媒体沉浸 HUD
+[duo_reaction_widgets.dart](../../../client/lib/features/rooms/widgets/duo_reaction_widgets.dart) 与 [party_room_sheets.dart](../../../client/lib/features/rooms/widgets/party_room_sheets.dart) 为视频 [WatchPage](../../../client/lib/features/watch_room/watch_page.dart) 与漫画 [ComicReaderPage](../../../client/lib/features/comic/comic_reader_page.dart) 提供统一房内交互能力，全程严守红线 1（不重建底层 `media_kit` `Video` 或漫画阅读画布）：
+- **情侣房（`DUO_PRIVATE`）专属亲密互动**：在保留既有「戳一戳 POKE」与漫画分镜气泡基础上，顶栏新增克制的「心意」入口展开 `DuoReactionQuickBar`，支持一键发送 **比心 / 贴贴 / 催一下 / 笑哭** 与 ≤48 字 **悄悄话**（`DUO_REACTION`），快捷键严格避让输入框焦点；`DuoReactionOverlay` 订阅 `incomingDuoReactions`，开启 `duoIntimateEffectsEnabled` 时呈现轻盈半透明柔光飘浮提示（绝不遮挡字幕与核心分镜），关闭后退化为极简纯文本微标。
+- **多人房（`PARTY_ROOM`）房主设置与主持人移交**：
+  - 成员列表清晰展示 **「房主」** 与 **「主持人」** 徽章（以及时间基准/领读辅助标）；
+  - 房主（`canManageRoom`）可在桌面右侧 `340dp` 非阻塞抽屉 / 移动底部安全抽屉中随时修改 **房间名**、**房间描述**、切换 **「共同操作」↔「主持人模式」** 与开关锁房（提交 `updateRoomSettings`）；
+  - 具备移交权限者（`canTransferPresenter`）可对其他在线成员一键「移交主持人」（`transferPresenter`），房主非当前主持人时顶部提供一键「收回主持人」；
+  - 主持人模式下无控权成员（`!canControlRoom`）顶部流内显示「由 `<主持人昵称>` 主持中」柔和提示，保留本地暂离与一键归队；
+  - `pauseReason == 'ALL_OFFLINE'` 时展示「所有成员离线已自动暂停，等待续播」轻提示，续播后自动消失。
+- **沉浸阅读器（`ComicReaderPage`）与沉浸播放器（`WatchPage`）**：
+  - `WatchPage` 真实接入 `VideoPreferencesController`（默认倍速、快进/快退步长 `5/10/15/30s`、播完自动连播下一集、自动隐藏 HUD 开关）；`HotPromotePanel` 同步支持情侣房/多人房、房间名/描述与操作模式选择；`Stack` 中抽屉最外层 `Positioned` 保持稳定 `ValueKey('watch_active_drawer_slot_<kind>')` 不丢预填表单；
+  - `ComicReaderPage` 与 `ConnectedComicReader` 全部阅读偏好（阅读模式 / 翻页方向 / 画面适配 / 封面单页 / 纸色 / 角落页码微标）统一经 `LocalComicController.setPreferences` 与设置页实时双向同步。
 
-### 4.「同看」「扩展」「设置」同频 Mihon 级清爽质感
-- **同看页**（[space_cards.dart](../../../client/lib/features/home/widgets/space_cards.dart)）：主画布零表单堆叠、无硬边框；右上角无硬框 tonal 中转服务状态胶囊（`home_sync_status_capsule`）一键配置并校验 HTTP(S) + `/cadence` 路径；已绑定双人空间时卡片内呈现 `2:3` 封面缩略、`影视`/`漫画` 轻标、伴侣状态与进度条的一键续看/续读条；新建空间 / 邀请码加入 / 创建与加入放映厅（含 `HOST_ONLY` / `CO_CONTROL` 透传）全部收纳进自适应居中 `Dialog` 或可滚动 `ModalBottomSheet`（`SafeArea(top: false)` + `cadenceExtraBottomClearance`）。
-- **扩展页**（[plugin_hub_sheet.dart](../../../client/lib/features/home/widgets/plugin_hub_sheet.dart) 与 [plugin_hub_controller.dart](../../../client/lib/features/plugins/plugin_hub_controller.dart)）：对标 Mihon Browse / Extensions，统一承载影视、漫画及后续听歌/小说扩展。顶部简洁分段 **`已安装扩展` | `探索与搜索`**（播放页弹窗打开时默认直达「探索与搜索」）：
-  - **已安装扩展**：`全部 / 影视 / 漫画` 轻筛选 + 纯正无套框 Mihon 扩展行（左柔和圆角图标徽章 + 扩展名 + 更新圆点 + `影视`/`漫画` 轻标与版本号 + 右原生 `Switch` 与精简操作）；顶栏放置「检查更新」（带更新徽标）、「导入本地」与「添加订阅」，100% 维持核心优先对账、损坏清单保护与更新并发代次校验；
-  - **探索与搜索**：无硬框圆角搜索胶囊，跨媒体聚合检索影视与漫画扩展（分别分组呈现结果并可直达影视剧集或 `ComicDetailPage`），局部扩展失败展示柔和无硬框 tonal 提示条（`部分扩展暂不可用`），不中断健康结果。
-- **设置页**：纯正 Material 3 无硬框分组清单（主题色分组标题）：**外观**（主题模式 `SegmentedButton<ThemeMode>` + 书架网格密度 `SegmentedButton<CadenceGridDensity>`，与「发现」实时双向持久化同步）、**阅读与播放**（默认阅读方式 `条漫 / 单页 / 双页` 与房内切换双向实时同步 + 角落微页码开关）、**同看服务**（默认昵称与同步服务器地址点击弹窗编辑与校验）、**关于**。
+### 5.「扩展」与 5 分类拆分「设置」
+- **扩展页**（[plugin_hub_sheet.dart](../../../client/lib/features/home/widgets/plugin_hub_sheet.dart) 与 [plugin_hub_controller.dart](../../../client/lib/features/plugins/plugin_hub_controller.dart)）：维持 Mihon Browse / Extensions 分段 **`已安装扩展` | `探索与搜索`**，跨媒体聚合检索影视与漫画扩展，局部扩展失败展示柔和无硬框 tonal 提示条。
+- **5 分类拆分设置页**（[settings_hub_page.dart](../../../client/lib/features/settings/settings_hub_page.dart)）：彻底废弃旧混排「阅读与播放」区块，拆分为 5 个独立专注分组（桌面 `>= 900dp` 左 `248dp` 分类列表 + 右专注详情区；移动 `< 900dp` 清爽 5 项入口列表推入二级子页，底部严格避让 48dp 三键导航栏）：
+  1. **外观与显示**：主题模式（跟随系统 / 明亮 / 暗黑）、发现页网格密度（紧凑 / 舒适 / 宽松，与发现页实时双向同步）；
+  2. **视频播放设置**（`VideoPreferencesController` 独立持久化）：默认播放倍速（`0.5x–2.0x`）、快进/快退步长（`5s/10s/15s/30s`）、自动连播下一集开关、独看自动续播开关、播放中自动隐藏控制栏开关、恢复默认；
+  3. **漫画阅读设置**（`LocalComicController.settings` 独立持久化并双向实时同步）：默认阅读模式（条漫 / 单页 / 双页）、翻页方向（从左到右 / 从右到左）、画面适配（适宽 / 适高 / 完整 / 原图）、阅读背景纸色（跟随主题 / 纯白 / 护眼米黄 / 纯黑）、双页封面单页偏移开关、显示角落页码微标开关、恢复默认；
+  4. **房间与连接**（`RoomPreferencesController` 独立持久化）：中转服务器地址（HTTP(S) + `/cadence` 校验）、默认昵称、情侣房亲密互动动效开关；
+  5. **关于与数据**：应用版本与设备标识、本地记录概览、二次确认清空本地已保存房间列表、开源致谢。
 
 | 模式 | 首页与播放/阅读交互目标 |
 | --- | --- |
 | 独看 | 「发现」页统一呈现「继续看 / 继续读」横滑条与自适应密度 `2:3` 海报网格，点海报进统一 Mihon 详情页或悬停一键续播/续读，播放/阅读态右上角保留「邀请一起看」，零网络门槛。 |
-| 私密双人 | 「同看」页展示带封面与影视/漫画标识的一键续看/续读卡片，重连复用已保存设备身份，进度以服务端快照为准。播放/阅读态显示伴侣状态、`2/2` 锁房徽标、戳一戳与悄悄话/分镜气泡。 |
-| 好友多人 | 「同看」页弹窗创建放映厅并选择「自由协同 / 房主控场」，播放/阅读态提供头像簇/页码轨、领读跟随与暂离一键追平/归队、切话留旧话独看及缓冲点名屏障。 |
+| 情侣房 | 「房间」页列表呈现带玫瑰粉 tonal 徽标与当前媒体/在线状态的情侣房卡片，点击一键 `reconnectSpace` 续看/续读；房内展示伴侣状态、`2/2` 锁房徽标、戳一戳、心意反应/悄悄话与漫画分镜气泡。 |
+| 多人房 | 「房间」页弹窗创建多人房（支持名称、描述与「共同操作 / 主持人模式」透传）；房内提供成员与主持人面板（房主/主持人徽章、移交与收回主持人、房主编辑房间设置）、全员离线暂停提示、暂离一键追平/归队及缓冲点名屏障。 |

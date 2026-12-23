@@ -92,7 +92,7 @@ void main() {
         expect(find.text('片源'), findsNothing, reason: 'size=$size');
         expect(find.text('扩展'), findsWidgets, reason: 'size=$size');
 
-        for (final tab in const ['发现', '同看', '扩展', '设置']) {
+        for (final tab in const ['发现', '房间', '扩展', '设置']) {
           await tester.tap(find.text(tab).last);
           await tester.pumpAndSettle();
           expect(
@@ -180,7 +180,7 @@ void main() {
       );
 
       // Theme toggle button stays unique across all 4 tabs and switches theme live
-      for (final tab in const ['同看', '扩展', '设置', '发现']) {
+      for (final tab in const ['房间', '扩展', '设置', '发现']) {
         await tester.tap(find.text(tab).last);
         await tester.pumpAndSettle();
         expect(
@@ -458,7 +458,7 @@ void main() {
             reason: 'Initial overflow @ $size ($themeMode)',
           );
 
-          for (final tab in const ['同看', '扩展', '设置', '发现']) {
+          for (final tab in const ['房间', '扩展', '设置', '发现']) {
             await tester.tap(find.text(tab).last);
             await tester.pumpAndSettle();
             expect(
@@ -1242,7 +1242,7 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
           reason: 'NavigationBar must not double-pad (padding.bottom=$reportedBottomPadding)',
         );
 
-        for (final label in const ['发现', '同看', '扩展', '设置']) {
+        for (final label in const ['发现', '房间', '扩展', '设置']) {
           final labelFinder = find.descendant(
             of: navBarFinder,
             matching: find.text(label),

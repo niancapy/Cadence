@@ -50,6 +50,20 @@ typedef PromoteComicCoReadCallback = Future<void> Function({
   required String serverUrl,
   required String nickname,
   required int maxMembers,
+  String spaceName,
+  String description,
+  String? controlMode,
+});
+
+typedef UpdateComicRoomSettingsCallback = void Function({
+  String? spaceName,
+  String? description,
+  String? controlMode,
+});
+
+typedef SendComicDuoReactionCallback = void Function(
+  DuoReactionKind kind, {
+  String text,
 });
 
 /// Decoupled state & action adapter powering [ComicReaderPage].
@@ -80,6 +94,11 @@ class ComicReaderAdapter extends ChangeNotifier {
   final void Function(int page, double ratio)? onPositionRequested;
   final VoidCallback? onOpenPluginSources;
   final ValueChanged<bool>? onShowCornerPageBadgeChanged;
+  final ValueChanged<ComicPaperTheme>? onPaperThemeChanged;
+  final SendComicDuoReactionCallback? onSendDuoReaction;
+  final UpdateComicRoomSettingsCallback? onUpdateRoomSettings;
+  final VoidCallback? onToggleRoomLock;
+  final ValueChanged<String>? onTransferPresenter;
 
   ComicShelfEntry _comic;
   ComicChapterItem _currentChapter;
@@ -101,6 +120,9 @@ class ComicReaderAdapter extends ChangeNotifier {
   int _pokeCooldownSeconds = 0;
   Timer? _pokeCooldownTimer;
   Timer? _pokeNoticeTimer;
+  bool _duoIntimateEffectsEnabled;
+  final List<DuoReactionEvent> _activeDuoReactions = [];
+  final List<Timer> _duoReactionTimers = [];
   ({ComicReadingContext context, int page, double ratio})? _origin;
   ComicReadingContext get readingContext => (
         spaceId: _syncState.spaceId,
@@ -121,6 +143,7 @@ class ComicReaderAdapter extends ChangeNotifier {
     bool coverSinglePage = true,
     double canvasWidthScale = 1.0,
     bool showCornerPageBadge = true,
+    bool duoIntimateEffectsEnabled = true,
     ComicSyncSnapshot initialSyncState = const ComicSyncSnapshot(),
     List<ComicPageImage>? initialPages,
     ComicReaderOverlayError? initialOverlayError,
@@ -144,6 +167,11 @@ class ComicReaderAdapter extends ChangeNotifier {
     this.onPositionRequested,
     this.onOpenPluginSources,
     this.onShowCornerPageBadgeChanged,
+    this.onPaperThemeChanged,
+    this.onSendDuoReaction,
+    this.onUpdateRoomSettings,
+    this.onToggleRoomLock,
+    this.onTransferPresenter,
   }) : _comic = comic,
         _currentChapter = initialChapter ??
             comic.resumeChapter ??
@@ -161,6 +189,7 @@ class ComicReaderAdapter extends ChangeNotifier {
         _coverSinglePage = coverSinglePage,
         _canvasWidthScale = canvasWidthScale.clamp(0.7, 1.25),
         _showCornerPageBadge = showCornerPageBadge,
+        _duoIntimateEffectsEnabled = duoIntimateEffectsEnabled,
         _bubbleFilter = ComicBubbleFilter.all,
         _syncState = initialSyncState,
         _overlayError = initialOverlayError,
@@ -191,6 +220,9 @@ class ComicReaderAdapter extends ChangeNotifier {
   String? get pokeNotice => _pokeNotice;
   int get pokeCooldownSeconds => _pokeCooldownSeconds;
   int? get returnOriginPageIndex => _origin?.page;
+  bool get duoIntimateEffectsEnabled => _duoIntimateEffectsEnabled;
+  List<DuoReactionEvent> get activeDuoReactions =>
+      List.unmodifiable(_activeDuoReactions);
 
   /// Ordered chapters sorted ascending by [ComicChapterItem.index] for
   /// predictable previous/next navigation.
@@ -247,6 +279,123 @@ class ComicReaderAdapter extends ChangeNotifier {
   void setPaperTheme(ComicPaperTheme theme) {
     if (_paperTheme == theme) return;
     _paperTheme = theme;
+    onPaperThemeChanged?.call(theme);
+    notifyListeners();
+  }
+
+  void setDuoIntimateEffectsEnabled(bool enabled) {
+    if (_duoIntimateEffectsEnabled == enabled) return;
+    _duoIntimateEffectsEnabled = enabled;
+    notifyListeners();
+  }
+
+  /// Syncs external persisted preferences (from Settings) into the live adapter
+  /// without firing persistence callbacks in a loop.
+  void syncExternalPreferences({
+    ComicReadingMode? readingMode,
+    ComicReadingDirection? direction,
+    bool? coverSinglePage,
+    bool? showCornerPageBadge,
+    ComicPaperTheme? paperTheme,
+  }) {
+    var changed = false;
+    if (readingMode != null && _readingMode != readingMode) {
+      _readingMode = readingMode;
+      changed = true;
+    }
+    if (direction != null && _direction != direction) {
+      _direction = direction;
+      changed = true;
+    }
+    if (coverSinglePage != null && _coverSinglePage != coverSinglePage) {
+      _coverSinglePage = coverSinglePage;
+      changed = true;
+    }
+    if (showCornerPageBadge != null &&
+        _showCornerPageBadge != showCornerPageBadge) {
+      _showCornerPageBadge = showCornerPageBadge;
+      changed = true;
+    }
+    if (paperTheme != null && _paperTheme != paperTheme) {
+      _paperTheme = paperTheme;
+      changed = true;
+    }
+    if (changed) notifyListeners();
+  }
+
+  void sendDuoReaction(DuoReactionKind kind, {String text = ''}) {
+    if (!_syncState.isDuo) return;
+    if (onSendDuoReaction != null) {
+      onSendDuoReaction!(kind, text: text);
+      return;
+    }
+    final validated = kind.validatedText(text);
+    if (validated == null) return;
+    receiveDuoReaction(
+      DuoReactionEvent(
+        kind: kind,
+        text: validated,
+        senderId: _syncState.myDeviceId,
+        senderName: '我',
+        colorHex: '#F472B6',
+        sentTs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
+  void receiveDuoReaction(DuoReactionEvent event) {
+    _activeDuoReactions.add(event);
+    late Timer timer;
+    timer = Timer(const Duration(milliseconds: 3200), () {
+      _duoReactionTimers.remove(timer);
+      _activeDuoReactions.removeWhere((e) => e.id == event.id);
+      notifyListeners();
+    });
+    _duoReactionTimers.add(timer);
+    notifyListeners();
+  }
+
+  void updateRoomSettings({
+    String? spaceName,
+    String? description,
+    String? controlMode,
+  }) {
+    if (!_syncState.canManageRoom) return;
+    if (onUpdateRoomSettings != null) {
+      onUpdateRoomSettings!(
+        spaceName: spaceName,
+        description: description,
+        controlMode: controlMode,
+      );
+      return;
+    }
+    _syncState = _syncState.copyWith(
+      spaceName: spaceName ?? _syncState.spaceName,
+      roomDescription: description ?? _syncState.roomDescription,
+      controlMode: controlMode ?? _syncState.controlMode,
+    );
+    notifyListeners();
+  }
+
+  void toggleRoomLock() {
+    if (!_syncState.canManageRoom) return;
+    if (onToggleRoomLock != null) {
+      onToggleRoomLock!();
+      return;
+    }
+    _syncState = _syncState.copyWith(isLocked: !_syncState.isLocked);
+    notifyListeners();
+  }
+
+  void transferPresenter(String targetDeviceId) {
+    if (!_syncState.canTransferPresenter || targetDeviceId.trim().isEmpty) {
+      return;
+    }
+    if (onTransferPresenter != null) {
+      onTransferPresenter!(targetDeviceId);
+      return;
+    }
+    _syncState = _syncState.copyWith(presenterId: targetDeviceId);
     notifyListeners();
   }
 
@@ -640,6 +789,9 @@ class ComicReaderAdapter extends ChangeNotifier {
     required String serverUrl,
     required String nickname,
     required int maxMembers,
+    String spaceName = '',
+    String description = '',
+    String? controlMode,
   }) async {
     if (onPromoteToCoRead != null) {
       await onPromoteToCoRead!(
@@ -647,18 +799,29 @@ class ComicReaderAdapter extends ChangeNotifier {
         serverUrl: serverUrl,
         nickname: nickname,
         maxMembers: maxMembers,
+        spaceName: spaceName,
+        description: description,
+        controlMode: controlMode,
       );
       return;
     }
     final isDuo = targetMode == SessionMode.duoPrivate;
+    final resolvedControl =
+        !isDuo && (controlMode == 'HOST_ONLY' || controlMode == 'CO_CONTROL')
+            ? controlMode!
+            : 'CO_CONTROL';
     _syncState = ComicSyncSnapshot(
       mode: targetMode,
-      spaceName: isDuo ? '我们的双人漫画室' : '好友共读房',
+      spaceName: spaceName.trim().isNotEmpty
+          ? spaceName.trim()
+          : (isDuo ? '我们的情侣房' : '好友多人房'),
+      roomDescription: isDuo ? '' : description.trim(),
       inviteCode: isDuo ? '482910' : '619304',
       isLocked: isDuo,
-      controlMode: 'CO_CONTROL',
+      controlMode: resolvedControl,
       myDeviceId: 'dev_me',
       hostDeviceId: 'dev_me',
+      presenterId: isDuo ? '' : 'dev_me',
       leaderId: 'dev_me',
       followMode:
           isDuo ? ComicFollowMode.viewportFollow : ComicFollowMode.freeRead,
@@ -674,6 +837,7 @@ class ComicReaderAdapter extends ChangeNotifier {
           pageIndex: _currentPageIndex,
           viewportRatio: _viewportRatio,
           isHost: true,
+          isPresenter: !isDuo,
         ),
         if (isDuo)
           ComicMemberPosition(
@@ -691,6 +855,7 @@ class ComicReaderAdapter extends ChangeNotifier {
   void detachToSolo() {
     onDetachToSolo?.call();
     _origin = null;
+    _activeDuoReactions.clear();
     _syncState = const ComicSyncSnapshot(mode: SessionMode.solo);
     notifyListeners();
   }
@@ -752,6 +917,10 @@ class ComicReaderAdapter extends ChangeNotifier {
   void dispose() {
     _pokeCooldownTimer?.cancel();
     _pokeNoticeTimer?.cancel();
+    for (final t in _duoReactionTimers) {
+      t.cancel();
+    }
+    _duoReactionTimers.clear();
     super.dispose();
   }
 }

@@ -95,14 +95,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Navigate to Together tab
-    await tester.tap(find.text('同看'));
+    // Navigate to Rooms tab
+    await tester.tap(find.text('房间'));
     await tester.pumpAndSettle();
 
     expect(find.text('昨日影院'), findsOneWidget);
-    expect(find.text('上次看到：第二集'), findsOneWidget);
+    expect(find.text('第二集'), findsOneWidget);
     expect(find.text('01:23'), findsOneWidget);
-    final resume = find.byKey(const ValueKey('home_duo_resume_cta'));
+    final resume = find.byKey(const ValueKey('room_card_enter_room'));
     await tester.ensureVisible(resume);
     await tester.tap(resume);
     await tester.idle();

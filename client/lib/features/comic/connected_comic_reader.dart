@@ -2,10 +2,12 @@ import 'dart:async';
 
 import '../../core/comic/comic_models.dart';
 import '../../core/comic/local_comic_controller.dart';
+import '../../core/config/room_preferences.dart';
 import '../../core/protocol/ws_models.dart';
 import '../../core/sync/comic_protocol.dart' as wire;
 import '../../core/sync/space_api_client.dart';
 import '../../core/sync/sync_session_controller.dart';
+import '../../theme/cadence_theme.dart';
 import '../../theme/material_compat.dart';
 import 'comic_hub_controller.dart';
 import 'comic_library.dart';
@@ -22,8 +24,10 @@ class ConnectedComicReader extends StatefulWidget {
   final String nickname;
   final ComicMedia media;
   final SessionMode initialMode;
-  final bool showCornerPageBadge;
+  final bool? showCornerPageBadge;
   final ValueChanged<bool>? onShowCornerPageBadgeChanged;
+  final RoomPreferencesController? roomPreferences;
+  final bool? duoIntimateEffectsEnabled;
   final VoidCallback onOpenSources;
 
   const ConnectedComicReader(
@@ -37,8 +41,10 @@ class ConnectedComicReader extends StatefulWidget {
       required this.media,
       required this.onOpenSources,
       this.initialMode = SessionMode.solo,
-      this.showCornerPageBadge = true,
-      this.onShowCornerPageBadgeChanged});
+      this.showCornerPageBadge,
+      this.onShowCornerPageBadgeChanged,
+      this.roomPreferences,
+      this.duoIntimateEffectsEnabled});
 
   @override
   State<ConnectedComicReader> createState() => _ConnectedComicReaderState();
@@ -50,6 +56,7 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
   LocalComicController get reader => session.localComic!;
   late final ComicReaderAdapter adapter;
   late final StreamSubscription<FloatingBubbleItem> bubbles;
+  late final StreamSubscription<DuoReactionEvent> duoReactions;
   bool promoting = false;
   ComicBookKey? requestedBook;
   late ComicMedia selection = widget.media;
@@ -74,10 +81,21 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
       initialDirection: settings.layout == ComicLayout.rightToLeft
           ? ComicReadingDirection.rtl
           : ComicReadingDirection.ltr,
+      initialPaperTheme:
+          ComicPaperThemePresetMapper.fromPreset(settings.paperTheme),
       coverSinglePage: settings.singleCover,
-      showCornerPageBadge: widget.showCornerPageBadge,
-      onShowCornerPageBadgeChanged: widget.onShowCornerPageBadgeChanged,
+      showCornerPageBadge:
+          widget.showCornerPageBadge ?? settings.showCornerPageBadge,
+      duoIntimateEffectsEnabled: widget.duoIntimateEffectsEnabled ??
+          widget.roomPreferences?.value.duoIntimateEffectsEnabled ??
+          true,
+      onShowCornerPageBadgeChanged: _saveCornerBadge,
+      onPaperThemeChanged: _savePaperTheme,
       onLayoutChanged: _saveLayout,
+      onSendDuoReaction: session.sendDuoReaction,
+      onUpdateRoomSettings: session.updateRoomSettings,
+      onToggleRoomLock: session.toggleRoomLock,
+      onTransferPresenter: session.transferPresenter,
       onSpreadLayout: (spread) => reader.spreadVisible = spread,
       onRelayout: reader.relayout,
       onPositionRequested: (page, ratio) => reader.positionAt(
@@ -100,7 +118,7 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
           .onViewportApplied(generation, ComicPosition(chapter, page, ratio)),
       onRequestFollowMode: (mode) async {
         final free = mode == ComicFollowMode.freeRead;
-        if (session.isPartyRoom && session.isHost) {
+        if (session.isPartyRoom && (session.isOwner || session.isPresenter)) {
           session.comic.requestFollowMode(
               free
                   ? wire.ComicFollowMode.freeRead
@@ -153,6 +171,8 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
             adapter.syncState.partnerMember?.pageIndex ?? 0);
       }
     });
+    duoReactions = session.incomingDuoReactions.listen(adapter.receiveDuoReaction);
+    widget.roomPreferences?.addListener(_onRoomPreferencesChanged);
     reader.onViewportRequested = (_) => _render();
     reader.addListener(_render);
     reader.images.addListener(_render);
@@ -207,6 +227,12 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
     }
   }
 
+  void _onRoomPreferencesChanged() {
+    final prefs = widget.roomPreferences;
+    if (prefs == null || widget.duoIntimateEffectsEnabled != null) return;
+    adapter.setDuoIntimateEffectsEnabled(prefs.value.duoIntimateEffectsEnabled);
+  }
+
   Future<void> _saveLayout() async {
     final layout = switch (adapter.readingMode) {
       ComicReadingMode.webtoon => ComicLayout.strip,
@@ -217,28 +243,55 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
             : ComicLayout.leftToRight,
     };
     try {
-      await reader.setPreferences(ComicPreferences(
-          layout: layout,
-          fit: reader.settings.fit,
-          singleCover: adapter.coverSinglePage));
+      await reader.setPreferences(reader.settings.copyWith(
+        layout: layout,
+        singleCover: adapter.coverSinglePage,
+      ));
     } on Object catch (error) {
       _notice('阅读偏好保存失败（${error.runtimeType}）');
     }
+  }
+
+  void _saveCornerBadge(bool show) {
+    widget.onShowCornerPageBadgeChanged?.call(show);
+    unawaited(
+      reader
+          .setPreferences(reader.settings.copyWith(showCornerPageBadge: show))
+          .catchError((Object error) {
+        _notice('阅读偏好保存失败（${error.runtimeType}）');
+      }),
+    );
+  }
+
+  void _savePaperTheme(ComicPaperTheme theme) {
+    unawaited(
+      reader
+          .setPreferences(
+            reader.settings.copyWith(paperTheme: theme.toPreset()),
+          )
+          .catchError((Object error) {
+        _notice('阅读偏好保存失败（${error.runtimeType}）');
+      }),
+    );
   }
 
   Future<void> _promote(
       {required SessionMode targetMode,
       required String serverUrl,
       required String nickname,
-      required int maxMembers}) async {
+      required int maxMembers,
+      String spaceName = '',
+      String description = '',
+      String? controlMode}) async {
     if (promoting || !session.isSolo) return;
     if (serverUrl.trim().isEmpty) {
-      _notice('请先在同看设置中填写同步服务器地址');
+      _notice('请先在房间与连接设置中填写同步服务器地址');
       return;
     }
     promoting = true;
     try {
-      final saved = targetMode == SessionMode.duoPrivate
+      final saved = targetMode == SessionMode.duoPrivate &&
+              spaceName.trim().isEmpty
           ? await session.credentialsStore
               ?.loadLatestDuo(serverBaseUrl: serverUrl)
           : null;
@@ -251,8 +304,17 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
                   deviceId: widget.deviceId,
                   nickname: nickname.isEmpty ? '我' : nickname,
                   maxMembers: maxMembers,
-                  spaceName:
-                      targetMode == SessionMode.duoPrivate ? '双人共读' : '好友共读')
+                  spaceName: spaceName.trim().isNotEmpty
+                      ? spaceName.trim()
+                      : (targetMode == SessionMode.duoPrivate
+                          ? '我们的情侣房'
+                          : '好友多人房'),
+                  description: targetMode == SessionMode.partyRoom
+                      ? description.trim()
+                      : '',
+                  controlMode: targetMode == SessionMode.partyRoom
+                      ? (controlMode ?? 'CO_CONTROL')
+                      : null)
               .onError<SpaceSaveException>((error, _) => error.credentials);
       if (mounted) session.attachSpace(credentials, promoteCurrentComic: true);
     } on Object catch (error) {
@@ -286,6 +348,20 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
   }
 
   void _render() {
+    final prefs = reader.settings;
+    adapter.syncExternalPreferences(
+      readingMode: switch (prefs.layout) {
+        ComicLayout.strip => ComicReadingMode.webtoon,
+        ComicLayout.spread => ComicReadingMode.doublePage,
+        _ => ComicReadingMode.singlePage,
+      },
+      direction: prefs.layout == ComicLayout.rightToLeft
+          ? ComicReadingDirection.rtl
+          : ComicReadingDirection.ltr,
+      coverSinglePage: prefs.singleCover,
+      showCornerPageBadge: prefs.showCornerPageBadge,
+      paperTheme: ComicPaperThemePresetMapper.fromPreset(prefs.paperTheme),
+    );
     final current = reader.current;
     final media = session.comic.media ?? selection;
     final visible = current?.sameChapter(media) == true && reader.error == null;
@@ -338,6 +414,7 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
     adapter.updateSyncState(ComicSyncSnapshot(
       mode: session.mode,
       spaceName: session.spaceName,
+      roomDescription: session.roomDescription,
       spaceId: session.activeCredentials?.spaceId ?? '',
       mediaSeq: comic.mediaSeq,
       chapterSwitchNotice: old == null
@@ -358,7 +435,12 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
           session.isRoomLocked ? null : session.activeCredentials?.inviteCode,
       controlMode: session.controlMode,
       myDeviceId: session.myDeviceId,
-      hostDeviceId: session.hostDeviceId,
+      hostDeviceId: session.ownerId,
+      presenterId: session.presenterId,
+      pauseReason: session.pauseReason,
+      canManageRoomOverride: session.canManageRoom,
+      canControlRoomOverride: session.canControlRoom,
+      canTransferPresenterOverride: session.canTransferPresenter,
       leaderId: comic.leaderId,
       followMode: comic.mode == wire.ComicFollowMode.freeRead
           ? ComicFollowMode.freeRead
@@ -379,7 +461,9 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
                   '',
               pageIndex: members[member.deviceId]?.pageIndex ?? 0,
               viewportRatio: members[member.deviceId]?.viewportRatio ?? 0,
-              isHost: member.deviceId == session.hostDeviceId,
+              isHost: member.deviceId == session.ownerId,
+              isPresenter: session.presenterId.isNotEmpty &&
+                  member.deviceId == session.presenterId,
               isOnline: member.isOnline,
               isDetached:
                   modes[member.deviceId] == wire.ComicFollowMode.detached),
@@ -404,7 +488,9 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.roomPreferences?.removeListener(_onRoomPreferencesChanged);
     bubbles.cancel();
+    duoReactions.cancel();
     session.removeListener(_sync);
     reader.removeListener(_render);
     reader.images.removeListener(_render);

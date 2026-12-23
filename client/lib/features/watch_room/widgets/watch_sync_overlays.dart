@@ -472,8 +472,10 @@ class PartyMembersDialog extends StatelessWidget {
                                 ? Colors.black87
                                 : Colors.white;
                             final isHost =
-                                m.deviceId == session.hostDeviceId ||
+                                m.deviceId == session.ownerId ||
                                     m.role == 'HOST';
+                            final isPresenter = session.presenterId.isNotEmpty &&
+                                m.deviceId == session.presenterId;
                             final isTimekeeper =
                                 m.deviceId == session.timekeeperId;
                             return ListTile(
@@ -505,13 +507,21 @@ class PartyMembersDialog extends StatelessWidget {
                                       foreground:
                                           colorScheme.onPrimaryContainer,
                                     ),
-                                  if (isTimekeeper)
+                                  if (isPresenter)
                                     _RoleTag(
-                                      label: '时间基准',
+                                      label: '主持人',
                                       background:
                                           colorScheme.secondaryContainer,
                                       foreground:
                                           colorScheme.onSecondaryContainer,
+                                    ),
+                                  if (isTimekeeper)
+                                    _RoleTag(
+                                      label: '时间基准',
+                                      background:
+                                          colorScheme.surfaceContainerHigh,
+                                      foreground:
+                                          colorScheme.onSurfaceVariant,
                                     ),
                                 ],
                               ),
@@ -983,7 +993,7 @@ class WatchEmptyMediaGuide extends StatelessWidget {
     final colorScheme = theme.colorScheme;
     final tokens = context.cadence;
     final palette = tokens.modePalette;
-    final headline = canControl ? '选择影片开始观看' : '等待房主选择影片';
+    final headline = canControl ? '选择影片开始观看' : '等待主持人选择影片';
 
     final isShort = MediaQuery.sizeOf(context).height < 460;
 

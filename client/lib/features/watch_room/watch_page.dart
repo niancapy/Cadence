@@ -5,7 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../core/config/app_config.dart';
+import '../../core/config/room_preferences.dart';
 import '../../core/player/local_player_controller.dart';
+import '../../core/player/video_preferences.dart';
 import '../../core/plugin/plugin_models.dart';
 import '../../core/protocol/ws_models.dart';
 import '../../core/sync/space_api_client.dart';
@@ -15,13 +17,15 @@ import '../../theme/material_compat.dart';
 import '../home/widgets/plugin_hub_sheet.dart';
 import '../home/widgets/solo_hero_section.dart';
 import '../plugins/plugin_hub_controller.dart';
+import '../rooms/widgets/duo_reaction_widgets.dart';
+import '../rooms/widgets/party_room_sheets.dart';
 import 'widgets/episode_selector_sheet.dart';
 import 'widgets/hot_promote_sheet.dart';
 import 'widgets/watch_bottom_controls.dart';
 import 'widgets/watch_sync_overlays.dart';
 import 'widgets/watch_top_hud.dart';
 
-enum _ActiveDrawer { none, episodes, hotPromote }
+enum _ActiveDrawer { none, episodes, hotPromote, roomManage }
 
 // Desktop keyboard shortcut intents (wired via Flutter Shortcuts / Actions / Focus)
 class _TogglePlayPauseIntent extends Intent {
@@ -125,6 +129,15 @@ class WatchPage extends StatefulWidget {
   /// ("邀请一起看") drawer so co-watch CTAs land directly on room creation.
   final bool autoOpenHotPromote;
 
+  /// Optional video preferences controller (seek step, auto-hide HUD, auto-play next).
+  final VideoPreferencesController? videoPreferences;
+
+  /// Optional room preferences controller (Duo intimate effects toggle).
+  final RoomPreferencesController? roomPreferences;
+
+  /// Optional direct override for Duo intimate effects toggle.
+  final bool? duoIntimateEffectsEnabled;
+
   const WatchPage({
     super.key,
     required this.localPlayer,
@@ -142,6 +155,9 @@ class WatchPage extends StatefulWidget {
     this.onRetryMedia,
     this.videoSurfaceBuilder,
     this.autoOpenHotPromote = false,
+    this.videoPreferences,
+    this.roomPreferences,
+    this.duoIntimateEffectsEnabled,
   });
 
   @override
@@ -160,12 +176,17 @@ class _WatchPageState extends State<WatchPage>
   final FocusNode _watchFocusNode = FocusNode(debugLabel: 'watch_page_root');
   final TextEditingController _bubbleInput = TextEditingController();
   final FocusNode _bubbleFocusNode = FocusNode(debugLabel: 'watch_bubble_input');
+  final FocusNode _whisperFocusNode =
+      FocusNode(debugLabel: 'watch_duo_whisper_input');
   final List<FloatingBubbleItem> _activeBubbles = [];
+  final List<DuoReactionEvent> _activeDuoReactions = [];
 
   StreamSubscription<FloatingBubbleItem>? _bubbleSub;
+  StreamSubscription<DuoReactionEvent>? _duoReactionSub;
   StreamSubscription<Duration>? _posSub;
   StreamSubscription<Duration>? _durSub;
   StreamSubscription<bool>? _playingSub;
+  StreamSubscription<bool>? _completedSub;
 
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
@@ -175,7 +196,10 @@ class _WatchPageState extends State<WatchPage>
 
   bool _hudVisible = true;
   bool _bubblesHidden = false;
+  bool _duoReactionsOpen = false;
   _ActiveDrawer _activeDrawer = _ActiveDrawer.none;
+  PartyManageTab _roomManageInitialTab = PartyManageTab.members;
+  String? _lastAutoPlayedEpId;
   bool _promoteBusy = false;
   String? _promoteError;
   String? _localToast;
@@ -207,12 +231,24 @@ class _WatchPageState extends State<WatchPage>
   Timer? _barrierTimer;
   Timer? _detachedTimer;
   final List<Timer> _bubbleExpireTimers = [];
+  final List<Timer> _duoReactionExpireTimers = [];
 
   List<PlayLine> _episodeLines = const [];
   SharedMediaDescriptor? _expectedSoloMedia;
   String? _desiredInitialControlMode;
   bool _initialControlModeRequested = false;
   bool _awaitingHotPromoteSnapshot = false;
+
+  VideoPreferencesController? get _videoPrefsController =>
+      widget.videoPreferences ?? widget.localPlayer.videoPreferences;
+
+  VideoPreferences get _videoPrefs =>
+      _videoPrefsController?.value ?? const VideoPreferences();
+
+  bool get _duoEffectsEnabled =>
+      widget.duoIntimateEffectsEnabled ??
+      widget.roomPreferences?.value.duoIntimateEffectsEnabled ??
+      true;
 
   @override
   void initState() {
@@ -265,9 +301,15 @@ class _WatchPageState extends State<WatchPage>
       }
     });
 
+    _completedSub =
+        widget.localPlayer.player.stream.completed.listen(_onPlaybackCompleted);
+
     _bubbleSub = widget.syncSession.incomingBubbles.listen(_onIncomingBubble);
+    _duoReactionSub =
+        widget.syncSession.incomingDuoReactions.listen(_onIncomingDuoReaction);
     widget.syncSession.addListener(_onSessionChanged);
     _bubbleFocusNode.addListener(_onBubbleFocusChanged);
+    _whisperFocusNode.addListener(_onBubbleFocusChanged);
     final requestedMode = widget.initialControlMode;
     if (widget.syncSession.isPartyRoom &&
         (requestedMode == 'HOST_ONLY' || requestedMode == 'CO_CONTROL')) {
@@ -339,12 +381,49 @@ class _WatchPageState extends State<WatchPage>
   }
 
   void _onBubbleFocusChanged() {
-    if (_bubbleFocusNode.hasFocus) {
+    if (_bubbleFocusNode.hasFocus || _whisperFocusNode.hasFocus) {
       _hudAutoHideTimer?.cancel();
       if (!_hudVisible && mounted) setState(() => _hudVisible = true);
     } else {
       _scheduleHudAutoHide();
     }
+  }
+
+  void _onPlaybackCompleted(bool completed) {
+    if (!completed || !mounted) return;
+    if (!_videoPrefs.autoPlayNextEpisode) return;
+    final session = widget.syncSession;
+    if (!session.isSolo && !session.canControlRoom) return;
+    final current = widget.localPlayer.currentMedia ?? widget.pendingMedia;
+    if (current == null || _lastAutoPlayedEpId == current.epId) return;
+    final lines = _episodeLines.isNotEmpty
+        ? _episodeLines
+        : (widget.availableLines ??
+            (current.repoUrl.isEmpty
+                ? LocalCatalogItem.linesForMedia(current.mediaId)
+                : const <PlayLine>[]));
+    if (lines.isEmpty ||
+        current.lineIndex < 0 ||
+        current.lineIndex >= lines.length) {
+      return;
+    }
+    final episodes = lines[current.lineIndex].episodes;
+    final idx = episodes.indexWhere((e) => e.epId == current.epId);
+    if (idx < 0 || idx >= episodes.length - 1) return;
+    _lastAutoPlayedEpId = current.epId;
+    unawaited(_selectEpisode(current.lineIndex, episodes[idx + 1]));
+  }
+
+  void _onIncomingDuoReaction(DuoReactionEvent event) {
+    if (!mounted) return;
+    setState(() => _activeDuoReactions.add(event));
+    late Timer timer;
+    timer = Timer(const Duration(milliseconds: 3200), () {
+      _duoReactionExpireTimers.remove(timer);
+      if (!mounted) return;
+      setState(() => _activeDuoReactions.removeWhere((e) => e.id == event.id));
+    });
+    _duoReactionExpireTimers.add(timer);
   }
 
   void _onSessionChanged() {
@@ -460,14 +539,20 @@ class _WatchPageState extends State<WatchPage>
 
   void _scheduleHudAutoHide() {
     _hudAutoHideTimer?.cancel();
-    if (!_isPlaying ||
+    if (!_videoPrefs.autoHideHud ||
+        !_isPlaying ||
         _bubbleFocusNode.hasFocus ||
+        _whisperFocusNode.hasFocus ||
+        _duoReactionsOpen ||
         _activeDrawer != _ActiveDrawer.none) {
       return;
     }
     _hudAutoHideTimer = Timer(const Duration(seconds: 3), () {
       if (!mounted ||
+          !_videoPrefs.autoHideHud ||
           _bubbleFocusNode.hasFocus ||
+          _whisperFocusNode.hasFocus ||
+          _duoReactionsOpen ||
           _activeDrawer != _ActiveDrawer.none) {
         return;
       }
@@ -672,11 +757,13 @@ class _WatchPageState extends State<WatchPage>
     widget.syncSession.detachToSoloMode();
     setState(() {
       _activeBubbles.clear();
+      _activeDuoReactions.clear();
+      _duoReactionsOpen = false;
       _activeDrawer = _ActiveDrawer.none;
       _localResolve = MediaResolveState.idle;
       _expectedSoloMedia = widget.localPlayer.currentMedia;
     });
-    _showLocalToast('已退出同看 · 当前进度已保留');
+    _showLocalToast('已退出房间 · 当前进度已保留');
   }
 
   Future<void> _selectEpisode(int lineIndex, EpisodeItem ep) async {
@@ -718,7 +805,7 @@ class _WatchPageState extends State<WatchPage>
     final hub = widget.pluginHub;
     if (hub == null) return;
     if (!widget.syncSession.canControlRoom) {
-      _showLocalToast('当前为房主控场模式，仅房主可切换房间剧集与线路');
+      _showLocalToast('当前为主持人模式，仅房主或主持人可切换房间剧集与线路');
       return;
     }
     if (_activeDrawer != _ActiveDrawer.none) {
@@ -793,6 +880,8 @@ class _WatchPageState extends State<WatchPage>
     required String serverUrl,
     required String nickname,
     required int maxMembers,
+    String spaceName = '',
+    String description = '',
     String? controlMode,
   }) async {
     if (_isTargetSoloMediaResolving || _targetSoloMediaError != null) {
@@ -814,14 +903,17 @@ class _WatchPageState extends State<WatchPage>
               ? controlMode
               : 'CO_CONTROL')
           : null;
+      final resolvedName = spaceName.trim().isNotEmpty
+          ? spaceName.trim()
+          : (targetMode == SessionMode.duoPrivate ? '我们的情侣房' : '好友多人房');
       final creds = await _api.createSpace(
         serverBaseUrl: serverUrl.isEmpty ? widget.serverBaseUrl : serverUrl,
         mode: targetMode,
         deviceId: widget.deviceId,
         nickname: nickname,
-        spaceName: targetMode == SessionMode.duoPrivate
-            ? '我们的二人影院'
-            : '好友多人放映厅',
+        spaceName: resolvedName,
+        description:
+            targetMode == SessionMode.partyRoom ? description.trim() : '',
         maxMembers: maxMembers,
         controlMode: partyControlMode,
       ).onError<SpaceSaveException>((error, _) => error.credentials);
@@ -894,11 +986,27 @@ class _WatchPageState extends State<WatchPage>
     });
   }
 
-  Future<void> _openMembersDialog() async {
-    await showDialog<void>(
-      context: context,
-      builder: (_) => PartyMembersDialog(session: widget.syncSession),
-    );
+  Future<void> _openRoomManagementDrawer({
+    PartyManageTab initialTab = PartyManageTab.members,
+  }) async {
+    _hudAutoHideTimer?.cancel();
+    final closing = _activeDrawer == _ActiveDrawer.roomManage &&
+        _roomManageInitialTab == initialTab;
+    setState(() {
+      _hudVisible = true;
+      _roomManageInitialTab = initialTab;
+      _activeDrawer = closing ? _ActiveDrawer.none : _ActiveDrawer.roomManage;
+    });
+  }
+
+  String _memberStateLabel(RoomMemberPresence m) {
+    if (!m.isOnline) return '离线';
+    return switch (m.state) {
+      'BUFFERING' => '缓冲中…',
+      'BACKGROUND' => '后台运行',
+      'DETACHED' => '本地暂离',
+      _ => '同步播放中',
+    };
   }
 
   void _onHorizontalDragStart(DragStartDetails details) {
@@ -1001,12 +1109,18 @@ class _WatchPageState extends State<WatchPage>
       ),
       _SeekRelativeIntent: _GuardedAction<_SeekRelativeIntent>(
         isAllowed: allowPlaybackKey,
-        onInvoke: (intent) => _seekRelative(
-          intent.deltaSeconds,
-          alignment: intent.deltaSeconds > 0
-              ? Alignment.centerRight
-              : Alignment.centerLeft,
-        ),
+        onInvoke: (intent) {
+          final step = intent.deltaSeconds.abs() == 10
+              ? (intent.deltaSeconds > 0
+                  ? _videoPrefs.seekStepSeconds
+                  : -_videoPrefs.seekStepSeconds)
+              : intent.deltaSeconds;
+          _seekRelative(
+            step,
+            alignment:
+                step > 0 ? Alignment.centerRight : Alignment.centerLeft,
+          );
+        },
       ),
       _AdjustVolumeIntent: _GuardedAction<_AdjustVolumeIntent>(
         isAllowed: allowPlaybackKey,
@@ -1071,6 +1185,7 @@ class _WatchPageState extends State<WatchPage>
     WidgetsBinding.instance.removeObserver(this);
     widget.syncSession.removeListener(_onSessionChanged);
     _bubbleFocusNode.removeListener(_onBubbleFocusChanged);
+    _whisperFocusNode.removeListener(_onBubbleFocusChanged);
     _hudAutoHideTimer?.cancel();
     _pokeCooldownTimer?.cancel();
     _pokeToastTimer?.cancel();
@@ -1082,13 +1197,20 @@ class _WatchPageState extends State<WatchPage>
       t.cancel();
     }
     _bubbleExpireTimers.clear();
+    for (final t in _duoReactionExpireTimers) {
+      t.cancel();
+    }
+    _duoReactionExpireTimers.clear();
     _bubbleSub?.cancel();
+    _duoReactionSub?.cancel();
     _posSub?.cancel();
     _durSub?.cancel();
     _playingSub?.cancel();
+    _completedSub?.cancel();
     _pokeRippleCtrl.dispose();
     _bubbleInput.dispose();
     _bubbleFocusNode.dispose();
+    _whisperFocusNode.dispose();
     _watchFocusNode.dispose();
     super.dispose();
   }
@@ -1099,9 +1221,12 @@ class _WatchPageState extends State<WatchPage>
     final lp = widget.localPlayer;
     final resolution = widget.mediaResolveState ?? widget.pluginHub?.resolveState;
 
+    final videoPrefsCtrl = _videoPrefsController;
     final listenables = <Listenable>[
       session,
       lp,
+      if (videoPrefsCtrl != null) videoPrefsCtrl,
+      if (widget.roomPreferences != null) widget.roomPreferences!,
       if (resolution != null) resolution,
       if (widget.reconnectStatus != null) widget.reconnectStatus!,
     ];
@@ -1211,14 +1336,15 @@ class _WatchPageState extends State<WatchPage>
                                     onDoubleTapDown: (details) {
                                       final ratio = details.localPosition.dx /
                                           constraints.maxWidth;
+                                      final step = _videoPrefs.seekStepSeconds;
                                       if (ratio < 0.30) {
                                         _seekRelative(
-                                          -10,
+                                          -step,
                                           alignment: Alignment.centerLeft,
                                         );
                                       } else if (ratio > 0.70) {
                                         _seekRelative(
-                                          10,
+                                          step,
                                           alignment: Alignment.centerRight,
                                         );
                                       } else {
@@ -1333,6 +1459,8 @@ class _WatchPageState extends State<WatchPage>
                                               pokeCooldownSeconds:
                                                   _pokeCooldownSeconds,
                                               bubblesHidden: _bubblesHidden,
+                                              duoReactionsOpen:
+                                                  _duoReactionsOpen,
                                               onBack: () =>
                                                   Navigator.of(context)
                                                       .maybePop(),
@@ -1342,9 +1470,36 @@ class _WatchPageState extends State<WatchPage>
                                               onOpenEpisodes: () => _openDrawer(
                                                   _ActiveDrawer.episodes),
                                               onTriggerPoke: _triggerDuoPoke,
+                                              onToggleDuoReactions:
+                                                  session.isDuoPrivate
+                                                      ? () {
+                                                          setState(() =>
+                                                              _duoReactionsOpen =
+                                                                  !_duoReactionsOpen);
+                                                          if (_duoReactionsOpen) {
+                                                            _hudAutoHideTimer
+                                                                ?.cancel();
+                                                          } else {
+                                                            _scheduleHudAutoHide();
+                                                          }
+                                                        }
+                                                      : null,
                                               onDetachToSolo: _detachToSolo,
                                               onCopyCode: _copyInviteCode,
-                                              onOpenMembers: _openMembersDialog,
+                                              onOpenMembers: () =>
+                                                  _openRoomManagementDrawer(
+                                                initialTab:
+                                                    PartyManageTab.members,
+                                              ),
+                                              onOpenRoomSettings:
+                                                  session.canManageRoom
+                                                      ? () =>
+                                                          _openRoomManagementDrawer(
+                                                            initialTab:
+                                                                PartyManageTab
+                                                                    .settings,
+                                                          )
+                                                      : null,
                                               onToggleBubbles: () => setState(
                                                 () => _bubblesHidden =
                                                     !_bubblesHidden,
@@ -1354,6 +1509,127 @@ class _WatchPageState extends State<WatchPage>
                                             ),
                                           ),
                                         ),
+                                        if (session.isDuoPrivate &&
+                                            _duoReactionsOpen) ...[
+                                          const SizedBox(height: 8),
+                                          Align(
+                                            alignment: Alignment.topRight,
+                                            child: DuoReactionQuickBar(
+                                              cinemaStyle: true,
+                                              whisperFocusNode:
+                                                  _whisperFocusNode,
+                                              onSendReaction: (kind,
+                                                  {text = ''}) {
+                                                session.sendDuoReaction(
+                                                  kind,
+                                                  text: text,
+                                                );
+                                                if (kind !=
+                                                    DuoReactionKind.whisper) {
+                                                  setState(() =>
+                                                      _duoReactionsOpen =
+                                                          false);
+                                                }
+                                              },
+                                              onClose: () => setState(
+                                                () => _duoReactionsOpen = false,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                        if (!session.isSolo &&
+                                            session.pauseReason ==
+                                                'ALL_OFFLINE') ...[
+                                          const SizedBox(height: 8),
+                                          Center(
+                                            child: IgnorePointer(
+                                              child: Container(
+                                                key: const ValueKey(
+                                                  'watch_all_offline_pause_pill',
+                                                ),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 12,
+                                                  vertical: 6,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color:
+                                                      tokens.overlayHudStrong,
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                    tokens.radiusPill,
+                                                  ),
+                                                  border: Border.all(
+                                                    color: const Color(
+                                                            0xFFFFC145)
+                                                        .withValues(
+                                                            alpha: 0.55),
+                                                  ),
+                                                ),
+                                                child: Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    const Icon(
+                                                      Icons
+                                                          .pause_circle_outline_rounded,
+                                                      size: 14,
+                                                      color: Color(0xFFFFC145),
+                                                    ),
+                                                    const SizedBox(width: 6),
+                                                    Text(
+                                                      '所有成员离线已自动暂停，等待续播',
+                                                      style: CadenceTypography
+                                                          .labelCaption(
+                                                        tokens,
+                                                        color: tokens
+                                                            .videoHudForeground,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                        if (session.isPartyRoom &&
+                                            !session.canControlRoom) ...[
+                                          const SizedBox(height: 6),
+                                          Center(
+                                            child: IgnorePointer(
+                                              child: Container(
+                                                key: const ValueKey(
+                                                  'watch_presenter_control_hint',
+                                                ),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 11,
+                                                  vertical: 5,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: tokens.overlayHud,
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                    tokens.radiusPill,
+                                                  ),
+                                                  border: Border.all(
+                                                    color:
+                                                        tokens.videoHudBorder,
+                                                  ),
+                                                ),
+                                                child: Text(
+                                                  '由 ${session.presenterMember?.nickname ?? '主持人'} 主持中 · 暂停或拖动仅本地生效',
+                                                  style: CadenceTypography
+                                                      .labelMicro(
+                                                    tokens,
+                                                    color: tokens
+                                                        .videoHudSecondary,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                         if (!session.isSolo &&
                                             session.isWaitingRoomReady) ...[
                                           const SizedBox(height: 8),
@@ -1541,8 +1817,12 @@ class _WatchPageState extends State<WatchPage>
                                           ),
                                         ],
                                         if (!session.isSolo &&
-                                            !_bubblesHidden &&
-                                            _activeBubbles.isNotEmpty)
+                                            ((!_bubblesHidden &&
+                                                    _activeBubbles
+                                                        .isNotEmpty) ||
+                                                (session.isDuoPrivate &&
+                                                    _activeDuoReactions
+                                                        .isNotEmpty)))
                                           Expanded(
                                             child: IgnorePointer(
                                               child: Padding(
@@ -1553,10 +1833,33 @@ class _WatchPageState extends State<WatchPage>
                                                   child: SingleChildScrollView(
                                                     physics:
                                                         const NeverScrollableScrollPhysics(),
-                                                    child:
-                                                        FloatingBubbleOverlay(
-                                                      bubbles: _activeBubbles,
-                                                      mode: session.mode,
+                                                    child: Column(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .end,
+                                                      children: [
+                                                        if (session
+                                                                .isDuoPrivate &&
+                                                            _activeDuoReactions
+                                                                .isNotEmpty)
+                                                          DuoReactionOverlay(
+                                                            reactions:
+                                                                _activeDuoReactions,
+                                                            effectsEnabled:
+                                                                _duoEffectsEnabled,
+                                                            cinemaStyle: true,
+                                                          ),
+                                                        if (!_bubblesHidden &&
+                                                            _activeBubbles
+                                                                .isNotEmpty)
+                                                          FloatingBubbleOverlay(
+                                                            bubbles:
+                                                                _activeBubbles,
+                                                            mode: session.mode,
+                                                          ),
+                                                      ],
                                                     ),
                                                   ),
                                                 ),
@@ -1674,6 +1977,8 @@ class _WatchPageState extends State<WatchPage>
                                             position: _position,
                                             duration: _duration,
                                             playbackSpeed: lp.baseSpeed,
+                                            seekStepSeconds:
+                                                _videoPrefs.seekStepSeconds,
                                             isMuted: _isMuted,
                                             bubbleController: _bubbleInput,
                                             bubbleFocusNode: _bubbleFocusNode,
@@ -1773,56 +2078,138 @@ class _WatchPageState extends State<WatchPage>
                                           : const BorderRadius.vertical(
                                               top: Radius.circular(20),
                                             ),
-                                      child: _activeDrawer ==
-                                              _ActiveDrawer.episodes
-                                          ? EpisodeSelectorPanel(
-                                              lines: _episodeLines,
-                                              currentMedia: activeMedia,
-                                              canControl:
-                                                  session.canControlRoom,
-                                              isSidePanel: isWideOverlay,
-                                              onClose: () => setState(() =>
-                                                  _activeDrawer =
-                                                      _ActiveDrawer.none),
-                                              onSelectEpisode: _selectEpisode,
-                                              onSelectCatalogMedia:
-                                                  _selectCatalogMedia,
-                                              onOpenPluginSearch:
-                                                  widget.pluginHub != null
-                                                      ? _openPluginSearchSheet
+                                      child: switch (_activeDrawer) {
+                                        _ActiveDrawer.episodes =>
+                                          EpisodeSelectorPanel(
+                                            lines: _episodeLines,
+                                            currentMedia: activeMedia,
+                                            canControl: session.canControlRoom,
+                                            isSidePanel: isWideOverlay,
+                                            onClose: () => setState(() =>
+                                                _activeDrawer =
+                                                    _ActiveDrawer.none),
+                                            onSelectEpisode: _selectEpisode,
+                                            onSelectCatalogMedia:
+                                                _selectCatalogMedia,
+                                            onOpenPluginSearch:
+                                                widget.pluginHub != null
+                                                    ? _openPluginSearchSheet
+                                                    : null,
+                                          ),
+                                        _ActiveDrawer.roomManage =>
+                                          PartyRoomManagementPanel(
+                                            roomName: session.roomName,
+                                            roomDescription:
+                                                session.roomDescription,
+                                            controlMode:
+                                                _desiredInitialControlMode ??
+                                                    session.controlMode,
+                                            isLocked: session.isRoomLocked,
+                                            inviteCode: session
+                                                .activeCredentials?.inviteCode,
+                                            ownerId: session.ownerId,
+                                            presenterId: session.presenterId,
+                                            myDeviceId: session.myDeviceId,
+                                            isOwner: session.isOwner,
+                                            isPresenter: session.isPresenter,
+                                            canManageRoom:
+                                                session.canManageRoom,
+                                            canTransferPresenter:
+                                                session.canTransferPresenter,
+                                            isSidePanel: isWideOverlay,
+                                            initialTab: _roomManageInitialTab,
+                                            members: [
+                                              for (final m in session.members)
+                                                PartyRoomMemberItem(
+                                                  deviceId: m.deviceId,
+                                                  nickname: m.nickname,
+                                                  colorHex: m.colorHex,
+                                                  isOnline: m.isOnline,
+                                                  statusLabel:
+                                                      _memberStateLabel(m),
+                                                  isOwner: m.deviceId ==
+                                                          session.ownerId ||
+                                                      m.role == 'HOST',
+                                                  isPresenter: session
+                                                          .presenterId
+                                                          .isNotEmpty &&
+                                                      m.deviceId ==
+                                                          session.presenterId,
+                                                  secondaryRoleLabel: m
+                                                              .deviceId ==
+                                                          session.timekeeperId
+                                                      ? '时间基准'
                                                       : null,
-                                            )
-                                          : HotPromotePanel(
-                                              initialServerUrl:
-                                                  widget.serverBaseUrl,
-                                              initialNickname: widget.nickname,
-                                              currentPosition: _position,
-                                              mediaTitle: (_expectedSoloMedia ??
-                                                      lp.currentMedia ??
-                                                      widget.pendingMedia)
-                                                  ?.title ??
-                                                  '当前播放内容',
-                                              busy: _promoteBusy,
-                                              mediaLoading:
-                                                  _isTargetSoloMediaResolving,
-                                              mediaErrorText:
-                                                  _targetSoloMediaError,
-                                              onRetryMedia: _expectedSoloMedia ==
-                                                      null
-                                                  ? null
-                                                  : () => unawaited(
-                                                        _loadMedia(
-                                                          _expectedSoloMedia!,
-                                                          retry: true,
-                                                        ),
+                                                ),
+                                            ],
+                                            onClose: () => setState(() =>
+                                                _activeDrawer =
+                                                    _ActiveDrawer.none),
+                                            onCopyInviteCode: _copyInviteCode,
+                                            onUpdateRoomSettings:
+                                                session.canManageRoom
+                                                    ? ({
+                                                        spaceName,
+                                                        description,
+                                                        controlMode,
+                                                      }) {
+                                                        _desiredInitialControlMode =
+                                                            null;
+                                                        _initialControlModeRequested =
+                                                            false;
+                                                        session
+                                                            .updateRoomSettings(
+                                                          spaceName: spaceName,
+                                                          description:
+                                                              description,
+                                                          controlMode:
+                                                              controlMode,
+                                                        );
+                                                      }
+                                                    : null,
+                                            onToggleRoomLock:
+                                                session.canManageRoom
+                                                    ? session.toggleRoomLock
+                                                    : null,
+                                            onTransferPresenter:
+                                                session.canTransferPresenter
+                                                    ? session.transferPresenter
+                                                    : null,
+                                          ),
+                                        _ActiveDrawer.hotPromote ||
+                                        _ActiveDrawer.none =>
+                                          HotPromotePanel(
+                                            initialServerUrl:
+                                                widget.serverBaseUrl,
+                                            initialNickname: widget.nickname,
+                                            currentPosition: _position,
+                                            mediaTitle: (_expectedSoloMedia ??
+                                                    lp.currentMedia ??
+                                                    widget.pendingMedia)
+                                                ?.title ??
+                                                '当前播放内容',
+                                            busy: _promoteBusy,
+                                            mediaLoading:
+                                                _isTargetSoloMediaResolving,
+                                            mediaErrorText:
+                                                _targetSoloMediaError,
+                                            onRetryMedia: _expectedSoloMedia ==
+                                                    null
+                                                ? null
+                                                : () => unawaited(
+                                                      _loadMedia(
+                                                        _expectedSoloMedia!,
+                                                        retry: true,
                                                       ),
-                                              errorText: _promoteError,
-                                              isSidePanel: isWideOverlay,
-                                              onClose: () => setState(() =>
-                                                  _activeDrawer =
-                                                      _ActiveDrawer.none),
-                                              onPromote: _handleHotPromote,
-                                            ),
+                                                    ),
+                                            errorText: _promoteError,
+                                            isSidePanel: isWideOverlay,
+                                            onClose: () => setState(() =>
+                                                _activeDrawer =
+                                                    _ActiveDrawer.none),
+                                            onPromote: _handleHotPromote,
+                                          ),
+                                      },
                                     ),
                                   ),
                               ],

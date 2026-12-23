@@ -4,17 +4,20 @@ import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../../core/config/app_config.dart';
-import '../../../core/comic/comic_models.dart';
-import '../../../core/player/local_history_store.dart';
-import '../../../core/player/local_player_controller.dart';
-import '../../../core/plugin/plugin_models.dart';
-import '../../../core/plugin/plugin_repository_service.dart';
-import '../../../core/protocol/ws_models.dart';
-import '../../../core/sync/space_api_client.dart';
-import '../../../core/sync/sync_session_controller.dart';
-import '../../../theme/cadence_theme.dart';
-import '../../../theme/material_compat.dart';
+import '../../core/config/app_config.dart';
+import '../../core/config/room_preferences.dart';
+import '../../core/comic/comic_models.dart';
+import '../../core/player/local_history_store.dart';
+import '../../core/player/local_player_controller.dart';
+import '../../core/player/video_preferences.dart';
+import '../../core/plugin/plugin_models.dart';
+import '../../core/plugin/plugin_repository_service.dart';
+import '../../core/protocol/ws_models.dart';
+import '../../core/sync/space_api_client.dart';
+import '../../core/sync/space_credentials_store.dart';
+import '../../core/sync/sync_session_controller.dart';
+import '../../theme/cadence_theme.dart';
+import '../../theme/material_compat.dart';
 import '../comic/comic_detail_page.dart';
 import '../comic/comic_hub_controller.dart';
 import '../comic/comic_library.dart';
@@ -25,6 +28,10 @@ import '../comic/comic_ui_models.dart';
 import '../comic/widgets/comic_cover_art.dart';
 import '../comic/widgets/comic_shelf_section.dart';
 import '../plugins/plugin_hub_controller.dart';
+import '../rooms/rooms_hub_page.dart';
+import '../rooms/widgets/room_list_card.dart';
+import '../rooms/widgets/room_modals.dart';
+import '../settings/settings_hub_page.dart';
 import '../watch_room/watch_page.dart';
 import 'solo_history_controller.dart';
 import 'video_detail_page.dart';
@@ -33,7 +40,7 @@ import 'widgets/plugin_hub_sheet.dart';
 import 'widgets/solo_hero_section.dart';
 import 'widgets/space_cards.dart';
 
-enum _HomeTab { discover, together, sources, settings }
+enum _HomeTab { discover, rooms, sources, settings }
 
 /// Media category filter inside the unified「发现」view.
 enum DiscoveryMediaFilter { all, video, comic, favorites }
@@ -50,6 +57,8 @@ class HomeHubPage extends StatefulWidget {
   final String? initialServerUrl;
   final WidgetBuilder? videoSurfaceBuilder;
   final CadenceThemeController? themeController;
+  final VideoPreferencesController? videoPreferences;
+  final RoomPreferencesController? roomPreferences;
 
   /// Optional comic bookshelf & search controller (Wave 5/6 integration hook).
   final ComicHubController? comicHub;
@@ -84,6 +93,8 @@ class HomeHubPage extends StatefulWidget {
     this.initialServerUrl,
     this.videoSurfaceBuilder,
     this.themeController,
+    this.videoPreferences,
+    this.roomPreferences,
     this.comicHub,
     this.initialDiscoveryFilter = DiscoveryMediaFilter.all,
     this.onOpenComicDetail,
@@ -96,15 +107,15 @@ class HomeHubPage extends StatefulWidget {
 }
 
 class _HomeHubPageState extends State<HomeHubPage> {
-  static const _serverUrlPrefKey = 'cadence_sync_server_url_v1';
-  static const _nicknamePrefKey = 'cadence_sync_nickname_v1';
   static const _favoriteVideosPrefKey = 'cadence_favorite_videos_v1';
-  static const _defaultReadingModePrefKey = 'cadence_default_reading_mode_v1';
-  static const _defaultCornerBadgePrefKey = 'cadence_default_corner_badge_v1';
   static const _gridDensityPrefKey = 'cadence_grid_density_v1';
 
   late final SpaceApiClient _api;
   late final SoloHistoryController _historyController;
+  VideoPreferencesController? _ownedVideoPreferences;
+  late final VideoPreferencesController _videoPreferences;
+  RoomPreferencesController? _ownedRoomPreferences;
+  late final RoomPreferencesController _roomPreferences;
   PluginHubController? _ownedPluginHub;
   late final PluginHubController _pluginHub;
   ComicHubController? _ownedComicHub;
@@ -119,13 +130,14 @@ class _HomeHubPageState extends State<HomeHubPage> {
   final ValueNotifier<List<SoloHistoryEntry>> _historyNotifier =
       ValueNotifier<List<SoloHistoryEntry>>(const []);
   Set<String> _favoriteVideoIds = <String>{};
-  DuoSpaceSummary? _boundDuo;
-  SpaceCredentials? _lastDuoCreds;
-  SpaceCredentials? _lastPartyCreds;
+  List<RoomDisplayItem> _rooms = const [];
+  final Map<String, SavedSpace> _memorySpaces = {};
+  bool _loadingRoomSummaries = false;
+  bool _roomsOfflineMode = false;
+  int _roomsRefreshGeneration = 0;
 
   bool _busy = false;
-  String? _duoError;
-  String? _partyError;
+  String? _roomsError;
   _HomeTab _activeTab = _HomeTab.discover;
   late DiscoveryMediaFilter _discoveryFilter;
   DiscoverySortOrder _sortOrder = DiscoverySortOrder.recent;
@@ -133,9 +145,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
   bool _railExpanded = true;
   bool _searchExpanded = false;
   String _externalSearchQuery = '';
-  ComicReadingMode _preferredReadingMode = ComicReadingMode.webtoon;
-  bool _savingReadingMode = false;
-  bool _preferredCornerBadge = true;
+  ComicPreferences _fallbackComicPrefs = const ComicPreferences();
+  ComicPreferences? _lastObservedComicPrefs;
+  final ValueNotifier<int> _settingsChangeTick = ValueNotifier<int>(0);
 
   // Multi-source Home search state (external/local plugins + partial/all failures)
   int _lastObservedCatalogRevision = 0;
@@ -152,12 +164,27 @@ class _HomeHubPageState extends State<HomeHubPage> {
   void initState() {
     super.initState();
     _discoveryFilter = widget.initialDiscoveryFilter;
-    _serverUrl = widget.initialServerUrl ?? AppConfig.defaultServerUrl;
+    final injectedVideoPrefs =
+        widget.videoPreferences ?? widget.localPlayer.videoPreferences;
+    if (injectedVideoPrefs != null) {
+      _videoPreferences = injectedVideoPrefs;
+    } else {
+      _ownedVideoPreferences = VideoPreferencesController();
+      _videoPreferences = _ownedVideoPreferences!;
+    }
+    if (widget.roomPreferences != null) {
+      _roomPreferences = widget.roomPreferences!;
+    } else {
+      _ownedRoomPreferences = RoomPreferencesController();
+      _roomPreferences = _ownedRoomPreferences!;
+    }
+    _serverUrl =
+        widget.initialServerUrl ?? _roomPreferences.value.serverBaseUrl;
+    _nickname = _roomPreferences.value.nickname;
     _api = widget.apiClient ??
         SpaceApiClient(
             credentialsStore: widget.syncSession.credentialsStore,
             supportsComics: widget.syncSession.localComic != null);
-    _boundDuo = widget.initialDuoSummary;
     _historyController = SoloHistoryController(
       historyStore: widget.historyStore ?? widget.localPlayer.historyStore,
     );
@@ -180,7 +207,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
     }
     _lastObservedCatalogRevision = _pluginHub.catalogRevision;
     _pluginHub.addListener(_onDependencyChanged);
+    _videoPreferences.addListener(_onPreferencesChanged);
+    _roomPreferences.addListener(_onRoomPreferencesChanged);
     widget.themeController?.addListener(_onDependencyChanged);
+    _lastObservedComicPrefs = widget.syncSession.localComic?.settings;
     widget.syncSession.localComic?.addListener(_onLocalComicChanged);
 
     unawaited(_loadPreferences());
@@ -196,35 +226,57 @@ class _HomeHubPageState extends State<HomeHubPage> {
     }
     if (oldWidget.syncSession.localComic != widget.syncSession.localComic) {
       oldWidget.syncSession.localComic?.removeListener(_onLocalComicChanged);
-      widget.syncSession.localComic?.addListener(_onLocalComicChanged);
+      _lastObservedComicPrefs = widget.syncSession.localComic?.settings;
+    widget.syncSession.localComic?.addListener(_onLocalComicChanged);
     }
   }
 
-  static ComicReadingMode _readingModeFromLayout(ComicLayout layout) =>
-      switch (layout) {
-        ComicLayout.strip => ComicReadingMode.webtoon,
-        ComicLayout.spread => ComicReadingMode.doublePage,
-        ComicLayout.leftToRight ||
-        ComicLayout.rightToLeft =>
-          ComicReadingMode.singlePage,
-      };
-
-  ComicReadingMode get _effectiveReadingMode {
+  ComicPreferences get _effectiveComicPreferences {
     final localComic = widget.syncSession.localComic;
-    if (!_savingReadingMode && localComic != null) {
-      return _readingModeFromLayout(localComic.settings.layout);
-    }
-    return _preferredReadingMode;
+    if (localComic != null) return localComic.settings;
+    return _fallbackComicPrefs;
   }
+
+  void _onPreferencesChanged() {
+    if (!mounted) return;
+    _settingsChangeTick.value++;
+    setState(() {});
+  }
+
+  void _onRoomPreferencesChanged() {
+    if (!mounted) return;
+    final rp = _roomPreferences.value;
+    setState(() {
+      if (widget.initialServerUrl == null ||
+          rp.serverBaseUrl != AppConfig.defaultServerUrl) {
+        _serverUrl = rp.serverBaseUrl;
+      }
+      if (rp.nickname.isNotEmpty) {
+        _nickname = rp.nickname;
+      }
+    });
+    _settingsChangeTick.value++;
+  }
+
+  static bool _sameComicPreferences(ComicPreferences a, ComicPreferences b) =>
+      a.layout == b.layout &&
+      a.fit == b.fit &&
+      a.singleCover == b.singleCover &&
+      a.showCornerPageBadge == b.showCornerPageBadge &&
+      a.paperTheme == b.paperTheme;
 
   void _onLocalComicChanged() {
-    if (!mounted || _savingReadingMode) return;
+    if (!mounted) return;
     final localComic = widget.syncSession.localComic;
     if (localComic == null) return;
-    final synced = _readingModeFromLayout(localComic.settings.layout);
-    if (_preferredReadingMode != synced) {
-      setState(() => _preferredReadingMode = synced);
+    final latest = localComic.settings;
+    final prev = _lastObservedComicPrefs;
+    if (prev != null && _sameComicPreferences(prev, latest)) {
+      return;
     }
+    _lastObservedComicPrefs = latest;
+    _settingsChangeTick.value++;
+    setState(() {});
   }
 
   void _onDependencyChanged() {
@@ -255,7 +307,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
   void _selectTab(_HomeTab next) {
     if (_activeTab == next) return;
     setState(() => _activeTab = next);
-    if (next == _HomeTab.discover) {
+    if (next == _HomeTab.rooms) {
+      unawaited(_refreshRooms(fetchSummaries: true));
+    } else if (next == _HomeTab.discover) {
       final query = _searchCtrl.text.trim();
       if (query.isNotEmpty &&
           _discoveryFilter != DiscoveryMediaFilter.favorites) {
@@ -423,6 +477,20 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   Future<void> _loadPreferences() async {
     final prefs = await SharedPreferences.getInstance();
+    if (_ownedVideoPreferences != null) {
+      try {
+        await _ownedVideoPreferences!.load();
+      } on Object {
+        // Fallback to default video preferences on corrupted entry.
+      }
+    }
+    if (_ownedRoomPreferences != null) {
+      try {
+        await _ownedRoomPreferences!.load();
+      } on Object {
+        // Fallback to default room preferences on corrupted entry.
+      }
+    }
     final localComic = widget.syncSession.localComic;
     if (localComic != null) {
       try {
@@ -432,48 +500,25 @@ class _HomeHubPageState extends State<HomeHubPage> {
       }
     }
     if (!mounted) return;
-    final storedServer = prefs.getString(_serverUrlPrefKey);
-    final storedNick = prefs.getString(_nicknamePrefKey);
     final storedFavVideos = prefs.getStringList(_favoriteVideosPrefKey);
-    final storedReadingMode = prefs.getString(_defaultReadingModePrefKey);
-    final storedCornerBadge = prefs.getBool(_defaultCornerBadgePrefKey);
     final storedGridDensity = prefs.getString(_gridDensityPrefKey);
-    final ComicReadingMode resolvedReadingMode;
-    if (localComic != null) {
-      resolvedReadingMode = switch (localComic.settings.layout) {
-        ComicLayout.strip => ComicReadingMode.webtoon,
-        ComicLayout.spread => ComicReadingMode.doublePage,
-        ComicLayout.leftToRight ||
-        ComicLayout.rightToLeft =>
-          ComicReadingMode.singlePage,
-      };
-    } else if (storedReadingMode != null) {
-      resolvedReadingMode = ComicReadingMode.values
-              .where((m) => m.name == storedReadingMode)
-              .firstOrNull ??
-          ComicReadingMode.webtoon;
-    } else {
-      resolvedReadingMode = _preferredReadingMode;
-    }
+    final loadedRoomPrefs = _roomPreferences.value;
     setState(() {
-      if (storedServer != null && widget.initialServerUrl == null) {
-        _serverUrl = storedServer;
+      if (widget.initialServerUrl == null) {
+        _serverUrl = loadedRoomPrefs.serverBaseUrl;
       }
-      if (storedNick != null && storedNick.isNotEmpty) {
-        _nickname = storedNick;
+      if (loadedRoomPrefs.nickname.isNotEmpty) {
+        _nickname = loadedRoomPrefs.nickname;
       }
       if (storedFavVideos != null) {
         _favoriteVideoIds = storedFavVideos.toSet();
-      }
-      _preferredReadingMode = resolvedReadingMode;
-      if (storedCornerBadge != null) {
-        _preferredCornerBadge = storedCornerBadge;
       }
       if (storedGridDensity != null) {
         _gridDensity = CadenceGridDensity.parse(storedGridDensity);
       }
     });
-    await _refreshDuo(widget.initialServerUrl ?? storedServer);
+    _settingsChangeTick.value++;
+    await _refreshRooms(fetchSummaries: false);
   }
 
   Future<void> _toggleVideoFavorite(String mediaId) async {
@@ -486,56 +531,26 @@ class _HomeHubPageState extends State<HomeHubPage> {
     await prefs.setStringList(_favoriteVideosPrefKey, next.toList());
   }
 
-  Future<void> _setPreferredReadingMode(ComicReadingMode mode) async {
-    setState(() {
-      _preferredReadingMode = mode;
-      _savingReadingMode = true;
-    });
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_defaultReadingModePrefKey, mode.name);
+  Future<void> _updateComicPreferences(ComicPreferences next) async {
     final localComic = widget.syncSession.localComic;
+    setState(() => _fallbackComicPrefs = next);
     if (localComic != null) {
-      final current = localComic.settings;
-      final nextLayout = switch (mode) {
-        ComicReadingMode.webtoon => ComicLayout.strip,
-        ComicReadingMode.doublePage => ComicLayout.spread,
-        ComicReadingMode.singlePage => current.layout == ComicLayout.rightToLeft
-            ? ComicLayout.rightToLeft
-            : ComicLayout.leftToRight,
-      };
       try {
-        await localComic.setPreferences(
-          ComicPreferences(
-            layout: nextLayout,
-            fit: current.fit,
-            singleCover: current.singleCover,
-          ),
-        );
+        await localComic.setPreferences(next);
       } on Object catch (error) {
         _showSnack('阅读偏好保存失败（${error.runtimeType}）');
-      } finally {
-        _savingReadingMode = false;
-        if (mounted) {
-          setState(
-            () => _preferredReadingMode =
-                _readingModeFromLayout(localComic.settings.layout),
-          );
-        }
       }
-    } else {
-      _savingReadingMode = false;
     }
-  }
-
-  Future<void> _setPreferredCornerBadge(bool show) async {
-    setState(() => _preferredCornerBadge = show);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_defaultCornerBadgePrefKey, show);
+    if (mounted) {
+      _settingsChangeTick.value++;
+      setState(() {});
+    }
   }
 
   Future<void> _setGridDensity(CadenceGridDensity density) async {
     if (_gridDensity == density) return;
     setState(() => _gridDensity = density);
+    _settingsChangeTick.value++;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_gridDensityPrefKey, density.name);
   }
@@ -604,53 +619,177 @@ class _HomeHubPageState extends State<HomeHubPage> {
     final trimmed = candidate.trim();
     if (trimmed.isEmpty || trimmed == _nickname) return;
     setState(() => _nickname = trimmed);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_nicknamePrefKey, trimmed);
+    try {
+      await _roomPreferences.update(
+        _roomPreferences.value.copyWith(nickname: trimmed),
+      );
+    } on Object {
+      // Ignore persistence error when server URL is invalid.
+    }
   }
 
-  Future<void> _refreshDuo(String? server) async {
+  List<SavedSpace> _fallbackMemorySpaces(String? serverFilter) {
+    final items = <SavedSpace>[..._memorySpaces.values];
+    if (items.isEmpty && widget.initialDuoSummary != null) {
+      final duo = widget.initialDuoSummary!;
+      final base = isValidConfiguredServerUrl(_serverUrl)
+          ? AppConfig.normalizeServerBaseUrl(_serverUrl)
+          : AppConfig.defaultServerUrl;
+      items.add(
+        SavedSpace(
+          SpaceCredentials(
+            serverBaseUrl: base,
+            spaceId: duo.spaceId,
+            spaceName: duo.spaceName,
+            mode: SessionMode.duoPrivate,
+            deviceId: widget.deviceId,
+            nickname: _nickname,
+            token: 'preview',
+            inviteCode: duo.inviteCode,
+          ),
+          DateTime.now().millisecondsSinceEpoch,
+          duo.hasResumeMedia && !duo.isComic
+              ? SharedMediaDescriptor(
+                  pluginId: 'mock_vod_demo',
+                  repoUrl: '',
+                  mediaId: duo.spaceId,
+                  lineIndex: 0,
+                  epId: 'resume',
+                  title: duo.lastMediaTitle,
+                  episodeTitle: duo.lastEpisodeTitle,
+                  startPositionMs: duo.lastPosMs,
+                )
+              : null,
+          isLocked: duo.isLocked,
+          memberCount: duo.isLocked ? 2 : 1,
+          maxMembers: 2,
+          onlineCount: duo.partnerOnline ? 2 : 1,
+        ),
+      );
+    }
+    if (serverFilter != null && isValidConfiguredServerUrl(serverFilter)) {
+      final normalized = AppConfig.normalizeServerBaseUrl(serverFilter);
+      return items
+          .where((s) => s.credentials.serverBaseUrl == normalized)
+          .toList();
+    }
+    return items;
+  }
+
+  Future<void> _refreshRooms({bool fetchSummaries = true}) async {
+    final generation = ++_roomsRefreshGeneration;
     final store = widget.syncSession.credentialsStore;
-    if (store == null) return;
-    final selectedServer = _serverUrl;
+    final hasServer = isValidConfiguredServerUrl(_serverUrl);
+    final serverFilter = hasServer ? _serverUrl : null;
+    List<SavedSpace> savedList;
     try {
-      final saved = await store.loadLatestDuo(serverBaseUrl: server);
-      final party =
-          await store.loadLatestParty(serverBaseUrl: server ?? selectedServer);
-      if (!mounted || selectedServer != _serverUrl) return;
-      if (party != null) setState(() => _lastPartyCreds = party.credentials);
-      if (saved == null) return;
-      final creds = saved.credentials;
-      final media = saved.lastMedia;
-      final session = widget.syncSession;
-      final comic = session.activeCredentials?.spaceId == creds.spaceId
-          ? session.comic.duoSnapshot ?? saved.lastComic
-          : saved.lastComic;
-      final pairing = session.activeCredentials?.spaceId == creds.spaceId &&
-          session.activeCredentials?.serverBaseUrl == creds.serverBaseUrl &&
-          !session.isRoomLocked;
-      setState(() {
-        _lastDuoCreds = creds;
-        _boundDuo = DuoSpaceSummary(
-          spaceId: creds.spaceId,
-          spaceName: creds.spaceName.isEmpty ? '我们的二人影院' : creds.spaceName,
-          isLocked: !pairing,
-          inviteCode: pairing ? creds.inviteCode : null,
-          isComic: comic != null,
-          lastMediaTitle: comic == null
-              ? media?.title ?? ''
-              : comic.title.isEmpty
-                  ? comic.book.mediaId
-                  : comic.title,
-          lastEpisodeTitle: comic == null
-              ? media?.episodeTitle ?? ''
-              : '${comic.chapterTitle} · 第 ${comic.position.pageIndex + 1} 页',
-          lastPosMs: media?.startPositionMs ?? 0,
-        );
-      });
+      if (store != null) {
+        savedList = await store.listSavedSpaces(serverBaseUrl: serverFilter);
+        if (savedList.isEmpty && _memorySpaces.isNotEmpty) {
+          savedList = _fallbackMemorySpaces(serverFilter);
+        }
+      } else {
+        savedList = _fallbackMemorySpaces(serverFilter);
+      }
     } on FormatException {
-      if (mounted) setState(() => _duoError = '本机双人空间记录损坏，无法读取续播进度');
+      if (mounted) {
+        setState(() => _roomsError = '本机房间记录损坏，无法读取');
+      }
+      return;
     } on PlatformException {
-      if (mounted) setState(() => _duoError = '无法读取双人空间记录，请稍后重试');
+      if (mounted) {
+        setState(() => _roomsError = '无法读取本机房间记录，请稍后重试');
+      }
+      return;
+    }
+
+    if (!mounted || generation != _roomsRefreshGeneration) return;
+    setState(() {
+      _rooms = savedList
+          .map(
+            (s) => RoomDisplayItem(
+              saved: s,
+              offlineFallback: !hasServer,
+            ),
+          )
+          .toList();
+      _roomsOfflineMode = !hasServer;
+      _loadingRoomSummaries = fetchSummaries && hasServer && savedList.isNotEmpty;
+    });
+
+    if (!fetchSummaries || !hasServer || savedList.isEmpty) return;
+
+    try {
+      final summaries = await _api.fetchRoomSummaries(
+        serverBaseUrl: _serverUrl,
+        spaces: savedList.map((s) => s.credentials).toList(),
+      );
+      if (!mounted || generation != _roomsRefreshGeneration) return;
+
+      if (summaries.isEmpty) {
+        setState(() {
+          _loadingRoomSummaries = false;
+          _roomsOfflineMode = true;
+          _rooms = savedList
+              .map((s) => RoomDisplayItem(saved: s, offlineFallback: true))
+              .toList();
+        });
+        return;
+      }
+
+      // Write back fresh live metadata into local store without touching tokens.
+      if (store != null) {
+        for (final entry in summaries.entries) {
+          final summary = entry.value;
+          if (summary.status != RoomSummaryStatus.ok) continue;
+          try {
+            await store.updateMetadata(
+              serverBaseUrl: summary.serverBaseUrl,
+              spaceId: summary.spaceId,
+              spaceName: summary.spaceName,
+              description: summary.description,
+              controlMode: summary.controlMode,
+              isLocked: summary.isLocked,
+              ownerId: summary.ownerId,
+              presenterId: summary.presenterId,
+              presenterNickname: summary.presenterNickname,
+              memberCount: summary.memberCount,
+              maxMembers: summary.maxMembers,
+              onlineCount: summary.onlineCount,
+              lastMedia: summary.lastMedia,
+              lastComic: summary.lastComic,
+              clearLastMedia:
+                  summary.lastMedia == null && summary.lastComic == null,
+            );
+          } on Object {
+            // Best-effort cache refresh; never interrupt UI display.
+          }
+        }
+      }
+
+      if (!mounted || generation != _roomsRefreshGeneration) return;
+      setState(() {
+        _loadingRoomSummaries = false;
+        _roomsOfflineMode = false;
+        _rooms = savedList
+            .map(
+              (s) => RoomDisplayItem(
+                saved: s,
+                summary: summaries[s.credentials.spaceId],
+                offlineFallback: false,
+              ),
+            )
+            .toList();
+      });
+    } on Object {
+      if (!mounted || generation != _roomsRefreshGeneration) return;
+      setState(() {
+        _loadingRoomSummaries = false;
+        _roomsOfflineMode = true;
+        _rooms = savedList
+            .map((s) => RoomDisplayItem(saved: s, offlineFallback: true))
+            .toList();
+      });
     }
   }
 
@@ -731,9 +870,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                         session.activeCredentials?.serverBaseUrl ?? _serverUrl,
                     nickname: _nickname,
                     initialMode: initialMode,
-                    showCornerPageBadge: _preferredCornerBadge,
-                    onShowCornerPageBadgeChanged: (v) =>
-                        unawaited(_setPreferredCornerBadge(v)),
+                    roomPreferences: _roomPreferences,
                     onOpenSources: () {
                       Navigator.of(context).popUntil((route) => route.isFirst);
                       setState(() => _activeTab = _HomeTab.sources);
@@ -758,6 +895,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
             initialControlMode: initialControlMode,
             videoSurfaceBuilder: widget.videoSurfaceBuilder,
             autoOpenHotPromote: autoOpenHotPromote,
+            videoPreferences: _videoPreferences,
+            roomPreferences: _roomPreferences,
           ),
         ),
       ),
@@ -776,25 +915,18 @@ class _HomeHubPageState extends State<HomeHubPage> {
           touchActivity: true,
         );
       }
-      final latestMode = _readingModeFromLayout(reader.settings.layout);
-      if (_preferredReadingMode != latestMode) {
-        setState(() => _preferredReadingMode = latestMode);
-      }
-      if (session.isPartyRoom) _lastPartyCreds = session.activeCredentials;
+      _settingsChangeTick.value++;
     }
-    if (session.isDuoPrivate && session.credentialsSaveError != null) {
+    if (!session.isSolo && session.credentialsSaveError != null) {
       final creds = session.activeCredentials!;
-      setState(() {
-        _lastDuoCreds = creds;
-        _boundDuo =
-            DuoSpaceSummary(spaceId: creds.spaceId, spaceName: creds.spaceName);
-        _duoError = '空间凭证保存失败，请重新连接重试';
-      });
-      return;
+      _memorySpaces[creds.spaceId] = SavedSpace(
+        creds,
+        DateTime.now().millisecondsSinceEpoch,
+        null,
+      );
+      setState(() => _roomsError = '空间凭证保存失败，请重新连接重试');
     }
-    await _refreshDuo(session.isDuoPrivate
-        ? session.activeCredentials!.serverBaseUrl
-        : _lastDuoCreds?.serverBaseUrl ?? _serverUrl);
+    await _refreshRooms(fetchSummaries: _activeTab == _HomeTab.rooms);
   }
 
   void _showSnack(String message) {
@@ -848,108 +980,69 @@ class _HomeHubPageState extends State<HomeHubPage> {
     return '连接失败：$detail';
   }
 
-  bool _ensureServerConfigured({required bool isDuo}) {
+  bool _ensureServerConfigured() {
     if (!isValidConfiguredServerUrl(_serverUrl)) {
-      const msg = '尚未配置同步服务器，请点击右上角状态胶囊配置地址';
       setState(() {
-        if (isDuo) {
-          _duoError = msg;
-        } else {
-          _partyError = msg;
-        }
+        _roomsError = '尚未配置同步服务器，请点击右上角状态胶囊配置地址';
       });
       return false;
     }
     return true;
   }
 
-  Future<void> _createDuoSpace(DuoCreateConfig config) async {
+  Future<void> _createRoom(CreateRoomConfig config) async {
     await _persistNicknameIfChanged(config.nickname);
-    if (!_ensureServerConfigured(isDuo: true)) return;
+    if (!_ensureServerConfigured()) return;
     setState(() {
       _busy = true;
-      _duoError = null;
+      _roomsError = null;
     });
+    final isDuo = config.mode == SessionMode.duoPrivate;
     try {
       final creds = await _api
           .createSpace(
             serverBaseUrl: _serverUrl.trim(),
-            mode: SessionMode.duoPrivate,
+            mode: config.mode,
             deviceId: widget.deviceId,
-            nickname: _nickname.isEmpty ? '我' : _nickname,
+            nickname: _nickname.isEmpty ? (isDuo ? '我' : '房主') : _nickname,
             spaceName: config.spaceName,
+            description: isDuo ? '' : config.description,
+            maxMembers: isDuo ? 2 : config.maxMembers,
+            controlMode: isDuo ? null : config.controlMode,
           )
           .onError<SpaceSaveException>((error, _) => error.credentials);
       if (!mounted) return;
-      _lastDuoCreds = creds;
-      _boundDuo = DuoSpaceSummary(
-        spaceId: creds.spaceId,
-        spaceName: creds.spaceName.isEmpty ? config.spaceName : creds.spaceName,
-        partnerNickname: '等待伴侣加入',
-        isLocked: false,
-        inviteCode: creds.inviteCode,
+      _memorySpaces[creds.spaceId] = SavedSpace(
+        creds,
+        DateTime.now().millisecondsSinceEpoch,
+        null,
+        maxMembers: isDuo ? 2 : config.maxMembers,
       );
       widget.syncSession.attachSpace(creds);
       if (!mounted) return;
       if (creds.inviteCode != null && creds.inviteCode!.isNotEmpty) {
         _showSnack(
-          '空间已创建 · 邀请码 ${CadenceTypography.formatRoomCode(creds.inviteCode!)}',
+          '${isDuo ? '情侣房' : '多人房'}已创建 · 邀请码 ${CadenceTypography.formatRoomCode(creds.inviteCode!)}',
         );
       }
-      await _pushWatchPage();
+      await _pushWatchPage(
+        initialControlMode: isDuo ? null : config.controlMode,
+      );
     } catch (e) {
       if (mounted) {
-        setState(() => _duoError = _formatSpaceError(e, isDuo: true));
+        setState(() => _roomsError = _formatSpaceError(e, isDuo: isDuo));
       }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _resumeBoundDuo() async {
-    if (_busy) return;
-    setState(() {
-      _busy = true;
-      _duoError = null;
-    });
-    try {
-      final session = widget.syncSession;
-      final creds = _lastDuoCreds;
-      if (creds != null &&
-          (session.credentialsStore == null ||
-              (session.credentialsSaveError != null &&
-                  session.activeCredentials == creds))) {
-        session.attachSpace(creds);
-      } else if (!await session.reconnectLatestDuo(
-        serverBaseUrl: creds?.serverBaseUrl ?? _serverUrl,
-      )) {
-        if (mounted) setState(() => _duoError = '未找到双人空间凭证，请重新配对');
-        return;
-      }
-      if (!mounted) return;
-      await _pushWatchPage();
-    } on FormatException {
-      if (mounted) setState(() => _duoError = '本机双人空间记录损坏，无法恢复');
-    } on PlatformException {
-      if (mounted) setState(() => _duoError = '无法恢复双人空间，请稍后重试');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _joinSpaceByCode(
-    SpaceJoinConfig config, {
-    required bool isDuo,
-  }) async {
+  Future<void> _joinRoom(JoinRoomConfig config) async {
     await _persistNicknameIfChanged(config.nickname);
-    if (!_ensureServerConfigured(isDuo: isDuo)) return;
+    if (!_ensureServerConfigured()) return;
     setState(() {
       _busy = true;
-      if (isDuo) {
-        _duoError = null;
-      } else {
-        _partyError = null;
-      }
+      _roomsError = null;
     });
     try {
       final creds = await _api
@@ -961,81 +1054,91 @@ class _HomeHubPageState extends State<HomeHubPage> {
           )
           .onError<SpaceSaveException>((error, _) => error.credentials);
       if (!mounted) return;
-      if (creds.mode == SessionMode.duoPrivate) {
-        _lastDuoCreds = creds;
-        _boundDuo = DuoSpaceSummary(
-          spaceId: creds.spaceId,
-          spaceName: creds.spaceName.isEmpty ? '我们的二人影院' : creds.spaceName,
-          partnerNickname: '伴侣',
-          partnerOnline: true,
-          isLocked: true,
-        );
-      } else {
-        _lastPartyCreds = creds;
-      }
+      _memorySpaces[creds.spaceId] = SavedSpace(
+        creds,
+        DateTime.now().millisecondsSinceEpoch,
+        null,
+        isLocked: creds.mode == SessionMode.duoPrivate,
+      );
       widget.syncSession.attachSpace(creds);
       if (!mounted) return;
       await _pushWatchPage();
     } catch (e) {
       if (mounted) {
-        setState(() {
-          final msg = _formatSpaceError(e, isDuo: isDuo);
-          if (isDuo) {
-            _duoError = msg;
-          } else {
-            _partyError = msg;
-          }
-        });
+        setState(() => _roomsError = _formatSpaceError(e, isDuo: false));
       }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _createPartyRoom(PartyCreateConfig config) async {
-    await _persistNicknameIfChanged(config.nickname);
-    if (!_ensureServerConfigured(isDuo: false)) return;
+  Future<void> _enterRoom(RoomDisplayItem item) async {
+    if (_busy) return;
     setState(() {
       _busy = true;
-      _partyError = null;
+      _roomsError = null;
     });
     try {
-      final creds = await _api
-          .createSpace(
-            serverBaseUrl: _serverUrl.trim(),
-            mode: SessionMode.partyRoom,
-            deviceId: widget.deviceId,
-            nickname: _nickname.isEmpty ? '房主' : _nickname,
-            spaceName: config.spaceName,
-            maxMembers: config.maxMembers,
-            controlMode: config.initialControlMode,
-          )
-          .onError<SpaceSaveException>((error, _) => error.credentials);
-      if (!mounted) return;
-      _lastPartyCreds = creds;
-      widget.syncSession.attachSpace(creds);
-      if (!mounted) return;
-      if (creds.inviteCode != null && creds.inviteCode!.isNotEmpty) {
-        _showSnack(
-          '放映厅已创建 · 房间码 ${CadenceTypography.formatRoomCode(creds.inviteCode!)}',
+      final session = widget.syncSession;
+      final creds = item.credentials;
+      if (session.credentialsStore == null ||
+          (session.credentialsSaveError != null &&
+              session.activeCredentials?.spaceId == creds.spaceId)) {
+        session.attachSpace(creds);
+      } else {
+        final ok = await session.reconnectSpace(
+          serverBaseUrl: creds.serverBaseUrl,
+          spaceId: creds.spaceId,
         );
+        if (!ok) {
+          session.attachSpace(creds);
+        }
       }
-      await _pushWatchPage(initialControlMode: config.initialControlMode);
-    } catch (e) {
-      if (mounted) {
-        setState(() => _partyError = _formatSpaceError(e, isDuo: false));
-      }
+      if (!mounted) return;
+      await _pushWatchPage();
+    } on FormatException {
+      if (mounted) setState(() => _roomsError = '本机房间记录损坏，无法恢复');
+    } on PlatformException {
+      if (mounted) setState(() => _roomsError = '无法恢复房间连接，请稍后重试');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _reenterLastParty() async {
-    final creds = _lastPartyCreds;
-    if (creds == null) return;
-    widget.syncSession.attachSpace(creds);
+  Future<void> _leaveRoom(RoomDisplayItem item) async {
+    final creds = item.credentials;
+    if (widget.syncSession.activeCredentials?.spaceId == creds.spaceId) {
+      widget.syncSession.detachToSoloMode();
+    }
+    try {
+      await _api.leaveSpace(creds);
+    } on Object {
+      // Offline / legacy server: still proceed with removing local record.
+    }
+    _memorySpaces.remove(creds.spaceId);
+    try {
+      await widget.syncSession.credentialsStore?.delete(
+        serverBaseUrl: creds.serverBaseUrl,
+        spaceId: creds.spaceId,
+      );
+    } on Object {
+      // Best-effort delete.
+    }
     if (!mounted) return;
-    await _pushWatchPage();
+    _showSnack('已移出房间「${item.spaceName}」');
+    await _refreshRooms(fetchSummaries: false);
+  }
+
+  Future<void> _clearAllSavedRooms() async {
+    _memorySpaces.clear();
+    try {
+      await widget.syncSession.credentialsStore?.clearAll();
+    } on Object {
+      // Best-effort clear.
+    }
+    if (!mounted) return;
+    _showSnack('已清空本机已保存的房间列表');
+    await _refreshRooms(fetchSummaries: false);
   }
 
   Future<void> _openSyncSettings() async {
@@ -1048,24 +1151,27 @@ class _HomeHubPageState extends State<HomeHubPage> {
       ),
     );
     if (result != null && mounted) {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_serverUrlPrefKey, result.serverUrl);
-      if (result.nickname.isNotEmpty) {
-        await prefs.setString(_nicknamePrefKey, result.nickname);
+      final normalizedUrl = AppConfig.normalizeServerBaseUrl(result.serverUrl);
+      final nextNickname =
+          result.nickname.isNotEmpty ? result.nickname : _nickname;
+      try {
+        await _roomPreferences.update(
+          _roomPreferences.value.copyWith(
+            serverBaseUrl: normalizedUrl,
+            nickname: nextNickname,
+          ),
+        );
+      } on Object {
+        // Ignore if validation differs; local state still updates cleanly.
       }
       if (!mounted) return;
       setState(() {
-        if (_serverUrl != result.serverUrl) {
-          _lastDuoCreds = null;
-          _lastPartyCreds = null;
-          _boundDuo = null;
-        }
-        _serverUrl = result.serverUrl;
-        if (result.nickname.isNotEmpty) _nickname = result.nickname;
-        _duoError = null;
-        _partyError = null;
+        _serverUrl = normalizedUrl;
+        _nickname = nextNickname;
+        _roomsError = null;
       });
-      await _refreshDuo(_serverUrl);
+      _settingsChangeTick.value++;
+      await _refreshRooms(fetchSummaries: _activeTab == _HomeTab.rooms);
     }
   }
 
@@ -1073,9 +1179,14 @@ class _HomeHubPageState extends State<HomeHubPage> {
   void dispose() {
     widget.syncSession.localComic?.removeListener(_onLocalComicChanged);
     widget.themeController?.removeListener(_onDependencyChanged);
+    _videoPreferences.removeListener(_onPreferencesChanged);
+    _roomPreferences.removeListener(_onRoomPreferencesChanged);
     _pluginHub.removeListener(_onDependencyChanged);
+    _ownedVideoPreferences?.dispose();
+    _ownedRoomPreferences?.dispose();
     _ownedPluginHub?.dispose();
     _ownedComicHub?.dispose();
+    _settingsChangeTick.dispose();
     _historyNotifier.dispose();
     _searchFocusNode.dispose();
     _searchCtrl.dispose();
@@ -1160,14 +1271,35 @@ class _HomeHubPageState extends State<HomeHubPage> {
         touchActivity: true,
       );
     }
+    final comicPrefs = _effectiveComicPreferences;
     final adapter = ComicReaderAdapter(
       comic: comic,
       initialChapter: targetChapter,
       initialPageIndex: pageIndex ?? comic.lastPageIndex,
-      initialReadingMode: _preferredReadingMode,
-      showCornerPageBadge: _preferredCornerBadge,
-      onShowCornerPageBadgeChanged: (v) =>
-          unawaited(_setPreferredCornerBadge(v)),
+      initialReadingMode: switch (comicPrefs.layout) {
+        ComicLayout.strip => ComicReadingMode.webtoon,
+        ComicLayout.spread => ComicReadingMode.doublePage,
+        _ => ComicReadingMode.singlePage,
+      },
+      initialDirection: comicPrefs.layout == ComicLayout.rightToLeft
+          ? ComicReadingDirection.rtl
+          : ComicReadingDirection.ltr,
+      initialPaperTheme:
+          ComicPaperThemePresetMapper.fromPreset(comicPrefs.paperTheme),
+      coverSinglePage: comicPrefs.singleCover,
+      showCornerPageBadge: comicPrefs.showCornerPageBadge,
+      duoIntimateEffectsEnabled:
+          _roomPreferences.value.duoIntimateEffectsEnabled,
+      onShowCornerPageBadgeChanged: (v) => unawaited(
+        _updateComicPreferences(
+          _effectiveComicPreferences.copyWith(showCornerPageBadge: v),
+        ),
+      ),
+      onPaperThemeChanged: (theme) => unawaited(
+        _updateComicPreferences(
+          _effectiveComicPreferences.copyWith(paperTheme: theme.toPreset()),
+        ),
+      ),
       onUserViewportChanged: (chId, pageIdx, ratio) {
         _comicHub.recordReadingProgress(
           comic: comic,
@@ -1193,10 +1325,29 @@ class _HomeHubPageState extends State<HomeHubPage> {
         ),
       ),
     );
-    final updatedMode = adapter.readingMode;
+    final updatedLayout = switch (adapter.readingMode) {
+      ComicReadingMode.webtoon => ComicLayout.strip,
+      ComicReadingMode.doublePage => ComicLayout.spread,
+      ComicReadingMode.singlePage =>
+        adapter.direction == ComicReadingDirection.rtl
+            ? ComicLayout.rightToLeft
+            : ComicLayout.leftToRight,
+    };
+    final updatedSingleCover = adapter.coverSinglePage;
     adapter.dispose();
-    if (mounted && _preferredReadingMode != updatedMode) {
-      unawaited(_setPreferredReadingMode(updatedMode));
+    if (mounted) {
+      final current = _effectiveComicPreferences;
+      if (current.layout != updatedLayout ||
+          current.singleCover != updatedSingleCover) {
+        unawaited(
+          _updateComicPreferences(
+            current.copyWith(
+              layout: updatedLayout,
+              singleCover: updatedSingleCover,
+            ),
+          ),
+        );
+      }
     }
   }
 
@@ -1374,9 +1525,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
           label: Text('发现'),
         ),
         NavigationRailDestination(
-          icon: Icon(Icons.people_outline_rounded),
-          selectedIcon: Icon(Icons.people_rounded),
-          label: Text('同看'),
+          icon: Icon(Icons.meeting_room_outlined),
+          selectedIcon: Icon(Icons.meeting_room_rounded),
+          label: Text('房间'),
         ),
         NavigationRailDestination(
           icon: Icon(Icons.extension_outlined),
@@ -1482,9 +1633,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
               label: '发现',
             ),
             NavigationDestination(
-              icon: Icon(Icons.people_outline_rounded),
-              selectedIcon: Icon(Icons.people_rounded),
-              label: '同看',
+              icon: Icon(Icons.meeting_room_outlined),
+              selectedIcon: Icon(Icons.meeting_room_rounded),
+              label: '房间',
             ),
             NavigationDestination(
               icon: Icon(Icons.extension_outlined),
@@ -1589,11 +1740,28 @@ class _HomeHubPageState extends State<HomeHubPage> {
           isDesktop: isDesktop,
           isCompactLandscape: isCompactLandscape,
         ),
-      _HomeTab.together => _buildTogetherTab(
-          context,
+      _HomeTab.rooms => RoomsHubPage(
+          rooms: _rooms,
+          loadingSummaries: _loadingRoomSummaries,
+          busy: _busy,
           isDesktop: isDesktop,
           isCompactLandscape: isCompactLandscape,
           hasServerUrl: hasServerUrl,
+          offlineMode: _roomsOfflineMode,
+          defaultNickname: _nickname,
+          errorText: _roomsError,
+          serverStatusCapsule: _buildServerStatusCapsule(
+            context,
+            hasServerUrl: hasServerUrl,
+          ),
+          mobileThemeToggle:
+              isDesktop ? null : _buildThemeToggleButton(context),
+          onRefresh: () => _refreshRooms(fetchSummaries: true),
+          onCreateRoom: _createRoom,
+          onJoinRoom: _joinRoom,
+          onEnterRoom: _enterRoom,
+          onLeaveRoom: _leaveRoom,
+          onCopyInviteCode: (code) => unawaited(_copyCode(code, label: '邀请码')),
         ),
       _HomeTab.sources => PluginHubPanel(
           pluginHub: _pluginHub,
@@ -1608,10 +1776,34 @@ class _HomeHubPageState extends State<HomeHubPage> {
           onOpenComicDetail: (comic) => unawaited(_openComicDetail(comic)),
           onOpenComicReader: (comic) => unawaited(_openComicReader(comic)),
         ),
-      _HomeTab.settings => _buildSettingsView(
-          context,
+      _HomeTab.settings => SettingsHubPage(
           isDesktop: isDesktop,
           isCompactLandscape: isCompactLandscape,
+          deviceId: widget.deviceId,
+          themeController: widget.themeController,
+          gridDensity: _gridDensity,
+          onGridDensityChanged: (d) => unawaited(_setGridDensity(d)),
+          videoPreferences: _videoPreferences,
+          comicPreferences: _effectiveComicPreferences,
+          onComicPreferencesChanged: (p) =>
+              unawaited(_updateComicPreferences(p)),
+          onResetComicPreferences: () =>
+              unawaited(_updateComicPreferences(const ComicPreferences())),
+          roomPreferences: _roomPreferences,
+          effectiveServerUrl: _serverUrl,
+          effectiveNickname: _nickname,
+          onOpenSyncConnectionDialog: () => unawaited(_openSyncSettings()),
+          soloHistoryCount: _recentHistory.length,
+          comicShelfCount: _comicHub.shelfComics.length,
+          savedRoomsCount: _rooms.length,
+          onClearSavedRooms: _clearAllSavedRooms,
+          mobileThemeToggle:
+              isDesktop ? null : _buildThemeToggleButton(context),
+          externalRefreshListenable: Listenable.merge([
+            _settingsChangeTick,
+            if (widget.syncSession.localComic != null)
+              widget.syncSession.localComic!,
+          ]),
         ),
     };
   }
@@ -2677,421 +2869,6 @@ class _HomeHubPageState extends State<HomeHubPage> {
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 16,
           vertical: 11,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTogetherTab(
-    BuildContext context, {
-    required bool isDesktop,
-    required bool isCompactLandscape,
-    required bool hasServerUrl,
-  }) {
-    final theme = Theme.of(context);
-    final horizontalPad = isDesktop ? 36.0 : 20.0;
-    final topPad = isCompactLandscape ? 16.0 : 28.0;
-    final bottomPad = isCompactLandscape ? 20.0 : 36.0;
-
-    final duoCard = PrivateDuoCard(
-      boundSpace: _boundDuo,
-      busy: _busy,
-      defaultNickname: _nickname,
-      errorText: _duoError,
-      onCreateDuo: _createDuoSpace,
-      onJoinDuoByCode: (config) => _joinSpaceByCode(config, isDuo: true),
-      onResumeBoundDuo: _resumeBoundDuo,
-      onCopyInviteCode: _boundDuo?.inviteCode != null
-          ? () => _copyCode(_boundDuo!.inviteCode!, label: '邀请码')
-          : null,
-      onResetBoundDuo: _boundDuo == null
-          ? null
-          : () => setState(() {
-                _boundDuo = null;
-                _lastDuoCreds = null;
-              }),
-    );
-
-    final partyCard = PartyRoomCard(
-      busy: _busy,
-      defaultNickname: _nickname,
-      errorText: _partyError,
-      activePartyCode: _lastPartyCreds?.inviteCode,
-      activePartyName: _lastPartyCreds?.spaceName,
-      onJoinByCode: (config) => _joinSpaceByCode(config, isDuo: false),
-      onCreateParty: _createPartyRoom,
-      onCopyActivePartyCode: _lastPartyCreds?.inviteCode != null
-          ? () => _copyCode(_lastPartyCreds!.inviteCode!, label: '房间码')
-          : null,
-      onReenterParty: _lastPartyCreds != null ? _reenterLastParty : null,
-    );
-
-    return SingleChildScrollView(
-      padding:
-          EdgeInsets.fromLTRB(horizontalPad, topPad, horizontalPad, bottomPad),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1080),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Text('同看', style: theme.textTheme.headlineSmall),
-                  const Spacer(),
-                  _buildServerStatusCapsule(
-                    context,
-                    hasServerUrl: hasServerUrl,
-                  ),
-                  if (!isDesktop) ...[
-                    const SizedBox(width: 8),
-                    _buildThemeToggleButton(context),
-                  ],
-                ],
-              ),
-              SizedBox(height: isCompactLandscape ? 20 : 32),
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  if (constraints.maxWidth >= 680) {
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(child: duoCard),
-                        const SizedBox(width: 24),
-                        Expanded(child: partyCard),
-                      ],
-                    );
-                  }
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      duoCard,
-                      const SizedBox(height: 20),
-                      partyCard,
-                    ],
-                  );
-                },
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSettingsView(
-    BuildContext context, {
-    required bool isDesktop,
-    required bool isCompactLandscape,
-  }) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final tokens = context.cadence;
-    final themeCtrl = widget.themeController;
-    final selectedMode = themeCtrl?.themeMode ??
-        (theme.brightness == Brightness.dark
-            ? ThemeMode.dark
-            : ThemeMode.light);
-    final horizontalPad = isDesktop ? 28.0 : 16.0;
-    final topPad = isCompactLandscape ? 10.0 : 16.0;
-    final bottomPad = isCompactLandscape ? 20.0 : 36.0;
-
-    return SingleChildScrollView(
-      padding:
-          EdgeInsets.fromLTRB(horizontalPad, topPad, horizontalPad, bottomPad),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 680),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Text('设置', style: theme.textTheme.headlineSmall),
-                  const Spacer(),
-                  if (!isDesktop) _buildThemeToggleButton(context),
-                ],
-              ),
-              const SizedBox(height: 22),
-              Padding(
-                padding: const EdgeInsets.only(left: 4, bottom: 8),
-                child: Text(
-                  '外观',
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: colorScheme.primary,
-                  ),
-                ),
-              ),
-              Material(
-                color: colorScheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(16),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('主题模式', style: theme.textTheme.bodyMedium),
-                          const SizedBox(height: 12),
-                          SizedBox(
-                            width: double.infinity,
-                            child: SegmentedButton<ThemeMode>(
-                              key: const ValueKey(
-                                'settings_theme_mode_segmented',
-                              ),
-                              segments: const [
-                                ButtonSegment<ThemeMode>(
-                                  value: ThemeMode.system,
-                                  icon: Icon(
-                                    Icons.brightness_auto_outlined,
-                                    size: 17,
-                                  ),
-                                  label: Text('跟随系统'),
-                                ),
-                                ButtonSegment<ThemeMode>(
-                                  value: ThemeMode.light,
-                                  icon: Icon(
-                                    Icons.light_mode_outlined,
-                                    size: 17,
-                                  ),
-                                  label: Text('明亮'),
-                                ),
-                                ButtonSegment<ThemeMode>(
-                                  value: ThemeMode.dark,
-                                  icon: Icon(
-                                    Icons.dark_mode_outlined,
-                                    size: 17,
-                                  ),
-                                  label: Text('暗黑'),
-                                ),
-                              ],
-                              selected: {selectedMode},
-                              onSelectionChanged: themeCtrl == null
-                                  ? null
-                                  : (selection) {
-                                      unawaited(
-                                        themeCtrl.setThemeMode(selection.first),
-                                      );
-                                    },
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Divider(height: 1, indent: 16, endIndent: 16),
-                    Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('书架网格密度', style: theme.textTheme.bodyMedium),
-                          const SizedBox(height: 12),
-                          SizedBox(
-                            width: double.infinity,
-                            child: SegmentedButton<CadenceGridDensity>(
-                              key: const ValueKey(
-                                'settings_grid_density_segmented',
-                              ),
-                              showSelectedIcon: false,
-                              segments: [
-                                for (final d in CadenceGridDensity.values)
-                                  ButtonSegment<CadenceGridDensity>(
-                                    value: d,
-                                    label: Text(d.label),
-                                  ),
-                              ],
-                              selected: {_gridDensity},
-                              onSelectionChanged: (sel) =>
-                                  unawaited(_setGridDensity(sel.first)),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 24),
-              Padding(
-                padding: const EdgeInsets.only(left: 4, bottom: 8),
-                child: Text(
-                  '阅读与播放',
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: colorScheme.primary,
-                  ),
-                ),
-              ),
-              Material(
-                color: colorScheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(16),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('默认阅读方式', style: theme.textTheme.bodyMedium),
-                          const SizedBox(height: 10),
-                          SizedBox(
-                            width: double.infinity,
-                            child: SegmentedButton<ComicReadingMode>(
-                              key: const ValueKey(
-                                'settings_reading_mode_segmented',
-                              ),
-                              showSelectedIcon: false,
-                              segments: const [
-                                ButtonSegment(
-                                  value: ComicReadingMode.webtoon,
-                                  label: Text('条漫'),
-                                ),
-                                ButtonSegment(
-                                  value: ComicReadingMode.singlePage,
-                                  label: Text('单页'),
-                                ),
-                                ButtonSegment(
-                                  value: ComicReadingMode.doublePage,
-                                  label: Text('双页'),
-                                ),
-                              ],
-                              selected: {_effectiveReadingMode},
-                              onSelectionChanged: (sel) => unawaited(
-                                _setPreferredReadingMode(sel.first),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Divider(height: 1, indent: 16, endIndent: 16),
-                    SwitchListTile(
-                      key: const ValueKey('settings_corner_badge_switch'),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 2,
-                      ),
-                      secondary: const Icon(Icons.pin_outlined),
-                      title: const Text('沉浸态显示角落页码微标'),
-                      subtitle: const Text('收起 HUD 时在角落保留轻淡页码'),
-                      value: _preferredCornerBadge,
-                      onChanged: (v) => unawaited(_setPreferredCornerBadge(v)),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 24),
-              Padding(
-                padding: const EdgeInsets.only(left: 4, bottom: 8),
-                child: Text(
-                  '同看服务',
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: colorScheme.primary,
-                  ),
-                ),
-              ),
-              Material(
-                color: colorScheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(16),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  children: [
-                    ListTile(
-                      onTap: _openSyncSettings,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 4,
-                      ),
-                      leading: const Icon(Icons.person_outline_rounded),
-                      title: const Text('默认昵称'),
-                      subtitle: Text(_nickname),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                    ),
-                    const Divider(height: 1, indent: 16, endIndent: 16),
-                    ListTile(
-                      onTap: _openSyncSettings,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 4,
-                      ),
-                      leading: const Icon(Icons.dns_outlined),
-                      title: const Text('同步服务器地址'),
-                      subtitle: Text(
-                        _serverUrl.trim().isEmpty ? '未配置' : _serverUrl,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 24),
-              Padding(
-                padding: const EdgeInsets.only(left: 4, bottom: 8),
-                child: Text(
-                  '关于',
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: colorScheme.primary,
-                  ),
-                ),
-              ),
-              Material(
-                color: colorScheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(16),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  children: [
-                    ListTile(
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 6,
-                      ),
-                      leading: Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: colorScheme.primary,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Icon(
-                          Icons.play_arrow_rounded,
-                          color: colorScheme.onPrimary,
-                          size: 20,
-                        ),
-                      ),
-                      title: const Text('Cadence'),
-                      subtitle: const Text('跨端同步影音与漫画播放器'),
-                      trailing: Text(
-                        'v0.3',
-                        style: CadenceTypography.tabular(
-                          theme.textTheme.labelMedium ?? const TextStyle(),
-                        ),
-                      ),
-                    ),
-                    const Divider(height: 1, indent: 16, endIndent: 16),
-                    ListTile(
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 2,
-                      ),
-                      title: const Text('设备标识'),
-                      trailing: Text(
-                        widget.deviceId,
-                        style: CadenceTypography.tabular(
-                          theme.textTheme.bodySmall ??
-                              CadenceTypography.labelCaption(tokens),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
         ),
       ),
     );

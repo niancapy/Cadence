@@ -94,6 +94,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
 
   bool _hudVisible = true;
   bool _pinPlacementMode = false;
+  bool _duoReactionsOpen = false;
   ComicReaderDrawerKind _desktopDrawer = ComicReaderDrawerKind.none;
   ({
     ComicReadingContext context,
@@ -160,7 +161,10 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
 
   void _onAdapterChanged() {
     if (!_draftValid) _pendingPinAnchor = null;
-    if (widget.adapter.syncState.isSolo) _pinPlacementMode = false;
+    if (widget.adapter.syncState.isSolo) {
+      _pinPlacementMode = false;
+      _duoReactionsOpen = false;
+    }
     _applyRequestedViewport();
     if (!mounted) return;
     setState(() {});
@@ -469,8 +473,15 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                           adapter: adapter,
                           hudVisible: _hudVisible,
                           pinPlacementActive: _pinPlacementMode,
+                          duoReactionsOpen: _duoReactionsOpen,
                           onBack: () => Navigator.of(themedCtx).maybePop(),
                           onTogglePinPlacement: _togglePlacement,
+                          onToggleDuoReactions: sync.isDuo
+                              ? () => setState(
+                                    () =>
+                                        _duoReactionsOpen = !_duoReactionsOpen,
+                                  )
+                              : null,
                           onOpenChapters: () => unawaited(
                             _openDrawer(ComicReaderDrawerKind.chapters),
                           ),

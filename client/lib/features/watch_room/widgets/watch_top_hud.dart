@@ -12,13 +12,16 @@ class WatchTopHud extends StatelessWidget {
   final String? displayControlMode;
   final int pokeCooldownSeconds;
   final bool bubblesHidden;
+  final bool duoReactionsOpen;
   final VoidCallback onBack;
   final VoidCallback onOpenHotPromote;
   final VoidCallback onOpenEpisodes;
   final VoidCallback onTriggerPoke;
+  final VoidCallback? onToggleDuoReactions;
   final VoidCallback onDetachToSolo;
   final VoidCallback onCopyCode;
   final VoidCallback onOpenMembers;
+  final VoidCallback? onOpenRoomSettings;
   final VoidCallback onToggleBubbles;
   final VoidCallback? onToggleControlMode;
 
@@ -29,13 +32,16 @@ class WatchTopHud extends StatelessWidget {
     this.displayControlMode,
     required this.pokeCooldownSeconds,
     required this.bubblesHidden,
+    this.duoReactionsOpen = false,
     required this.onBack,
     required this.onOpenHotPromote,
     required this.onOpenEpisodes,
     required this.onTriggerPoke,
+    this.onToggleDuoReactions,
     required this.onDetachToSolo,
     required this.onCopyCode,
     required this.onOpenMembers,
+    this.onOpenRoomSettings,
     required this.onToggleBubbles,
     this.onToggleControlMode,
   });
@@ -135,6 +141,21 @@ class WatchTopHud extends StatelessWidget {
       onTap: pokeCooldownSeconds > 0 ? null : onTriggerPoke,
     );
 
+    final reactionWidget = onToggleDuoReactions == null
+        ? null
+        : _HudPill(
+            key: const ValueKey('watch_duo_reaction_toggle_btn'),
+            icon: duoReactionsOpen
+                ? Icons.favorite_rounded
+                : Icons.favorite_border_rounded,
+            iconColor: _hudDuoAccent,
+            label: '心意',
+            borderColor: duoReactionsOpen
+                ? _hudDuoAccent
+                : _hudDuoAccent.withValues(alpha: 0.4),
+            onTap: onToggleDuoReactions,
+          );
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final isNarrow = constraints.maxWidth < 560;
@@ -185,6 +206,7 @@ class WatchTopHud extends StatelessWidget {
                 children: [
                   statusWidget,
                   pokeWidget,
+                  if (reactionWidget != null) reactionWidget,
                 ],
               ),
             ],
@@ -221,6 +243,10 @@ class WatchTopHud extends StatelessWidget {
             ),
             const SizedBox(width: 8),
             pokeWidget,
+            if (reactionWidget != null) ...[
+              const SizedBox(width: 6),
+              reactionWidget,
+            ],
             const SizedBox(width: 4),
             _HudIconButton(
               key: const ValueKey('watch_episodes_btn'),
@@ -340,12 +366,27 @@ class WatchTopHud extends StatelessWidget {
               key: const ValueKey('watch_party_control_mode_btn'),
               icon: isHostOnly ? Icons.shield_outlined : Icons.sync_alt_rounded,
               iconColor: isHostOnly ? _hudWarning : _hudPartyAccent,
-              label: isHostOnly ? '房主控场' : '自由协同',
-              onTap: session.isHost
+              label: isHostOnly ? '主持人模式' : '共同操作',
+              onTap: session.canManageRoom
                   ? (onToggleControlMode ?? session.toggleControlMode)
                   : null,
             ),
-            if (session.isHost)
+            if (session.presenterMember != null)
+              _HudPill(
+                key: const ValueKey('watch_party_presenter_pill'),
+                icon: Icons.record_voice_over_outlined,
+                iconColor: _hudPartyAccent,
+                label: '主持：${session.presenterMember!.nickname}',
+                onTap: onOpenMembers,
+              ),
+            if (session.canManageRoom && onOpenRoomSettings != null)
+              _HudIconButton(
+                key: const ValueKey('watch_party_settings_btn'),
+                icon: Icons.tune_rounded,
+                tooltip: '房间设置',
+                onTap: onOpenRoomSettings!,
+              ),
+            if (session.canManageRoom)
               _HudPill(
                 key: const ValueKey('watch_party_lock_btn'),
                 icon: session.isRoomLocked

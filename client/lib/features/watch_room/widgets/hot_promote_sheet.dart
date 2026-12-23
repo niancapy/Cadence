@@ -21,6 +21,8 @@ class HotPromotePanel extends StatefulWidget {
     required String serverUrl,
     required String nickname,
     required int maxMembers,
+    String spaceName,
+    String description,
     String? controlMode,
   }) onPromote;
 
@@ -47,9 +49,12 @@ class HotPromotePanel extends StatefulWidget {
 class _HotPromotePanelState extends State<HotPromotePanel> {
   late final TextEditingController _serverCtrl;
   late final TextEditingController _nicknameCtrl;
+  final TextEditingController _roomNameCtrl = TextEditingController();
+  final TextEditingController _roomDescCtrl = TextEditingController();
   int _partyMaxMembers = 8;
   String _partyControlMode = 'CO_CONTROL';
   bool _showServerFields = false;
+  String? _validationError;
 
   @override
   void initState() {
@@ -63,7 +68,39 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
   void dispose() {
     _serverCtrl.dispose();
     _nicknameCtrl.dispose();
+    _roomNameCtrl.dispose();
+    _roomDescCtrl.dispose();
     super.dispose();
+  }
+
+  void _submit(SessionMode targetMode) {
+    final name = roomText(_roomNameCtrl.text.trim(), 40);
+    if (name == null) {
+      setState(() => _validationError = '房间名需为 40 字以内纯文本，不含链接或换行');
+      return;
+    }
+    final desc = targetMode == SessionMode.partyRoom
+        ? roomText(_roomDescCtrl.text.trim(), 160)
+        : '';
+    if (desc == null) {
+      setState(() => _validationError = '房间描述需为 160 字以内纯文本，不含链接或换行');
+      return;
+    }
+    setState(() => _validationError = null);
+    final nick = _nicknameCtrl.text.trim();
+    widget.onPromote(
+      targetMode: targetMode,
+      serverUrl: _serverCtrl.text.trim(),
+      nickname: nick.isEmpty
+          ? (targetMode == SessionMode.duoPrivate ? '我' : '房主')
+          : nick,
+      maxMembers: targetMode == SessionMode.duoPrivate ? 2 : _partyMaxMembers,
+      spaceName: name,
+      description: desc,
+      controlMode: targetMode == SessionMode.partyRoom
+          ? _partyControlMode
+          : null,
+    );
   }
 
   @override
@@ -154,7 +191,24 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                   ],
                 ),
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 14),
+              TextField(
+                key: const ValueKey('hot_promote_name_input'),
+                controller: _roomNameCtrl,
+                maxLength: 40,
+                onChanged: (_) {
+                  if (_validationError != null) {
+                    setState(() => _validationError = null);
+                  }
+                },
+                decoration: const InputDecoration(
+                  labelText: '房间名（可选）',
+                  hintText: '留空使用默认房间名',
+                  isDense: true,
+                  counterText: '',
+                ),
+              ),
+              const SizedBox(height: 14),
               if (widget.mediaLoading) ...[
                 Container(
                   key: const ValueKey('hot_promote_media_loading'),
@@ -225,18 +279,11 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                 icon: Icons.favorite_outline_rounded,
                 badgeBackground: colorScheme.tertiaryContainer,
                 badgeForeground: colorScheme.onTertiaryContainer,
-                title: '私密双人空间',
-                subtitle: '两人专属，配对后永久锁房',
-                actionLabel: widget.mediaLoading ? '正在加载所选剧集…' : '创建并邀请',
+                title: '情侣房',
+                subtitle: '双人专属，成团即锁房，含专属亲密互动',
+                actionLabel: widget.mediaLoading ? '正在加载所选剧集…' : '创建情侣房并邀请',
                 busy: submitDisabled,
-                onTap: () => widget.onPromote(
-                  targetMode: SessionMode.duoPrivate,
-                  serverUrl: _serverCtrl.text.trim(),
-                  nickname: _nicknameCtrl.text.trim().isEmpty
-                      ? '我'
-                      : _nicknameCtrl.text.trim(),
-                  maxMembers: 2,
-                ),
+                onTap: () => _submit(SessionMode.duoPrivate),
               ),
               const SizedBox(height: 14),
               _PromoteOptionCard(
@@ -244,15 +291,32 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                 icon: Icons.groups_outlined,
                 badgeBackground: colorScheme.secondaryContainer,
                 badgeForeground: colorScheme.onSecondaryContainer,
-                title: '好友放映厅',
-                subtitle: '多人实时同看，灵活控场',
+                title: '多人房',
+                subtitle: '邀请码可复用，支持房主设置与主持人移交',
                 actionLabel: widget.mediaLoading
                     ? '正在加载所选剧集…'
-                    : '创建 $_partyMaxMembers 人放映厅',
+                    : '创建 $_partyMaxMembers 人多人房',
                 busy: submitDisabled,
                 extraContent: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    TextField(
+                      key: const ValueKey('hot_promote_desc_input'),
+                      controller: _roomDescCtrl,
+                      maxLength: 160,
+                      onChanged: (_) {
+                        if (_validationError != null) {
+                          setState(() => _validationError = null);
+                        }
+                      },
+                      decoration: const InputDecoration(
+                        labelText: '房间描述（可选）',
+                        hintText: '一句话简介',
+                        isDense: true,
+                        counterText: '',
+                      ),
+                    ),
+                    const SizedBox(height: 10),
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
@@ -279,14 +343,14 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                           ButtonSegment<String>(
                             value: 'CO_CONTROL',
                             label: Text(
-                              '自由协同',
+                              '共同操作',
                               key: ValueKey('hot_promote_mode_co_control'),
                             ),
                           ),
                           ButtonSegment<String>(
                             value: 'HOST_ONLY',
                             label: Text(
-                              '房主控场',
+                              '主持人模式',
                               key: ValueKey('hot_promote_mode_host_only'),
                             ),
                           ),
@@ -298,17 +362,9 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                     ),
                   ],
                 ),
-                onTap: () => widget.onPromote(
-                  targetMode: SessionMode.partyRoom,
-                  serverUrl: _serverCtrl.text.trim(),
-                  nickname: _nicknameCtrl.text.trim().isEmpty
-                      ? '房主'
-                      : _nicknameCtrl.text.trim(),
-                  maxMembers: _partyMaxMembers,
-                  controlMode: _partyControlMode,
-                ),
+                onTap: () => _submit(SessionMode.partyRoom),
               ),
-              if (widget.errorText != null) ...[
+              if (_validationError != null || widget.errorText != null) ...[
                 const SizedBox(height: 14),
                 Container(
                   width: double.infinity,
@@ -318,7 +374,7 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
-                    widget.errorText!,
+                    _validationError ?? widget.errorText!,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: colorScheme.onErrorContainer,
                     ),

@@ -1,6 +1,7 @@
 import '../../../core/protocol/ws_models.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
+import '../../rooms/widgets/duo_reaction_widgets.dart';
 import '../comic_reader_adapter.dart';
 import '../comic_ui_models.dart';
 
@@ -16,8 +17,10 @@ class ComicReaderTopHudColumn extends StatelessWidget {
   final ComicReaderAdapter adapter;
   final bool hudVisible;
   final bool pinPlacementActive;
+  final bool duoReactionsOpen;
   final VoidCallback onBack;
   final VoidCallback onTogglePinPlacement;
+  final VoidCallback? onToggleDuoReactions;
   final VoidCallback onOpenChapters;
   final VoidCallback onOpenSettings;
   final VoidCallback onOpenSpace;
@@ -27,8 +30,10 @@ class ComicReaderTopHudColumn extends StatelessWidget {
     required this.adapter,
     required this.hudVisible,
     required this.pinPlacementActive,
+    this.duoReactionsOpen = false,
     required this.onBack,
     required this.onTogglePinPlacement,
+    this.onToggleDuoReactions,
     required this.onOpenChapters,
     required this.onOpenSettings,
     required this.onOpenSpace,
@@ -166,6 +171,67 @@ class ComicReaderTopHudColumn extends StatelessWidget {
           )
         : null;
 
+    final allOfflineBanner = (!sync.isSolo && sync.pauseReason == 'ALL_OFFLINE')
+        ? Container(
+            key: const ValueKey('comic_all_offline_pause_pill'),
+            padding: EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: isCompactHeight ? 4 : 6,
+            ),
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: tokens.semanticWarning.withValues(alpha: 0.45),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.pause_circle_outline_rounded,
+                  size: 14,
+                  color: tokens.semanticWarning,
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    '所有成员离线已自动暂停，等待续播',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: colorScheme.onSurface,
+                      fontSize: isCompactHeight ? 11.5 : null,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          )
+        : null;
+
+    final presenterControlHint = (sync.isParty && !sync.canControlRoom)
+        ? Container(
+            key: const ValueKey('comic_presenter_control_hint'),
+            padding: EdgeInsets.symmetric(
+              horizontal: 11,
+              vertical: isCompactHeight ? 3 : 5,
+            ),
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerHigh.withValues(alpha: 0.92),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              '由 ${sync.presenterMember?.nickname ?? '主持人'} 主持中 · 翻页仅本地生效',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+          )
+        : null;
+
     final pinHint = pinPlacementActive
         ? Container(
             key: const ValueKey('comic_pin_mode_hint'),
@@ -275,7 +341,7 @@ class ComicReaderTopHudColumn extends StatelessWidget {
                               if (inlineModeStrip && !sync.isSolo) ...[
                                 const SizedBox(width: 8),
                                 Flexible(
-                                  flex: isCompactHeight ? 2 : 0,
+                                  flex: 2,
                                   child: SingleChildScrollView(
                                     scrollDirection: Axis.horizontal,
                                     child:
@@ -371,9 +437,40 @@ class ComicReaderTopHudColumn extends StatelessWidget {
               ),
             ),
           ),
+          if (sync.isDuo && duoReactionsOpen)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+              child: Align(
+                alignment: Alignment.topRight,
+                child: DuoReactionQuickBar(
+                  cinemaStyle: false,
+                  onSendReaction: (kind, {text = ''}) {
+                    adapter.sendDuoReaction(kind, text: text);
+                    if (kind != DuoReactionKind.whisper) {
+                      onToggleDuoReactions?.call();
+                    }
+                  },
+                  onClose: onToggleDuoReactions,
+                ),
+              ),
+            ),
+          if (sync.isDuo && adapter.activeDuoReactions.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+              child: Align(
+                alignment: Alignment.topRight,
+                child: DuoReactionOverlay(
+                  reactions: adapter.activeDuoReactions,
+                  effectsEnabled: adapter.duoIntimateEffectsEnabled,
+                  cinemaStyle: false,
+                ),
+              ),
+            ),
           if (isCompactHeight) ...[
             if (reconnectPill != null ||
                 pokeToast != null ||
+                allOfflineBanner != null ||
+                presenterControlHint != null ||
                 chapterSwitchBanner != null ||
                 pinHint != null)
               Padding(
@@ -385,6 +482,8 @@ class ComicReaderTopHudColumn extends StatelessWidget {
                   runSpacing: 4,
                   children: [
                     if (reconnectPill != null) reconnectPill,
+                    if (allOfflineBanner != null) allOfflineBanner,
+                    if (presenterControlHint != null) presenterControlHint,
                     if (pokeToast != null) pokeToast,
                     if (chapterSwitchBanner != null) chapterSwitchBanner,
                     if (pinHint != null) pinHint,
@@ -396,6 +495,16 @@ class ComicReaderTopHudColumn extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                 child: Center(child: reconnectPill),
+              ),
+            if (allOfflineBanner != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                child: Center(child: allOfflineBanner),
+              ),
+            if (presenterControlHint != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                child: Center(child: presenterControlHint),
               ),
             if (pokeToast != null)
               Padding(
@@ -519,7 +628,7 @@ class ComicReaderTopHudColumn extends StatelessWidget {
           },
         ),
         const SizedBox(width: 4),
-        if (sync.isDuo)
+        if (sync.isDuo) ...[
           ActionChip(
             key: const ValueKey('comic_duo_poke_btn'),
             visualDensity: VisualDensity.compact,
@@ -532,6 +641,22 @@ class ComicReaderTopHudColumn extends StatelessWidget {
             onPressed:
                 adapter.pokeCooldownSeconds > 0 ? null : adapter.sendDuoPoke,
           ),
+          if (onToggleDuoReactions != null) ...[
+            const SizedBox(width: 4),
+            ActionChip(
+              key: const ValueKey('comic_duo_reaction_toggle_btn'),
+              visualDensity: VisualDensity.compact,
+              avatar: Icon(
+                duoReactionsOpen
+                    ? Icons.favorite_rounded
+                    : Icons.favorite_border_rounded,
+                size: 15,
+              ),
+              label: const Text('心意'),
+              onPressed: onToggleDuoReactions,
+            ),
+          ],
+        ],
         const SizedBox(width: 4),
         ActionChip(
           key: const ValueKey('comic_pin_place_btn'),
@@ -1729,53 +1854,11 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
     final sync = adapter.syncState;
 
     if (sync.isSolo) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainer,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Text(
-              '当前进度：${adapter.comic.title} · ${adapter.currentChapter.title} · 第 ${adapter.currentPageIndex + 1} 页',
-              style: CadenceTypography.tabular(
-                theme.textTheme.bodySmall ?? const TextStyle(),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            key: const ValueKey('comic_promote_duo_btn'),
-            onPressed: () async {
-              await adapter.promoteToCoRead(
-                targetMode: SessionMode.duoPrivate,
-                serverUrl: widget.serverBaseUrl,
-                nickname: widget.nickname,
-                maxMembers: 2,
-              );
-              widget.onClose();
-            },
-            icon: const Icon(Icons.favorite_outline_rounded, size: 18),
-            label: const Text('热升级为私密双人共读'),
-          ),
-          const SizedBox(height: 10),
-          FilledButton.tonalIcon(
-            key: const ValueKey('comic_promote_party_btn'),
-            onPressed: () async {
-              await adapter.promoteToCoRead(
-                targetMode: SessionMode.partyRoom,
-                serverUrl: widget.serverBaseUrl,
-                nickname: widget.nickname,
-                maxMembers: 8,
-              );
-              widget.onClose();
-            },
-            icon: const Icon(Icons.groups_outlined, size: 18),
-            label: const Text('热升级为好友多人共读'),
-          ),
-        ],
+      return _ComicPromoteForm(
+        adapter: adapter,
+        serverBaseUrl: widget.serverBaseUrl,
+        nickname: widget.nickname,
+        onDone: widget.onClose,
       );
     }
 
@@ -1794,9 +1877,18 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
               Text(
                 sync.spaceName.isNotEmpty
                     ? sync.spaceName
-                    : (sync.isDuo ? '私密双人空间' : '好友共读房'),
+                    : (sync.isDuo ? '情侣房' : '多人房'),
                 style: theme.textTheme.titleSmall,
               ),
+              if (sync.roomDescription.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  sync.roomDescription,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
               if (sync.inviteCode != null && sync.inviteCode!.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Text(
@@ -1808,7 +1900,7 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
               ],
               const SizedBox(height: 6),
               Text(
-                '当前同步方式：${sync.followMode.labelFor(sync.mode)}',
+                '当前同步方式：${sync.followMode.labelFor(sync.mode)}${sync.isParty ? ' · ${sync.controlMode == 'HOST_ONLY' ? '主持人模式' : '共同操作'}' : ''}',
                 style: theme.textTheme.bodySmall,
               ),
             ],
@@ -1832,6 +1924,10 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
           selected: {sync.followMode},
           onSelectionChanged: (sel) => adapter.requestFollowMode(sel.first),
         ),
+        if (sync.isParty) ...[
+          const SizedBox(height: 18),
+          _ComicPartyManageEmbedded(adapter: adapter),
+        ],
         const SizedBox(height: 20),
         OutlinedButton.icon(
           key: const ValueKey('comic_detach_solo_btn'),
@@ -1843,6 +1939,390 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
           label: const Text('退回单人阅读'),
         ),
       ],
+    );
+  }
+}
+
+class _ComicPromoteForm extends StatefulWidget {
+  final ComicReaderAdapter adapter;
+  final String serverBaseUrl;
+  final String nickname;
+  final VoidCallback onDone;
+
+  const _ComicPromoteForm({
+    required this.adapter,
+    required this.serverBaseUrl,
+    required this.nickname,
+    required this.onDone,
+  });
+
+  @override
+  State<_ComicPromoteForm> createState() => _ComicPromoteFormState();
+}
+
+class _ComicPromoteFormState extends State<_ComicPromoteForm> {
+  final _nameCtrl = TextEditingController();
+  final _descCtrl = TextEditingController();
+  String _partyControlMode = 'CO_CONTROL';
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _descCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final adapter = widget.adapter;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: colorScheme.surfaceContainer,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Text(
+            '当前进度：${adapter.comic.title} · ${adapter.currentChapter.title} · 第 ${adapter.currentPageIndex + 1} 页',
+            style: CadenceTypography.tabular(
+              theme.textTheme.bodySmall ?? const TextStyle(),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          key: const ValueKey('comic_promote_name_input'),
+          controller: _nameCtrl,
+          maxLength: 40,
+          decoration: const InputDecoration(
+            labelText: '房间名（可选）',
+            hintText: '留空使用默认名称',
+            isDense: true,
+            counterText: '',
+          ),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          key: const ValueKey('comic_promote_desc_input'),
+          controller: _descCtrl,
+          maxLength: 160,
+          decoration: const InputDecoration(
+            labelText: '多人房描述（可选）',
+            hintText: '一句话简介',
+            isDense: true,
+            counterText: '',
+          ),
+        ),
+        const SizedBox(height: 12),
+        SegmentedButton<String>(
+          key: const ValueKey('comic_promote_control_mode_segmented'),
+          showSelectedIcon: false,
+          style: const ButtonStyle(visualDensity: VisualDensity.compact),
+          segments: const [
+            ButtonSegment(value: 'CO_CONTROL', label: Text('共同操作')),
+            ButtonSegment(value: 'HOST_ONLY', label: Text('主持人模式')),
+          ],
+          selected: {_partyControlMode},
+          onSelectionChanged: (sel) =>
+              setState(() => _partyControlMode = sel.first),
+        ),
+        const SizedBox(height: 14),
+        FilledButton.icon(
+          key: const ValueKey('comic_promote_duo_btn'),
+          onPressed: () async {
+            await adapter.promoteToCoRead(
+              targetMode: SessionMode.duoPrivate,
+              serverUrl: widget.serverBaseUrl,
+              nickname: widget.nickname,
+              maxMembers: 2,
+              spaceName: _nameCtrl.text.trim(),
+            );
+            widget.onDone();
+          },
+          icon: const Icon(Icons.favorite_outline_rounded, size: 18),
+          label: const Text('热升级为情侣房共读'),
+        ),
+        const SizedBox(height: 10),
+        FilledButton.tonalIcon(
+          key: const ValueKey('comic_promote_party_btn'),
+          onPressed: () async {
+            await adapter.promoteToCoRead(
+              targetMode: SessionMode.partyRoom,
+              serverUrl: widget.serverBaseUrl,
+              nickname: widget.nickname,
+              maxMembers: 8,
+              spaceName: _nameCtrl.text.trim(),
+              description: _descCtrl.text.trim(),
+              controlMode: _partyControlMode,
+            );
+            widget.onDone();
+          },
+          icon: const Icon(Icons.groups_outlined, size: 18),
+          label: const Text('热升级为多人房共读'),
+        ),
+      ],
+    );
+  }
+}
+
+class _ComicPartyManageEmbedded extends StatefulWidget {
+  final ComicReaderAdapter adapter;
+
+  const _ComicPartyManageEmbedded({required this.adapter});
+
+  @override
+  State<_ComicPartyManageEmbedded> createState() =>
+      _ComicPartyManageEmbeddedState();
+}
+
+class _ComicPartyManageEmbeddedState extends State<_ComicPartyManageEmbedded> {
+  late TextEditingController _nameCtrl;
+  late TextEditingController _descCtrl;
+  late String _draftControlMode;
+  String? _validationError;
+
+  @override
+  void initState() {
+    super.initState();
+    final sync = widget.adapter.syncState;
+    _nameCtrl = TextEditingController(text: sync.spaceName);
+    _descCtrl = TextEditingController(text: sync.roomDescription);
+    _draftControlMode = sync.controlMode;
+  }
+
+  @override
+  void didUpdateWidget(covariant _ComicPartyManageEmbedded oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final sync = widget.adapter.syncState;
+    if (_nameCtrl.text.isEmpty && sync.spaceName.isNotEmpty) {
+      _nameCtrl.text = sync.spaceName;
+    }
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _descCtrl.dispose();
+    super.dispose();
+  }
+
+  void _saveSettings() {
+    final name = roomText(_nameCtrl.text, 40);
+    if (name == null || name.isEmpty) {
+      setState(() => _validationError = '房间名需为 1–40 字纯文本');
+      return;
+    }
+    final desc = roomText(_descCtrl.text, 160);
+    if (desc == null) {
+      setState(() => _validationError = '房间描述需为 160 字以内纯文本');
+      return;
+    }
+    setState(() => _validationError = null);
+    widget.adapter.updateRoomSettings(
+      spaceName: name,
+      description: desc,
+      controlMode: _draftControlMode,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final sync = widget.adapter.syncState;
+    final showReclaim =
+        sync.isOwner && !sync.isPresenter && sync.ownerId.isNotEmpty;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('成员与主持人', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 8),
+        if (showReclaim) ...[
+          FilledButton.tonalIcon(
+            key: const ValueKey('party_reclaim_presenter_btn'),
+            onPressed: () => widget.adapter.transferPresenter(sync.ownerId),
+            icon: const Icon(Icons.settings_backup_restore_rounded, size: 17),
+            label: const Text('收回主持人'),
+          ),
+          const SizedBox(height: 8),
+        ],
+        for (final m in sync.members)
+          Padding(
+            key: ValueKey('party_member_row_${m.deviceId}'),
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 14,
+                  backgroundColor: CadenceTypography.memberColorFor(m.colorHex),
+                  foregroundColor: Colors.white,
+                  child: Text(
+                    m.nickname.isNotEmpty ? m.nickname.characters.first : '友',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(m.nickname, style: theme.textTheme.bodySmall),
+                      if (m.isHost || m.deviceId == sync.ownerId)
+                        _ComicRolePill(
+                          key: ValueKey('member_badge_owner_${m.deviceId}'),
+                          label: '房主',
+                          bg: colorScheme.primaryContainer,
+                          fg: colorScheme.onPrimaryContainer,
+                        ),
+                      if (m.isPresenter ||
+                          (sync.presenterId.isNotEmpty &&
+                              m.deviceId == sync.presenterId))
+                        _ComicRolePill(
+                          key: ValueKey('member_badge_presenter_${m.deviceId}'),
+                          label: '主持人',
+                          bg: colorScheme.secondaryContainer,
+                          fg: colorScheme.onSecondaryContainer,
+                        ),
+                    ],
+                  ),
+                ),
+                if (sync.canTransferPresenter &&
+                    m.isOnline &&
+                    m.deviceId != sync.presenterId &&
+                    m.deviceId != sync.myDeviceId)
+                  TextButton(
+                    key: ValueKey('party_transfer_presenter_${m.deviceId}'),
+                    onPressed: () =>
+                        widget.adapter.transferPresenter(m.deviceId),
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(0, 32),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    child: const Text('移交主持人'),
+                  ),
+              ],
+            ),
+          ),
+        if (sync.canManageRoom) ...[
+          const SizedBox(height: 14),
+          const Divider(height: 1),
+          const SizedBox(height: 14),
+          Text(
+            '房间设置',
+            key: const ValueKey('party_room_settings_section'),
+            style: theme.textTheme.titleSmall,
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const ValueKey('party_settings_name_input'),
+            controller: _nameCtrl,
+            maxLength: 40,
+            decoration: const InputDecoration(
+              labelText: '房间名',
+              isDense: true,
+              counterText: '',
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const ValueKey('party_settings_desc_input'),
+            controller: _descCtrl,
+            maxLength: 160,
+            decoration: const InputDecoration(
+              labelText: '房间描述（可选）',
+              isDense: true,
+              counterText: '',
+            ),
+          ),
+          const SizedBox(height: 10),
+          SegmentedButton<String>(
+            key: const ValueKey('party_settings_control_mode_segmented'),
+            showSelectedIcon: false,
+            style: const ButtonStyle(visualDensity: VisualDensity.compact),
+            segments: const [
+              ButtonSegment(
+                value: 'CO_CONTROL',
+                label: Text('共同操作', key: ValueKey('party_settings_mode_co')),
+              ),
+              ButtonSegment(
+                value: 'HOST_ONLY',
+                label: Text(
+                  '主持人模式',
+                  key: ValueKey('party_settings_mode_host'),
+                ),
+              ),
+            ],
+            selected: {_draftControlMode},
+            onSelectionChanged: (sel) =>
+                setState(() => _draftControlMode = sel.first),
+          ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            key: const ValueKey('party_settings_lock_switch'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('锁定房间'),
+            value: sync.isLocked,
+            onChanged: (_) => widget.adapter.toggleRoomLock(),
+          ),
+          if (_validationError != null) ...[
+            Text(
+              _validationError!,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: colorScheme.error,
+              ),
+            ),
+            const SizedBox(height: 6),
+          ],
+          FilledButton(
+            key: const ValueKey('party_settings_save_btn'),
+            onPressed: _saveSettings,
+            child: const Text('保存设置'),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ComicRolePill extends StatelessWidget {
+  final String label;
+  final Color bg;
+  final Color fg;
+
+  const _ComicRolePill({
+    super.key,
+    required this.label,
+    required this.bg,
+    required this.fg,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: fg,
+              fontSize: 10,
+              fontWeight: FontWeight.w600,
+            ),
+      ),
     );
   }
 }

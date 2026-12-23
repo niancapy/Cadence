@@ -151,13 +151,9 @@ void main() {
               initialServerUrl: base,
               videoSurfaceBuilder: (_) => const SizedBox.expand())));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('同看'));
+      await tester.tap(find.text('房间'));
       await tester.pumpAndSettle();
-      if (mode == SessionMode.duoPrivate) {
-        await tester.tap(find.text('继续上次阅读'));
-      } else {
-        await tester.tap(find.text('返回'));
-      }
+      await tester.tap(find.byKey(const ValueKey('room_card_enter_room')));
       await tester.pump();
       expect(find.byType(WatchPage), findsNothing);
       expect(socket.connected, isTrue);

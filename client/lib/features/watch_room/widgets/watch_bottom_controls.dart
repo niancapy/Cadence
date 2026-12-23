@@ -11,6 +11,7 @@ class WatchBottomControls extends StatefulWidget {
   final Duration position;
   final Duration duration;
   final double playbackSpeed;
+  final int seekStepSeconds;
   final bool isMuted;
   final TextEditingController bubbleController;
   final FocusNode bubbleFocusNode;
@@ -29,6 +30,7 @@ class WatchBottomControls extends StatefulWidget {
     required this.position,
     required this.duration,
     required this.playbackSpeed,
+    this.seekStepSeconds = 10,
     required this.isMuted,
     required this.bubbleController,
     required this.bubbleFocusNode,
@@ -49,7 +51,7 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
   double? _draggingMs;
   bool _sliderHovered = false;
 
-  static const _speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
+  static const _speeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
   @override
   Widget build(BuildContext context) {
@@ -228,28 +230,41 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
         ),
         if (showSeekButtons) ...[
           IconButton(
-            tooltip: '后退 10 秒',
+            key: const ValueKey('watch_seek_back_btn'),
+            tooltip: '后退 ${widget.seekStepSeconds} 秒',
             style: iconStyle,
             onPressed: () {
               widget.onUserInteraction();
-              final target = widget.position - const Duration(seconds: 10);
+              final target =
+                  widget.position - Duration(seconds: widget.seekStepSeconds);
               widget.onSeek(target.isNegative ? Duration.zero : target);
             },
             icon: Icon(
-              Icons.replay_10_rounded,
+              switch (widget.seekStepSeconds) {
+                5 => Icons.replay_5_rounded,
+                30 => Icons.replay_30_rounded,
+                _ => Icons.replay_10_rounded,
+              },
               color: tokens.videoHudSecondary,
               size: 20,
             ),
           ),
           IconButton(
-            tooltip: '快进 10 秒',
+            key: const ValueKey('watch_seek_forward_btn'),
+            tooltip: '快进 ${widget.seekStepSeconds} 秒',
             style: iconStyle,
             onPressed: () {
               widget.onUserInteraction();
-              widget.onSeek(widget.position + const Duration(seconds: 10));
+              widget.onSeek(
+                widget.position + Duration(seconds: widget.seekStepSeconds),
+              );
             },
             icon: Icon(
-              Icons.forward_10_rounded,
+              switch (widget.seekStepSeconds) {
+                5 => Icons.forward_5_rounded,
+                30 => Icons.forward_30_rounded,
+                _ => Icons.forward_10_rounded,
+              },
               color: tokens.videoHudSecondary,
               size: 20,
             ),

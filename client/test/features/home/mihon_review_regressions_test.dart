@@ -504,8 +504,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Settings -> choose 单页 and disable corner page badge
+      // Settings -> 漫画阅读设置 -> choose 单页 and disable corner page badge
       await tester.tap(find.text('设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('settings_cat_comic')));
       await tester.pumpAndSettle();
       await tester.tap(
         find.descendant(
@@ -518,11 +520,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(reader.settings.layout, ComicLayout.leftToRight);
+      expect(reader.settings.showCornerPageBadge, isFalse);
 
-      // Enter saved Duo comic room via 同看 -> 继续上次阅读
-      await tester.tap(find.text('同看'));
+      // Enter saved Duo comic room via 房间 -> 进入房间
+      await tester.tap(find.text('房间'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('home_duo_resume_cta')));
+      await tester.tap(find.byKey(const ValueKey('room_card_enter_room')));
       await tester.pump();
       socket.receive('ROOM_SNAPSHOT', {
         'comic': true,
@@ -858,7 +861,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Invalid pre-configured URL must NOT display「服务就绪」
-      await tester.tap(find.text('同看'));
+      await tester.tap(find.text('房间'));
       await tester.pumpAndSettle();
       expect(find.text('服务就绪'), findsNothing);
       expect(find.text('未配置服务'), findsOneWidget);

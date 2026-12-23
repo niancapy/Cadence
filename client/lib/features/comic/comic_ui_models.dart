@@ -1,6 +1,24 @@
+import '../../core/comic/comic_models.dart' show ComicPaperPreset;
 import '../../core/plugin/plugin_models.dart' show ComicChapter;
 import '../../core/protocol/ws_models.dart';
+import '../../theme/cadence_theme.dart' show ComicPaperTheme;
 import '../../theme/material_compat.dart';
+
+extension ComicPaperThemePresetMapper on ComicPaperTheme {
+  ComicPaperPreset toPreset() => switch (this) {
+        ComicPaperTheme.followTheme => ComicPaperPreset.followTheme,
+        ComicPaperTheme.pureWhite => ComicPaperPreset.pureWhite,
+        ComicPaperTheme.warmSepia => ComicPaperPreset.warmSepia,
+        ComicPaperTheme.pureBlack => ComicPaperPreset.pureBlack,
+      };
+
+  static ComicPaperTheme fromPreset(ComicPaperPreset preset) => switch (preset) {
+        ComicPaperPreset.followTheme => ComicPaperTheme.followTheme,
+        ComicPaperPreset.pureWhite => ComicPaperTheme.pureWhite,
+        ComicPaperPreset.warmSepia => ComicPaperTheme.warmSepia,
+        ComicPaperPreset.pureBlack => ComicPaperTheme.pureBlack,
+      };
+}
 
 /// Supported layout modes for the Cadence comic reader.
 enum ComicReadingMode {
@@ -329,6 +347,7 @@ class ComicMemberPosition {
   final int pageIndex;
   final double viewportRatio;
   final bool isHost;
+  final bool isPresenter;
   final bool isOnline;
   final bool isDetached;
   final String? latestComment;
@@ -341,6 +360,7 @@ class ComicMemberPosition {
     required this.pageIndex,
     this.viewportRatio = 0.0,
     this.isHost = false,
+    this.isPresenter = false,
     this.isOnline = true,
     this.isDetached = false,
     this.latestComment,
@@ -401,11 +421,17 @@ class ComicChapterSwitchNotice {
 class ComicSyncSnapshot {
   final SessionMode mode;
   final String spaceName;
+  final String roomDescription;
   final String? inviteCode;
   final bool isLocked;
   final String controlMode;
   final String myDeviceId;
   final String hostDeviceId;
+  final String presenterId;
+  final String pauseReason;
+  final bool? canManageRoomOverride;
+  final bool? canControlRoomOverride;
+  final bool? canTransferPresenterOverride;
   final String spaceId;
   final int? mediaSeq;
   final String leaderId;
@@ -422,11 +448,17 @@ class ComicSyncSnapshot {
   const ComicSyncSnapshot({
     this.mode = SessionMode.solo,
     this.spaceName = '',
+    this.roomDescription = '',
     this.inviteCode,
     this.isLocked = false,
     this.controlMode = 'CO_CONTROL',
     this.myDeviceId = 'dev_me',
     this.hostDeviceId = '',
+    this.presenterId = '',
+    this.pauseReason = '',
+    this.canManageRoomOverride,
+    this.canControlRoomOverride,
+    this.canTransferPresenterOverride,
     this.spaceId = '',
     this.mediaSeq,
     this.leaderId = '',
@@ -444,7 +476,17 @@ class ComicSyncSnapshot {
   bool get isSolo => mode == SessionMode.solo;
   bool get isDuo => mode == SessionMode.duoPrivate;
   bool get isParty => mode == SessionMode.partyRoom;
+  String get ownerId => hostDeviceId;
   bool get isHost => hostDeviceId.isNotEmpty && hostDeviceId == myDeviceId;
+  bool get isOwner => isHost;
+  bool get isPresenter =>
+      isParty && presenterId.isNotEmpty && presenterId == myDeviceId;
+  bool get canManageRoom => canManageRoomOverride ?? isOwner;
+  bool get canControlRoom =>
+      canControlRoomOverride ??
+      (isSolo || controlMode == 'CO_CONTROL' || isOwner || isPresenter);
+  bool get canTransferPresenter =>
+      canTransferPresenterOverride ?? (isParty && (isOwner || isPresenter));
 
   ComicMemberPosition? get partnerMember {
     for (final member in members) {
@@ -452,6 +494,10 @@ class ComicSyncSnapshot {
     }
     return null;
   }
+
+  ComicMemberPosition? get presenterMember => members
+      .where((member) => presenterId.isNotEmpty && member.deviceId == presenterId)
+      .firstOrNull;
 
   ComicMemberPosition? get leaderMember => members
       .where((member) =>
@@ -464,12 +510,18 @@ class ComicSyncSnapshot {
   ComicSyncSnapshot copyWith({
     SessionMode? mode,
     String? spaceName,
+    String? roomDescription,
     String? inviteCode,
     bool clearInviteCode = false,
     bool? isLocked,
     String? controlMode,
     String? myDeviceId,
     String? hostDeviceId,
+    String? presenterId,
+    String? pauseReason,
+    bool? canManageRoomOverride,
+    bool? canControlRoomOverride,
+    bool? canTransferPresenterOverride,
     String? leaderId,
     ComicFollowMode? followMode,
     bool? isDetached,
@@ -486,11 +538,20 @@ class ComicSyncSnapshot {
     return ComicSyncSnapshot(
       mode: mode ?? this.mode,
       spaceName: spaceName ?? this.spaceName,
+      roomDescription: roomDescription ?? this.roomDescription,
       inviteCode: clearInviteCode ? null : (inviteCode ?? this.inviteCode),
       isLocked: isLocked ?? this.isLocked,
       controlMode: controlMode ?? this.controlMode,
       myDeviceId: myDeviceId ?? this.myDeviceId,
       hostDeviceId: hostDeviceId ?? this.hostDeviceId,
+      presenterId: presenterId ?? this.presenterId,
+      pauseReason: pauseReason ?? this.pauseReason,
+      canManageRoomOverride:
+          canManageRoomOverride ?? this.canManageRoomOverride,
+      canControlRoomOverride:
+          canControlRoomOverride ?? this.canControlRoomOverride,
+      canTransferPresenterOverride:
+          canTransferPresenterOverride ?? this.canTransferPresenterOverride,
       spaceId: spaceId,
       mediaSeq: mediaSeq,
       leaderId: leaderId ?? this.leaderId,
