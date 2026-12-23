@@ -668,6 +668,9 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 				r.speedBeforeBoost = r.speed
 			}
 			r.boostOwner = sender
+		} else if st.Action == "SEEK" && r.boostOwner != nil {
+			// SEEK carries the sender's base speed, not a speed change.
+			st.Speed = r.speed
 		} else if st.Speed > 0 {
 			r.boostOwner, r.speedBeforeBoost = nil, 0
 		}

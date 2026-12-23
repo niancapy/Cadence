@@ -343,12 +343,14 @@ class SharedMediaDescriptor {
         return id.isNotEmpty && !id.contains('://') && !id.startsWith('//');
       });
 
-  bool sameEpisode(SharedMediaDescriptor other) =>
+  bool sameTitle(SharedMediaDescriptor? other) =>
+      other != null &&
       pluginId == other.pluginId &&
       repoUrl == other.repoUrl &&
-      mediaId == other.mediaId &&
-      lineIndex == other.lineIndex &&
-      epId == other.epId;
+      mediaId == other.mediaId;
+
+  bool sameEpisode(SharedMediaDescriptor other) =>
+      sameTitle(other) && lineIndex == other.lineIndex && epId == other.epId;
 
   factory SharedMediaDescriptor.fromJson(Map<String, dynamic> json) {
     String title(Object? raw) =>

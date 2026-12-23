@@ -502,6 +502,50 @@ void main() {
     await finish();
   });
 
+  for (final action in ['SPEED', 'PLAY', 'PAUSE', 'SEEK']) {
+    testWidgets('$action before and after scheduling PLAY_AT', (tester) async {
+      start();
+      session.attachSpace(credentials(SessionMode.partyRoom));
+      socket.receive('LOAD_MEDIA', episode.toJson());
+      await tester.pump();
+      socket.receive('BARRIER_STATUS', {'ready_count': 1, 'target_count': 2});
+      final state = {
+        'action': action,
+        'position_ms': 41000,
+        'is_playing': action != 'PAUSE',
+        'speed': 1.5,
+      };
+      socket.receive('PLAY_STATE', state);
+      await tester.pump();
+      expect(session.isWaitingRoomReady, isTrue);
+      expect(session.barrierProgress?.readyCount, 1);
+      expect(player.state.playing, isFalse);
+      socket.receive('PLAY_AT', {
+        'target_server_ts': 10500,
+        'position_ms': 6200,
+        'speed': 2,
+        'base_speed': 1.5,
+      });
+      socket.receive('PLAY_STATE', state);
+      await tester.pump();
+      final scheduled = action == 'SPEED';
+      expect(session.isWaitingRoomReady, scheduled);
+      expect(session.barrierProgress?.readyCount, scheduled ? 1 : null);
+      expect(player.state.rate, 1.5);
+      if (scheduled) {
+        expect(player.state.playing, isFalse);
+        expect(local.currentPositionMs, episode.startPositionMs);
+      }
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(session.isWaitingRoomReady, isFalse);
+      expect(session.barrierProgress, isNull);
+      expect(player.state.playing, action != 'PAUSE');
+      expect(player.state.rate, 1.5);
+      expect(local.currentPositionMs, scheduled ? 6200 : 41000);
+      await finish();
+    });
+  }
+
   testWidgets('leaving during resolution invalidates the old room callback',
       (tester) async {
     start();

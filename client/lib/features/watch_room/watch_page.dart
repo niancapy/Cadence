@@ -276,6 +276,7 @@ class _WatchPageState extends State<WatchPage>
   final List<Timer> _duoReactionExpireTimers = [];
 
   List<PlayLine> _episodeLines = const [];
+  SharedMediaDescriptor? _episodeMedia;
   SharedMediaDescriptor? _expectedSoloMedia;
   String? _desiredInitialControlMode;
   bool _initialControlModeRequested = false;
@@ -303,6 +304,12 @@ class _WatchPageState extends State<WatchPage>
   @override
   void initState() {
     super.initState();
+    _rememberLines(
+      widget.syncSession.isSolo
+          ? widget.pendingMedia ?? _activeMedia
+          : _activeMedia,
+      widget.availableLines ?? const [],
+    );
     WidgetsBinding.instance.addObserver(this);
     _api = widget.apiClient ??
         SpaceApiClient(credentialsStore: widget.syncSession.credentialsStore);
@@ -401,6 +408,24 @@ class _WatchPageState extends State<WatchPage>
     }
   }
 
+  @override
+  void didUpdateWidget(WatchPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.availableLines != null &&
+        (widget.availableLines != oldWidget.availableLines ||
+            _episodeMedia?.sameTitle(_activeMedia) != true)) {
+      _rememberLines(_activeMedia, widget.availableLines!);
+    }
+  }
+
+  void _rememberLines(SharedMediaDescriptor? media, List<PlayLine> lines) {
+    _episodeMedia = media;
+    _episodeLines = lines;
+  }
+
+  bool _hasLinesFor(SharedMediaDescriptor? media) =>
+      _episodeLines.isNotEmpty && _episodeMedia?.sameTitle(media) == true;
+
   static bool _sameLogicalMediaAndLine(
     SharedMediaDescriptor a,
     SharedMediaDescriptor b,
@@ -463,12 +488,11 @@ class _WatchPageState extends State<WatchPage>
     final current = _activeMedia;
     final cycle = widget.localPlayer.playbackCycle;
     if (current == null || _lastAutoPlayedCycle == cycle) return;
-    final lines = _episodeLines.isNotEmpty
+    final lines = _hasLinesFor(current)
         ? _episodeLines
-        : (widget.availableLines ??
-            (current.repoUrl.isEmpty
-                ? LocalCatalogItem.linesForMedia(current.mediaId)
-                : const <PlayLine>[]));
+        : current.repoUrl.isEmpty
+            ? LocalCatalogItem.linesForMedia(current.mediaId)
+            : const <PlayLine>[];
     if (lines.isEmpty ||
         current.lineIndex < 0 ||
         current.lineIndex >= lines.length) {
@@ -494,6 +518,10 @@ class _WatchPageState extends State<WatchPage>
   }
 
   void _onSessionChanged() {
+    if (widget.syncSession.hasRoomSnapshot &&
+        _episodeMedia?.sameTitle(_activeMedia) == false) {
+      _rememberLines(null, const []);
+    }
     if (_awaitingHotPromoteSnapshot &&
         (widget.syncSession.hasRoomSnapshot || widget.syncSession.isSolo)) {
       _awaitingHotPromoteSnapshot = false;
@@ -995,6 +1023,7 @@ class _WatchPageState extends State<WatchPage>
             session: session,
             pluginHub: widget.pluginHub,
             comicHub: widget.comicHub,
+            onVideoSelected: _rememberLines,
           ));
     } finally {
       if (mounted) {
@@ -1093,7 +1122,7 @@ class _WatchPageState extends State<WatchPage>
     SharedMediaDescriptor descriptor,
     List<PlayLine> lines,
   ) async {
-    _episodeLines = lines;
+    _rememberLines(descriptor, lines);
     _closeDrawer();
     await _loadMedia(descriptor);
     if (mounted &&
@@ -1254,21 +1283,13 @@ class _WatchPageState extends State<WatchPage>
       _closeDrawer();
       return;
     }
-    if (drawer == _ActiveDrawer.episodes) {
-      final initial = widget.pendingMedia;
-      final media = _activeMedia;
+    final media = _activeMedia;
+    if (drawer == _ActiveDrawer.episodes && !_hasLinesFor(media)) {
       final hub = widget.pluginHub;
-      final sameTitle = initial == null ||
-          (media != null &&
-              initial.mediaId == media.mediaId &&
-              initial.pluginId == media.pluginId &&
-              initial.repoUrl == media.repoUrl);
       if (media == null) {
-        _episodeLines = const [];
-      } else if (widget.availableLines != null && sameTitle) {
-        _episodeLines = widget.availableLines!;
+        _rememberLines(null, const []);
       } else if (media.repoUrl.isEmpty) {
-        _episodeLines = LocalCatalogItem.linesForMedia(media.mediaId);
+        _rememberLines(media, LocalCatalogItem.linesForMedia(media.mediaId));
       } else {
         final plugin = hub?.allPlugins
             .where((item) =>
@@ -1281,7 +1302,7 @@ class _WatchPageState extends State<WatchPage>
         try {
           final detail = await hub!.getDetail(plugin, media.mediaId);
           if (!mounted || _activeMedia != media) return;
-          _episodeLines = detail.lines;
+          _rememberLines(media, detail.lines);
         } on PluginHubException catch (error) {
           if (mounted) _showLocalToast(error.message);
           return;

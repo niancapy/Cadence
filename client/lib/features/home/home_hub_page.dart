@@ -850,6 +850,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
     var watchSurfaceMounted = false;
     VideoController? routeVideoController;
     Widget? cachedWatchPage;
+    var lineMedia = pendingMedia;
+    ({SharedMediaDescriptor media, List<PlayLine> lines})? selectedVideo;
     final routeFullscreenAdapter =
         widget.fullscreenAdapter ?? MediaKitFullscreenAdapter();
     ActiveRoomMediaKind? lastObservedKind =
@@ -862,6 +864,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
           session: session,
           pluginHub: _pluginHub,
           comicHub: _comicHub,
+          onVideoSelected: (media, lines) {
+            selectedVideo = (media: media, lines: lines);
+          },
         );
 
     Widget obtainWatchPage(BuildContext routeContext) {
@@ -897,6 +902,19 @@ class _HomeHubPageState extends State<HomeHubPage> {
           animation: session,
           builder: (routeContext, _) {
             final currentKind = session.activeMediaKind;
+            final media = session.roomMedia;
+            if (session.hasRoomSnapshot && media != lineMedia) {
+              final selected = selectedVideo;
+              if (selected != null && selected.media.sameTitle(media)) {
+                lines = selected.lines;
+                cachedWatchPage = null;
+              } else if (lineMedia?.sameTitle(media) != true) {
+                lines = null;
+                cachedWatchPage = null;
+              }
+              selectedVideo = null;
+              lineMedia = media;
+            }
             if (!session.isSolo &&
                 lastObservedKind != null &&
                 lastObservedKind != currentKind) {

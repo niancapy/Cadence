@@ -100,6 +100,65 @@ void main() {
     expect((await summary(owner)).pauseReason, isEmpty);
   }
 
+  for (final mode in [SessionMode.duoPrivate, SessionMode.partyRoom]) {
+    Future<SpaceCredentials> createRoom() => api.createSpace(
+        serverBaseUrl: base,
+        mode: mode,
+        deviceId: 'host',
+        nickname: '房主',
+        controlMode: 'CO_CONTROL');
+
+    test('$mode host seek preserves guest boost until release', () async {
+      final owner = await createRoom();
+      final host = await connect(owner);
+      final frames = <WsEnvelope>[];
+      final guest = await connect(await join(owner, 'guest'), frames: frames);
+      await playTogether([host, guest]);
+      await host.localPlayer.setSpeedByUser(1.5);
+      await until(
+          'shared base speed', () => guest.localPlayer.baseSpeed == 1.5);
+      await guest.localPlayer.setTemporarySpeed(2);
+      await until(
+          'host boosted', () => host.localPlayer.player.state.rate == 2);
+      expect(host.timekeeperId, 'host');
+      await host.localPlayer.seekByUser(const Duration(seconds: 41));
+      await until('guest received seek',
+          () => guest.localPlayer.currentPositionMs == 41000);
+      await guest.localPlayer.clearTemporarySpeed();
+      frames.clear();
+      await until('next timekeeper tick',
+          () => frames.any((frame) => frame.type == 'SYNC_TICK'));
+      for (final local in [host.localPlayer, guest.localPlayer]) {
+        expect(local.player.state.rate, 1.5);
+        expect(local.baseSpeed, 1.5);
+        expect(local.temporarySpeed, isNull);
+      }
+    });
+
+    test('$mode speed restore preserves late join scheduled start', () async {
+      final owner = await createRoom();
+      final host = await connect(owner);
+      await playTogether([host]);
+      await host.localPlayer.setSpeedByUser(1.5);
+      await host.localPlayer.setTemporarySpeed(2);
+      final frames = <WsEnvelope>[];
+      final guest = await connect(await join(owner, 'guest'), frames: frames);
+      await until('directed start',
+          () => frames.any((frame) => frame.type == 'PLAY_AT'));
+      expect(guest.isWaitingRoomReady, isTrue);
+      expect(guest.localPlayer.temporarySpeed, 2);
+      await host.localPlayer.clearTemporarySpeed();
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      expect(guest.localPlayer.isPlaying, isTrue);
+      expect(guest.localPlayer.player.state.rate, 1.5);
+      expect(guest.localPlayer.temporarySpeed, isNull);
+      expect(guest.isWaitingRoomReady, isFalse);
+      await guest.localPlayer.seekByUser(const Duration(seconds: 66));
+      await until('guest can seek the room',
+          () => host.localPlayer.currentPositionMs == 66000);
+    });
+  }
+
   test('cold switch to an empty room isolates the previous timeline', () async {
     final a = await api.createSpace(
         serverBaseUrl: base,

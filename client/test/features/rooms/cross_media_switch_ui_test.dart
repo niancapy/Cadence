@@ -4,6 +4,7 @@ import 'package:cadence_client/core/comic/comic_models.dart';
 import 'package:cadence_client/core/comic/local_comic_controller.dart';
 import 'package:cadence_client/core/player/player_fullscreen_adapter.dart';
 import 'package:cadence_client/core/plugin/comic_demo.dart';
+import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/storage/local_comic_store.dart';
 import 'package:cadence_client/core/sync/space_api_client.dart';
@@ -824,6 +825,7 @@ void main() {
 
     Future<void> enter(
       WidgetTester tester, {
+      PluginHubController? pluginHub,
       Size size = const Size(1280, 800),
       bool empty = false,
       bool host = false,
@@ -839,7 +841,7 @@ void main() {
       final local = createTestLocalPlayer(player: player, initialMedia: null);
       final reader = _createFakeLocalComic();
       final shelf = ComicHubController(initialComics: [comic]);
-      plugins = await _comicPlugins();
+      plugins = pluginHub ?? await _comicPlugins();
       socket = TestSocket();
       const store = SpaceCredentialsStore();
       final mode = empty ? SessionMode.duoPrivate : SessionMode.partyRoom;
@@ -1093,6 +1095,68 @@ void main() {
       expect(player.state.volume, 0);
       expect(player.state.rate, 1);
       expect(socket.sent.where((m) => m.$2['action'] == 'SPEED'), hasLength(1));
+    });
+
+    testWidgets(
+        'Party picker retains plugin episodes for autoplay only for the selected title',
+        (tester) async {
+      final hub = PluginHubController(
+        onSearchPlugin: (_, __) async => const [
+          MediaSearchItem(
+              mediaId: 'series', title: 'Series', cover: '', remark: 'HD'),
+        ],
+        onGetDetail: (_, __) async => MediaDetail(
+          title: 'Series',
+          cover: '',
+          desc: '',
+          lines: const [
+            PlayLine(name: 'main', episodes: [
+              EpisodeItem(epId: 'ep1', title: 'first'),
+              EpisodeItem(epId: 'ep2', title: 'second'),
+            ]),
+          ],
+        ),
+      );
+      await hub.importLocalPlugin(
+        id: 'alt_video',
+        name: 'Alt',
+        code: '''
+          globalThis.manifest = { id: "alt_video", name: "Alt", version: "1.0.0" };
+          function search() { return []; }
+          function getDetail() { return {}; }
+          function getPlayUrl() { return {}; }
+        ''',
+      );
+      await enter(tester, host: true, pluginHub: hub);
+      await tap(tester, 'watch_switch_content_btn');
+      await tester.enterText(key('room_media_switcher_search_input'), 'Series');
+      await tap(tester, 'room_media_switcher_search_btn');
+      await tap(tester, 'switcher_video_local://custom_alt_video_series');
+      await tap(tester, 'switcher_video_ep_series_0_ep1');
+      final loads = socket.sent.where((frame) => frame.$1 == 'LOAD_MEDIA');
+      final selected = loads.single.$2;
+      expect(selected['ep_id'], 'ep1');
+
+      Future<void> complete(Map<String, dynamic> media, int seq) async {
+        socket.receive('LOAD_MEDIA', media, seq: seq);
+        await tester.pump();
+        socket.receive('PLAY_AT',
+            {'position_ms': 0, 'speed': 1.5, 'target_server_ts': 10000},
+            seq: seq + 1);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
+        expect(session.canControlRoom, isTrue);
+        expect(player.state.playing, isTrue);
+        (player.stream as FakePlayerStream).completedCtrl.add(true);
+        await tester.pump();
+      }
+
+      await complete(selected, 3);
+      expect(loads.map((frame) => frame.$2['ep_id']), ['ep1', 'ep2']);
+      await complete({...selected, 'repo_url': 'local://elsewhere'}, 5);
+      await complete(selected, 7);
+      expect(loads, hasLength(2));
+      expect(videoDisposals, 0);
     });
 
     testWidgets('Picker can still submit after remote switch to comic',

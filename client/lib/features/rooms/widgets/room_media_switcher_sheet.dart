@@ -39,6 +39,7 @@ Future<void> showRoomMediaSwitcherSheet(
   required SyncSessionController session,
   PluginHubController? pluginHub,
   ComicHubController? comicHub,
+  void Function(SharedMediaDescriptor, List<PlayLine>)? onVideoSelected,
 }) async {
   final size = MediaQuery.sizeOf(context);
   final isWide = size.width >= 680 && size.height >= 500;
@@ -55,8 +56,9 @@ Future<void> showRoomMediaSwitcherSheet(
           comicHub: comicHub,
           isDialog: isWide,
           onClose: () => Navigator.of(modalContext).pop(),
-          onSelectVideo: (descriptor, _) {
+          onSelectVideo: (descriptor, lines) {
             Navigator.of(modalContext).pop();
+            onVideoSelected?.call(descriptor, lines);
             unawaited(session.switchToVideo(descriptor));
           },
           onSelectComic: (media) {

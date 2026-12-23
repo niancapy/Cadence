@@ -796,10 +796,7 @@ class SyncSessionController extends ChangeNotifier {
     _scheduledPlayTimer?.cancel();
     _scheduledPlayTimer = Timer(Duration(milliseconds: waitMs), () async {
       if (generation != _generation || isDetached) return;
-      isWaitingRoomReady = false;
-      _isSoftCatchingUp = false;
-      barrierProgress = null;
-      notifyListeners();
+      _finishScheduledStart();
       await localPlayer.runRemoteAction(() async {
         await localPlayer.player.seek(Duration(milliseconds: posMs));
         if (generation != _generation) return;
@@ -810,16 +807,29 @@ class SyncSessionController extends ChangeNotifier {
     });
   }
 
+  void _finishScheduledStart() {
+    isWaitingRoomReady = false;
+    _isSoftCatchingUp = false;
+    barrierProgress = null;
+    notifyListeners();
+  }
+
   Future<void> _handleRemotePlayState(Map<String, dynamic> payload) async {
-    _scheduledPlayTimer?.cancel();
     final generation = _generation;
     final action = payload['action'] as String? ?? '';
+    if (action != 'SPEED') {
+      final scheduled = _scheduledPlayTimer;
+      if (scheduled != null && scheduled.isActive) {
+        if (!const {'PLAY', 'PAUSE', 'SEEK'}.contains(action)) return;
+        scheduled.cancel();
+        _finishScheduledStart();
+      } else if (isWaitingRoomReady) {
+        return;
+      }
+    }
     final actor = payload['actor_nickname'] == null
         ? ''
         : comicDisplayName(payload['actor_nickname']);
-    final posMs = (payload['position_ms'] as num).toInt();
-    final isPlaying = payload['is_playing'] as bool;
-    _saveRoomPosition(posMs);
     final speed =
         (payload['speed'] as num?)?.toDouble() ?? localPlayer.baseSpeed;
     _applyRoomSpeed(payload, speed);
@@ -836,6 +846,15 @@ class SyncSessionController extends ChangeNotifier {
       if (label.isNotEmpty) _setNotice(label);
     }
 
+    if (action == 'SPEED') {
+      await localPlayer.runRemoteAction(
+        () => localPlayer.player.setRate(localPlayer.effectiveSpeed),
+      );
+      return;
+    }
+    final posMs = (payload['position_ms'] as num).toInt();
+    final isPlaying = payload['is_playing'] as bool;
+    _saveRoomPosition(posMs);
     await localPlayer.runRemoteAction(() async {
       final diff = (localPlayer.currentPositionMs - posMs).abs();
       if (action == 'SEEK' || diff >= _deadzoneMs) {

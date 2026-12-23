@@ -395,6 +395,13 @@ func TestTemporarySpeedEndsWithControl(t *testing.T) {
 		t.Fatal("boost never started")
 	}
 	messages(t, b, MsgPlayState)
+	send(r, host, MsgPlayState, `{"action":"SEEK","position_ms":41000,"is_playing":true,"speed":1.5}`)
+	for _, p := range []*PeerConn{a, b} {
+		st := receive[PlayStatePayload](t, p, MsgPlayState)
+		if st.Action != "SEEK" || st.PositionMs != 41000 || st.Speed != 2 || st.BaseSpeed != 1.5 {
+			t.Fatalf("seek during boost: %+v", st)
+		}
+	}
 	send(r, host, MsgRoomMode, `{"control_mode":"HOST_ONLY"}`)
 	if r.speed != 1.5 {
 		t.Fatalf("speed remained %v", r.speed)
