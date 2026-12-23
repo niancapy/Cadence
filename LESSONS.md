@@ -12,24 +12,24 @@
 
 ## 活跃条目
 
-### 聚合搜索的整个结果区要同时监听影视和漫画
-- **证据**：`fb2f185` 中影视先返回空时，空态替换了唯一监听漫画的组件，迟到的漫画命中无法显示。部分漫画源失败时，横幅也只统计了影视错误。
-- **做法**：用 `Listenable.merge` 包住包括空态在内的结果区。先展示本轮已有命中，合计两类失败，等所选范围内的搜索都结束后再判空。`ba258ea` 的[聚合回归 P1-1、P1-3](client/test/features/home/uiux_skeleton_v2_test.dart)覆盖空书架、仅漫画、延迟返回和部分失败。
+### 普通播控保留临时倍速归属，调速保留预定起播
+- **证据**：`5ab18d4` 中成员长按加速时房主跳转，`c92944b` 中房主暂停，两次都让成员松手后房主仍以 2× 播放。迟到成员还会因调速取消起播计时，或在解析期间错过暂停后一直等待。
+- **做法**：`PLAY`、`PAUSE`、`SEEK` 保留加速者和基速，松手或失权时恢复。屏障已解除时，迟到的 `CLIENT_READY` 在播放中接收定向 `PLAY_AT`，暂停中接收权威快照。`SPEED` 只改速度，保留[预定起播](client/test/core/sync/sync_session_controller_test.dart)。按 `716480a` 的[双端回环](client/test/e2e_rooms_and_settings_wiring_test.dart)等到下一次 `SYNC_TICK`，核对双方恢复 1.5×、临时速度清空，迟到成员恢复后能反向跳转。
 - **计数**：Seen 1× (2026-12-23) | 状态：active
 
-### 切换查询词或来源时立即清空旧命中并作废旧详情
-- **证据**：`ba258ea` 等待新查询时仍可点击上轮影视行，打开旧详情并播放其他来源的影片。
-- **做法**：发请求前同步清空命中和详情，递增搜索与详情代次，异步返回时分别复核。`7017fb7` 的[换源与换词回归 R2 P1-1a/b](client/test/features/home/uiux_skeleton_v2_test.dart)暂挂新请求，先确认旧行消失，再放行并核对新结果。
+### 原生全屏在请求当帧拦截返回，播放器手势按命中与确认阶段处理
+- **证据**：`92ae19d` 等待原生全屏回调时首次返回弹出了播放页。透明层上的滚轮未命中外层监听器，第二次按下后滑开取消却已向全房发出跳转。
+- **做法**：路由注册 `PopEntry`，调用原生通道前同步置 `canPopNotifier.value = false`，退出完成再放行。外层 `Listener` 显式设 `HitTestBehavior.translucent`。`onDoubleTapDown` 只记分区，取消时清空，仅在 `onDoubleTap` 确认后执行。用 `5ab18d4` 的[交互测试](client/test/features/rooms/cross_media_switch_ui_test.dart)延迟全屏回调并同帧返回，核对路由存活、锁屏滚轮无效、取消双击无 `SEEK`。
 - **计数**：Seen 1× (2026-12-23) | 状态：active
 
-### 多源结果行的 Key 要包含仓库、插件和媒体 ID
-- **证据**：`fb2f185` 中两个漫画扩展都返回 `river`，仅用 `mediaId` 生成的行键触发 Flutter 重复 Key 断言。
-- **做法**：漫画行复用 `bookKey`，影视行组合 `repoUrl`、`pluginId` 和 `mediaId`。按 `ba258ea` 的[同 ID 回归 P1-4](client/test/features/home/uiux_skeleton_v2_test.dart)让两个扩展返回同一媒体 ID，分别按键定位两行。
+### 房间路由托管跨媒体切换，按仓库、插件和媒体 ID 匹配线路
+- **证据**：`fb2f185` 中不同扩展返回相同媒体 ID 导致行键冲突。`92ae19d` 中对端切到漫画后视频页卸载，已打开的切换器丢失提交。`5ab18d4` 改由房间路由提交后漏传插件线路，首集结束无法连播。
+- **做法**：[结果行](client/test/features/home/uiux_skeleton_v2_test.dart)用 `bookKey` 或 `(repoUrl, pluginId, mediaId)`。在存活的房间路由暂存所选影片与线路，收到服务端确认后用 `sameTitle` 核对三元组，换片清旧线路。按 `c92944b` 的[切换测试](client/test/features/rooms/cross_media_switch_ui_test.dart)验证对端切漫画后仍可提交、无需打开抽屉即可连播、跨仓同 ID 不复用旧线路。
 - **计数**：Seen 1× (2026-12-23) | 状态：active
 
-### 本地书架恢复与远端搜索代次分开维护
-- **证据**：`ba258ea` 中首页已按新目录重新搜索，扩展面板和异步书架恢复又分别取消了新请求。停用影视扩展后，「发现」的漫画查询词还在，结果却消失了。
-- **做法**：由共享控制器的持有方在 `catalogRevision` 变化时取消一次旧搜索，页面可见时恢复有效查询。`replaceComics` 只替换书架。`7017fb7` 的[书架回归 R2 P1-2a/b](client/test/features/home/uiux_skeleton_v2_test.dart)分别停用无关扩展、在请求中途恢复空书架，核对远端漫画结果仍能到达。
+### 聚合搜索同时监听两类媒体，书架恢复与远端检索代次分开维护
+- **证据**：`fb2f185` 中影视先返回空，迟到的漫画结果和部分失败被遮住。`ba258ea` 换词换源后仍能打开旧详情，异步恢复书架又取消了新查询。
+- **做法**：换词换源时清空旧命中和详情，分别递增代次并在返回时复核。目录变更只由共享控制器持有方取消一次搜索，`replaceComics` 只替换书架。用 `Listenable.merge` 包住整个结果区，先显示本轮命中，合计失败，两侧都结束后再判空。[聚合回归](client/test/features/home/uiux_skeleton_v2_test.dart)覆盖仅漫画、部分失败、换源等待与异步恢复空书架。
 - **计数**：Seen 1× (2026-12-23) | 状态：active
 
 ### Stack 中的抽屉要把稳定的 Key 放在最外层 Positioned
@@ -40,6 +40,7 @@
 ### 插件撤权或切入本地收藏时作废旧查询，隔离本地筛选词
 - **证据**：`3d3f1cd` 用[退订回归](client/test/core/e2e_plugin_sync_wiring_test.dart)阻止迟到索引写回。`f8e8a82` 切页后仍会外发收藏词并接受旧漫画结果，`fb2f185` 撤权后仍能点击旧命中。
 - **做法**：目录变更或进入收藏时作废影视、漫画查询和详情，按当前授权过滤扩展命中。外搜只读允许外发的查询，离开收藏时清除本地词。用[隐私回归 P1-3](client/test/features/home/mihon_r2_review_regressions_test.dart)核对两类插件回调和迟到结果，用[撤权回归 P1-2a/b](client/test/features/home/uiux_skeleton_v2_test.dart)核对退订、移除或停用写盘失败后旧命中消失、收藏保留。
+- **房间换片**：`92ae19d` 中停用源仍能触发全房切换。提交前复核[内置源与仓库授权](client/test/core/e2e_plugin_sync_wiring_test.dart)及控场权，按[切换器测试](client/test/features/rooms/cross_media_switch_ui_test.dart)在打开详情后停用源，调用旧回调，断言没有 `LOAD_MEDIA`。
 - **计数**：Seen 2× (2026-12-22, 2026-12-23) | 状态：active
 
 ### Go、Dart 和 JSON Schema 共用原始 URL 与 IPv6 正反例
@@ -62,14 +63,10 @@
 - **做法**：弹窗和存储共用 `RoomPreferences.validateServerUrl`，保存成功后才更新页面。凭证和端点统一用 `AppConfig.normalizeServerBaseUrl`。[连接设置回归](client/test/features/home/mihon_review_regressions_test.dart)核对错误输入可修改、原配置保留，[接口测试](client/test/core/sync/space_api_client_test.dart)核对尾斜杠归一、子路径保留和不同前缀的凭证隔离。
 - **计数**：Seen 2× (2026-12-22, 2026-12-23) | 状态：active
 
-### Dart 接口新增可选命名参数时，同步检查跨目录测试替身
-- **证据**：`7f88582` 给 `SpaceApiClient.createSpace` 增加 `controlMode`，首页测试的 `_StubSpaceApiClient` 漏接，触发 `invalid_override`。`47c7687` 在并行分支补齐了签名。
-- **做法**：在 `client/` 用 `rg 'extends SpaceApiClient|implements SpaceApiClient|createSpace\(' lib test` 核对覆写和调用，合并后跑 `flutter analyze --no-pub --no-fatal-infos`。
-- **计数**：Seen 1× (2026-12-22) | 状态：active
-
 ### 窄屏按实际可用高度排布，横屏编辑时底栏给软键盘让位
 - **证据**：`29ea1e3` 中换行工具栏和三键栏遮挡操作，`fb2f185` 中父层消耗底部 `padding` 后导航标签被遮住。`29e19b0` 中横屏漫画悄悄话溢出 39 px，底栏挡住发送键。
 - **做法**：工具栏与提示顺排，弹窗补足安全区差额，底部导航用 `SafeArea(maintainBottomViewPadding: true)`。[导航回归](client/test/features/home/uiux_skeleton_v2_test.dart)覆盖 48 dp 三键栏和两种底部 padding。编辑时收起底栏，按 `09af611` 的[视频与漫画回归](client/test/features/rooms/rooms_and_split_settings_test.dart)在 844×390、键盘高 180 dp 时实点发送，收起后核对底栏恢复、画布实例保留。
+- **横屏切换器**：`92ae19d` 中软键盘遮住搜索框和结果。按 `viewInsets.bottom` 为键盘留位，剩余高度不足时缩减面板内容。[横屏回归](client/test/features/rooms/cross_media_switch_ui_test.dart)核对搜索框和首项都在键盘上方且可点击。
 - **计数**：Seen 2× (2026-12-22, 2026-12-23) | 状态：active
 
 ### Windows 构建 Android 时先核对 JDK、Pub 缓存和工程所在盘符
@@ -87,12 +84,17 @@
 - **做法**：用固定样例核对各集和备用线路的映射。联调时从插件和内置片库分别选播，带上源要求的请求头，检查 HLS 清单和首段或 MP4 范围请求的响应，并确认首帧。
 - **计数**：Seen 1× (2026-12-22) | 状态：active
 
-### 建房选项要从表单追到首个 REST 请求
-- **证据**：`47c7687` 将选项带到播放页，`7f88582` 让 API 接受 `controlMode`，合并后首页仍漏传。选房主控场时实际传入 `null`，由 `2a601c3` 修复。
-- **做法**：分别选择 `HOST_ONLY` 和 `CO_CONTROL`，断言 `createSpace` 收到的参数、请求体 `control_mode` 和服务端初始模式。后续 `ROOM_MODE` 纠偏会掩盖建房时的漏传。
+### 建房新增命名参数时核对测试替身和首个 REST 请求
+- **证据**：`7f88582` 给 `createSpace` 增加 `controlMode` 后，首页测试替身触发 `invalid_override`。`47c7687` 补齐签名，首页仍漏传选项，直到 `2a601c3` 修复。
+- **做法**：核对跨目录覆写和调用，跑 `flutter analyze --no-pub`。从[建房表单](client/test/features/home/home_hub_page_test.dart)追到首个请求体的 `control_mode` 和服务端初始模式，避免后续 `ROOM_MODE` 纠偏掩盖漏传。
 - **计数**：Seen 1× (2026-12-22) | 状态：active
 
 ## 已固化的 P0 回归（移出活跃清单）
+
+### 写进度或解除起播屏障前先校验视频装载代次
+- **证据**：`92ae19d` 从第一集切到漫画再切第二集后，迟到的旧 `PAUSE` 把新集进度写成 98765 ms 并取消了就绪屏障。客户端消息序号与服务端装载序号独立，同集重载也会换代。
+- **做法**：按 `media_seq` 校验就绪和播控消息，旧连接用有序的 `CLIENT_READY` 确认换片。按[双人和多人回归](server/internal/hub/room_test.go)的 `TestVideoGenerationAcrossComicSwitch` 延迟投递旧暂停，核对屏障仍在、双方收到第二集 1234 ms 的 `PLAY_AT`，重读存档后进度一致。
+- **计数**：Seen 1× (2026-12-23) | 状态：已固化（`5ab18d4`）
 
 ### 房间分享、播控和凭证删除都要核对目标房间及操作依据
 - **活动排序**：`a15ab8a` 失焦时重复落盘把旧漫画排到新视频前，`423bc4f` 按摘要返回顺序改写最近情侣房，分享发错房。仅真实活动推进时间，[重建书架](client/test/features/home/mihon_r2_review_regressions_test.dart)和[失焦、主动重读](client/test/features/home/mihon_r3_review_regressions_test.dart)分别验证。被动刷新保留顺序与 `updatedAtMs`，分享前显示目标。[双房回环](client/test/e2e_comic_reader_test.dart)核对只有选定房收到漫画。
