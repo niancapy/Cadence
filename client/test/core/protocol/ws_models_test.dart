@@ -30,6 +30,19 @@ void main() {
           '伙伴');
     }
   });
+  test('V1 titles preserve ordinary colon words and media filenames', () {
+    final video = SharedMediaDescriptor.fromJson({
+      'plugin_id': 'demo',
+      'media_id': 'film',
+      'ep_id': 'ep1',
+      'title': 'Metadata: A Film',
+      'episode_title': 'Profile: Alice.mp4',
+    });
+    expect(video.title, 'Metadata: A Film');
+    expect(video.episodeTitle, 'Profile: Alice.mp4');
+    expect(roomText(video.episodeTitle, 40), isNull);
+  });
+
   test(
       'reaction payloads count Unicode code points and reject malformed display data independently',
       () {

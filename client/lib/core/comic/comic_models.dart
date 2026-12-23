@@ -86,12 +86,12 @@ final _repoIndex =
         r'(?::[0-9]+)?/[^?#\s\u0085\\]*\.json$');
 final _invalidRepoPath = RegExp(r'/\.{1,2}/|%(?!20|[89a-fA-F][a-fA-F0-9])');
 
-final _linkText = RegExp(
-    r'//|\\|(?:data|javascript|file|blob|https?):|www\.|<script|[?&](?:sig|token|signature)=',
-    caseSensitive: false);
+final _plainTextExclusions =
+    RegExp(r'//|\\|www\.|<script', caseSensitive: false);
 
 final unsafeRoomText = RegExp(
-    r'[\x00-\x1f\x7f-\x9f\u2028\u2029]|<[^>]*>|'
+    r'[\x00-\x1f\x7f-\x9f\u2028\u2029]|<[^>]*>|://|'
+    r'(?:^|[^a-z0-9_+-])(?:(?:data|javascript|file|blob|https?|wss?):|(?:www\.|//)\S)|'
     r'(?:^|[^a-z0-9_])(?:(?:sig|signature|token|expires|x-amz-(?:signature|credential|security-token|expires)|'
     r'x-goog-(?:signature|credential|expires)|access[_-]token|api[_-]key)\s*=|'
     r'(?:authorization|cookie|referer|user-agent|headers|x-api-key|x-auth-token|x-token|api-key|x-access-token)\s*[:：])',
@@ -102,7 +102,7 @@ String comicDisplayName(Object? raw) {
   return name.isEmpty ||
           name.contains(RegExp(r'[/\r\n]')) ||
           unsafeRoomText.hasMatch(name) ||
-          _linkText.hasMatch(name)
+          _plainTextExclusions.hasMatch(name)
       ? '伙伴'
       : name;
 }
@@ -111,7 +111,7 @@ String comicText(Object? value) {
   if (value is! String ||
       unsafeRoomText.hasMatch(value) ||
       _mediaFile.hasMatch(value) ||
-      _linkText.hasMatch(value)) {
+      _plainTextExclusions.hasMatch(value)) {
     throw const FormatException('漫画文本中不能包含链接');
   }
   return value;

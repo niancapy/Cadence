@@ -51,6 +51,8 @@ test('room settings, presenter and reaction payloads match shared examples', () 
       assert.equal(accepts(payload('DUO_REACTION'), { reaction: 'WHISPER', text }), group === 'valid', text);
     }
   }
+  assert.equal(accepts($defs.Video.properties.episode_title, 'Profile: Alice.mp4'), true);
+  assert.equal(accepts($defs.PlainText, 'Profile: Alice.mp4'), false);
   for (const [type, body, valid] of roomMessages) {
     assert.equal(accepts(payload(type), body), valid, JSON.stringify([type, body]));
   }

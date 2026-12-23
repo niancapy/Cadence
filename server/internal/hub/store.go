@@ -267,7 +267,7 @@ func (s *SpaceStore) SetRoomLocked(spaceID string, locked bool) error {
 }
 
 func validDeviceID(id string) bool {
-	return strings.TrimSpace(id) != "" && !linkText.MatchString(id) && !unsafeRoomText.MatchString(id)
+	return strings.TrimSpace(id) != "" && !plainTextExclusions.MatchString(id) && validDisplayText(id)
 }
 
 func validControlMode(kind SpaceKind, mode ControlMode) bool {
@@ -431,11 +431,12 @@ func (s *SpaceStore) pruneExpiredInvitesLocked() {
 }
 
 // Older clients allowed angle brackets in display text. Keep coordinates strict.
-func storedDisplayText(text string) string {
-	if unsafeRoomText.MatchString(text) {
-		text = strings.ReplaceAll(strings.ReplaceAll(text, "<", "＜"), ">", "＞")
+func storedDisplayText(text string, valid func(string) bool) string {
+	if valid(text) {
+		return text
 	}
-	if !plainComicText(text) {
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "<", "＜"), ">", "＞")
+	if !valid(text) {
 		return ""
 	}
 	return text
@@ -456,16 +457,20 @@ func (s *SpaceStore) load() error {
 		if sp == nil {
 			return errors.New("invalid spaces.json: expected a space")
 		}
-		sp.SpaceName = storedDisplayText(sp.SpaceName)
-		sp.Description = storedDisplayText(sp.Description)
+		sp.SpaceName = storedDisplayText(sp.SpaceName, plainComicText)
+		sp.Description = storedDisplayText(sp.Description, plainComicText)
 		for i := range sp.Members {
 			sp.Members[i].Nickname = displayName(sp.Members[i].Nickname)
 		}
 		if sp.LastMedia != nil {
 			media := *sp.LastMedia
-			media.Title = storedDisplayText(media.Title)
-			media.EpisodeTitle = storedDisplayText(media.EpisodeTitle)
-			media.ChapterTitle = storedDisplayText(media.ChapterTitle)
+			if media.MediaType == "comic" {
+				media.Title = storedDisplayText(media.Title, plainComicText)
+				media.ChapterTitle = storedDisplayText(media.ChapterTitle, plainComicText)
+			} else {
+				media.Title = storedDisplayText(media.Title, validDisplayText)
+				media.EpisodeTitle = storedDisplayText(media.EpisodeTitle, validDisplayText)
+			}
 			sp.LastMedia = &media
 		}
 		if sp.Kind == "" {

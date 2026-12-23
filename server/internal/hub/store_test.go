@@ -187,6 +187,55 @@ func TestRoomWriteFailure(t *testing.T) {
 	}
 }
 
+func TestV1VideoTitlesSurviveRestartAndOtherRoomWrite(t *testing.T) {
+	for _, titles := range [][2]string{{"Metadata: A Film", "Profile: Alice"}, {"clip.mp4", "episode.webm"}} {
+		t.Run(titles[0], func(t *testing.T) {
+			dir := t.TempDir()
+			store := newStore(t, dir)
+			a, _ := createSpace(t, store, SpaceKindPartyRoom)
+			room := NewRoom(a, store)
+			host := connect(room, "host")
+			want := MediaDescriptor{PluginID: "demo", MediaID: "film", EpID: "ep1", Title: titles[0], EpisodeTitle: titles[1], StartPositionMs: 45678}
+			payload, err := json.Marshal(want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			send(room, host, MsgLoadMedia, string(payload))
+			send(room, host, MsgPlayState, `{"action":"PAUSE","position_ms":45678,"is_playing":false}`)
+			b, _ := createSpace(t, store, SpaceKindPartyRoom)
+
+			restarted := newStore(t, dir)
+			saved, _, ok := restarted.ValidateMember(a.SpaceID, "host", a.Members[0].Token)
+			if !ok {
+				t.Fatal("host could not reconnect")
+			}
+			snap := receive[RoomSnapshotPayload](t, connect(NewRoom(saved, restarted), "host"), MsgRoomSnapshot)
+			if snap.Media == nil || *snap.Media != want || snap.PositionMs != 45678 || snap.IsPlaying {
+				t.Error("lost video metadata or paused position on restart")
+			}
+			if err := restarted.SetRoomLocked(b.SpaceID, true); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(restarted.filePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var disk map[string]Space
+			if err := json.Unmarshal(raw, &disk); err != nil {
+				t.Fatal(err)
+			}
+			video := disk[a.SpaceID]
+			if !disk[b.SpaceID].IsLocked || video.LastMedia == nil || *video.LastMedia != want || video.LastPosMs != 45678 {
+				t.Error("locking room B overwrote room A on disk")
+			}
+			again, ok := newStore(t, dir).GetSpaceSnapshot(a.SpaceID)
+			if !ok || again.LastMedia == nil || *again.LastMedia != want || again.LastPosMs != 45678 {
+				t.Error("lost room A after reloading the cross-room write")
+			}
+		})
+	}
+}
+
 func TestDuoResume(t *testing.T) {
 	dir := t.TempDir()
 	store := newStore(t, dir)

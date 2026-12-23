@@ -1,11 +1,13 @@
 {
   "roomText": {
-    "valid": ["周五：八点见", "design=example", "signature collection", "Cookie 饼干"],
+    "valid": ["周五：八点见", "design=example", "signature collection", "Cookie 饼干", "Metadata: A Film", "Profile: Alice"],
     "invalid": [
       "X-Api-Key: example", "X-Amz-Signature=example", "片名：Authorization: test",
       "提示，Cookie：example", "X-Api-Key　：example", "甲：Referer: example", "X-Auth-Token: example",
       "X-Token：example", "片名，Signature=example", "token=example",
-      "签名：sig = example", "expires=123", "X-Amz-Credential=example"
+      "签名：sig = example", "expires=123", "X-Amz-Credential=example",
+      "data:image/png;base64,AA", "file:///tmp/example", "http://example.invalid",
+      "https://example.invalid", "片名：JavaScript:example", "地址，BLOB:example", "wss:example"
     ]
   },
   "roomMessages": [
@@ -47,6 +49,9 @@
   "comicByID": {"media_type":"comic","plugin_id":"mock_comic_demo","repo_url":"local://custom","comic_id":"river","chapter_id":"river:1"},
   "comicMetadata": [
     ["title", "第 1 话 · 春天", true],
+    ["title", "Metadata: A Film", true],
+    ["chapter_title", "Profile: Alice", true],
+    ["sender_name", "Profile: Alice", true],
     ["title", "clip.mp4", false],
     ["chapter_title", "a.M3U8", false],
     ["title", "x.WeBm", false],

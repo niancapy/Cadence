@@ -90,21 +90,26 @@ func parseMedia(raw json.RawMessage) (MediaDescriptor, bool) {
 
 var comicKey = regexp.MustCompile(`^[\pL\pN_][\pL\pN_.:-]*$`)
 var mediaFile = regexp.MustCompile(`(?i)\.(jpe?g|png|gif|webp|avif|bmp|svg|mp4|m3u8|webm|html?)(\b|$)`)
-var linkText = regexp.MustCompile(`(?i)://|//|\\|(?:data|javascript|file|blob|https?):|www\.|<script|[?&](?:sig|token|signature)=`)
+var linkText = regexp.MustCompile(`(?i)://|(?:^|[^a-z0-9_+-])(?:(?:data|javascript|file|blob|https?|wss?):|(?:www\.|//)\S)`)
+var plainTextExclusions = regexp.MustCompile(`(?i)//|\\|www\.|<script`)
 
 var repoIndex = regexp.MustCompile(`^https://(?:[^/@:?#\\\[\]%]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?/[^?#\\]*\.json$`)
 var invalidRepo = regexp.MustCompile(`(?i)[\s\v\pZ\x{0085}\x{feff}]|/\.{1,2}/|%(?:[013-7][a-f0-9]|2[1-9a-f])`)
 
 func displayName(name string) string {
 	name = strings.TrimSpace(name)
-	if name == "" || strings.Contains(name, "/") || linkText.MatchString(name) || unsafeRoomText.MatchString(name) {
+	if name == "" || strings.Contains(name, "/") || plainTextExclusions.MatchString(name) || !validDisplayText(name) {
 		return "伙伴"
 	}
 	return name
 }
 
+func validDisplayText(s string) bool {
+	return !unsafeRoomText.MatchString(s) && !linkText.MatchString(s)
+}
+
 func plainComicText(s string) bool {
-	return !linkText.MatchString(s) && !mediaFile.MatchString(s) && !unsafeRoomText.MatchString(s)
+	return !plainTextExclusions.MatchString(s) && !mediaFile.MatchString(s) && validDisplayText(s)
 }
 
 var unsafeRoomText = regexp.MustCompile(`(?i)[\p{Cc}\x{2028}\x{2029}]|<[^>]*>|` +
