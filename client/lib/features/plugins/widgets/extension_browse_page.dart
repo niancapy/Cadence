@@ -60,6 +60,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
   final ScrollController _scrollCtrl = ScrollController();
 
   late ExtensionBrowseMode _mode;
+  late PluginManifest _plugin;
   final List<MediaSearchItem> _items = <MediaSearchItem>[];
   final Set<String> _seenMediaIds = <String>{};
   int _page = 1;
@@ -76,8 +77,10 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
   void initState() {
     super.initState();
     _lastCatalogRevision = widget.pluginHub.catalogRevision;
+    _plugin =
+        widget.pluginHub.installedManifestFor(widget.plugin) ?? widget.plugin;
     _mode = widget.initialMode ??
-        (widget.plugin.supportsPopular
+        (_plugin.supportsPopular
             ? ExtensionBrowseMode.popular
             : ExtensionBrowseMode.latest);
     _scrollCtrl.addListener(_onScroll);
@@ -93,14 +96,30 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
     super.dispose();
   }
 
-  bool get _isAuthorized =>
-      widget.pluginHub.isPluginInstalled(widget.plugin) &&
-      widget.pluginHub.isPluginEnabled(widget.plugin);
+  bool get _isAuthorized {
+    final pinned = widget.pluginHub.installedManifestFor(_plugin);
+    return pinned != null &&
+        pinned.version == _plugin.version &&
+        pinned.sha256 == _plugin.sha256 &&
+        widget.pluginHub.isPluginInstalled(pinned) &&
+        widget.pluginHub.isPluginEnabled(pinned);
+  }
 
   void _onHubChanged() {
     if (!mounted) return;
     if (widget.pluginHub.catalogRevision == _lastCatalogRevision) return;
     _lastCatalogRevision = widget.pluginHub.catalogRevision;
+    final pinned = widget.pluginHub.installedManifestFor(_plugin);
+    final changed = pinned != null &&
+        (pinned.version != _plugin.version || pinned.sha256 != _plugin.sha256);
+    if (changed) {
+      _plugin = pinned;
+      if (!_plugin.supportsPopular || !_plugin.supportsLatest) {
+        _mode = _plugin.supportsPopular
+            ? ExtensionBrowseMode.popular
+            : ExtensionBrowseMode.latest;
+      }
+    }
     if (!_isAuthorized) {
       _loadGeneration++;
       setState(() {
@@ -112,7 +131,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
         _items.clear();
         _seenMediaIds.clear();
       });
-    } else if (_revoked) {
+    } else if (_revoked || changed) {
       setState(() => _revoked = false);
       unawaited(_loadPage(reset: true));
     }
@@ -163,11 +182,11 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
     try {
       final result = _mode == ExtensionBrowseMode.popular
           ? await widget.pluginHub.browsePopular(
-              widget.plugin,
+              _plugin,
               page: targetPage,
             )
           : await widget.pluginHub.browseLatest(
-              widget.plugin,
+              _plugin,
               page: targetPage,
             );
       if (!mounted || generation != _loadGeneration || !_isAuthorized) return;
@@ -206,18 +225,23 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
     unawaited(_loadPage(reset: true));
   }
 
-  Future<void> _handleItemTap(MediaSearchItem item) async {
-    if (!_isAuthorized || _openingDetail) return;
-    if (widget.plugin.type == 'comic') {
+  Future<void> _handleItemTap(MediaSearchItem item, int generation) async {
+    if (!mounted ||
+        generation != _loadGeneration ||
+        !_isAuthorized ||
+        _openingDetail) {
+      return;
+    }
+    if (_plugin.type == 'comic') {
       final entry = ComicShelfEntry(
-        pluginId: widget.plugin.id,
-        repoUrl: widget.plugin.repoUrl,
+        pluginId: _plugin.id,
+        repoUrl: _plugin.repoUrl,
         mediaId: item.mediaId,
         title: item.title,
         coverUrl: item.cover,
         coverHeaders: item.coverHeaders,
         statusText: item.remark,
-        sourceLabel: widget.plugin.name,
+        sourceLabel: _plugin.name,
         isFavorited: false,
       );
       widget.onOpenComicDetail?.call(entry);
@@ -227,7 +251,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
     if (widget.onOpenVideoDetail != null) {
       _openingDetail = true;
       try {
-        await widget.onOpenVideoDetail!(widget.plugin, item);
+        await widget.onOpenVideoDetail!(_plugin, item);
       } finally {
         _openingDetail = false;
       }
@@ -236,9 +260,8 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
 
     _openingDetail = true;
     try {
-      final detail =
-          await widget.pluginHub.getDetail(widget.plugin, item.mediaId);
-      if (!mounted || !_isAuthorized) return;
+      final detail = await widget.pluginHub.getDetail(_plugin, item.mediaId);
+      if (!mounted || generation != _loadGeneration || !_isAuthorized) return;
       if (detail.lines.isEmpty || detail.lines.first.episodes.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('该影片暂无可播线路或剧集')),
@@ -248,19 +271,20 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
       final firstEp = detail.lines.first.episodes.first;
       final catalogItem = LocalCatalogItem(
         descriptor: SharedMediaDescriptor(
-          pluginId: widget.plugin.id,
-          repoUrl: widget.plugin.repoUrl,
+          pluginId: _plugin.id,
+          repoUrl: _plugin.repoUrl,
           mediaId: item.mediaId,
           lineIndex: 0,
           epId: firstEp.epId,
           title: detail.title.isNotEmpty ? detail.title : item.title,
           episodeTitle: firstEp.title,
         ),
-        sourceLabel: widget.plugin.name,
+        sourceLabel: _plugin.name,
         subtitle: detail.desc,
         duration: Duration.zero,
         coverUrl: detail.cover.isNotEmpty ? detail.cover : item.cover,
-        coverHeaders: item.coverHeaders,
+        coverHeaders:
+            inheritedCoverHeaders(item.cover, detail.cover, item.coverHeaders),
         lines: detail.lines,
       );
       await Navigator.of(context).push(
@@ -287,12 +311,18 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) =>
+            constraints.maxWidth < 260 || constraints.maxHeight < 120
+                ? const SizedBox.shrink()
+                : _buildPage(context),
+      );
+
+  Widget _buildPage(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final extraBottom = cadenceExtraBottomClearance(context);
-    final supportsBoth =
-        widget.plugin.supportsPopular && widget.plugin.supportsLatest;
+    final supportsBoth = _plugin.supportsPopular && _plugin.supportsLatest;
 
     return Scaffold(
       key: const ValueKey('extension_browse_page'),
@@ -307,13 +337,13 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
           children: [
             Flexible(
               child: Text(
-                widget.plugin.name,
+                _plugin.name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
             ),
             const SizedBox(width: 8),
-            ExtensionMicroBadge.mediaType(context, widget.plugin.type),
+            ExtensionMicroBadge.mediaType(context, _plugin.type),
           ],
         ),
         actions: [
@@ -335,8 +365,8 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
           final horizontalPad = constraints.maxWidth >= 900 ? 28.0 : 12.0;
           final usableWidth =
               (constraints.maxWidth - horizontalPad * 2).clamp(0.0, 1320.0);
-          final sidePad =
-              ((constraints.maxWidth - usableWidth) / 2).clamp(horizontalPad, double.infinity);
+          final sidePad = ((constraints.maxWidth - usableWidth) / 2)
+              .clamp(horizontalPad, double.infinity);
           final columns = mihonGridColumnCount(
             usableWidth,
             density: widget.gridDensity,
@@ -395,7 +425,8 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                       padding: EdgeInsets.fromLTRB(sidePad, 12, sidePad, 12),
                       sliver: SliverToBoxAdapter(
                         child: SegmentedButton<ExtensionBrowseMode>(
-                          key: const ValueKey('extension_browse_mode_segmented'),
+                          key:
+                              const ValueKey('extension_browse_mode_segmented'),
                           showSelectedIcon: false,
                           style: const ButtonStyle(
                             visualDensity: VisualDensity.compact,
@@ -500,18 +531,19 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                         itemCount: _items.length,
                         itemBuilder: (context, index) {
                           final item = _items[index];
-                          final isComic = widget.plugin.type == 'comic';
+                          final generation = _loadGeneration;
+                          final isComic = _plugin.type == 'comic';
                           final artwork = isComic
                               ? ComicCoverArtwork(
                                   comic: ComicShelfEntry(
-                                    pluginId: widget.plugin.id,
-                                    repoUrl: widget.plugin.repoUrl,
+                                    pluginId: _plugin.id,
+                                    repoUrl: _plugin.repoUrl,
                                     mediaId: item.mediaId,
                                     title: item.title,
                                     coverUrl: item.cover,
                                     coverHeaders: item.coverHeaders,
                                     coverSeed: index,
-                                    sourceLabel: widget.plugin.name,
+                                    sourceLabel: _plugin.name,
                                     isFavorited: false,
                                   ),
                                 )
@@ -523,7 +555,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                                 );
                           return MihonPosterCard(
                             key: ValueKey(
-                              'extension_browse_item_${widget.plugin.repoUrl}::${widget.plugin.id}::${item.mediaId}',
+                              'extension_browse_item_${_plugin.repoUrl}::${_plugin.id}::${item.mediaId}',
                             ),
                             artwork: artwork,
                             title: item.title,
@@ -531,7 +563,8 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                                 item.remark.isNotEmpty ? item.remark : null,
                             topLeftBadgeTonal: true,
                             enableDesktopHoverActions: false,
-                            onTap: () => unawaited(_handleItemTap(item)),
+                            onTap: () =>
+                                unawaited(_handleItemTap(item, generation)),
                           );
                         },
                       ),

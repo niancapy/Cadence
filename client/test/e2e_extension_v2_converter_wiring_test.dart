@@ -186,6 +186,60 @@ void main() {
     expect(scripts, isEmpty);
   });
 
+  test(
+      'review P1-2 only explicit verified reinstall restores a disabled source',
+      () async {
+    final plugin = await hub.installPlugin(hub.catalogPlugins.first);
+    await hub.setPluginEnabled(plugin, false);
+    await hub.uninstallPlugin(plugin);
+    final fresh = createPluginHub(repository);
+    addTearDown(fresh.dispose);
+    await fresh.loadSavedRepositories();
+    await expectLater(
+        repository.resolveComicChapterPages(
+            repoUrl: repo,
+            pluginId: plugin.id,
+            comicId: 'book',
+            chapterId: 'chapter'),
+        throwsA(isA<PluginDisabledError>()));
+    expect(scripts, hasLength(1));
+    tamper = true;
+    await expectLater(
+        repository.installPlugin(repoUrl: repo, pluginId: plugin.id),
+        throwsFormatException);
+    expect(await repository.isPluginEnabled(plugin.id), isFalse);
+    expect(await repository.isPluginInstalled(repo, plugin.id), isFalse);
+    tamper = false;
+    await fresh.installPlugin(plugin);
+    expect(scripts, hasLength(3));
+    expect(await repository.isPluginEnabled(plugin.id), isTrue);
+    expect(fresh.enabledComicPlugins.single.id, plugin.id);
+  });
+
+  test('review P1-3 room comic auto-install immediately becomes manageable',
+      () async {
+    final plugin =
+        hub.catalogPlugins.singleWhere((p) => p.id == 'kei.en.parsed');
+    String encode(String value) =>
+        'k1:${base64Url.encode(utf8.encode(value)).replaceAll('=', '')}';
+    final media = ComicMedia(
+        book: (repoUrl: repo, pluginId: plugin.id, mediaId: encode('/book')),
+        position: ComicPosition(encode('/chapter'), 0, 0));
+    final reader = createLocalComic(repository);
+    addTearDown(reader.dispose);
+    final revision = hub.catalogRevision;
+    expect(await reader.openChapter(media), isTrue);
+    expect(reader.pages, hasLength(2));
+    expect(await repository.isPluginInstalled(repo, plugin.id), isTrue);
+    expect(hub.isPluginInstalled(plugin), isTrue);
+    expect(hub.catalogRevision, greaterThan(revision));
+    expect(hub.enabledComicPlugins.single.id, plugin.id);
+    await hub.setPluginEnabled(plugin, false);
+    expect(reader.pages, isEmpty);
+    await hub.uninstallPlugin(plugin);
+    expect(await repository.isPluginInstalled(repo, plugin.id), isFalse);
+  });
+
   test('one added byte fails SHA-256 before registration or caching', () async {
     final id = hub.catalogPlugins.first.id;
     tamper = true;

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:cadence_client/core/plugin/js_plugin_runtime.dart';
+import 'package:cadence_client/core/plugin/plugin_http.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -160,6 +161,55 @@ void main() {
     await load(extra, manifest, repo);
     expect((await runtime.search('')).single.title, 'abc');
     expect((await runtime.search('')).single.title, '');
+  });
+
+  test('review P1-6 POST keeps business query and page in the JSON body',
+      () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final seen = server.first.then((request) async {
+      final body = await utf8.decoder.bind(request).join();
+      request.response.write('ok');
+      await request.response.close();
+      return (request.uri, body);
+    });
+    await load('''
+      globalThis.getLatest=async()=>{
+        await cadence.http.post('http://127.0.0.1:${server.port}/api',{query:{q:'sample'},page:2});
+        return {items:[],hasNextPage:false};
+      };
+    ''');
+    await runtime.getLatest();
+    final (uri, body) = await seen;
+    expect(uri.toString(), '/api');
+    expect(jsonDecode(body), {
+      'query': {'q': 'sample'},
+      'page': 2
+    });
+  });
+
+  test('review P1-7 rejects ASCII controls before Dio normalizes paths',
+      () async {
+    final dio = Dio();
+    addTearDown(dio.close);
+    final sent = <Uri>[];
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      sent.add(options.uri);
+      handler.resolve(
+          Response(requestOptions: options, statusCode: 200, data: 'ok'));
+    }));
+    final plugin = await load();
+    final rejected = <int>[];
+    for (final code in [0, 9, 10, 13, 31, 127]) {
+      try {
+        await pluginRequest(dio, plugin,
+            {'url': 'https://demo.test/${String.fromCharCode(code)}'});
+      } on FormatException {
+        rejected.add(code);
+      }
+    }
+    expect(sent, isEmpty);
+    expect(rejected, [0, 9, 10, 13, 31, 127]);
   });
 
   test(

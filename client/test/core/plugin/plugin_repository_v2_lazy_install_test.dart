@@ -4,9 +4,11 @@ import 'dart:convert';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/main.dart' show createPluginHub;
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'test_runtime.dart';
 
@@ -32,6 +34,9 @@ class _Storage extends MemoryStorage {
 
   @override
   Future<void> setString(String key, String value) async {
+    if (failures.contains('enable') && key == 'plugin.enabled:$id') {
+      throw StateError('enablement busy');
+    }
     if (failures.contains('commit') && key.startsWith('plugin.index:')) {
       throw StateError('index busy');
     }
@@ -50,7 +55,10 @@ void main() {
   late List<String> requests;
 
   void release(
-      {String version = '1.0', bool comic = false, String extra = ''}) {
+      {String version = '1.0',
+      bool comic = false,
+      bool nsfw = false,
+      String extra = ''}) {
     final meta = {
       'schemaVersion': 2,
       'id': id,
@@ -58,7 +66,7 @@ void main() {
       'version': version,
       'mediaType': comic ? 'comic' : 'video',
       'lang': 'zh-Hans',
-      'nsfw': false,
+      'nsfw': nsfw,
       'capabilities': [
         'search',
         'detail',
@@ -118,6 +126,95 @@ void main() {
       service.uninstallPlugin(repoUrl: repo, pluginId: id);
   Iterable<String> scripts() =>
       storage.values.keys.where((key) => key.startsWith('plugin.script:'));
+
+  test(
+      'review P1-2 a failed permission write keeps the source uninstalled and disabled',
+      () async {
+    await service.subscribe(repo);
+    await install();
+    await service.setPluginEnabled(id, false);
+    await uninstall();
+    storage.failures.add('enable');
+    await expectLater(install(), throwsStateError);
+    expect(await service.isPluginInstalled(repo, id), isFalse);
+    expect(await service.isPluginEnabled(id), isFalse);
+    await expectLater(
+        service.resolve(media), throwsA(isA<PluginDisabledError>()));
+    storage.failures.clear();
+    await install();
+    expect(await service.isPluginInstalled(repo, id), isTrue);
+    expect(await service.isPluginEnabled(id), isTrue);
+  });
+
+  for (final update in [false, true]) {
+    test(
+        'review P1-1 refuses NSFW mismatch before registration (update=$update)',
+        () async {
+      if (update) {
+        await service.subscribe(repo);
+        await install();
+      }
+      release(version: '2', nsfw: true);
+      entry['nsfw'] = false;
+      if (!update) await service.subscribe(repo);
+      final before = Map.of(storage.values);
+      await expectLater(update ? service.updateExtension(repo, id) : install(),
+          throwsFormatException);
+      expect(storage.values, before);
+    });
+  }
+
+  for (final comic in [false, true]) {
+    test(
+        'review P0-2 restart excludes NSFW from QuickJS aggregation (comic=$comic)',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      release(comic: comic, nsfw: true, extra: '''
+        const original = globalThis.search;
+        globalThis.search = async key => {
+          await cadence.storage.set('sent',key);
+          return original(key);
+        };
+      ''');
+      final initial = createPluginHub(service);
+      await initial
+          .installPlugin((await initial.subscribeRepository(repo)).single);
+      initial.dispose();
+      final reopened = PluginRepositoryService(dio: dio, storage: storage);
+      addTearDown(reopened.dispose);
+      final hub = createPluginHub(reopened);
+      addTearDown(hub.dispose);
+      await hub.loadSavedRepositories();
+      final plugin = hub.catalogPlugins.single;
+      expect(hub.isPluginInstalled(plugin), isTrue);
+      expect(hub.enabledPlugins.where((p) => p.id == id), isEmpty);
+      expect((await hub.searchEnabled('private', onlyPlugin: plugin)).hits,
+          isEmpty);
+      expect(
+          (await hub.searchEnabled('private'))
+              .hits
+              .where((h) => h.plugin.id == id),
+          isEmpty);
+      expect((await reopened.searchComicsAcrossEnabledPlugins('private')).items,
+          isEmpty);
+      expect((await reopened.searchAcrossEnabledPlugins('private')).items,
+          isEmpty);
+      expect(storage.values.values, isNot(contains('private')));
+      hub.showNsfw = true;
+      final allowed = comic
+          ? await reopened.searchComicsAcrossEnabledPlugins('allowed')
+          : await reopened.searchAcrossEnabledPlugins('allowed');
+      expect(allowed.items.single.item.title, 'allowed');
+      expect(storage.values.values, contains('allowed'));
+      hub.showNsfw = false;
+      expect(hub.enabledPlugins.where((p) => p.id == id), isEmpty);
+      expect((await reopened.searchComicsAcrossEnabledPlugins('after')).items,
+          isEmpty);
+      expect(
+          (await reopened.searchAcrossEnabledPlugins('after')).items, isEmpty);
+      expect(storage.values.values, isNot(contains('after')));
+    });
+  }
 
   test('250 catalog entries fetch zero scripts until one explicit installation',
       () async {

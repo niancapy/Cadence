@@ -969,7 +969,7 @@ void main() {
       expect(find.byKey(const ValueKey('extension_browse_page')), findsOneWidget);
       expect(find.text('热门国漫第一话'), findsOneWidget);
 
-      // Verify coverHeaders passthrough on Image.network (Red Line 6)
+      // Verify the cover provider receives the per-item headers (Red Line 6).
       final comicImg = tester.widget<Image>(find.byType(Image).first);
       final netImg = comicImg.image as NetworkImage;
       expect(netImg.headers, {
@@ -1050,6 +1050,8 @@ void main() {
       );
       expect(find.byType(VideoDetailPage), findsOneWidget);
       expect(find.text('第01集'), findsOneWidget);
+      // The final detail frame starts a cover request through Dio.
+      await tester.pumpAndSettle();
     });
   });
 

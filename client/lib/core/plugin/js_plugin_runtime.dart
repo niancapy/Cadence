@@ -75,6 +75,8 @@ class JsPluginRuntime {
               declared.id != registration.id ||
               declared.name != registration.name ||
               declared.version != registration.version ||
+              (declared.schemaVersion == 2 &&
+                  declared.nsfw != registration.nsfw) ||
               declared.type != registration.type)) {
         throw const FormatException('Plugin manifest differs from index');
       }
@@ -415,8 +417,9 @@ const _sdk = r'''
         request: sdk.http.request,
         get: (url, options) => call('http.request', {...options,url,method:'GET'}),
         post(url, body, options) {
-          if (options === undefined && body && typeof body === 'object' &&
-              ['body','headers','query','timeoutMs','followRedirects'].some(k => Object.hasOwn(body,k))) {
+          // Legacy options envelopes must contain an explicit payload and only option keys.
+          if (arguments.length === 2 && body && Object.hasOwn(body,'body') && Object.keys(body).length > 1 &&
+              Object.keys(body).every(k => ['body','headers','query','timeoutMs','followRedirects'].includes(k))) {
             options = body;
             body = options.body;
           }

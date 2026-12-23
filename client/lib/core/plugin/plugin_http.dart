@@ -8,7 +8,7 @@ import 'plugin_models.dart';
 
 const _maxBytes = 8 * 1024 * 1024;
 
-Future<String> _body(Object? data) async {
+Future<Uint8List> _body(Object? data) async {
   final bytes = BytesBuilder(copy: false);
   if (data is ResponseBody) {
     await for (final chunk in data.stream) {
@@ -23,7 +23,7 @@ Future<String> _body(Object? data) async {
       throw const FormatException('HTTP response too large');
     }
   }
-  return utf8.decode(bytes.takeBytes());
+  return bytes.takeBytes();
 }
 
 Future<Map<String, Object?>> pluginRequest(
@@ -36,7 +36,7 @@ Future<Map<String, Object?>> pluginRequest(
       for (final e in query.entries) e.key: e.value.toString()
     });
   }
-  var method = (params['method'] as String? ?? 'GET').toUpperCase();
+  final method = (params['method'] as String? ?? 'GET').toUpperCase();
   if (plugin.schemaVersion == 2 &&
       !const ['GET', 'POST', 'HEAD'].contains(method)) {
     throw const FormatException('Unsupported HTTP method');
@@ -56,7 +56,40 @@ Future<Map<String, Object?>> pluginRequest(
       pluginHttpUri(plugin.baseUrl).origin == uri.origin) {
     headers['Referer'] = '${plugin.baseUrl.replaceFirst(RegExp(r'/+$'), '')}/';
   }
-  var body = params['body'];
+  final (response, bytes) = await _send(dio, uri, headers,
+      method: method, body: params['body'], duration: duration, follow: follow);
+  return {
+    'status': response.statusCode,
+    'url': response.requestOptions.uri.toString(),
+    'body': utf8.decode(bytes),
+    'headers': {
+      for (final h in response.headers.map.entries)
+        h.key.toLowerCase(): h.value.join(',')
+    },
+  };
+}
+
+Future<Uint8List> pluginImageBytes(
+    String url, Map<String, String> headers) async {
+  final dio = Dio();
+  try {
+    final (response, bytes) =
+        await _send(dio, pluginHttpUri(url), pluginHeaders(headers));
+    if (response.statusCode != 200) {
+      throw StateError('Image HTTP ${response.statusCode}');
+    }
+    return bytes;
+  } finally {
+    dio.close();
+  }
+}
+
+Future<(Response<dynamic>, Uint8List)> _send(
+    Dio dio, Uri uri, Map<String, String> headers,
+    {String method = 'GET',
+    Object? body,
+    Duration duration = const Duration(seconds: 15),
+    bool follow = true}) async {
   var crossedOrigin = false;
   final token = CancelToken();
   final timer = Timer(duration, () => token.cancel('HTTP timeout'));
@@ -85,22 +118,14 @@ Future<Map<String, Object?>> pluginRequest(
       final status = response.statusCode;
       final location = response.headers.value('location');
       final current = response.requestOptions.uri;
-      final text = await _body(response.data);
+      final bytes = await _body(response.data);
       if (!follow ||
           location == null ||
           !const [301, 302, 303, 307, 308].contains(status)) {
-        return {
-          'status': status,
-          'url': current.toString(),
-          'body': text,
-          'headers': {
-            for (final h in response.headers.map.entries)
-              h.key.toLowerCase(): h.value.join(',')
-          },
-        };
+        return (response, bytes);
       }
       if (hop == 5) throw StateError('Too many redirects');
-      uri = pluginHttpUri(current.resolve(location).toString());
+      uri = pluginHttpUri(location, base: current);
       if (uri.origin != current.origin) crossedOrigin = true;
       if ((status == 303 && method != 'HEAD') ||
           ((status == 301 || status == 302) && method == 'POST')) {

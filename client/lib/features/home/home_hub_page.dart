@@ -617,7 +617,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
         subtitle: detail.desc,
         duration: Duration.zero,
         coverUrl: detail.cover.isNotEmpty ? detail.cover : item.cover,
-        coverHeaders: item.coverHeaders,
+        coverHeaders:
+            inheritedCoverHeaders(item.cover, detail.cover, item.coverHeaders),
         lines: detail.lines,
       );
       await _openVideoDetail(catalogItem);

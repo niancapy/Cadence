@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSy
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { fixtureMatcher } from '../../scripts/schema-fixture.mjs';
 import { parseIndexPb } from './lib/index-pb.mjs';
 import { scanSources } from './lib/source-scanner.mjs';
 import { verifyPlugin } from './lib/verifier.mjs';
@@ -142,7 +143,9 @@ export function buildRepo({ root, index, out, commit, langs }) {
 
 export function verifyRepo(out) {
   const index = JSON.parse(readFileSync(join(out, 'index.v2.json')));
-  if (index.schemaVersion !== 2 || !Array.isArray(index.plugins)) throw Error('Invalid index');
+  const schema = JSON.parse(readFileSync(new URL('../../shared/protocol/extension-index.v2.schema.json', import.meta.url)));
+  const accepts = fixtureMatcher(schema.$defs);
+  if (!accepts(schema, index)) throw Error('Invalid index');
   const ids = new Set();
   for (const { scriptUrl, ...entry } of index.plugins) {
     if (!/^[\w.-]+$/.test(entry.id) || scriptUrl !== './plugins/' + entry.id + '.js' || ids.has(entry.id)) throw Error('Invalid script path or duplicate');

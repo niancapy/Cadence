@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
+import '../plugins/widgets/plugin_network_image.dart';
 import 'comic_reader_adapter.dart';
 import 'comic_ui_models.dart';
 import 'widgets/comic_pin_bubble_layer.dart';
@@ -1250,15 +1251,14 @@ class _ComicPageTile extends StatelessWidget {
       ),
     );
 
-    final url = page.url.trim();
+    final url = page.url;
     if (url.isEmpty ||
         (!url.startsWith('http://') && !url.startsWith('https://'))) {
       return demoPanel;
     }
 
-    return Image.network(
-      url,
-      headers: page.headers.isEmpty ? null : page.headers,
+    return Image(
+      image: PluginNetworkImage(url, page.headers),
       fit: BoxFit.contain,
       errorBuilder: (_, __, ___) => demoPanel,
       loadingBuilder: (context, child, progress) {

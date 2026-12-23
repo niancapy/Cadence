@@ -1,5 +1,6 @@
 import '../../../theme/material_compat.dart';
 import '../../home/widgets/mihon_poster_card.dart';
+import '../../plugins/widgets/plugin_network_image.dart';
 import '../comic_ui_models.dart';
 
 /// Restrained gallery-grade low-saturation palettes for offline comic covers.
@@ -108,15 +109,14 @@ class ComicCoverArtwork extends StatelessWidget {
       ),
     );
 
-    final url = comic.coverUrl.trim();
+    final url = comic.coverUrl;
     if (url.isEmpty ||
         (!url.startsWith('http://') && !url.startsWith('https://'))) {
       return fallback;
     }
 
-    return Image.network(
-      url,
-      headers: comic.coverHeaders.isEmpty ? null : comic.coverHeaders,
+    return Image(
+      image: PluginNetworkImage(url, comic.coverHeaders),
       fit: BoxFit.cover,
       errorBuilder: (_, __, ___) => fallback,
       loadingBuilder: (context, child, progress) {

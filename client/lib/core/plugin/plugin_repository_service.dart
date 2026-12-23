@@ -81,6 +81,19 @@ class PluginRepositoryService extends ChangeNotifier {
   static int _nextGeneration = 0;
   static final _pendingSubscriptions = <Uri, int>{};
   bool _subscriptionsBlocked = false;
+  final _roomInstalls = StreamController<PluginManifest>.broadcast(sync: true);
+  Stream<PluginManifest> get roomInstalls => _roomInstalls.stream;
+
+  bool _showNsfw = false;
+  int _visibilityRevision = 0;
+  bool get showNsfw => _showNsfw;
+
+  set showNsfw(bool value) {
+    if (_showNsfw == value) return;
+    _showNsfw = value;
+    _visibilityRevision++;
+  }
+
   final Dio _dio;
   final SharedPreferencesAsync _storage;
   final bool _ownsDio;
@@ -151,7 +164,7 @@ class PluginRepositoryService extends ChangeNotifier {
         RegExp(r'[\s\\#]|^(?:[^:/]+:)?//[^/]*@').hasMatch(path)) {
       throw const FormatException('Invalid plugin entry');
     }
-    final script = pluginHttpUri(repo.resolve(path).toString());
+    final script = pluginHttpUri(path, base: repo);
     if (script.scheme != 'https' ||
         script.origin != repo.origin ||
         script.hasFragment) {
@@ -657,7 +670,7 @@ class PluginRepositoryService extends ChangeNotifier {
       });
     }
     final generation = registrationGeneration(repoUrl, pluginId);
-    await _requireEnabled(pluginId);
+    if (!explicit) await _requireEnabled(pluginId);
     final repo = pluginHttpUri(repoUrl);
     final index = await _subscribedIndex(repo);
     final entry = _subscribedPlugin(repo, index, pluginId,
@@ -666,6 +679,8 @@ class PluginRepositoryService extends ChangeNotifier {
     final key = _cacheKey(entry);
     final firstInstall =
         entry.manifest.schemaVersion == 2 && entry.generation == null;
+    final canRestore = explicit && firstInstall;
+    if (explicit && !canRestore) await _requireEnabled(pluginId);
     final cached = firstInstall ? null : await _cachedScript(key);
     if (cached != null &&
         entry.manifest.schemaVersion == 2 &&
@@ -675,7 +690,7 @@ class PluginRepositoryService extends ChangeNotifier {
     }
     final code = cached ?? await _download(entry);
     return _serialized(() async {
-      await _requireEnabled(pluginId);
+      if (!canRestore) await _requireEnabled(pluginId);
       final active = await _subscribedIndex(repo);
       if (generation != registrationGeneration(repoUrl, pluginId)) {
         throw StateError('Plugin changed during install');
@@ -690,7 +705,11 @@ class PluginRepositoryService extends ChangeNotifier {
         }
       }
       if (firstInstall) {
-        return _activate(entry, code, jsonDecode(active), update: false);
+        final restore = canRestore && !await isPluginEnabled(pluginId);
+        final runtime = await _activate(entry, code, jsonDecode(active),
+            update: false, disabledIndex: restore ? active : null);
+        if (room) _roomInstalls.add(entry.manifest);
+        return runtime;
       }
       return _load(entry.manifest, code, cacheKey: cached == null ? key : null);
     });
@@ -700,7 +719,7 @@ class PluginRepositoryService extends ChangeNotifier {
   // A failed removal or interrupted update can only leave unreachable bytes.
   Future<JsPluginRuntime> _activate(
       _Entry entry, String code, Map<String, dynamic> index,
-      {required bool update}) async {
+      {required bool update, String? disabledIndex}) async {
     final plugin = entry.manifest;
     final random = Random.secure();
     final generation =
@@ -715,13 +734,24 @@ class PluginRepositoryService extends ChangeNotifier {
         final entries = index['plugins'] as List;
         entries[entries.indexWhere((item) => item['id'] == plugin.id)] = record;
       }
-      await _storage.setString(
-          '$_indexPrefix${plugin.repoUrl}', jsonEncode(index));
+      final indexKey = '$_indexPrefix${plugin.repoUrl}';
+      await _storage.setString(indexKey, jsonEncode(index));
+      if (disabledIndex != null) {
+        // Publish the verified registration before granting the ID permission again.
+        try {
+          await _storage.setString('plugin.enabled:${plugin.id}', 'true');
+        } catch (_) {
+          await _storage.setString(indexKey, disabledIndex);
+          rethrow;
+        }
+      }
     } catch (_) {
       runtime.dispose();
       rethrow;
     }
-    if (update) {
+    if (disabledIndex != null) {
+      _changed(null, plugin.id);
+    } else if (update) {
       _changed(plugin.repoUrl, plugin.id);
     } else {
       // The reader captures its generation before resolving a missing room source.
@@ -947,17 +977,24 @@ class PluginRepositoryService extends ChangeNotifier {
   Future<PluginSearchResult> _searchEnabled(
       String keyword, String type, int page) async {
     final generation = _nextGeneration;
+    final visibility = _visibilityRevision;
     bool current(PluginManifest p) =>
+        visibility == _visibilityRevision &&
         registrationGeneration(p.repoUrl, p.id) <= generation;
-    final plugins =
-        (await listPlugins()).where((plugin) => plugin.type == type);
+    final plugins = (await listPlugins()).where((plugin) =>
+        plugin.type == type && (_showNsfw || !plugin.nsfw) && current(plugin));
     final results = await Future.wait(plugins.map((plugin) async {
       PluginSearchResult failure(Object error) => PluginSearchResult(
           items: const [],
           failures: [PluginSearchFailure(plugin: plugin, error: error)]);
       try {
-        final items = await _withPlugin(plugin.repoUrl, plugin.id, type,
-            (runtime) => runtime.search(keyword, page: page));
+        final items = await _withPlugin(
+            plugin.repoUrl,
+            plugin.id,
+            type,
+            (runtime) async => current(plugin)
+                ? await runtime.search(keyword, page: page)
+                : const <MediaSearchItem>[]);
         return PluginSearchResult(
             items: [for (final item in items) (plugin: plugin, item: item)],
             failures: const []);
@@ -993,6 +1030,7 @@ class PluginRepositoryService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _roomInstalls.close();
     super.dispose();
     if (_ownsDio) _dio.close(force: true);
   }

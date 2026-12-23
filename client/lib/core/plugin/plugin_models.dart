@@ -2,16 +2,28 @@ import 'dart:convert';
 
 import '../comic/comic_models.dart' show comicId, comicText;
 
-Uri pluginHttpUri(Object? value) {
-  final uri = value is String ? Uri.tryParse(value) : null;
+Uri pluginHttpUri(Object? value, {Uri? base}) {
+  if (value is! String ||
+      RegExp(r'^[^:]+://@|^//@|[\x00-\x1f\x7f\\]').hasMatch(value)) {
+    throw const FormatException('Invalid plugin HTTP URL');
+  }
+  final uri = base == null ? Uri.tryParse(value) : base.resolve(value);
   if (uri == null ||
       !['http', 'https'].contains(uri.scheme) ||
-      RegExp(r'^[^:]+://@|[\r\n\\]').hasMatch(value as String) ||
       uri.host.isEmpty ||
       uri.userInfo.isNotEmpty) {
     throw const FormatException('Invalid plugin HTTP URL');
   }
   return uri;
+}
+
+Map<String, String> inheritedCoverHeaders(
+    String original, String replacement, Map<String, String> headers) {
+  if (headers.isEmpty || replacement.isEmpty) return headers;
+  if (original.isEmpty) return const {};
+  return pluginHttpUri(original).origin == pluginHttpUri(replacement).origin
+      ? headers
+      : const {};
 }
 
 Map<String, String> pluginHeaders(Object? value) {
@@ -208,7 +220,7 @@ class PluginManifest {
           RegExp(r'[\s\\]|^[^:]+://@').hasMatch(path)) {
         throw const FormatException('Invalid icon');
       }
-      final uri = pluginHttpUri(Uri.parse(repoUrl).resolve(path).toString());
+      final uri = pluginHttpUri(path, base: Uri.parse(repoUrl));
       if (uri.scheme != 'https' || uri.hasFragment) {
         throw const FormatException('Invalid icon');
       }

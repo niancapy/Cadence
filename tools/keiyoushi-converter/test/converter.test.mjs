@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -124,6 +126,20 @@ test('only verified plugins enter index, blocked and manual sources retain locat
   const filtered = convert(t, { multi: ['madara', 'class Multi : Madara()'] }, ['zh']);
   assert.equal(filtered.report.stats.passed, 1);
   assert.equal(filtered.report.rows[0].id, 'kei.zh.multi.2');
+});
+
+test('review P1-8 verify-only rejects missing or invalid repo metadata', t => {
+  const { out } = convert(t, { site: ['madara', 'class Site'] });
+  const path = join(out, 'index.v2.json');
+  const catalog = JSON.parse(readFileSync(path));
+  const cli = fileURLToPath(new URL('../cli.mjs', import.meta.url));
+  for (const repo of [undefined, null, {}, { id: 'x' }, { name: 'x' }, { id: ' ', name: 'x' },
+    { ...catalog.repo, iconUrl: 'http://bad.test' }, { ...catalog.repo, updatedAt: 1 }]) {
+    writeFileSync(path, JSON.stringify({ ...catalog, repo }));
+    const result = spawnSync(process.execPath, [cli, '--verify-only', '--out-dir', out], { encoding: 'utf8' });
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /Invalid (index|repo)/);
+  }
 });
 
 test('k1 logical paths reject cross-site, traversal, signed and malformed coordinates', async () => {

@@ -212,7 +212,6 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   ExtensionMediaFilter _typeFilter = ExtensionMediaFilter.all;
   ExtensionMediaFilter _storeMediaFilter = ExtensionMediaFilter.all;
   ExtensionLangFilter _storeLangFilter = ExtensionLangFilter.all;
-  bool _showNsfwInStore = false;
 
   /// Null means searching across all enabled plugins.
   PluginManifest? _selectedPlugin;
@@ -332,7 +331,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
       if (!mounted) return;
       setState(() {
         _statusIsError = false;
-        _statusNotice = '已安装扩展「${installed.name}」';
+        _statusNotice = widget.pluginHub.isVisible(installed)
+            ? '已安装扩展「${installed.name}」'
+            : null;
       });
     } on PluginHubException catch (e) {
       if (mounted) {
@@ -350,7 +351,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
       if (!mounted) return;
       setState(() {
         _statusIsError = false;
-        _statusNotice = '已更新「${updated.name}」至 v${updated.version}';
+        _statusNotice = widget.pluginHub.isVisible(updated)
+            ? '已更新「${updated.name}」至 v${updated.version}'
+            : null;
       });
     } on PluginHubException catch (e) {
       if (mounted) {
@@ -387,7 +390,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
       if (!mounted) return;
       setState(() {
         _statusIsError = false;
-        _statusNotice = '已卸载扩展「${plugin.name}」';
+        _statusNotice = widget.pluginHub.isVisible(plugin)
+            ? '已卸载扩展「${plugin.name}」'
+            : null;
       });
     } on PluginHubException catch (e) {
       if (mounted) {
@@ -426,7 +431,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     if (imported != null && mounted) {
       setState(() {
         _statusIsError = false;
-        _statusNotice = '已导入本地扩展「${imported.name}」';
+        _statusNotice = widget.pluginHub.isVisible(imported)
+            ? '已导入本地扩展「${imported.name}」'
+            : null;
       });
     }
   }
@@ -1149,13 +1156,16 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     final colorScheme = theme.colorScheme;
     final repos = widget.pluginHub.repositories;
     final locals = widget.pluginHub.localPlugins
-        .where((l) => _matchesTypeFilter(l.manifest.type))
+        .where((l) => _matchesTypeFilter(l.manifest.type) &&
+            widget.pluginHub.isVisible(l.manifest))
         .toList();
     final builtIn = PluginHubController.builtInDemoManifest;
     final showBuiltIn = _matchesTypeFilter(builtIn.type);
     final builtInEnabled = widget.pluginHub.isPluginEnabled(builtIn);
     final enabledCount = widget.pluginHub.enabledPlugins.length;
-    final totalInstalledCount = widget.pluginHub.installedPlugins.length;
+    final totalInstalledCount = widget.pluginHub.installedPlugins
+        .where(widget.pluginHub.isVisible)
+        .length;
 
     final slivers = <Widget>[
       SliverPadding(
@@ -1264,21 +1274,13 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
 
     for (final repo in repos) {
       final isV2 = PluginHubController.isV2Repository(repo);
-      final installedEntries = <PluginManifest>[];
-      for (final p in repo.plugins) {
-        if (!_matchesTypeFilter(p.type)) continue;
-        if (!isV2) {
-          installedEntries.add(p);
-        } else {
-          final pinned = widget.pluginHub.installedManifestFor(p);
-          if (pinned != null) installedEntries.add(pinned);
-        }
-      }
-      final installedTotalForRepo = isV2
-          ? repo.plugins
-              .where((p) => widget.pluginHub.installedManifestFor(p) != null)
-              .length
-          : repo.plugins.length;
+      final installed = repo.plugins
+          .map(widget.pluginHub.installedManifestFor)
+          .whereType<PluginManifest>()
+          .where(widget.pluginHub.isVisible);
+      final installedTotalForRepo = installed.length;
+      final installedEntries =
+          installed.where((p) => _matchesTypeFilter(p.type)).toList();
 
       slivers.add(
         SliverPadding(
@@ -1425,7 +1427,10 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final catalog = widget.pluginHub.catalogPlugins;
+    final catalog = widget.pluginHub.catalogPlugins.where((plugin) {
+      final pinned = widget.pluginHub.installedManifestFor(plugin);
+      return pinned == null || widget.pluginHub.isVisible(pinned);
+    }).toList();
     final repos = widget.pluginHub.repositories;
     final filtered = filterAndSortCatalogExtensions(
       catalog: catalog,
@@ -1434,7 +1439,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
       query: _storeFilterCtrl.text,
       mediaFilter: _storeMediaFilter,
       langFilter: _storeLangFilter,
-      showNsfw: _showNsfwInStore,
+      showNsfw: widget.pluginHub.showNsfw,
     );
 
     final slivers = <Widget>[
@@ -1483,9 +1488,11 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                 langFilter: _storeLangFilter,
                 onLangFilterChanged: (next) =>
                     setState(() => _storeLangFilter = next),
-                showNsfw: _showNsfwInStore,
-                onShowNsfwChanged: (next) =>
-                    setState(() => _showNsfwInStore = next),
+                showNsfw: widget.pluginHub.showNsfw,
+                onShowNsfwChanged: (next) {
+                  _statusNotice = null;
+                  widget.pluginHub.showNsfw = next;
+                },
                 visibleCount: filtered.length,
                 totalCount: catalog.length,
               ),

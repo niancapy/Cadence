@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/comic/comic_models.dart';
 import '../../core/comic/local_comic_controller.dart';
 import '../../core/plugin/comic_demo.dart';
+import '../../core/plugin/plugin_models.dart' show inheritedCoverHeaders;
 import '../../core/plugin/plugin_repository_service.dart';
 import '../../core/storage/local_comic_store.dart';
 import '../home/recent_activity_store.dart';
@@ -145,7 +146,8 @@ ComicHubController createComicHub(
           coverUrl: detail.cover.isNotEmpty ? detail.cover : comic.coverUrl,
           coverHeaders: detail.coverHeaders.isNotEmpty
               ? detail.coverHeaders
-              : comic.coverHeaders,
+              : inheritedCoverHeaders(
+                  comic.coverUrl, detail.cover, comic.coverHeaders),
           author: detail.author ?? comic.author,
           statusText: detail.status ?? comic.statusText,
           tags: detail.tags.isNotEmpty ? detail.tags : comic.tags,
@@ -212,7 +214,9 @@ Future<void> restoreComicLibrary(ComicHubController hub, LocalComicStore store,
   final plugins = await repository.listPlugins();
   final enabledComicKeys = <(String, String)>{};
   for (final plugin in plugins) {
-    if (plugin.type == 'comic' && await repository.isPluginEnabled(plugin.id)) {
+    if (plugin.type == 'comic' &&
+        (repository.showNsfw || !plugin.nsfw) &&
+        await repository.isPluginEnabled(plugin.id)) {
       enabledComicKeys.add((plugin.repoUrl, plugin.id));
     }
   }

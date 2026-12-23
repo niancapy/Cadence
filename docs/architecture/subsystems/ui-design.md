@@ -67,7 +67,9 @@
   - **清晰三段导航**：`已安装` | `扩展商店` | `探索与搜索`（`< 380dp` 极窄屏自动切紧凑短标与无图标排版，四尺寸零溢出）；整页基于 `CustomScrollView` + `SliverList.builder` 虚拟滚动，百/千级 Spec v2 扩展目录滑动丝滑无卡顿，并保留 `< 260×120` 预热视口保护。
   - **按需安装与目录/已安装分离**：订阅 Spec v2 仓库后自动切换至「扩展商店」立即可见目录且零脚本下载，每行展示扩展图标（HTTPS 失败回退 tonal 图标）、名称、媒体徽标（`影视` / `漫画`）、语言微标（`中文` / `EN` / `JA` / `多语言`）、版本号与可选 `NSFW` 轻标；「安装」执行核心 `installPlugin`（含进度环与 `SHA-256` 失配友好错误拦截，绝不写入脏状态），已安装项提供启停 `Switch`、「更新」、「热门浏览」与二次确认「卸载」（卸载/停用经 `PluginRepositoryService` 先行撤权并单次递增 `catalogRevision`，立即清零探索命中、书架授权与房间 `LOAD_MEDIA`）。
   - **百/千级扩展商店筛选栏**：独立本地名称/标识筛选输入框（与全局内容搜索隔离，绝不触发远端搜索）、媒体类型轻筛选（`全部 / 影视 / 漫画`）、语言轻筛选（`全部 / 中文 / 英文 / 日文 / 其他`，精准匹配 `zh` / `zh-Hans` / `zh-Hant` / `en` / `ja` 等，默认优先展示已安装与中文源）、以及默认隐藏成人内容的受控 `显示 NSFW` 切换开关（默认关闭）。
+  - **成人源可见性**：每次启动默认关闭。开关同时控制商店、已安装列表、浏览快捷条、搜索源选择器和影视、漫画聚合查询。关闭时清除已选成人源与旧命中，作废在途结果。
   - **「热门 / 最新」浏览页（`ExtensionBrowsePage`）**：在「已安装」「扩展商店」与「探索与搜索」顶部快捷条中，对声明 `popular` / `latest` 能力的已安装启用扩展提供一键进入；支持 `热门` / `最新` 分段、`SliverGrid.builder` + `MihonPosterCard` 分页滚动/点击加载下一页（`hasNextPage`、`page + 1`）、逐项 `coverHeaders` 透传（红线 6，绝不入库或同步）、监听 `catalogRevision` 撤权即时清空，点击漫画直达 [ComicDetailPage](../../../client/lib/features/comic/comic_detail_page.dart)，点击影视直达 [VideoDetailPage](../../../client/lib/features/home/video_detail_page.dart)；跨媒体聚合搜索继续保留双媒体联合空态与脱敏 `partial_search_failure_banner`。
+  - 浏览页按已安装版本和脚本摘要识别更新，作废旧卡片回调并重新加载第一页。宽度小于 260dp 或高度小于 120dp 时延后构建整个 `Scaffold`，含顶部导航栏。
 - **5 分类拆分设置页**（[settings_hub_page.dart](../../../client/lib/features/settings/settings_hub_page.dart)）：彻底废弃旧混排「阅读与播放」区块，拆分为 5 个独立专注分组（桌面 `>= 900dp` 左 `248dp` 分类列表 + 右专注详情区；移动 `< 900dp` 清爽 5 项入口列表推入二级子页，底部严格避让 48dp 三键导航栏）：
   1. **外观与显示**：主题模式（跟随系统 / 明亮 / 暗黑）、发现页网格密度（紧凑 / 舒适 / 宽松，与发现页实时双向同步）；
   2. **视频播放设置**（`VideoPreferencesController` 独立持久化）：默认播放倍速（`0.5x–2.0x`）、快进/快退步长（`5s/10s/15s/30s`）、自动连播下一集开关、独看自动续播开关、播放中自动隐藏控制栏开关、恢复默认；

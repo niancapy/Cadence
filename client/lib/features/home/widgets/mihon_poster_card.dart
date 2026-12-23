@@ -1,5 +1,6 @@
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
+import '../../plugins/widgets/plugin_network_image.dart';
 
 const _mobileGridGap = 10.0;
 
@@ -148,15 +149,14 @@ class VideoPosterArtwork extends StatelessWidget {
       ),
     );
 
-    final url = coverUrl.trim();
+    final url = coverUrl;
     if (url.isEmpty ||
         (!url.startsWith('http://') && !url.startsWith('https://'))) {
       return fallback;
     }
 
-    return Image.network(
-      url,
-      headers: coverHeaders.isEmpty ? null : coverHeaders,
+    return Image(
+      image: PluginNetworkImage(url, coverHeaders),
       fit: BoxFit.cover,
       errorBuilder: (_, __, ___) => fallback,
       loadingBuilder: (context, child, progress) {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -345,6 +346,8 @@ class PluginHubController extends ChangeNotifier {
   bool _applyingUpdates = false;
   bool _loaded = false;
   int _catalogRevision = 0;
+  StreamSubscription<PluginManifest>? _roomInstalls;
+  bool _showNsfw = false;
 
   bool _localPluginsStorageCorrupted = false;
   String? _localPluginsStorageError;
@@ -372,12 +375,23 @@ class PluginHubController extends ChangeNotifier {
     this.onBrowseLatest,
   })  : _repositoryService = repositoryService,
         _readOnlyDio = readOnlyHttpClient,
-        _prefsProvider = prefsProvider ?? SharedPreferences.getInstance;
+        _prefsProvider = prefsProvider ?? SharedPreferences.getInstance {
+    _roomInstalls = repositoryService?.roomInstalls.listen(_onRoomInstall);
+  }
+
+  void _onRoomInstall(PluginManifest plugin) {
+    final key = pluginKey(plugin.repoUrl, plugin.id);
+    _installedRemotePlugins[key] = plugin;
+    _verifiedRemotePlugins.add(key);
+    _bumpCatalogRevision();
+    notifyListeners();
+  }
 
   PluginRepositoryService get repositoryService {
     final existing = _repositoryService;
     if (existing != null) return existing;
-    final created = PluginRepositoryService();
+    final created = PluginRepositoryService()..showNsfw = _showNsfw;
+    _roomInstalls = created.roomInstalls.listen(_onRoomInstall);
     _repositoryService = created;
     _ownsRepositoryService = true;
     return created;
@@ -389,9 +403,10 @@ class PluginHubController extends ChangeNotifier {
   List<LocalPluginRecord> get localPlugins => List.unmodifiable(_localPlugins);
 
   List<PluginUpdateItem> get availableUpdates =>
-      List.unmodifiable(_availableUpdates);
+      List.unmodifiable(_availableUpdates.where((u) =>
+          isVisible(u.latest) && (u.current == null || isVisible(u.current!))));
 
-  bool get hasAvailableUpdates => _availableUpdates.isNotEmpty;
+  bool get hasAvailableUpdates => availableUpdates.isNotEmpty;
 
   bool get isCheckingUpdates => _checkingUpdates;
 
@@ -403,6 +418,19 @@ class PluginHubController extends ChangeNotifier {
   /// source catalog changes (add/remove/toggle/subscribe/update). Never bumped
   /// by search or detail calls, preventing listener re-search loops.
   int get catalogRevision => _catalogRevision;
+
+  bool get showNsfw => _repositoryService?.showNsfw ?? _showNsfw;
+
+  set showNsfw(bool value) {
+    if (showNsfw == value) return;
+    _showNsfw = value;
+    _repositoryService?.showNsfw = value;
+    _bumpCatalogRevision();
+    notifyListeners();
+  }
+
+  bool isVisible(PluginManifest plugin) =>
+      showNsfw || (!plugin.nsfw && plugin.contentWarning != 'nsfw');
 
   bool get hasCorruptedLocalPluginsStorage => _localPluginsStorageCorrupted;
 
@@ -482,7 +510,7 @@ class PluginHubController extends ChangeNotifier {
       pluginKey(onPluginToggle == null ? plugin.repoUrl : '', plugin.id);
 
   bool isPluginEnabled(PluginManifest manifest) =>
-      !_disabledPlugins.contains(_toggleKey(manifest));
+      isVisible(manifest) && !_disabledPlugins.contains(_toggleKey(manifest));
 
   PluginManifest? installedManifestFor(PluginManifest manifest) {
     if (isBuiltInPlugin(manifest) || isLocalPlugin(manifest)) {
@@ -1539,11 +1567,11 @@ class PluginHubController extends ChangeNotifier {
   /// user confirmation.
   Future<int> applyAvailableUpdates() async {
     _requireHealthyRepos();
-    if (_availableUpdates.isEmpty || _applyingUpdates) return 0;
+    final candidates = availableUpdates;
+    if (candidates.isEmpty || _applyingUpdates) return 0;
     _applyingUpdates = true;
     notifyListeners();
 
-    final candidates = _availableUpdates;
     try {
       final apply = onApplyUpdates;
       if (apply == null) {
@@ -1611,12 +1639,12 @@ class PluginHubController extends ChangeNotifier {
     PluginManifest? onlyPlugin,
   }) async {
     final trimmed = keyword.trim();
-    final List<PluginManifest> targets;
-    if (onlyPlugin != null) {
-      targets = onlyPlugin.type == 'video' && isPluginEnabled(onlyPlugin) ? [onlyPlugin] : const [];
-    } else {
-      targets = enabledVideoPlugins;
-    }
+    final revision = _catalogRevision;
+    final targets = enabledVideoPlugins
+        .where((plugin) =>
+            onlyPlugin == null ||
+            (plugin.repoUrl == onlyPlugin.repoUrl && plugin.id == onlyPlugin.id))
+        .toList();
 
     if (targets.isEmpty) {
       return const AggregatedSearchResult(searchedSourceCount: 0);
@@ -1626,6 +1654,7 @@ class PluginHubController extends ChangeNotifier {
     final failures = <PluginHubSearchFailure>[];
 
     for (final plugin in targets) {
+      if (revision != _catalogRevision) break;
       try {
         final items = await _searchSinglePlugin(plugin, trimmed);
         for (final item in items) {
@@ -1641,6 +1670,9 @@ class PluginHubController extends ChangeNotifier {
       }
     }
 
+    if (revision != _catalogRevision) {
+      return const AggregatedSearchResult(searchedSourceCount: 0);
+    }
     return AggregatedSearchResult(
       hits: hits,
       failures: failures,
@@ -1915,13 +1947,6 @@ class PluginHubController extends ChangeNotifier {
       final source = await resolve(targetDescriptor);
       if (needsAlign) {
         _verifiedRemotePlugins.add(key);
-        final catalogMatch = catalogPlugins
-            .where((p) =>
-                p.repoUrl == effectiveRepo && p.id == descriptor.pluginId)
-            .firstOrNull;
-        if (catalogMatch != null && catalogMatch.schemaVersion == 2) {
-          _installedRemotePlugins[key] = catalogMatch;
-        }
       }
       resolveState.value = MediaResolveState.idle;
       notifyListeners();
@@ -2199,6 +2224,7 @@ class PluginHubController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _roomInstalls?.cancel();
     if (_ownsRepositoryService) {
       _repositoryService?.dispose();
     }
