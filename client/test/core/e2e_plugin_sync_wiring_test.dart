@@ -547,6 +547,26 @@ void main() {
     expect((await restored.checkForUpdates()).updates, isEmpty);
   });
 
+  test('room submission checks the current built-in and repository permissions',
+      () async {
+    start();
+    await repository.subscribe(repo);
+    session.attachSpace(room);
+    await repository.setPluginEnabled('mock_vod_demo', false);
+    await session.switchToVideo(SharedMediaDescriptor.fromJson({
+      ...coordinates,
+      'repo_url': '',
+      'plugin_id': 'mock_vod_demo',
+    }));
+    await repository.setPluginEnabled('demo', false);
+    await session.switchToVideo(episode);
+    expect(socket.sent, isEmpty);
+    await repository.setPluginEnabled('demo', true);
+    await session.switchToVideo(episode);
+    expect(socket.sent.single.$1, 'LOAD_MEDIA');
+    await finish();
+  });
+
   test('hub updates only the installed version after confirmation', () async {
     final hub = createPluginHub(repository);
     addTearDown(hub.dispose);
@@ -604,7 +624,8 @@ void main() {
     expect(platform.guarded, ['open', 'seek']);
     expect(local.isPlaying, isFalse);
     expect(socket.sent.single.$1, 'CLIENT_READY');
-    expect(socket.sent.single.$2, {'ep_id': 'ep1', 'position_ms': 6510});
+    expect(socket.sent.single.$2,
+        {'media_seq': 1, 'ep_id': 'ep1', 'position_ms': 6510});
     expect((await store.loadLatestDuo())?.lastMedia?.startPositionMs, 6510);
     await finish();
   });

@@ -39,6 +39,9 @@
 - 播放时，服务端仅接受基准端的 `PROGRESS_TICK` 更新位置和服务器时间锚点，向其余成员单向广播 `SYNC_TICK`。跟随端通过 `PING`、`PONG` 对时并[分段校正](player-sync-client.md)。
 - `LOAD_MEDIA` 的 `plugin_id`、`media_id`、`ep_id` 是必填逻辑标识。空白标识、含 `://` 或以 `//` 开头的标识返回 `ERROR`。可附加插件仓库地址 `repo_url`、`line_index`、`title`、`start_position_ms` 和可选字符串 `episode_title`（仅展示，空值省略）。只广播和持久化上述字段，禁止传输解析后的播放直链与请求头。
 - 旧存档中的媒体标识若不符合上述规则，加入响应及重连快照会省略该媒体并将位置归零，原成员仍可重连。
+- 视频代次取服务端 `LOAD_MEDIA.seq`，恢复存档时重新分配，快照在 `media_seq` 中返回。客户端在 `CLIENT_READY`、`PLAY_STATE`、`PROGRESS_TICK` 和 `FORCE_START` 的开放载荷中回传该值。服务端在房间锁内拒绝过期代次，已回传代次的连接后续就绪和播控必须携带代次。客户端独立递增的信封序号仅用于消息排序。
+- 旧端沿用同一 WebSocket 的有序投递和同集就绪确认。首次装载保留旧端立即播控，换片后须先就绪并收到起播或归队追平，等待期间的播控不得落盘或解除屏障。旧端同一集重复装载的无标记就绪包只能依赖连接顺序。
+- 长按快放发送 `PLAY_STATE` 的 `SPEED` 动作并带 `temporary: true`。房间记录发起连接和原速，快放期间用 `base_speed` 携带原速。失去控场权、连接替换或离线时，按当下进度恢复原速并广播。普通倍速操作结束临时状态。
 - 各端本地解析并定位后回报同集 `CLIENT_READY`。`BARRIER_STATUS` 列出已就绪与等待的昵称及人数，`BACKGROUND`、`DETACHED` 免等，迟到的就绪消息不会取消暂离状态。
 - 全部目标就绪后按 `PLAY_AT` 的目标时间开播。具备控场权的成员可发 `FORCE_START`，10 秒超时也可触发强开，两者均需至少一人就绪。
 - 已开播时，迟到的 `CLIENT_READY` 与主动 `RESYNC_ME` 均只向请求者单播实时 `PLAY_AT`。暂停或缓冲中归队则单播暂停态 `PLAY_STATE` 并定位。

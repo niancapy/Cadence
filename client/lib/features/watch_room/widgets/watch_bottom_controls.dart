@@ -361,8 +361,8 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
               );
             }).toList(),
             child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minWidth: pillMinWidth,
+              constraints: const BoxConstraints(
+                minWidth: 48,
                 minHeight: 48,
               ),
               child: Center(

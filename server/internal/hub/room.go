@@ -13,17 +13,19 @@ import (
 )
 
 type PeerConn struct {
-	Comic         bool
-	reader        comicReader
-	pinTimes      []time.Time
-	reactionTimes []time.Time
-	DeviceID      string
-	Nickname      string
-	ColorHex      string
-	Role          string
-	State         string // ONLINE | BUFFERING | READY | BACKGROUND | DETACHED
-	Conn          *websocket.Conn
-	SendCh        chan []byte
+	Comic                bool
+	videoGenerationAware bool
+	awaitingVideo        bool
+	reader               comicReader
+	pinTimes             []time.Time
+	reactionTimes        []time.Time
+	DeviceID             string
+	Nickname             string
+	ColorHex             string
+	Role                 string
+	State                string // ONLINE | BUFFERING | READY | BACKGROUND | DETACHED
+	Conn                 *websocket.Conn
+	SendCh               chan []byte
 }
 
 type Room struct {
@@ -44,6 +46,9 @@ type Room struct {
 	peers                     map[string]*PeerConn
 	peerOrder                 []string
 	seq                       uint64
+	videoSeq                  uint64
+	boostOwner                *PeerConn
+	speedBeforeBoost          float64
 	media                     *MediaDescriptor
 	comic                     *comicSession
 	anchorPosMs               int64
@@ -81,9 +86,13 @@ func NewRoom(sp *Space, store *SpaceStore) *Room {
 		speed:          1.0,
 		readyPeers:     make(map[string]bool),
 	}
-	if r.media != nil && r.media.MediaType == "comic" {
+	if r.media != nil {
 		r.seq++
-		r.startComic("")
+		if r.media.MediaType == "comic" {
+			r.startComic("")
+		} else {
+			r.videoSeq = r.seq
+		}
 	}
 	return r
 }
@@ -258,6 +267,7 @@ func (r *Room) addPeerLocked(peer *PeerConn) error {
 	r.peers[peer.DeviceID] = peer
 	oldPresenter := r.presenterID
 	r.electPresenterLocked(peer.DeviceID == r.hostDeviceID)
+	r.restoreRevokedBoost(peer.DeviceID)
 	r.electTimekeeperLocked()
 	if r.comic != nil {
 		r.initReader(peer)
@@ -273,6 +283,8 @@ func (r *Room) sendSnapshot(peer *PeerConn) {
 	now := time.Now().UnixMilli()
 	roster := r.buildRosterLocked()
 	snap := RoomSnapshotPayload{
+		MediaSeq:     r.videoSeq,
+		BaseSpeed:    r.speedBeforeBoost,
 		Comic:        peer.Comic,
 		SpaceKind:    r.spaceKind,
 		SpaceName:    r.spaceName,
@@ -291,6 +303,7 @@ func (r *Room) sendSnapshot(peer *PeerConn) {
 		IsBuffering:  r.isBuffering,
 		Members:      roster,
 	}
+	peer.awaitingVideo = r.isPlaying || r.isBuffering
 	if r.comic != nil {
 		snap.ComicState = r.comicState(true)
 	}
@@ -331,6 +344,7 @@ func (r *Room) removePeerLocked(cur *PeerConn) {
 	r.peerOrder = slices.Delete(r.peerOrder, i, i+1)
 	close(cur.SendCh)
 	r.electPresenterLocked(false)
+	r.restoreRevokedBoost("")
 	r.electTimekeeperLocked()
 	if r.comic != nil {
 		if len(r.peers) == 0 {
@@ -395,6 +409,27 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		return
 	case MsgClientReady, MsgForceStart, MsgPlayState, MsgProgressTick:
 		if r.comic != nil {
+			return
+		}
+		// Client envelope sequences advance independently of the server's load sequence.
+		var generation struct {
+			MediaSeq json.RawMessage `json:"media_seq"`
+		}
+		if json.Unmarshal(env.Payload, &generation) != nil {
+			return
+		}
+		if generation.MediaSeq != nil {
+			var seq uint64
+			if json.Unmarshal(generation.MediaSeq, &seq) != nil || seq == 0 || seq != r.videoSeq {
+				return
+			}
+			sender.videoGenerationAware = true
+		} else if sender.videoGenerationAware && (env.Type == MsgClientReady || env.Type == MsgPlayState) {
+			return
+		}
+		// On an ordered legacy connection, READY acknowledges the new load.
+		// The initial loader can still control its first video immediately.
+		if env.Type == MsgPlayState && (sender.awaitingVideo || (r.isBuffering && sender.videoGenerationAware)) {
 			return
 		}
 	}
@@ -489,6 +524,12 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 			}
 		}
 		r.seq++
+		replacing := r.media != nil
+		r.videoSeq = r.seq
+		if r.boostOwner != nil {
+			r.speed = r.speedBeforeBoost
+			r.boostOwner, r.speedBeforeBoost = nil, 0
+		}
 		r.media = &media
 		r.pauseReason = ""
 		r.anchorPosMs = media.StartPositionMs
@@ -499,6 +540,7 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 			r.isBuffering = false
 			r.timekeeperID = ""
 			r.speed = 1
+			r.videoSeq = 0
 			r.startComic(sender.DeviceID)
 			r.broadcast(MsgLoadMedia, sender.DeviceID, r.seq, media, "")
 			r.broadcastComicState("")
@@ -509,6 +551,7 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		r.comic = nil
 		r.isBuffering = true
 		for _, p := range r.peers {
+			p.awaitingVideo = replacing
 			if p.State != "BACKGROUND" && (wasComic || p == sender || p.State != "DETACHED") {
 				p.State = "BUFFERING"
 			}
@@ -534,6 +577,9 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		if r.media == nil || ready.EpID != r.media.EpID || sender.State == "BACKGROUND" || sender.State == "DETACHED" {
 			return
 		}
+		if !r.isBuffering {
+			sender.awaitingVideo = false
+		}
 		sender.State = "READY"
 		r.electTimekeeperLocked()
 		r.readyPeers[sender.DeviceID] = true
@@ -553,6 +599,9 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		if r.media == nil {
 			return
 		}
+		if !r.isBuffering {
+			sender.awaitingVideo = false
+		}
 		sender.State = "ONLINE"
 		if r.comic != nil {
 			sender.reader.cancelProgress()
@@ -570,6 +619,7 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 			r.sendCatchUp(sender, now)
 		} else {
 			r.sendDirect(sender, MsgPlayState, "server", r.seq, PlayStatePayload{
+				BaseSpeed:  r.speedBeforeBoost,
 				Action:     "SEEK",
 				PositionMs: r.anchorPosMs,
 				IsPlaying:  false,
@@ -591,6 +641,9 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 			r.sendError(sender, "请先选择影片")
 			return
 		}
+		if st.Temporary && (st.Action != "SPEED" || st.Speed != 2) {
+			return
+		}
 		reason := r.pauseReason
 		if st.IsPlaying {
 			reason = ""
@@ -610,6 +663,15 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		r.anchorServerTS = now
 		r.isPlaying = st.IsPlaying
 		r.pauseReason = reason
+		if st.Temporary {
+			if r.boostOwner == nil {
+				r.speedBeforeBoost = r.speed
+			}
+			r.boostOwner = sender
+		} else if st.Speed > 0 {
+			r.boostOwner, r.speedBeforeBoost = nil, 0
+		}
+		st.BaseSpeed = r.speedBeforeBoost
 		if st.Speed > 0 {
 			r.speed = st.Speed
 		}
@@ -632,6 +694,7 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		r.anchorPosMs = tick.PositionMs
 		r.anchorServerTS = now
 		syncTick := SyncTickPayload{
+			BaseSpeed:      r.speedBeforeBoost,
 			PositionMs:     tick.PositionMs,
 			Speed:          r.speed,
 			TimekeeperID:   tk,
@@ -735,6 +798,7 @@ func (r *Room) updateSettings(sender *PeerConn, env Envelope) {
 		out["actor_nickname"] = sender.Nickname
 	}
 	r.broadcast(env.Type, sender.DeviceID, r.seq, out, "")
+	r.restoreRevokedBoost("")
 }
 
 func (r *Room) transferPresenter(sender *PeerConn, raw json.RawMessage) {
@@ -771,6 +835,7 @@ func (r *Room) transferPresenter(sender *PeerConn, raw json.RawMessage) {
 	}
 	r.seq++
 	r.broadcast(MsgTransferPresenter, sender.DeviceID, r.seq, out, "")
+	r.restoreRevokedBoost("")
 	r.broadcastRoster()
 	if r.comic != nil && r.followPresenter(previous) {
 		r.broadcastComicState("")
@@ -805,9 +870,26 @@ func (r *Room) handleReaction(sender *PeerConn, raw json.RawMessage) {
 	}, "")
 }
 
+func (r *Room) restoreRevokedBoost(exclude string) {
+	owner := r.boostOwner
+	if owner == nil || (r.peers[owner.DeviceID] == owner && r.canControlTimelineLocked(owner.DeviceID)) {
+		return
+	}
+	now := time.Now().UnixMilli()
+	r.anchorPosMs = r.currentPositionLocked(now)
+	r.anchorServerTS = now
+	r.speed = r.speedBeforeBoost
+	r.boostOwner, r.speedBeforeBoost = nil, 0
+	r.seq++
+	r.broadcast(MsgPlayState, "server", r.seq, PlayStatePayload{
+		Action: "SPEED", PositionMs: r.anchorPosMs, Speed: r.speed, IsPlaying: r.isPlaying,
+	}, exclude)
+}
+
 func (r *Room) sendCatchUp(peer *PeerConn, now int64) {
 	target := max(now+250, r.anchorServerTS)
 	r.sendDirect(peer, MsgPlayAt, "server", r.seq, PlayAtPayload{
+		BaseSpeed:      r.speedBeforeBoost,
 		EpID:           r.media.EpID,
 		PositionMs:     r.currentPositionLocked(target),
 		TargetServerTS: target,
@@ -866,12 +948,14 @@ func (r *Room) evaluateBarrier(forceStart bool) {
 	r.anchorServerTS = startAt
 
 	playAt := PlayAtPayload{
+		BaseSpeed:      r.speedBeforeBoost,
 		EpID:           r.media.EpID,
 		PositionMs:     r.anchorPosMs,
 		TargetServerTS: startAt,
 		Speed:          r.speed,
 	}
 	for _, p := range readyTargets {
+		p.awaitingVideo = false
 		p.State = "ONLINE"
 	}
 	r.electTimekeeperLocked()

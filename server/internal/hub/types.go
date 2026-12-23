@@ -106,6 +106,7 @@ type BarrierStatusPayload struct {
 }
 
 type PlayAtPayload struct {
+	BaseSpeed      float64 `json:"base_speed,omitempty"`
 	EpID           string  `json:"ep_id"`
 	PositionMs     int64   `json:"position_ms"`
 	TargetServerTS int64   `json:"target_server_ts"`
@@ -113,6 +114,8 @@ type PlayAtPayload struct {
 }
 
 type PlayStatePayload struct {
+	Temporary     bool    `json:"temporary,omitempty"`
+	BaseSpeed     float64 `json:"base_speed,omitempty"`
 	Action        string  `json:"action"` // PLAY | PAUSE | SEEK | SPEED
 	PositionMs    int64   `json:"position_ms"`
 	IsPlaying     bool    `json:"is_playing"`
@@ -128,6 +131,7 @@ type ProgressTickPayload struct {
 }
 
 type SyncTickPayload struct {
+	BaseSpeed      float64 `json:"base_speed,omitempty"`
 	PositionMs     int64   `json:"position_ms"`
 	Speed          float64 `json:"speed"`
 	TimekeeperID   string  `json:"timekeeper_id"`
@@ -177,6 +181,8 @@ type MemberPresence struct {
 }
 
 type RoomSnapshotPayload struct {
+	MediaSeq     uint64           `json:"media_seq,omitempty"`
+	BaseSpeed    float64          `json:"base_speed,omitempty"`
 	Description  string           `json:"description,omitempty"`
 	OwnerID      string           `json:"owner_id"`
 	PresenterID  string           `json:"presenter_id"`

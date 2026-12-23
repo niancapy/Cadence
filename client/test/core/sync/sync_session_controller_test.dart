@@ -252,6 +252,54 @@ void main() {
     await finish();
   });
 
+  testWidgets(
+      'Client seq can advance past a temporary room speed and its restore',
+      (tester) async {
+    start();
+    session.attachSpace(credentials(SessionMode.partyRoom));
+    socket.receive(
+        'ROOM_SNAPSHOT',
+        {
+          'media': episode.toJson(),
+          'media_seq': 3,
+          'speed': 1.5,
+        },
+        seq: 8);
+    await tester.pump();
+    for (var i = 0; i < 4; i++) {
+      local.onUserSeek!(i);
+      expect(socket.sent.last.$2['media_seq'], 3);
+    }
+    socket.receive(
+        'PLAY_STATE',
+        {
+          'action': 'SPEED',
+          'position_ms': 0,
+          'is_playing': true,
+          'speed': 2,
+          'temporary': true,
+          'base_speed': 1.5,
+        },
+        seq: 9);
+    await tester.pump();
+    expect(local.baseSpeed, 1.5);
+    expect(player.state.rate, 2);
+    socket.receive(
+        'PLAY_STATE',
+        {
+          'action': 'SPEED',
+          'position_ms': 0,
+          'is_playing': true,
+          'speed': 1.5,
+        },
+        seq: 10);
+    await tester.pump();
+    expect(local.temporarySpeed, isNull);
+    expect(player.state.rate, 1.5);
+    expect(socket.sent, hasLength(4));
+    await finish();
+  });
+
   testWidgets('empty room ignores local and remote controls', (tester) async {
     start();
     session.attachSpace(credentials(SessionMode.duoPrivate));
@@ -369,7 +417,8 @@ void main() {
       await tester.pump();
       expect(player.state.playing, isFalse);
       expect(socket.sent.last.$1, 'CLIENT_READY');
-      expect(socket.sent.last.$2, {'ep_id': 'ep1', 'position_ms': 754000});
+      expect(socket.sent.last.$2,
+          {'media_seq': 1, 'ep_id': 'ep1', 'position_ms': 754000});
       socket.receive(
           'PLAY_AT', {'target_server_ts': 10500, 'position_ms': 754000});
       await tester.pump();

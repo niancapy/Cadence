@@ -33,6 +33,7 @@ import '../plugins/plugin_hub_controller.dart';
 import '../rooms/rooms_hub_page.dart';
 import '../rooms/widgets/room_list_card.dart';
 import '../rooms/widgets/room_modals.dart';
+import '../rooms/widgets/room_media_switcher_sheet.dart';
 import '../settings/settings_hub_page.dart';
 import '../watch_room/watch_page.dart';
 import 'solo_history_controller.dart';
@@ -854,7 +855,16 @@ class _HomeHubPageState extends State<HomeHubPage> {
     ActiveRoomMediaKind? lastObservedKind =
         soloComic != null ? ActiveRoomMediaKind.comic : null;
 
-    Widget obtainWatchPage() {
+    Future<void> openSwitcher(BuildContext routeContext, RoomMediaKind kind) =>
+        showRoomMediaSwitcherSheet(
+          routeContext,
+          initialKind: kind,
+          session: session,
+          pluginHub: _pluginHub,
+          comicHub: _comicHub,
+        );
+
+    Widget obtainWatchPage(BuildContext routeContext) {
       if (widget.videoSurfaceBuilder == null) {
         routeVideoController ??= VideoController(widget.localPlayer.player);
       }
@@ -874,6 +884,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
         videoSurfaceBuilder: widget.videoSurfaceBuilder,
         sharedVideoController: routeVideoController,
         fullscreenAdapter: routeFullscreenAdapter,
+        onOpenContentSwitcher: (kind) => openSwitcher(routeContext, kind),
         autoOpenHotPromote: autoOpenHotPromote,
         videoPreferences: _videoPreferences,
         roomPreferences: _roomPreferences,
@@ -963,6 +974,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
                     initialMode: initialMode,
                     roomPreferences: _roomPreferences,
                     canvasSurfaceBuilder: widget.comicCanvasBuilder,
+                    onOpenContentSwitcher: () => unawaited(
+                        openSwitcher(routeContext, RoomMediaKind.comic)),
                     onOpenSources: () {
                       Navigator.of(routeContext)
                           .popUntil((route) => route.isFirst);
@@ -971,7 +984,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
               }
             }
             watchSurfaceMounted = true;
-            return obtainWatchPage();
+            return obtainWatchPage(routeContext);
           },
         ),
       ),

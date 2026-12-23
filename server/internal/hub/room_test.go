@@ -2,7 +2,9 @@ package hub
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -304,4 +306,103 @@ func TestLoadMediaCoordinates(t *testing.T) {
 		t.Error("episode_title lost in transit")
 	}
 	send(r, host, MsgPlayState, `{"action":"PAUSE"}`)
+}
+
+func TestVideoGenerationAcrossComicSwitch(t *testing.T) {
+	for _, kind := range []SpaceKind{SpaceKindDuoPrivate, SpaceKindPartyRoom} {
+		t.Run(string(kind), func(t *testing.T) {
+			dir := t.TempDir()
+			store := newStore(t, dir)
+			sp, code := createSpace(t, store, kind)
+			if _, _, err := store.JoinByCode(code, "a", "a"); err != nil {
+				t.Fatal(err)
+			}
+			r := NewRoom(sp, store)
+			host, a := readerPeer(t, r, "host"), readerPeer(t, r, "a")
+			send(r, host, MsgLoadMedia, mediaJSON)
+			first := r.seq
+			for _, p := range []*PeerConn{host, a} {
+				send(r, p, MsgClientReady, readyJSON)
+			}
+			for _, p := range []*PeerConn{host, a} {
+				receive[PlayAtPayload](t, p, MsgPlayAt)
+			}
+			old := Envelope{Type: MsgPlayState, SenderID: "a", SpaceID: r.SpaceID, Seq: r.seq + 1, Payload: json.RawMessage(`{"action":"PAUSE","is_playing":false,"speed":1.5,"position_ms":98765}`)}
+			deliver := make(chan struct{})
+			done := make(chan struct{})
+			go func() { <-deliver; r.HandleMessage(a, old); close(done) }()
+			send(r, host, MsgLoadMedia, comicJSON)
+			send(r, host, MsgLoadMedia, strings.Replace(mediaJSON, "ep1", "ep2", 1))
+			second := r.seq
+			close(deliver)
+			<-done
+			if !r.isBuffering || r.anchorPosMs != 1234 || r.speed != 1 {
+				t.Errorf("before ready: buffering=%t pos=%d speed=%v", r.isBuffering, r.anchorPosMs, r.speed)
+			}
+			for _, p := range []*PeerConn{host, a} {
+				send(r, p, MsgClientReady, strings.Replace(readyJSON, "ep1", "ep2", 1))
+			}
+			saved, ok := newStore(t, dir).GetSpaceSnapshot(r.SpaceID)
+			if !ok || saved.LastMedia.EpID != "ep2" || saved.LastPosMs != 1234 || r.media.EpID != "ep2" || r.anchorPosMs != 1234 || r.speed != 1 || !r.isPlaying || r.isBuffering {
+				t.Errorf("ep2: playing=%t buffering=%t pos=%d disk=%d speed=%v", r.isPlaying, r.isBuffering, r.anchorPosMs, saved.LastPosMs, r.speed)
+			}
+			for _, p := range []*PeerConn{host, a} {
+				at := receive[PlayAtPayload](t, p, MsgPlayAt)
+				if at.EpID != "ep2" || at.PositionMs != 1234 || at.Speed != 1 {
+					t.Errorf("%s: %+v", p.DeviceID, at)
+				}
+			}
+			send(r, a, MsgPlayState, fmt.Sprintf(`{"media_seq":%d,"action":"PAUSE","position_ms":98765}`, first))
+			if !r.isPlaying || r.anchorPosMs != 1234 {
+				t.Fatal("accepted stale pause after startup")
+			}
+			send(r, host, MsgLoadMedia, strings.Replace(mediaJSON, "ep1", "ep2", 1))
+			current := r.seq
+			send(r, a, MsgClientReady, fmt.Sprintf(`{"media_seq":%d,"ep_id":"ep2"}`, second))
+			if r.readyPeers[a.DeviceID] {
+				t.Fatal("stale ready for same episode")
+			}
+			send(r, host, MsgClientReady, fmt.Sprintf(`{"media_seq":%d,"ep_id":"ep2"}`, current))
+			send(r, host, MsgPlayState, fmt.Sprintf(`{"media_seq":%d,"action":"PAUSE","position_ms":98765}`, current))
+			if !r.isBuffering || r.anchorPosMs != 1234 {
+				t.Fatal("playback bypassed the pending barrier")
+			}
+			send(r, host, MsgForceStart, `{}`)
+			receive[PlayAtPayload](t, host, MsgPlayAt)
+			expectNone(t, MsgPlayAt, a)
+			send(r, a, MsgClientReady, fmt.Sprintf(`{"media_seq":%d,"ep_id":"ep2"}`, current))
+			receive[PlayAtPayload](t, a, MsgPlayAt)
+			expectNone(t, MsgPlayAt, host)
+			old.Seq = r.seq + 100
+			old.Payload = json.RawMessage(fmt.Sprintf(`{"media_seq":%d,"action":"PAUSE","position_ms":4321}`, current))
+			r.HandleMessage(a, old)
+			if r.isPlaying || r.anchorPosMs != 4321 {
+				t.Fatal("current control with independent client sequence rejected")
+			}
+		})
+	}
+}
+
+func TestTemporarySpeedEndsWithControl(t *testing.T) {
+	r, _, host, a, b := party(t)
+	send(r, host, MsgLoadMedia, mediaJSON)
+	for _, p := range []*PeerConn{host, a, b} {
+		send(r, p, MsgClientReady, readyJSON)
+	}
+	send(r, a, MsgPlayState, `{"action":"SPEED","is_playing":true,"speed":1.5}`)
+	send(r, a, MsgPlayState, `{"action":"SPEED","is_playing":true,"speed":2,"temporary":true}`)
+	if r.speed != 2 {
+		t.Fatal("boost never started")
+	}
+	messages(t, b, MsgPlayState)
+	send(r, host, MsgRoomMode, `{"control_mode":"HOST_ONLY"}`)
+	if r.speed != 1.5 {
+		t.Fatalf("speed remained %v", r.speed)
+	}
+	for _, p := range []*PeerConn{a, b} {
+		st := receive[PlayStatePayload](t, p, MsgPlayState)
+		if st.Action != "SPEED" || st.Speed != 1.5 || !st.IsPlaying {
+			t.Errorf("restore: %+v", st)
+		}
+	}
 }

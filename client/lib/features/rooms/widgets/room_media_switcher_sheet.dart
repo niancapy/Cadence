@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../../core/comic/comic_models.dart';
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/protocol/ws_models.dart';
+import '../../../core/sync/sync_session_controller.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../comic/comic_hub_controller.dart';
@@ -35,20 +36,35 @@ enum RoomMediaKind {
 Future<void> showRoomMediaSwitcherSheet(
   BuildContext context, {
   RoomMediaKind initialKind = RoomMediaKind.video,
-  required bool canControl,
-  String? controllerName,
-  bool comicSupported = true,
+  required SyncSessionController session,
   PluginHubController? pluginHub,
   ComicHubController? comicHub,
-  void Function(SharedMediaDescriptor descriptor, List<PlayLine> lines)?
-      onSelectVideo,
-  void Function(ComicMedia comicMedia)? onSelectComic,
 }) async {
   final size = MediaQuery.sizeOf(context);
   final isWide = size.width >= 680 && size.height >= 500;
-  final effectiveInitial = initialKind.isImplemented
-      ? initialKind
-      : RoomMediaKind.video;
+  final credentials = session.activeCredentials;
+  Widget sheet(BuildContext modalContext) => AnimatedBuilder(
+        animation: session,
+        builder: (context, _) => RoomMediaSwitcherSheet(
+          initialKind: initialKind,
+          canControl: session.canControlRoom &&
+              session.activeCredentials == credentials,
+          controllerName: session.presenterMember?.nickname,
+          comicSupported: session.isSolo || session.comic.supported,
+          pluginHub: pluginHub,
+          comicHub: comicHub,
+          isDialog: isWide,
+          onClose: () => Navigator.of(modalContext).pop(),
+          onSelectVideo: (descriptor, _) {
+            Navigator.of(modalContext).pop();
+            unawaited(session.switchToVideo(descriptor));
+          },
+          onSelectComic: (media) {
+            Navigator.of(modalContext).pop();
+            unawaited(session.switchToComic(media));
+          },
+        ),
+      );
 
   if (isWide) {
     await showDialog<void>(
@@ -60,24 +76,7 @@ Future<void> showRoomMediaSwitcherSheet(
         ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 580, maxHeight: 640),
-          child: RoomMediaSwitcherSheet(
-            initialKind: effectiveInitial,
-            canControl: canControl,
-            controllerName: controllerName,
-            comicSupported: comicSupported,
-            pluginHub: pluginHub,
-            comicHub: comicHub,
-            isDialog: true,
-            onClose: () => Navigator.of(dialogCtx).pop(),
-            onSelectVideo: (descriptor, lines) {
-              Navigator.of(dialogCtx).pop();
-              onSelectVideo?.call(descriptor, lines);
-            },
-            onSelectComic: (comicMedia) {
-              Navigator.of(dialogCtx).pop();
-              onSelectComic?.call(comicMedia);
-            },
-          ),
+          child: sheet(dialogCtx),
         ),
       ),
     );
@@ -95,25 +94,12 @@ Future<void> showRoomMediaSwitcherSheet(
     ),
     builder: (sheetCtx) {
       final height = MediaQuery.sizeOf(sheetCtx).height;
-      return SizedBox(
-        height: (height * 0.82).clamp(320.0, 680.0),
-        child: RoomMediaSwitcherSheet(
-          initialKind: effectiveInitial,
-          canControl: canControl,
-          controllerName: controllerName,
-          comicSupported: comicSupported,
-          pluginHub: pluginHub,
-          comicHub: comicHub,
-          isDialog: false,
-          onClose: () => Navigator.of(sheetCtx).pop(),
-          onSelectVideo: (descriptor, lines) {
-            Navigator.of(sheetCtx).pop();
-            onSelectVideo?.call(descriptor, lines);
-          },
-          onSelectComic: (comicMedia) {
-            Navigator.of(sheetCtx).pop();
-            onSelectComic?.call(comicMedia);
-          },
+      final keyboard = MediaQuery.viewInsetsOf(sheetCtx).bottom;
+      return Padding(
+        padding: EdgeInsets.only(bottom: keyboard),
+        child: SizedBox(
+          height: (height * 0.82).clamp(320.0, 680.0),
+          child: sheet(sheetCtx),
         ),
       );
     },
@@ -153,6 +139,7 @@ class RoomMediaSwitcherSheet extends StatefulWidget {
 
 class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
   late RoomMediaKind _selectedKind;
+  int? _catalogRevision;
   final TextEditingController _searchCtrl = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode(
     debugLabel: 'room_media_switcher_search',
@@ -179,6 +166,8 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
   @override
   void initState() {
     super.initState();
+    _catalogRevision = widget.pluginHub?.catalogRevision;
+    widget.pluginHub?.addListener(_catalogChanged);
     _selectedKind = widget.initialKind.isImplemented
         ? widget.initialKind
         : RoomMediaKind.video;
@@ -186,13 +175,25 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
 
   @override
   void dispose() {
+    widget.pluginHub?.removeListener(_catalogChanged);
     _searchCtrl.dispose();
     _searchFocusNode.dispose();
     super.dispose();
   }
 
+  void _catalogChanged() {
+    final revision = widget.pluginHub?.catalogRevision;
+    if (revision == _catalogRevision) return;
+    _catalogRevision = revision;
+    _resetSelection(_selectedKind);
+  }
+
   void _switchKind(RoomMediaKind next) {
     if (!next.isImplemented || _selectedKind == next) return;
+    _resetSelection(next);
+  }
+
+  void _resetSelection(RoomMediaKind next) {
     _videoSearchGeneration++;
     _videoDetailGeneration++;
     _comicDetailGeneration++;
@@ -232,12 +233,12 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
         if (!mounted || gen != _videoSearchGeneration) return;
         setState(() {
           _videoSearching = false;
-          _videoHits = result.hits;
+          _videoHits = result.hits
+              .where((hit) => _videoEnabled(hit.plugin.repoUrl, hit.plugin.id))
+              .toList();
           _videoSearchError = result.allFailed
               ? '所选视频扩展暂不可用，请检查扩展设置'
-              : (result.hasPartialFailure
-                  ? '部分视频扩展未返回结果（已展示可用来源）'
-                  : null);
+              : (result.hasPartialFailure ? '部分视频扩展未返回结果（已展示可用来源）' : null);
         });
       } on Object {
         if (!mounted || gen != _videoSearchGeneration) return;
@@ -360,7 +361,23 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
     }
   }
 
+  bool _videoEnabled(String repoUrl, String pluginId) =>
+      widget.pluginHub?.enabledVideoPlugins.any(
+        (plugin) => plugin.repoUrl == repoUrl && plugin.id == pluginId,
+      ) ??
+      true;
+
+  bool _comicEnabled(ComicShelfEntry comic) =>
+      widget.pluginHub?.isComicPluginAuthorizedAndEnabled(
+        comic.repoUrl,
+        comic.pluginId,
+      ) ??
+      true;
+
   List<LocalCatalogItem> _matchingBuiltInCatalog(String query) {
+    if (!_videoEnabled('', PluginHubController.builtInDemoManifest.id)) {
+      return const [];
+    }
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return LocalCatalogItem.builtInCatalog;
     return LocalCatalogItem.builtInCatalog
@@ -410,16 +427,15 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final extraBottom = widget.isDialog
-        ? 0.0
-        : cadenceExtraBottomClearance(context);
+    final extraBottom =
+        widget.isDialog ? 0.0 : cadenceExtraBottomClearance(context);
 
-    final listenables = <Listenable>[
-      if (widget.comicHub != null) widget.comicHub!,
-      if (widget.pluginHub != null) widget.pluginHub!,
-    ];
+    final comics = widget.comicHub;
 
     Widget buildBody() {
+      final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+      final compact =
+          keyboard > 0 && MediaQuery.sizeOf(context).height - keyboard < 340;
       return SafeArea(
         top: false,
         bottom: !widget.isDialog,
@@ -427,108 +443,111 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
           key: const ValueKey('room_media_switcher_sheet'),
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (!widget.isDialog)
-              Center(
-                child: Container(
-                  margin: const EdgeInsets.only(top: 10),
-                  width: 34,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: colorScheme.outlineVariant,
-                    borderRadius: BorderRadius.circular(999),
+            if (!compact) ...[
+              if (!widget.isDialog)
+                Center(
+                  child: Container(
+                    margin: const EdgeInsets.only(top: 10),
+                    width: 34,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: colorScheme.outlineVariant,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
                   ),
                 ),
-              ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                20,
-                widget.isDialog ? 16 : 10,
-                8,
-                8,
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      '切换房间内容',
-                      style: theme.textTheme.titleMedium,
-                    ),
-                  ),
-                  if (widget.onClose != null)
-                    IconButton(
-                      key: const ValueKey('room_media_switcher_close_btn'),
-                      tooltip: '关闭',
-                      constraints: const BoxConstraints(
-                        minWidth: 48,
-                        minHeight: 48,
-                      ),
-                      onPressed: widget.onClose,
-                      icon: const Icon(Icons.close_rounded, size: 20),
-                    ),
-                ],
-              ),
-            ),
-            if (!widget.canControl)
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-                child: Container(
-                  key: const ValueKey('room_media_switcher_readonly_notice'),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colorScheme.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.shield_outlined,
-                        size: 16,
-                        color: colorScheme.primary,
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  widget.isDialog ? 16 : 10,
+                  8,
+                  8,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '切换房间内容',
+                        style: theme.textTheme.titleMedium,
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          widget.controllerName != null &&
-                                  widget.controllerName!.trim().isNotEmpty
-                              ? '当前为主持人模式，由 ${widget.controllerName} 控制切换内容'
-                              : '当前为主持人模式，仅房主或主持人可切换房间内容',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colorScheme.onSurfaceVariant,
+                    ),
+                    if (widget.onClose != null)
+                      IconButton(
+                        key: const ValueKey('room_media_switcher_close_btn'),
+                        tooltip: '关闭',
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        onPressed: widget.onClose,
+                        icon: const Icon(Icons.close_rounded, size: 20),
+                      ),
+                  ],
+                ),
+              ),
+              if (!widget.canControl)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+                  child: Container(
+                    key: const ValueKey('room_media_switcher_readonly_notice'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colorScheme.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.shield_outlined,
+                          size: 16,
+                          color: colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            widget.controllerName != null &&
+                                    widget.controllerName!.trim().isNotEmpty
+                                ? '当前为主持人模式，由 ${widget.controllerName} 控制切换内容'
+                                : '当前为主持人模式，仅房主或主持人可切换房间内容',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
-              ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-              child: SegmentedButton<RoomMediaKind>(
-                key: const ValueKey('room_media_switcher_segmented'),
-                showSelectedIcon: false,
-                style: const ButtonStyle(
-                  visualDensity: VisualDensity.compact,
-                ),
-                segments: [
-                  for (final kind in RoomMediaKind.availableKinds)
-                    ButtonSegment<RoomMediaKind>(
-                      value: kind,
-                      icon: Icon(kind.icon, size: 16),
-                      label: Text(
-                        kind.label,
-                        key: ValueKey('room_media_tab_${kind.name}'),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+                child: SegmentedButton<RoomMediaKind>(
+                  key: const ValueKey('room_media_switcher_segmented'),
+                  showSelectedIcon: false,
+                  style: const ButtonStyle(
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  segments: [
+                    for (final kind in RoomMediaKind.availableKinds)
+                      ButtonSegment<RoomMediaKind>(
+                        value: kind,
+                        icon: Icon(kind.icon, size: 16),
+                        label: Text(
+                          kind.label,
+                          key: ValueKey('room_media_tab_${kind.name}'),
+                        ),
                       ),
-                    ),
-                ],
-                selected: {_selectedKind},
-                onSelectionChanged: (sel) => _switchKind(sel.first),
+                  ],
+                  selected: {_selectedKind},
+                  onSelectionChanged: (sel) => _switchKind(sel.first),
+                ),
               ),
-            ),
+            ],
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+              key: const ValueKey('room_media_search_row'),
+              padding: EdgeInsets.fromLTRB(20, compact ? 8 : 0, 20, 10),
               child: TextField(
                 key: const ValueKey('room_media_switcher_search_input'),
                 controller: _searchCtrl,
@@ -586,13 +605,13 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
       );
     }
 
-    if (listenables.isEmpty) {
+    if (comics == null) {
       return Material(color: colorScheme.surface, child: buildBody());
     }
     return Material(
       color: colorScheme.surface,
       child: AnimatedBuilder(
-        animation: Listenable.merge(listenables),
+        animation: comics,
         builder: (context, _) => buildBody(),
       ),
     );
@@ -607,9 +626,8 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
       final safeLineIdx = selected.lines.isEmpty
           ? 0
           : _selectedLineIndex.clamp(0, selected.lines.length - 1);
-      final activeLine = selected.lines.isEmpty
-          ? null
-          : selected.lines[safeLineIdx];
+      final activeLine =
+          selected.lines.isEmpty ? null : selected.lines[safeLineIdx];
 
       return ListView(
         padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + extraBottom),
@@ -676,8 +694,7 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
                     ChoiceChip(
                       label: Text(selected.lines[i].name),
                       selected: i == safeLineIdx,
-                      onSelected: (_) =>
-                          setState(() => _selectedLineIndex = i),
+                      onSelected: (_) => setState(() => _selectedLineIndex = i),
                     ),
                 ],
               ),
@@ -706,6 +723,12 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
                       : null,
                   onTap: widget.canControl
                       ? () {
+                          if (!mounted ||
+                              selected != _selectedVideo ||
+                              !_videoEnabled(
+                                  selected.repoUrl, selected.pluginId)) {
+                            return;
+                          }
                           final descriptor = SharedMediaDescriptor(
                             pluginId: selected.pluginId,
                             repoUrl: selected.repoUrl,
@@ -791,7 +814,8 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
           const SizedBox(height: 6),
           for (final item in builtIns)
             ListTile(
-              key: ValueKey('switcher_video_builtin_${item.descriptor.mediaId}'),
+              key:
+                  ValueKey('switcher_video_builtin_${item.descriptor.mediaId}'),
               contentPadding: const EdgeInsets.symmetric(horizontal: 10),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
@@ -922,6 +946,11 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
                     : null,
                 onTap: canSubmitComic
                     ? () {
+                        if (!mounted ||
+                            selected != _selectedComic ||
+                            !_comicEnabled(selected)) {
+                          return;
+                        }
                         widget.onSelectComic?.call(
                           selected.mediaFor(chapter, 0, 0.0),
                         );
@@ -932,7 +961,7 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
       );
     }
 
-    final comics = _matchingComics(hub);
+    final comics = _matchingComics(hub).where(_comicEnabled).toList();
     final isSearching = hub?.isSearching ?? false;
     final searchError = hub?.searchError;
 

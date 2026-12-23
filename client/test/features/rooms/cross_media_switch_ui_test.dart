@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:cadence_client/core/comic/comic_models.dart';
 import 'package:cadence_client/core/comic/local_comic_controller.dart';
 import 'package:cadence_client/core/player/player_fullscreen_adapter.dart';
+import 'package:cadence_client/core/plugin/comic_demo.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/storage/local_comic_store.dart';
 import 'package:cadence_client/core/sync/space_api_client.dart';
@@ -15,6 +18,8 @@ import 'package:cadence_client/features/rooms/widgets/room_media_switcher_sheet.
 import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -118,6 +123,16 @@ LocalComicController _createFakeLocalComic() {
   );
 }
 
+Future<PluginHubController> _comicPlugins() async {
+  final plugins = PluginHubController();
+  await plugins.importLocalPlugin(
+    id: 'mock_comic_demo',
+    name: '离线漫画演示源',
+    code: comicDemoSource,
+  );
+  return plugins;
+}
+
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
@@ -161,7 +176,7 @@ void main() {
         credentialsStore: credsStore,
         createClient: (_) => socket,
       );
-      final pluginHub = PluginHubController();
+      final pluginHub = await _comicPlugins();
       addTearDown(() async {
         session.dispose();
         localComic.dispose();
@@ -314,7 +329,7 @@ void main() {
         credentialsStore: credsStore,
         createClient: (_) => socket,
       );
-      final pluginHub = PluginHubController();
+      final pluginHub = await _comicPlugins();
       var videoInitCount = 0;
       var videoDisposeCount = 0;
       var comicInitCount = 0;
@@ -791,6 +806,424 @@ void main() {
       expect(videoInitCount, 0);
       expect(find.byKey(const ValueKey('cold_comic_canvas')), findsOneWidget);
       expect(find.byKey(const ValueKey('comic_reader_page')), findsOneWidget);
+    });
+  });
+
+  group('Room route and playback regressions', () {
+    final comic = _sampleComic();
+    late FakePlayer player;
+    late TestSocket socket;
+    late SyncSessionController session;
+    late PluginHubController plugins;
+    late int videoDisposals;
+    Finder key(String name) => find.byKey(ValueKey(name));
+    Future<void> tap(WidgetTester tester, String name) async {
+      await tester.tap(key(name));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> enter(
+      WidgetTester tester, {
+      Size size = const Size(1280, 800),
+      bool empty = false,
+      bool host = false,
+      bool hostOnly = false,
+    }) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      if (size.width < 1000) {
+        tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+      }
+      addTearDown(tester.view.reset);
+      player = FakePlayer(volume: 60, position: Duration.zero);
+      final local = createTestLocalPlayer(player: player, initialMedia: null);
+      final reader = _createFakeLocalComic();
+      final shelf = ComicHubController(initialComics: [comic]);
+      plugins = await _comicPlugins();
+      socket = TestSocket();
+      const store = SpaceCredentialsStore();
+      final mode = empty ? SessionMode.duoPrivate : SessionMode.partyRoom;
+      final owner = host || empty ? 'me' : 'host';
+      await store.save(SpaceCredentials(
+        serverBaseUrl: 'https://relay.test',
+        spaceId: 'room',
+        spaceName: '放映厅',
+        mode: mode,
+        deviceId: 'me',
+        nickname: '念念',
+        token: 'tok',
+        ownerId: owner,
+      ));
+      session = SyncSessionController(
+          localPlayer: local,
+          localComic: reader,
+          credentialsStore: store,
+          createClient: (_) => socket);
+      videoDisposals = 0;
+      addTearDown(() async {
+        session.dispose();
+        reader.dispose();
+        shelf.dispose();
+        plugins.dispose();
+        local.dispose();
+        await player.dispose();
+      });
+      await tester.pumpWidget(MaterialApp(
+          theme: buildCadenceDarkTheme(mode),
+          home: HomeHubPage(
+            localPlayer: local,
+            syncSession: session,
+            deviceId: 'me',
+            apiClient: _StubRoomApiClient(),
+            pluginHub: plugins,
+            comicHub: shelf,
+            initialServerUrl: 'https://relay.test',
+            videoSurfaceBuilder: (_) => _LifecycleProbe(
+                probeKey: const ValueKey('surface'),
+                onInit: () {},
+                onDispose: () => videoDisposals++),
+            comicCanvasBuilder: (_) => const SizedBox.expand(),
+          )));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('房间'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('进入房间'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      socket.receive('ROOM_SNAPSHOT', {
+        'space_kind': empty ? 'DUO_PRIVATE' : 'PARTY_ROOM',
+        'comic': true,
+        'host_device_id': owner,
+        'presenter_id': owner,
+        'control_mode': hostOnly ? 'HOST_ONLY' : 'CO_CONTROL',
+        if (!empty) ...{
+          'media': {
+            'plugin_id': 'mock_vod_demo',
+            'repo_url': '',
+            'media_id': 'bbb_demo',
+            'line_index': 0,
+            'ep_id': 'bbb_hls_1080p',
+            'title': 'Big Buck Bunny'
+          },
+          'is_playing': true,
+          'speed': 1.5,
+          'media_seq': 1,
+        },
+      });
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      if (!empty) {
+        socket.receive('PLAY_AT',
+            {'position_ms': 0, 'speed': 1.5, 'target_server_ts': 10000},
+            seq: 2);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(player.state.playing, isTrue);
+      }
+    }
+
+    testWidgets('Rejected comic switch preserves detached video position',
+        (tester) async {
+      await enter(tester, hostOnly: true);
+      await session.localPlayer.seekByUser(const Duration(seconds: 88));
+      expect(session.isDetached, isTrue);
+      socket.receive('ROOM_MODE', {'control_mode': 'CO_CONTROL'}, seq: 3);
+      await tester.pump();
+      await session.switchToComic(comic.mediaFor(comic.chapters.first));
+      expect(socket.sent.last.$1, 'LOAD_MEDIA');
+      socket.receive('ERROR', {'code': 'COMIC_CAPABILITY_REQUIRED'}, seq: 3);
+      socket.receive('PLAY_STATE',
+          {'action': 'SEEK', 'position_ms': 3000, 'is_playing': false},
+          seq: 4);
+      await tester.pump();
+      expect(session.isDetached, isTrue);
+      expect(player.state.position, const Duration(seconds: 88));
+      expect(
+          socket.sent
+              .where((m) => m.$1 == 'PEER_STATUS')
+              .map((m) => m.$2['state']),
+          ['DETACHED']);
+    });
+
+    for (final video in [true, false]) {
+      testWidgets(
+          'Revocation invalidates ${video ? "video" : "comic"} details and cached rows',
+          (tester) async {
+        await enter(tester);
+        await tap(tester, 'watch_switch_content_btn');
+        if (!video) await tap(tester, 'room_media_tab_comic');
+        final row = video
+            ? 'switcher_video_builtin_sintel_demo'
+            : 'switcher_comic_${comic.bookKey}';
+        final detail = video
+            ? 'switcher_video_ep_sintel_demo_0_sintel_ep01'
+            : 'switcher_comic_chapter_${comic.bookKey}_ch_01';
+        await tap(tester, row);
+        final submit = tester.widget<ListTile>(key(detail)).onTap!;
+        await plugins.setPluginEnabled(
+            video
+                ? PluginHubController.builtInDemoManifest
+                : plugins.enabledComicPlugins.single,
+            false);
+        await tester.pumpAndSettle();
+        submit();
+        await tester.pumpAndSettle();
+        expect(socket.sent.where((m) => m.$1 == 'LOAD_MEDIA'), isEmpty);
+        expect(key(detail), findsNothing);
+        expect(key(row), findsNothing);
+        expect(key('room_media_switcher_sheet'), findsOneWidget);
+      });
+    }
+
+    testWidgets(
+        'Host-only transition restores 1.5x during a hold without a second SPEED',
+        (tester) async {
+      await enter(tester);
+      final hold = await tester
+          .startGesture(tester.getCenter(key('watch_gesture_layer')));
+      await tester.pump(const Duration(milliseconds: 650));
+      expect(player.state.rate, 2);
+      socket.receive('ROOM_MODE', {'control_mode': 'HOST_ONLY'}, seq: 4);
+      await tester.pump();
+      final beforeRelease = player.state.rate;
+      await hold.up();
+      await tester.pump();
+      expect([beforeRelease, player.state.rate, session.localPlayer.baseSpeed],
+          [1.5, 1.5, 1.5]);
+      final speed =
+          socket.sent.where((m) => m.$2['action'] == 'SPEED').single.$2;
+      expect(speed['speed'], 2);
+      expect(speed['temporary'], true);
+      expect(speed['media_seq'], 1);
+    });
+
+    for (final trigger in ['button', 'F']) {
+      testWidgets('Back during native $trigger entry and exit preserves the watch route',
+          (tester) async {
+        const channel = MethodChannel('com.alexmercerind/media_kit_video');
+        final entering = Completer<void>();
+        final exiting = Completer<void>();
+        final calls = <String>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel,
+            (call) async {
+          calls.add(call.method);
+          if (call.method == 'Utils.EnterNativeFullscreen') await entering.future;
+          if (call.method == 'Utils.ExitNativeFullscreen') await exiting.future;
+          return null;
+        });
+        await enter(tester);
+        final nav = tester.state<NavigatorState>(find.byType(Navigator));
+        if (trigger == 'F') {
+          await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+        } else {
+          await tester.tap(key('watch_fullscreen_btn'));
+        }
+        await nav.maybePop();
+        expect(calls, ['Utils.EnterNativeFullscreen']);
+        await tester.pump();
+        entering.complete();
+        await tester.pump();
+        await nav.maybePop();
+        exiting.complete();
+        await tester.pumpAndSettle();
+        expect(
+            calls, ['Utils.EnterNativeFullscreen', 'Utils.ExitNativeFullscreen']);
+        expect(videoDisposals, 0);
+        expect(nav.canPop(), isTrue);
+      });
+    }
+
+    testWidgets('Desktop wheel changes volume only while unlocked',
+        (tester) async {
+      await enter(tester);
+      Future<void> wheel(Offset point) async {
+        await tester.sendEventToBinding(PointerScrollEvent(
+            position: point,
+            kind: PointerDeviceKind.mouse,
+            scrollDelta: const Offset(0, 40)));
+        await tester.pump();
+      }
+
+      for (final x in [200.0, 640.0, 1050.0]) {
+        await player.setVolume(60);
+        await wheel(Offset(x, 400));
+        expect(player.state.volume, 55);
+      }
+      await tap(tester, 'watch_lock_btn');
+      await wheel(const Offset(640, 400));
+      expect(player.state.volume, 55);
+    });
+
+    testWidgets('Landscape search and first result clear keyboard',
+        (tester) async {
+      await enter(tester, size: const Size(844, 390));
+      await tap(tester, 'watch_switch_content_btn');
+      final search = key('room_media_switcher_search_input');
+      await tester.enterText(search, 'Sintel');
+      tester.view.viewInsets = const FakeViewPadding(bottom: 180);
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.isVisible, isTrue);
+      await tap(tester, 'room_media_switcher_search_btn');
+      for (final item in [
+        search,
+        key('switcher_video__mock_vod_demo_sintel_demo')
+      ]) {
+        final bounds = tester.getRect(item);
+        expect(bounds.top, greaterThanOrEqualTo(0));
+        expect(bounds.bottom, lessThanOrEqualTo(210));
+        expect(item.hitTestable(), findsOneWidget);
+      }
+    });
+
+    testWidgets(
+        'Switching to comic cancels a held speed without sending a stale restore',
+        (tester) async {
+      await enter(tester);
+      final hold = await tester
+          .startGesture(tester.getCenter(key('watch_gesture_layer')));
+      await tester.pump(const Duration(milliseconds: 650));
+      expect(player.state.rate, 2);
+      socket.receive(
+          'LOAD_MEDIA', comic.mediaFor(comic.chapters.first).toJson(),
+          seq: 4);
+      await tester.pumpAndSettle();
+      await hold.up();
+      await tester.pump();
+      expect(player.state.playing, isFalse);
+      expect(player.state.volume, 0);
+      expect(player.state.rate, 1);
+      expect(socket.sent.where((m) => m.$2['action'] == 'SPEED'), hasLength(1));
+    });
+
+    testWidgets('Picker can still submit after remote switch to comic',
+        (tester) async {
+      await enter(tester);
+      await tap(tester, 'watch_switch_content_btn');
+      socket.receive(
+          'LOAD_MEDIA', comic.mediaFor(comic.chapters.first).toJson(),
+          seq: 3);
+      await tester.pumpAndSettle();
+      expect(videoDisposals, 1);
+      await tap(tester, 'switcher_video_builtin_sintel_demo');
+      await tap(tester, 'switcher_video_ep_sintel_demo_0_sintel_ep01');
+      expect(socket.sent.where((m) => m.$1 == 'LOAD_MEDIA').single.$2['ep_id'],
+          'sintel_ep01');
+    });
+
+    for (final size in const [
+      Size(1280, 800),
+      Size(390, 844),
+      Size(844, 390),
+      Size(320, 700)
+    ]) {
+      testWidgets('Both empty room entries select their tab at $size',
+          (tester) async {
+        await enter(tester, size: size, empty: true);
+        for (final kind in RoomMediaKind.availableKinds) {
+          await tap(
+              tester,
+              kind == RoomMediaKind.video
+                  ? 'watch_empty_open_episodes_btn'
+                  : 'watch_empty_open_comic_btn');
+          expect(
+              tester
+                  .widget<RoomMediaSwitcherSheet>(
+                      find.byType(RoomMediaSwitcherSheet))
+                  .initialKind,
+              kind);
+          expect(key('watch_episode_selector_panel'), findsNothing);
+          await tap(tester, 'room_media_switcher_close_btn');
+        }
+      });
+      if (size.width < size.height) {
+        testWidgets('Aspect touch target at $size', (tester) async {
+          await enter(tester, size: size);
+          final button = tester.getSize(key('watch_aspect_mode_btn'));
+          expect(button.width, greaterThanOrEqualTo(48));
+          expect(button.height, greaterThanOrEqualTo(48));
+        });
+      }
+    }
+
+    testWidgets('Closing room settings with X restarts HUD timeout',
+        (tester) async {
+      await enter(tester, host: true);
+      await tap(tester, 'watch_party_settings_btn');
+      await tap(tester, 'party_manage_close_btn');
+      expect(key('party_room_management_panel'), findsNothing);
+      await tester.pump(const Duration(seconds: 5));
+      expect(
+          tester
+              .widget<AnimatedOpacity>(key('watch_bottom_hud_opacity'))
+              .opacity,
+          0);
+    });
+
+    testWidgets(
+        'Losing control while choosing an episode shows read-only status',
+        (tester) async {
+      await enter(tester);
+      await tap(tester, 'watch_switch_content_btn');
+      await tap(tester, 'switcher_video_builtin_sintel_demo');
+      socket.receive('ROOM_MODE', {'control_mode': 'HOST_ONLY'}, seq: 4);
+      await tester.pumpAndSettle();
+      expect(key('room_media_switcher_readonly_notice'), findsOneWidget);
+      expect(
+          tester
+              .widget<ListTile>(
+                  key('switcher_video_ep_sintel_demo_0_sintel_ep01'))
+              .enabled,
+          isFalse);
+      expect(socket.sent.where((m) => m.$1 == 'LOAD_MEDIA'), isEmpty);
+    });
+
+    testWidgets('Normal release restores the base speed for both peers',
+        (tester) async {
+      await enter(tester);
+      final hold = await tester
+          .startGesture(tester.getCenter(key('watch_gesture_layer')));
+      await tester.pump(const Duration(milliseconds: 650));
+      expect(player.state.rate, 2);
+      expect(session.localPlayer.baseSpeed, 1.5);
+      await hold.up();
+      await tester.pump();
+      expect(player.state.rate, 1.5);
+      expect(
+          socket.sent
+              .where((m) => m.$2['action'] == 'SPEED')
+              .map((m) => m.$2['speed']),
+          [2, 1.5]);
+    });
+
+    testWidgets('Closing episodes with X restarts HUD timeout', (tester) async {
+      await enter(tester);
+      await tap(tester, 'watch_episodes_btn');
+      final drawer = key('watch_episode_selector_panel');
+      await tester.tap(find.descendant(
+          of: drawer, matching: find.byIcon(Icons.close_rounded)));
+      await tester.pumpAndSettle();
+      expect(drawer, findsNothing);
+      await tester.pump(const Duration(seconds: 5));
+      expect(
+          tester
+              .widget<AnimatedOpacity>(key('watch_bottom_hud_opacity'))
+              .opacity,
+          0);
+    });
+
+    testWidgets('Canceled second tap never seeks or sends room control',
+        (tester) async {
+      await enter(tester);
+      const point = Offset(1030, 400);
+      await tester.tapAt(point);
+      await tester.pump(const Duration(milliseconds: 100));
+      final second = await tester.startGesture(point);
+      await tester.pump(const Duration(milliseconds: 50));
+      await second.moveBy(const Offset(-100, 0));
+      await second.cancel();
+      await tester.pumpAndSettle();
+      expect(socket.sent.where((m) => m.$1 == 'PLAY_STATE'), isEmpty);
+      expect(player.state.position, Duration.zero);
     });
   });
 }

@@ -1058,24 +1058,21 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('watch_episode_selector_panel')),
+        find.byKey(const ValueKey('room_media_switcher_sheet')),
         findsOneWidget,
       );
-      expect(
-        find.byKey(const ValueKey('episode_empty_room_guide')),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(const ValueKey('episode_item_bbb_hls_1080p')),
-        findsNothing,
-      );
+      expect(find.byKey(const ValueKey('watch_episode_selector_panel')), findsNothing);
+      expect(find.byKey(const ValueKey('episode_item_bbb_hls_1080p')), findsNothing);
       expect(find.byIcon(Icons.equalizer_rounded), findsNothing);
       expect(initCount, 1);
       expect(disposeCount, 0);
 
-      // Picking Sintel from catalog loads Sintel and dismisses empty guide
       await tester.tap(
-        find.byKey(const ValueKey('episode_catalog_item_sintel_demo')),
+        find.byKey(const ValueKey('switcher_video_builtin_sintel_demo')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('switcher_video_ep_sintel_demo_0_sintel_ep01')),
       );
       await tester.pumpAndSettle();
       expect(session.loadedDescriptors.length, 1);

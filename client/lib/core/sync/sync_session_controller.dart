@@ -63,6 +63,8 @@ class SyncSessionController extends ChangeNotifier {
   bool _promoteLocalMediaOnSnapshot = false;
   bool _isSoftCatchingUp = false;
   int _latestSeq = 0;
+  int _clientSeq = 0;
+  int? _videoSeq;
 
   final WsClient Function(SpaceCredentials) createClient;
   int _generation = 0;
@@ -153,7 +155,12 @@ class SyncSessionController extends ChangeNotifier {
     };
 
     localPlayer.onUserSpeedChange = (speed) {
-      if (_roomMedia == null || comic._blocksVideo || !canControlRoom) return;
+      if (_roomMedia == null ||
+          comic._blocksVideo ||
+          isWaitingRoomReady ||
+          !canControlRoom) {
+        return;
+      }
       _isSoftCatchingUp = false;
       _broadcastPlayState('SPEED', isPlaying: localPlayer.isPlaying);
     };
@@ -298,9 +305,26 @@ class SyncSessionController extends ChangeNotifier {
       _setNotice('媒体标识无效，请重新选集后分享');
       return;
     }
-    isDetached = false;
+    final repository = pluginRepository;
+    if (repository != null) {
+      final generation = _generation;
+      try {
+        await repository.checkPlaybackAuthorization(descriptor);
+      } on StateError {
+        if (generation == _generation) _setNotice('视频源不可用，请检查订阅或启用该扩展');
+        return;
+      } on Exception {
+        if (generation == _generation) _setNotice('视频源授权检查失败，请重试');
+        return;
+      }
+      if (generation != _generation) return;
+      if (!canControlRoom) {
+        _setNotice('控场权限已变化，仅房主或主持人可换片切集');
+        return;
+      }
+    }
     _clearOfflinePause();
-    _wsClient?.send('LOAD_MEDIA', descriptor.toJson(), seq: ++_latestSeq);
+    _wsClient?.send('LOAD_MEDIA', descriptor.toJson(), seq: ++_clientSeq);
   }
 
   void toggleControlMode() {
@@ -316,7 +340,8 @@ class SyncSessionController extends ChangeNotifier {
 
   void forceStartBarrier() {
     if (comic._blocksVideo || !canControlRoom) return;
-    _wsClient?.send('FORCE_START', {});
+    _wsClient
+        ?.send('FORCE_START', {if (_videoSeq != null) 'media_seq': _videoSeq});
   }
 
   void updateRoomSettings(
@@ -429,12 +454,17 @@ class SyncSessionController extends ChangeNotifier {
     _wsClient?.send(
       'PLAY_STATE',
       {
+        if (_videoSeq != null) 'media_seq': _videoSeq,
+        if (action == 'SPEED' && localPlayer.temporarySpeed != null)
+          'temporary': true,
         'action': action,
         'position_ms': position,
         'is_playing': isPlaying,
-        'speed': localPlayer.baseSpeed,
+        'speed': action == 'SPEED'
+            ? localPlayer.effectiveSpeed
+            : localPlayer.baseSpeed,
       },
-      seq: ++_latestSeq,
+      seq: ++_clientSeq,
     );
   }
 
@@ -455,6 +485,7 @@ class SyncSessionController extends ChangeNotifier {
     }
     if (!localPlayer.isPlaying || isWaitingRoomReady || isDetached) return;
     _wsClient?.send('PROGRESS_TICK', {
+      if (_videoSeq != null) 'media_seq': _videoSeq,
       'position_ms': localPlayer.currentPositionMs,
       'is_playing': true,
       'speed': localPlayer.baseSpeed,
@@ -485,7 +516,7 @@ class SyncSessionController extends ChangeNotifier {
     }
     if (env.type == 'ROOM_SNAPSHOT') {
       _resetPlaybackSync();
-      _latestSeq = 0;
+      _clientSeq = _latestSeq = 0;
     }
     if ((comic._blocksVideo || _roomMedia == null) &&
         const {'PLAY_AT', 'PLAY_STATE', 'SYNC_TICK', 'BARRIER_STATUS'}
@@ -525,6 +556,7 @@ class SyncSessionController extends ChangeNotifier {
     if (env.seq > 0 && env.seq < _latestSeq && env.type == 'PLAY_STATE') {
       return;
     }
+    if (env.seq > _clientSeq) _clientSeq = env.seq;
     if (env.seq > _latestSeq) {
       _latestSeq = env.seq;
     }
@@ -547,7 +579,7 @@ class SyncSessionController extends ChangeNotifier {
         _setNotice(controlMode == 'HOST_ONLY' ? '已切换为主持人模式' : '已切换为共同操作');
         break;
       case 'LOAD_MEDIA':
-        _clearOfflinePause();
+        _videoSeq = env.seq;
         final desc = SharedMediaDescriptor.fromJson(env.payload);
         await _prepareAndReportReady(desc);
         break;
@@ -651,9 +683,10 @@ class SyncSessionController extends ChangeNotifier {
 
     final mediaJson = payload['media'] as Map<String, dynamic>?;
     if (mediaJson != null) {
+      _videoSeq = payload['media_seq'] as int?;
       final desc = SharedMediaDescriptor.fromJson(mediaJson);
       final posMs = (payload['position_ms'] as num?)?.toInt() ?? 0;
-      localPlayer.baseSpeed = (payload['speed'] as num?)?.toDouble() ?? 1.0;
+      _applyRoomSpeed(payload, (payload['speed'] as num?)?.toDouble() ?? 1.0);
       final barrier =
           payload['is_playing'] == true || payload['is_buffering'] == true;
       await _prepareAndReportReady(
@@ -721,6 +754,7 @@ class SyncSessionController extends ChangeNotifier {
       return;
     }
     _wsClient?.send('CLIENT_READY', {
+      if (_videoSeq != null) 'media_seq': _videoSeq,
       'ep_id': desc.epId,
       'position_ms': desc.startPositionMs,
     });
@@ -743,13 +777,19 @@ class SyncSessionController extends ChangeNotifier {
     });
   }
 
+  void _applyRoomSpeed(Map<String, dynamic> payload, double speed) {
+    final base = (payload['base_speed'] as num?)?.toDouble();
+    localPlayer.baseSpeed = base ?? speed;
+    localPlayer.temporarySpeed = base == null ? null : speed;
+  }
+
   void _handlePlayAt(Map<String, dynamic> payload) {
     final clock = _wsClient?.clockSync;
     if (clock == null) return;
     final targetServerTs = (payload['target_server_ts'] as num).toInt();
     final posMs = (payload['position_ms'] as num).toInt();
     _saveRoomPosition(posMs);
-    localPlayer.baseSpeed = (payload['speed'] as num?)?.toDouble() ?? 1.0;
+    _applyRoomSpeed(payload, (payload['speed'] as num?)?.toDouble() ?? 1.0);
 
     final generation = _generation;
     final waitMs = (targetServerTs - clock.estimatedServerNowMs).clamp(0, 3000);
@@ -763,7 +803,7 @@ class SyncSessionController extends ChangeNotifier {
       await localPlayer.runRemoteAction(() async {
         await localPlayer.player.seek(Duration(milliseconds: posMs));
         if (generation != _generation) return;
-        await localPlayer.player.setRate(localPlayer.baseSpeed);
+        await localPlayer.player.setRate(localPlayer.effectiveSpeed);
         if (generation != _generation) return;
         await localPlayer.player.play();
       });
@@ -782,7 +822,7 @@ class SyncSessionController extends ChangeNotifier {
     _saveRoomPosition(posMs);
     final speed =
         (payload['speed'] as num?)?.toDouble() ?? localPlayer.baseSpeed;
-    localPlayer.baseSpeed = speed;
+    _applyRoomSpeed(payload, speed);
     _isSoftCatchingUp = false;
 
     if (actor.isNotEmpty) {
@@ -802,7 +842,7 @@ class SyncSessionController extends ChangeNotifier {
         await localPlayer.seekTo(Duration(milliseconds: posMs));
       }
       if (generation != _generation) return;
-      await localPlayer.player.setRate(localPlayer.baseSpeed);
+      await localPlayer.player.setRate(localPlayer.effectiveSpeed);
       if (generation != _generation) return;
       if (isPlaying && !localPlayer.isPlaying) {
         await localPlayer.player.play();
@@ -829,17 +869,17 @@ class SyncSessionController extends ChangeNotifier {
     final generation = _generation;
     final speed =
         (payload['speed'] as num?)?.toDouble() ?? localPlayer.baseSpeed;
-    final speedChanged = speed != localPlayer.baseSpeed;
-    localPlayer.baseSpeed = speed;
+    final speedChanged = speed != localPlayer.effectiveSpeed;
+    _applyRoomSpeed(payload, speed);
     final transitMs = (clock.estimatedServerNowMs - anchorTs).clamp(0, 2500);
-    final targetPos = anchorPos + (transitMs * localPlayer.baseSpeed).round();
+    final targetPos = anchorPos + (transitMs * speed).round();
     final deltaMs = targetPos - localPlayer.currentPositionMs;
 
     if (deltaMs.abs() < _deadzoneMs) {
       if (_isSoftCatchingUp || speedChanged) {
         _isSoftCatchingUp = false;
         await localPlayer.runRemoteAction(
-          () => localPlayer.player.setRate(localPlayer.baseSpeed),
+          () => localPlayer.player.setRate(localPlayer.effectiveSpeed),
         );
       }
       return;
@@ -850,15 +890,13 @@ class SyncSessionController extends ChangeNotifier {
       await localPlayer.runRemoteAction(() async {
         await localPlayer.player.seek(Duration(milliseconds: targetPos));
         if (generation != _generation) return;
-        await localPlayer.player.setRate(localPlayer.baseSpeed);
+        await localPlayer.player.setRate(localPlayer.effectiveSpeed);
       });
       return;
     }
 
     _isSoftCatchingUp = true;
-    final catchUpRate = deltaMs > 0
-        ? localPlayer.baseSpeed * 1.05
-        : localPlayer.baseSpeed * 0.95;
+    final catchUpRate = deltaMs > 0 ? speed * 1.05 : speed * 0.95;
     await localPlayer.runRemoteAction(
       () => localPlayer.player.setRate(catchUpRate),
     );
@@ -871,14 +909,17 @@ class SyncSessionController extends ChangeNotifier {
     }
     _pauseReason = '';
     _roomMedia = null;
+    _videoSeq = null;
+    final wasBoosting = localPlayer.temporarySpeed != null;
+    localPlayer.temporarySpeed = null;
     mediaError = null;
     _scheduledPlayTimer?.cancel();
     if (_preparing) localPlayer.cancelPendingOpen();
     _generation++;
     _preparing = false;
-    if (_isSoftCatchingUp) {
+    if (_isSoftCatchingUp || wasBoosting) {
       unawaited(localPlayer.runRemoteAction(
-          () => localPlayer.player.setRate(localPlayer.baseSpeed)));
+          () => localPlayer.player.setRate(localPlayer.effectiveSpeed)));
     }
     _isSoftCatchingUp = false;
     barrierProgress = null;
@@ -894,7 +935,7 @@ class SyncSessionController extends ChangeNotifier {
     _wsClient?.dispose();
     _wsClient = null;
     _resetPlaybackSync();
-    _latestSeq = 0;
+    _clientSeq = _latestSeq = 0;
     _noticeClearTimer?.cancel();
     latestNotice = null;
     credentialsSaveError = null;

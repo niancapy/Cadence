@@ -28,6 +28,8 @@ class LocalPlayerController extends ChangeNotifier {
 
   SharedMediaDescriptor? currentMedia;
   double baseSpeed = 1.0;
+  double? temporarySpeed;
+  double get effectiveSpeed => temporarySpeed ?? baseSpeed;
 
   int _remoteActions = 0;
   Timer? _cooldown;
@@ -199,9 +201,11 @@ class LocalPlayerController extends ChangeNotifier {
   Future<void> suspendForCrossMedia() async {
     cancelPendingOpen();
     _volumeBeforeComic ??= player.state.volume;
-    // Issue both commands immediately, even if play state or disk I/O lags.
+    baseSpeed = 1;
+    // Issue the commands immediately, even if play state or disk I/O lags.
     final silence = _suspension = runRemoteAction(() async {
-      await Future.wait([player.setVolume(0), player.pause()]);
+      await Future.wait(
+          [player.setVolume(0), player.pause(), player.setRate(1)]);
     });
     await Future.wait([silence, _persistLocalProgress()]);
   }
@@ -311,19 +315,30 @@ class LocalPlayerController extends ChangeNotifier {
     await _persistLocalProgress(positionMs: target.inMilliseconds);
   }
 
-  Future<void> setTemporarySpeed(double speed) async {
+  Future<void> setTemporarySpeed(double speed) =>
+      _setSpeed(speed, temporary: true);
+
+  Future<void> clearTemporarySpeed() {
+    if (temporarySpeed == null) return Future.value();
+    temporarySpeed = null;
+    onUserSpeedChange?.call(baseSpeed);
+    return _runGuarded(() => player.setRate(baseSpeed));
+  }
+
+  Future<void> setSpeedByUser(double speed) =>
+      _setSpeed(speed, temporary: false);
+
+  Future<void> _setSpeed(double speed, {required bool temporary}) async {
     if (!speed.isFinite || speed <= 0) {
       throw ArgumentError.value(speed, 'speed');
     }
+    temporarySpeed = temporary ? speed : null;
     await _runGuarded(() => player.setRate(speed));
-  }
-
-  Future<void> clearTemporarySpeed() => setTemporarySpeed(baseSpeed);
-
-  Future<void> setSpeedByUser(double speed) async {
-    await setTemporarySpeed(speed);
-    baseSpeed = speed;
-    notifyListeners();
+    if (temporary && temporarySpeed != speed) return;
+    if (!temporary) {
+      baseSpeed = speed;
+      notifyListeners();
+    }
     onUserSpeedChange?.call(speed);
   }
 

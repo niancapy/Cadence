@@ -397,8 +397,12 @@ class PluginRepositoryService extends ChangeNotifier {
     return entry;
   }
 
-  /// Reusing an open player needs fresh authorization but no script execution.
+  /// Room submissions and stream reuse need authorization without script execution.
   Future<void> checkPlaybackAuthorization(SharedMediaDescriptor media) async {
+    if (media.repoUrl.isEmpty) {
+      await _serialized(() => _requireEnabled(media.pluginId));
+      return;
+    }
     await _authorization(media.repoUrl, media.pluginId, 'video');
   }
 

@@ -153,7 +153,7 @@ class WatchPage extends StatefulWidget {
   final ComicHubController? comicHub;
 
   /// Optional custom content-switcher callback override.
-  final VoidCallback? onOpenContentSwitcher;
+  final Future<void> Function(RoomMediaKind)? onOpenContentSwitcher;
 
   const WatchPage({
     super.key,
@@ -186,7 +186,8 @@ class WatchPage extends StatefulWidget {
 }
 
 class _WatchPageState extends State<WatchPage>
-    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin
+    implements PopEntry<Object?> {
   static const List<double> _speedSteps = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
   static const Duration _hudAutoHideDelay = Duration(milliseconds: 3500);
 
@@ -219,14 +220,18 @@ class _WatchPageState extends State<WatchPage>
   double _volumeBeforeMute = 100.0;
 
   bool _hudVisible = true;
-  bool _isFullscreen = false;
+  // PopScope updates its notifier on rebuild. Back can arrive before that frame.
+  @override
+  final ValueNotifier<bool> canPopNotifier = ValueNotifier<bool>(true);
+  ModalRoute<dynamic>? _route;
+  bool get _fullscreenActiveOrPending => !canPopNotifier.value;
+
   VideoAspectMode _aspectMode = VideoAspectMode.contain;
   double _cinemaBrightness = 1.0;
   bool _screenLocked = false;
   bool _lockButtonVisible = false;
   bool _isLongPressBoosting = false;
-  double? _speedBeforeLongPress;
-  bool _longPressUsedSync = false;
+  double? _doubleTapRatio;
   bool _isVerticalDragging = false;
   bool _verticalDraggingRight = false;
   bool _contentSwitcherOpen = false;
@@ -303,7 +308,7 @@ class _WatchPageState extends State<WatchPage>
         SpaceApiClient(credentialsStore: widget.syncSession.credentialsStore);
     _fullscreenAdapter =
         widget.fullscreenAdapter ?? MediaKitFullscreenAdapter();
-    _isFullscreen = _fullscreenAdapter.isFullscreen;
+    canPopNotifier.value = !_fullscreenAdapter.isFullscreen;
 
     // RED LINE 1: Build the video surface ONCE so Solo <-> Duo <-> Party mode
     // switches, HUD toggles, aspect ratio changes, and fullscreen NEVER
@@ -495,10 +500,10 @@ class _WatchPageState extends State<WatchPage>
     }
     if (widget.syncSession.isWaitingRoomReady &&
         _activeDrawer == _ActiveDrawer.episodes) {
-      _activeDrawer = _ActiveDrawer.none;
+      _closeDrawer();
     }
     if (widget.syncSession.activeMediaKind == ActiveRoomMediaKind.comic &&
-        (_isFullscreen || _fullscreenAdapter.isFullscreen)) {
+        (_fullscreenActiveOrPending || _fullscreenAdapter.isFullscreen)) {
       unawaited(_exitFullscreenIfActive());
     }
     if (_isLongPressBoosting &&
@@ -599,11 +604,38 @@ class _WatchPageState extends State<WatchPage>
     }
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (_route == route) return;
+    _route?.unregisterPopEntry(this);
+    _route = route;
+    _route?.registerPopEntry(this);
+  }
+
+  @override
+  void onPopInvokedWithResult(bool didPop, Object? result) {
+    if (!didPop && _fullscreenActiveOrPending) {
+      unawaited(_exitFullscreenIfActive());
+    }
+  }
+
+  @override
+  void onPopInvoked(bool didPop) => onPopInvokedWithResult(didPop, null);
+
   Future<void> _toggleFullscreen() async {
-    await _fullscreenAdapter.toggleFullscreen();
-    if (!mounted) return;
+    if (_fullscreenActiveOrPending) {
+      await _exitFullscreenIfActive();
+    } else {
+      setState(() => canPopNotifier.value = false);
+      await _fullscreenAdapter.enterFullscreen();
+    }
+    if (!mounted ||
+        _fullscreenActiveOrPending != _fullscreenAdapter.isFullscreen) {
+      return;
+    }
     final next = _fullscreenAdapter.isFullscreen;
-    setState(() => _isFullscreen = next);
     _showGestureIndicator(
       icon: next ? Icons.fullscreen_rounded : Icons.fullscreen_exit_rounded,
       label: next ? '已进入全屏' : '已退出全屏',
@@ -612,16 +644,9 @@ class _WatchPageState extends State<WatchPage>
   }
 
   Future<void> _exitFullscreenIfActive() async {
-    if (!_isFullscreen && !_fullscreenAdapter.isFullscreen) return;
-    if (mounted) {
-      setState(() => _isFullscreen = false);
-    } else {
-      _isFullscreen = false;
-    }
+    if (!_fullscreenAdapter.isFullscreen) return;
     await _fullscreenAdapter.exitFullscreen();
-    if (mounted) {
-      setState(() => _isFullscreen = _fullscreenAdapter.isFullscreen);
-    }
+    if (mounted) setState(() => canPopNotifier.value = true);
   }
 
   void _setAspectMode(VideoAspectMode mode) {
@@ -655,13 +680,13 @@ class _WatchPageState extends State<WatchPage>
         _screenLocked = true;
         _hudVisible = false;
         _duoReactionsOpen = false;
-        _activeDrawer = _ActiveDrawer.none;
         _dragStartPosition = null;
         _dragPreviewPosition = null;
         _dragDeltaSeconds = 0;
         _isVerticalDragging = false;
         _lockButtonVisible = true;
       });
+      if (_activeDrawer != _ActiveDrawer.none) _closeDrawer();
       _scheduleLockButtonHide();
     }
   }
@@ -876,32 +901,14 @@ class _WatchPageState extends State<WatchPage>
     }
     _hudAutoHideTimer?.cancel();
     HapticFeedback.lightImpact();
-    if (session.isSolo) {
-      _longPressUsedSync = false;
-      _speedBeforeLongPress = null;
-      setState(() => _isLongPressBoosting = true);
-      unawaited(widget.localPlayer.setTemporarySpeed(2.0));
-    } else {
-      _longPressUsedSync = true;
-      _speedBeforeLongPress = widget.localPlayer.baseSpeed;
-      setState(() => _isLongPressBoosting = true);
-      unawaited(widget.localPlayer.setSpeedByUser(2.0));
-    }
+    setState(() => _isLongPressBoosting = true);
+    unawaited(widget.localPlayer.setTemporarySpeed(2.0));
   }
 
   void _onLongPressBoostEnd() {
     if (!_isLongPressBoosting) return;
-    final usedSync = _longPressUsedSync;
-    final restoreSpeed =
-        _speedBeforeLongPress ?? widget.localPlayer.baseSpeed;
     _isLongPressBoosting = false;
-    _longPressUsedSync = false;
-    _speedBeforeLongPress = null;
-    if (usedSync && widget.syncSession.canControlRoom && !_emptyRoom) {
-      unawaited(widget.localPlayer.setSpeedByUser(restoreSpeed));
-    } else {
-      unawaited(widget.localPlayer.clearTemporarySpeed());
-    }
+    unawaited(widget.localPlayer.clearTemporarySpeed());
     if (mounted) {
       setState(() {});
       _scheduleHudAutoHide();
@@ -971,12 +978,8 @@ class _WatchPageState extends State<WatchPage>
   Future<void> _openContentSwitcher({
     RoomMediaKind initialKind = RoomMediaKind.video,
   }) async {
-    if (widget.onOpenContentSwitcher != null) {
-      widget.onOpenContentSwitcher!();
-      return;
-    }
     if (_activeDrawer != _ActiveDrawer.none) {
-      setState(() => _activeDrawer = _ActiveDrawer.none);
+      _closeDrawer();
     }
     final session = widget.syncSession;
     _hudAutoHideTimer?.cancel();
@@ -985,23 +988,14 @@ class _WatchPageState extends State<WatchPage>
       _hudVisible = true;
     });
     try {
-      await showRoomMediaSwitcherSheet(
-        context,
-        initialKind: initialKind,
-        canControl: session.canControlRoom,
-        controllerName: session.presenterMember?.nickname,
-        comicSupported: session.isSolo || session.comic.supported,
-        pluginHub: widget.pluginHub,
-        comicHub: widget.comicHub,
-        onSelectVideo: (descriptor, lines) {
-          if (!mounted) return;
-          unawaited(_selectCatalogMedia(descriptor, lines));
-        },
-        onSelectComic: (comicMedia) {
-          if (!mounted) return;
-          unawaited(session.switchToComic(comicMedia));
-        },
-      );
+      await (widget.onOpenContentSwitcher?.call(initialKind) ??
+          showRoomMediaSwitcherSheet(
+            context,
+            initialKind: initialKind,
+            session: session,
+            pluginHub: widget.pluginHub,
+            comicHub: widget.comicHub,
+          ));
     } finally {
       if (mounted) {
         setState(() => _contentSwitcherOpen = false);
@@ -1064,11 +1058,11 @@ class _WatchPageState extends State<WatchPage>
 
   void _detachToSolo() {
     widget.syncSession.detachToSoloMode();
+    _closeDrawer();
     setState(() {
       _activeBubbles.clear();
       _activeDuoReactions.clear();
       _duoReactionsOpen = false;
-      _activeDrawer = _ActiveDrawer.none;
       _localResolve = MediaResolveState.idle;
       _expectedSoloMedia = widget.localPlayer.currentMedia;
     });
@@ -1088,7 +1082,7 @@ class _WatchPageState extends State<WatchPage>
       episodeTitle: ep.title,
       startPositionMs: 0,
     );
-    setState(() => _activeDrawer = _ActiveDrawer.none);
+    _closeDrawer();
     await _loadMedia(next);
     if (mounted && widget.localPlayer.currentMedia?.sameEpisode(next) == true) {
       _showLocalToast('已切换至 ${ep.title}');
@@ -1099,10 +1093,8 @@ class _WatchPageState extends State<WatchPage>
     SharedMediaDescriptor descriptor,
     List<PlayLine> lines,
   ) async {
-    setState(() {
-      _episodeLines = lines;
-      _activeDrawer = _ActiveDrawer.none;
-    });
+    _episodeLines = lines;
+    _closeDrawer();
     await _loadMedia(descriptor);
     if (mounted &&
         widget.localPlayer.currentMedia?.sameEpisode(descriptor) == true) {
@@ -1118,7 +1110,7 @@ class _WatchPageState extends State<WatchPage>
       return;
     }
     if (_activeDrawer != _ActiveDrawer.none) {
-      setState(() => _activeDrawer = _ActiveDrawer.none);
+      _closeDrawer();
     }
     await showPluginHubSheet(
       context,
@@ -1235,7 +1227,7 @@ class _WatchPageState extends State<WatchPage>
         promoteCurrentPlayback: true,
       );
       if (!mounted) return;
-      setState(() => _activeDrawer = _ActiveDrawer.none);
+      _closeDrawer();
       if (creds.inviteCode != null && creds.inviteCode!.isNotEmpty) {
         _showLocalToast(
           '房间已创建 · 邀请码 ${CadenceTypography.formatRoomCode(creds.inviteCode!)}',
@@ -1252,8 +1244,17 @@ class _WatchPageState extends State<WatchPage>
     }
   }
 
+  void _closeDrawer() {
+    setState(() => _activeDrawer = _ActiveDrawer.none);
+    _scheduleHudAutoHide();
+  }
+
   Future<void> _openDrawer(_ActiveDrawer drawer) async {
-    if (drawer == _ActiveDrawer.episodes && _activeDrawer != drawer) {
+    if (_activeDrawer == drawer) {
+      _closeDrawer();
+      return;
+    }
+    if (drawer == _ActiveDrawer.episodes) {
       final initial = widget.pendingMedia;
       final media = _activeMedia;
       final hub = widget.pluginHub;
@@ -1291,20 +1292,23 @@ class _WatchPageState extends State<WatchPage>
     setState(() {
       _hudVisible = true;
       _promoteError = null;
-      _activeDrawer = _activeDrawer == drawer ? _ActiveDrawer.none : drawer;
+      _activeDrawer = drawer;
     });
   }
 
   Future<void> _openRoomManagementDrawer({
     PartyManageTab initialTab = PartyManageTab.members,
   }) async {
+    if (_activeDrawer == _ActiveDrawer.roomManage &&
+        _roomManageInitialTab == initialTab) {
+      _closeDrawer();
+      return;
+    }
     _hudAutoHideTimer?.cancel();
-    final closing = _activeDrawer == _ActiveDrawer.roomManage &&
-        _roomManageInitialTab == initialTab;
     setState(() {
       _hudVisible = true;
       _roomManageInitialTab = initialTab;
-      _activeDrawer = closing ? _ActiveDrawer.none : _ActiveDrawer.roomManage;
+      _activeDrawer = _ActiveDrawer.roomManage;
     });
   }
 
@@ -1383,9 +1387,8 @@ class _WatchPageState extends State<WatchPage>
       return;
     }
     if (_activeDrawer != _ActiveDrawer.none) {
-      setState(() => _activeDrawer = _ActiveDrawer.none);
+      _closeDrawer();
       _watchFocusNode.requestFocus();
-      _scheduleHudAutoHide();
       return;
     }
     if (_duoReactionsOpen) {
@@ -1394,7 +1397,7 @@ class _WatchPageState extends State<WatchPage>
       _scheduleHudAutoHide();
       return;
     }
-    if (_isFullscreen || _fullscreenAdapter.isFullscreen) {
+    if (_fullscreenActiveOrPending || _fullscreenAdapter.isFullscreen) {
       unawaited(_exitFullscreenIfActive());
       _watchFocusNode.requestFocus();
       return;
@@ -1507,18 +1510,12 @@ class _WatchPageState extends State<WatchPage>
 
   @override
   void dispose() {
+    _route?.unregisterPopEntry(this);
+    canPopNotifier.dispose();
     if (_isLongPressBoosting) {
-      final usedSync = _longPressUsedSync;
-      final restoreSpeed =
-          _speedBeforeLongPress ?? widget.localPlayer.baseSpeed;
-      _isLongPressBoosting = false;
-      if (usedSync && widget.syncSession.canControlRoom && !_emptyRoom) {
-        unawaited(widget.localPlayer.setSpeedByUser(restoreSpeed));
-      } else {
-        unawaited(widget.localPlayer.clearTemporarySpeed());
-      }
+      unawaited(widget.localPlayer.clearTemporarySpeed());
     }
-    if (_isFullscreen || _fullscreenAdapter.isFullscreen) {
+    if (_fullscreenAdapter.isFullscreen) {
       unawaited(_fullscreenAdapter.exitFullscreen());
     }
     if (_localResolve.isLoading && widget.syncSession.isSolo) {
@@ -1613,14 +1610,7 @@ class _WatchPageState extends State<WatchPage>
                   child: Focus(
                     focusNode: _watchFocusNode,
                     autofocus: true,
-                    child: PopScope(
-                      canPop: !_isFullscreen,
-                      onPopInvokedWithResult: (didPop, _) {
-                        if (!didPop && _isFullscreen) {
-                          unawaited(_exitFullscreenIfActive());
-                        }
-                      },
-                      child: Scaffold(
+                    child: Scaffold(
                         backgroundColor: tokens.surfaceCinema,
                         body: MouseRegion(
                           onHover: (_) => _revealHud(),
@@ -1720,6 +1710,7 @@ class _WatchPageState extends State<WatchPage>
                                   // vertical brightness/volume swipe, and desktop wheel volume.
                                   Positioned.fill(
                                     child: Listener(
+                                      behavior: HitTestBehavior.translucent,
                                       onPointerSignal: (event) {
                                         if (event is PointerScrollEvent) {
                                           _onPointerScroll(event);
@@ -1742,9 +1733,7 @@ class _WatchPageState extends State<WatchPage>
                                           }
                                           if (_activeDrawer !=
                                               _ActiveDrawer.none) {
-                                            setState(() => _activeDrawer =
-                                                _ActiveDrawer.none);
-                                            _scheduleHudAutoHide();
+                                            _closeDrawer();
                                             return;
                                           }
                                           setState(
@@ -1756,15 +1745,22 @@ class _WatchPageState extends State<WatchPage>
                                           }
                                         },
                                         onDoubleTapDown: (details) {
-                                          if (_screenLocked ||
+                                          _doubleTapRatio =
+                                              details.localPosition.dx /
+                                                  constraints.maxWidth;
+                                        },
+                                        onDoubleTapCancel: () =>
+                                            _doubleTapRatio = null,
+                                        onDoubleTap: () {
+                                          final ratio = _doubleTapRatio;
+                                          _doubleTapRatio = null;
+                                          if (ratio == null ||
+                                              _screenLocked ||
                                               _emptyRoom ||
                                               _activeDrawer !=
                                                   _ActiveDrawer.none) {
                                             return;
                                           }
-                                          final ratio =
-                                              details.localPosition.dx /
-                                                  constraints.maxWidth;
                                           final step =
                                               _videoPrefs.seekStepSeconds;
                                           if (ratio < 1 / 3) {
@@ -1863,8 +1859,8 @@ class _WatchPageState extends State<WatchPage>
                                         child: WatchEmptyMediaGuide(
                                           mode: session.mode,
                                           canControl: session.canControlRoom,
-                                          onOpenEpisodes: () => _openDrawer(
-                                              _ActiveDrawer.episodes),
+                                          onOpenEpisodes: () =>
+                                              unawaited(_openContentSwitcher()),
                                           onOpenComicPicker: canSwitchRoomMedia
                                               ? () => unawaited(
                                                     _openContentSwitcher(
@@ -2505,7 +2501,7 @@ class _WatchPageState extends State<WatchPage>
                                               seekStepSeconds:
                                                   _videoPrefs.seekStepSeconds,
                                               isMuted: _isMuted,
-                                              isFullscreen: _isFullscreen,
+                                              isFullscreen: _fullscreenActiveOrPending,
                                               aspectMode: _aspectMode,
                                               bubbleController: _bubbleInput,
                                               bubbleFocusNode: _bubbleFocusNode,
@@ -2615,9 +2611,7 @@ class _WatchPageState extends State<WatchPage>
                                             currentMedia: activeMedia,
                                             canControl: session.canControlRoom,
                                             isSidePanel: isWideOverlay,
-                                            onClose: () => setState(() =>
-                                                _activeDrawer =
-                                                    _ActiveDrawer.none),
+                                            onClose: _closeDrawer,
                                             onSelectEpisode: _selectEpisode,
                                             onSelectCatalogMedia:
                                                 _selectCatalogMedia,
@@ -2672,9 +2666,7 @@ class _WatchPageState extends State<WatchPage>
                                                       : null,
                                                 ),
                                             ],
-                                            onClose: () => setState(() =>
-                                                _activeDrawer =
-                                                    _ActiveDrawer.none),
+                                            onClose: _closeDrawer,
                                             onCopyInviteCode: _copyInviteCode,
                                             onUpdateRoomSettings:
                                                 session.canManageRoom
@@ -2734,9 +2726,7 @@ class _WatchPageState extends State<WatchPage>
                                                     ),
                                             errorText: _promoteError,
                                             isSidePanel: isWideOverlay,
-                                            onClose: () => setState(() =>
-                                                _activeDrawer =
-                                                    _ActiveDrawer.none),
+                                            onClose: _closeDrawer,
                                             onPromote: _handleHotPromote,
                                           ),
                                       },
@@ -2747,7 +2737,6 @@ class _WatchPageState extends State<WatchPage>
                           },
                         ),
                       ),
-                    ),
                     ),
                   ),
                 ),

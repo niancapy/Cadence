@@ -246,19 +246,9 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
       showRoomMediaSwitcherSheet(
         context,
         initialKind: RoomMediaKind.comic,
-        canControl: session.canControlRoom,
-        controllerName: session.presenterMember?.nickname,
-        comicSupported: session.comic.supported,
+        session: session,
         pluginHub: widget.pluginHub,
         comicHub: widget.hub,
-        onSelectVideo: (descriptor, _) {
-          if (!mounted) return;
-          unawaited(session.switchToVideo(descriptor));
-        },
-        onSelectComic: (comicMedia) {
-          if (!mounted) return;
-          unawaited(session.switchToComic(comicMedia));
-        },
       ),
     );
   }

@@ -139,7 +139,6 @@ class ComicSyncController {
     }
     if (inRoomSwitch) {
       _switchingInRoom = true;
-      if (!active) _session.isDetached = false;
       _session._clearOfflinePause();
     }
     _socket?.send('LOAD_MEDIA', next.toJson());
@@ -211,6 +210,7 @@ class ComicSyncController {
     final video = _video(env.payload);
     if ((active || !video) && env.seq <= _lastSeq) return true;
     if (video) {
+      _session._resetPlaybackSync();
       // A newer video also supersedes a pending comic authorization.
       _clearChapter();
       _requested = false;
@@ -233,7 +233,6 @@ class ComicSyncController {
   void _begin(ComicMedia next, int mediaSeq, int seq, ComicSyncState? state) {
     unawaited(_session.localPlayer.suspendForCrossMedia());
     _session.timekeeperId = '';
-    _session.localPlayer.baseSpeed = 1;
     _media = next;
     _mediaSeq = mediaSeq;
     _lastSeq = _stateSeq = seq;

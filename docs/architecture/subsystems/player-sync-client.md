@@ -35,6 +35,8 @@
 2. [SharedMediaDescriptor.sameEpisode](../../../client/lib/core/protocol/ws_models.dart) 同时比较仓库、插件、媒体、线路和集 ID。相同坐标复用原流前，仓库服务复核插件开关和订阅索引中的登记，或本地脚本是否仍存在。撤权时上报暂离，跳过 `CLIENT_READY`。其余坐标重新解析。换片或加入正在播放的房间时，定位暂停成功才发 `CLIENT_READY`，等待 `PLAY_AT` 定时起播。等待时长超过 15 秒或解析异常时提示重试并上报暂离。
 3. `HOST_ONLY` 下普通成员暂停时进入 `DETACHED`，只影响本机。`RESYNC_ME` 请求单播追平。暂时断线走重连，主动退出走 `detachToSoloMode`，取消订阅、连接和播放定时器，恢复基速并继续独看。退出、新快照或换片会使旧的异步准备结果失效。
 
+房内换片和换漫画提交时复核扩展授权及控场权。切换请求保留当前暂离状态，收到有效 `LOAD_MEDIA` 后由 `_resetPlaybackSync` 清理上一代同步状态。视频回传服务端装载代次，发送计数与接收序号分开维护。长按快放只改变 `temporarySpeed`，同步校正采用实际倍速，失权时立即恢复 `baseSpeed`，由服务端通知其余成员。
+
 应用启动时，`SpaceApiClient` 与会话共用一份凭证存储，插件中心与会话共用一份 `PluginRepositoryService`。独看首播、切集与远端换片都在本机解析。内置片库用空 `repo_url` 标识，优先使用本地目录，即使订阅仓库含有同名插件也能独看。
 
 准备失败时会话上报 `DETACHED`，`mediaError` 提供逻辑坐标、原因类型和 `MediaFailure` 分类（未订阅、解析或加载失败、超时）。此时点击重试会以原身份重新挂载，按最新房间快照准备媒体，避免向全房间广播换片。普通暂离追平仍使用 `RESYNC_ME`。下一次准备或退出时清除错误。

@@ -51,13 +51,14 @@
   - 主持人模式下无控权成员（`!canControlRoom`）顶部流内显示「由 `<主持人昵称>` 主持中」柔和提示，保留本地暂离与一键归队；
   - `pauseReason == 'ALL_OFFLINE'` 时展示「所有成员离线已自动暂停，等待续播」轻提示，续播后自动消失。
 - **沉浸阅读器（`ComicReaderPage`）与沉浸播放器（`WatchPage`）**：
-  - **真实四端原生全屏与退出闭环**：`WatchPage` 注入可测 [PlayerFullscreenAdapter](../../../client/lib/core/player/player_fullscreen_adapter.dart)（默认基于 `media_kit_video` 原生通道的 `MediaKitFullscreenAdapter`，零新增依赖，严禁推新路由重建 `Video`）；底栏 `watch_fullscreen_btn`（图标/文案随全屏态同步切换）与 `F` 键真正进退系统全屏；桌面 `Esc` 按「输入失焦 → 关闭抽屉 → 关闭心意栏 → 退出全屏 → 唤出解锁钮」分层响应，移动端 `PopScope` 系统返回先退全屏再退页；页面 `dispose()` 或房内 `video → comic` 切入漫画时幂等自动退出全屏，绝不锁死桌面窗口或移动端横屏态。
+  - **真实四端原生全屏与退出闭环**：`WatchPage` 注入可测 [PlayerFullscreenAdapter](../../../client/lib/core/player/player_fullscreen_adapter.dart)（默认基于 `media_kit_video` 原生通道的 `MediaKitFullscreenAdapter`，零新增依赖，严禁推新路由重建 `Video`）；底栏 `watch_fullscreen_btn`（图标/文案随全屏态同步切换）与 `F` 键真正进退系统全屏；桌面 `Esc` 按「输入失焦 → 关闭抽屉 → 关闭心意栏 → 退出全屏 → 唤出解锁钮」分层响应，通过 `ModalRoute` 注册 `PopEntry`，按钮和 F 发起进入时同步拦截返回，排队退出完成后才允许退页；页面 `dispose()` 或房内 `video → comic` 切入漫画时幂等自动退出全屏，绝不锁死桌面窗口或移动端横屏态。
   - **开源级播控手势与 5 档画幅（融合 Kazumi / PiliPlus）**：
-    - **长按 2.0× 倍速快放**：播放中长按画面顶部居中展示 `LongPressSpeedPill`（`2.0× 倍速快放中`），独看走 `LocalPlayerController.setTemporarySpeed(2.0)` 不改写默认倍速，有控权的同看房走同步倍速，松手/失权/暂停/销毁瞬时还原；多人房 `HOST_ONLY` 非控权成员禁发远端倍速并温和提示；
+    - **长按 2.0× 倍速快放**：播放中长按画面顶部居中展示 `LongPressSpeedPill`（`2.0× 倍速快放中`），独看与同看共用 `LocalPlayerController.setTemporarySpeed(2.0)` 保留基速，有控权的同看房同步临时倍速，松手/失权/暂停/销毁瞬时还原；多人房 `HOST_ONLY` 非控权成员禁发远端倍速并温和提示；
     - **三区双击与滑动/滚轮**：左 `1/3` 快退 `seekStepSeconds`、中 `1/3` 播/停、右 `1/3` 快进；横滑实时预览进度松手提交；右半屏竖滑与桌面视频区滚轮调音量、左半屏竖滑调零依赖影院亮度遮罩（`15%–100%`，黑膜上限 `0.72`），均配轻量进度胶囊反馈；
     - **5 档画面比例（零重建 `Video`）**：底栏 `watch_aspect_mode_btn` 支持 `适应 / 铺满 / 拉伸 / 16:9 / 4:3`（[VideoAspectMode](../../../client/lib/core/player/video_aspect_mode.dart)），采用外层固定 `Center -> SizedBox(computeViewportSize)` + `VideoState.update(fit:)` 规避 `VideoViewParameters.copyWith(aspectRatio: null)` 缺陷，全程不重建 `Video` 与 `Player`；
     - **锁屏防误触与 3.5s 智能 HUD**：左侧 `SafeArea` 内提供 `watch_lock_btn` / `watch_unlock_btn` 一键锁手势与控件；播放中无操作 **3.5s** 自动淡出 HUD（暂停、抽屉/心意栏/切换内容弹窗打开、文本聚焦或手势/长按期间自动暂停隐藏），桌面端 `MouseRegion.onHover` 移动鼠标平滑唤出。
   - **全端统一跨媒体内容切换器（视频 ↔ 漫画）与无断线路由互切**：[RoomMediaSwitcherSheet](../../../client/lib/features/rooms/widgets/room_media_switcher_sheet.dart) 以 `影视 | 漫画` 分段提供房内换剧/换漫画/跨媒体互切（`RoomMediaKind` 预留 `audio / novel` 扩展槽位），遵循房型与控场权限（无控权成员只读提示主持人，旧服不支持漫画时温和提示且绝不退房）；三处入口全贯通（`WatchPage` 顶栏 `watch_switch_content_btn`、`ComicReaderPage` 顶栏 `comic_switch_content_btn` 与空间抽屉、空房引导 `WatchEmptyMediaGuide` 的「选择影片 / 选择漫画」双按钮）；`HomeHubPage._pushWatchPage` 路由级懒持有并复注同一 `VideoController` 监听 `session.activeMediaKind`，实现 `video ↔ comic` 自动退全屏、静音挂起与音量恢复及轻提示，同类型 `video → video` 与 `comic → comic` 严格保持底层节点挂载不变（红线 1）。
+  - 房间路由托管切换器和提交，视频与漫画子页互换时仍可提交。弹窗随控场权更新，扩展目录变更即清空命中与详情，书架缓存按启用清单展示。横屏键盘占用高度从面板扣除，净高不足时收起标题与分段栏。双击确认后执行分区播控，取消时丢弃候选，抽屉关闭后重启 HUD 计时。
   - `WatchPage` 真实接入 `VideoPreferencesController`（默认倍速、快进/快退步长 `5/10/15/30s`、按每次成功加载的播放周期去重并自动连播下一集、自动隐藏 HUD 开关）；`HotPromotePanel` 同步支持情侣房/多人房、房间名/描述与操作模式选择；`Stack` 中抽屉最外层 `Positioned` 保持稳定 `ValueKey('watch_active_drawer_slot_<kind>')` 不丢预填表单；
   - `ComicReaderPage` 与 `ConnectedComicReader` 全部阅读偏好（阅读模式 / 翻页方向 / 画面适配 / 封面单页 / 纸色 / 角落页码微标）统一经 `LocalComicController.setPreferences` 与设置页实时双向同步。
 
