@@ -1107,25 +1107,41 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   Future<void> _leaveRoom(RoomDisplayItem item) async {
     final creds = item.credentials;
-    if (widget.syncSession.activeCredentials?.spaceId == creds.spaceId) {
+    final active = widget.syncSession.activeCredentials;
+    if (active?.spaceId == creds.spaceId &&
+        active?.serverBaseUrl == creds.serverBaseUrl) {
       widget.syncSession.detachToSoloMode();
     }
+    var removed = false;
     try {
-      await _api.leaveSpace(creds);
-    } on Object {
-      // Offline / legacy server: still proceed with removing local record.
+      removed = await _api.leaveSpace(creds);
+    } on DioException catch (error) {
+      // A revoked credential can still be removed from the local list.
+      if (error.response?.statusCode != 401) {
+        if (mounted) _showSnack('退出房间失败，已保留本机记录，请稍后重试');
+        return;
+      }
     }
-    _memorySpaces.remove(creds.spaceId);
     try {
       await widget.syncSession.credentialsStore?.delete(
         serverBaseUrl: creds.serverBaseUrl,
         spaceId: creds.spaceId,
       );
-    } on Object {
-      // Best-effort delete.
+    } on FormatException {
+      if (mounted) _showSnack('本机房间记录损坏，无法移除');
+      return;
+    } on PlatformException {
+      if (mounted) _showSnack('本机房间记录移除失败，请稍后重试');
+      return;
+    } on StateError {
+      if (mounted) _showSnack('本机房间记录移除失败，请稍后重试');
+      return;
     }
+    _memorySpaces.remove(creds.spaceId);
     if (!mounted) return;
-    _showSnack('已移出房间「${item.spaceName}」');
+    _showSnack(removed
+        ? '已退出房间「${item.spaceName}」'
+        : '已从本机列表移除「${item.spaceName}」');
     await _refreshRooms(fetchSummaries: false);
   }
 

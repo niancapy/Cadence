@@ -17,6 +17,7 @@ import 'package:cadence_client/features/home/home_hub_page.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,6 +28,7 @@ import '../test_helpers.dart';
 class _RecordingRoomsApiClient extends SpaceApiClient {
   Map<String, RoomSummaryItem> summaryResponse;
   bool throwOnSummary = false;
+  bool failLeave = false;
 
   SessionMode? lastCreateMode;
   String? lastCreateName;
@@ -112,6 +114,13 @@ class _RecordingRoomsApiClient extends SpaceApiClient {
 
   @override
   Future<bool> leaveSpace(SpaceCredentials credentials) async {
+    if (failLeave) {
+      final request = RequestOptions(path: '/api/v1/space/leave');
+      throw DioException(
+        requestOptions: request,
+        response: Response(requestOptions: request, statusCode: 500),
+      );
+    }
     leftSpaceIds.add(credentials.spaceId);
     return true;
   }
@@ -345,14 +354,23 @@ void main() {
       expect(find.text('我们的星空屋'), findsOneWidget);
       api.throwOnSummary = false;
 
-      // Leave & remove party room via overflow menu + confirmation dialog
-      await tester.tap(find.byKey(const ValueKey('room_card_menu_pty_1')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('room_card_leave_pty_1')));
-      await tester.pumpAndSettle();
-      await tester
-          .tap(find.byKey(const ValueKey('room_leave_confirm_btn_pty_1')));
-      await tester.pumpAndSettle();
+      Future<void> leaveParty() async {
+        await tester.tap(find.byKey(const ValueKey('room_card_menu_pty_1')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('room_card_leave_pty_1')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+            find.byKey(const ValueKey('room_leave_confirm_btn_pty_1')));
+        await tester.pumpAndSettle();
+      }
+
+      api.failLeave = true;
+      await leaveParty();
+      final retained = await store.load(serverBaseUrl: base, spaceId: 'pty_1');
+      expect(retained?.credentials.token, 'tok_pty');
+      expect(find.text('退出房间失败，已保留本机记录，请稍后重试'), findsOneWidget);
+      api.failLeave = false;
+      await leaveParty();
       expect(api.leftSpaceIds, contains('pty_1'));
       expect(find.byKey(const ValueKey('room_card_pty_1')), findsNothing);
       expect(

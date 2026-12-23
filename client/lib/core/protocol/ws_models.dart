@@ -69,7 +69,8 @@ class SpaceCredentials {
 }
 
 final _unsafeRoomText = RegExp(
-    r'[\r\n]|(?:^|\s)(?:authorization|cookie|referer|user-agent)\s*:|(?:^|\s)(?:sig|signature|token)=',
+    r'[\x00-\x1f\x7f-\x9f\u2028\u2029]|<[^>]*>|'
+    r'(?:^|[\s?&;])(?:(?:sig|signature|token)\s*=|(?:authorization|cookie|referer|user-agent|headers)\s*:)',
     caseSensitive: false);
 
 String? roomText(Object? raw, int limit) {
@@ -134,6 +135,7 @@ class DuoReactionEvent {
         sender is! String ||
         sender.trim().isEmpty ||
         name is! String ||
+        _unsafeRoomText.hasMatch(name) ||
         comicDisplayName(name) != name.trim() ||
         color is! String ||
         !RegExp(r'^#[0-9A-Fa-f]{6}$').hasMatch(color) ||

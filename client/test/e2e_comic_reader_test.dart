@@ -14,8 +14,8 @@ import 'package:cadence_client/theme/material_compat.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'e2e_comic_sync_wiring_test.dart' show startServer, until;
 import 'features/test_helpers.dart';
+import 'loopback_server.dart';
 
 class _LoopbackHttp extends HttpOverrides {}
 
