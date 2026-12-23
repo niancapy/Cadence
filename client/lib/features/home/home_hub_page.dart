@@ -587,7 +587,45 @@ class _HomeHubPageState extends State<HomeHubPage> {
         )
         .firstOrNull;
     if (match == null) return true;
-    return _pluginHub.isPluginEnabled(match);
+    return (match.schemaVersion != 2 || _pluginHub.isPluginInstalled(match)) &&
+        _pluginHub.isPluginEnabled(match);
+  }
+
+  Future<void> _openPluginVideoDetail(
+    PluginManifest plugin,
+    MediaSearchItem item,
+  ) async {
+    try {
+      final detail = await _pluginHub.getDetail(plugin, item.mediaId);
+      if (!mounted) return;
+      if (detail.lines.isEmpty || detail.lines.first.episodes.isEmpty) {
+        _showSnack('该影片暂无可播线路或剧集');
+        return;
+      }
+      final firstEp = detail.lines.first.episodes.first;
+      final catalogItem = LocalCatalogItem(
+        descriptor: SharedMediaDescriptor(
+          pluginId: plugin.id,
+          repoUrl: plugin.repoUrl,
+          mediaId: item.mediaId,
+          lineIndex: 0,
+          epId: firstEp.epId,
+          title: detail.title.isNotEmpty ? detail.title : item.title,
+          episodeTitle: firstEp.title,
+        ),
+        sourceLabel: plugin.name,
+        subtitle: detail.desc,
+        duration: Duration.zero,
+        coverUrl: detail.cover.isNotEmpty ? detail.cover : item.cover,
+        coverHeaders: item.coverHeaders,
+        lines: detail.lines,
+      );
+      await _openVideoDetail(catalogItem);
+    } on Object catch (e) {
+      if (mounted) {
+        _showSnack('加载影片详情失败：${PluginHubController.formatPluginError(e)}');
+      }
+    }
   }
 
   Future<void> _openVideoDetail(LocalCatalogItem item) async {
@@ -1896,6 +1934,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           pluginHub: _pluginHub,
           comicHub: _comicHub,
           initialQuery: _externalSearchQuery,
+          gridDensity: _gridDensity,
           invalidateComicOnCatalogChange: false,
           trailingHeaderAction:
               isDesktop ? null : _buildThemeToggleButton(context),
@@ -1904,6 +1943,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           },
           onOpenComicDetail: (comic) => unawaited(_openComicDetail(comic)),
           onOpenComicReader: (comic) => unawaited(_openComicReader(comic)),
+          onOpenVideoDetail: _openPluginVideoDetail,
         ),
       _HomeTab.settings => SettingsHubPage(
           isDesktop: isDesktop,

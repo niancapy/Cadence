@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/protocol/ws_models.dart';
@@ -8,6 +9,8 @@ import '../../comic/comic_hub_controller.dart';
 import '../../comic/comic_ui_models.dart';
 import '../../comic/widgets/comic_cover_art.dart';
 import '../../plugins/plugin_hub_controller.dart';
+import '../../plugins/widgets/extension_browse_page.dart';
+import '../../plugins/widgets/extension_store_widgets.dart';
 import 'space_cards.dart';
 
 typedef PlayPluginEpisodeCallback = void Function(
@@ -166,6 +169,8 @@ class PluginHubPanel extends StatefulWidget {
   final PlayPluginEpisodeCallback onPlayEpisode;
   final ValueChanged<ComicShelfEntry>? onOpenComicDetail;
   final ValueChanged<ComicShelfEntry>? onOpenComicReader;
+  final OpenPluginVideoCallback? onOpenVideoDetail;
+  final CadenceGridDensity gridDensity;
   final VoidCallback? onClose;
   final String initialQuery;
   final bool isModal;
@@ -184,6 +189,8 @@ class PluginHubPanel extends StatefulWidget {
     this.comicHub,
     this.onOpenComicDetail,
     this.onOpenComicReader,
+    this.onOpenVideoDetail,
+    this.gridDensity = CadenceGridDensity.comfortable,
     this.onClose,
     this.initialQuery = '',
     this.isModal = false,
@@ -195,15 +202,17 @@ class PluginHubPanel extends StatefulWidget {
   State<PluginHubPanel> createState() => _PluginHubPanelState();
 }
 
-enum _PluginHubSection { installed, search }
-
-enum _SourceTypeFilter { all, video, comic }
+enum _PluginHubSection { installed, store, search }
 
 class _PluginHubPanelState extends State<PluginHubPanel> {
   final _searchCtrl = TextEditingController();
+  final _storeFilterCtrl = TextEditingController();
 
   late _PluginHubSection _activeSection;
-  _SourceTypeFilter _typeFilter = _SourceTypeFilter.all;
+  ExtensionMediaFilter _typeFilter = ExtensionMediaFilter.all;
+  ExtensionMediaFilter _storeMediaFilter = ExtensionMediaFilter.all;
+  ExtensionLangFilter _storeLangFilter = ExtensionLangFilter.all;
+  bool _showNsfwInStore = false;
 
   /// Null means searching across all enabled plugins.
   PluginManifest? _selectedPlugin;
@@ -300,16 +309,113 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   }
 
   Future<void> _openAddSubscriptionDialog() async {
-    final addedCount = await showCadenceFormModal<int>(
+    final result = await showCadenceFormModal<({int count, bool isV2})>(
       context: context,
       builder: (_) => _AddSubscriptionDialog(pluginHub: widget.pluginHub),
     );
-    if (addedCount != null && mounted) {
+    if (result != null && mounted) {
       setState(() {
         _statusIsError = false;
-        _statusNotice = '订阅成功，已加载 $addedCount 个扩展';
+        _statusNotice = result.isV2
+            ? '订阅成功，已加载 ${result.count} 个扩展（按需安装）'
+            : '订阅成功，已加载 ${result.count} 个扩展';
+        if (result.isV2) {
+          _activeSection = _PluginHubSection.store;
+        }
       });
     }
+  }
+
+  Future<void> _installPlugin(PluginManifest plugin) async {
+    try {
+      final installed = await widget.pluginHub.installPlugin(plugin);
+      if (!mounted) return;
+      setState(() {
+        _statusIsError = false;
+        _statusNotice = '已安装扩展「${installed.name}」';
+      });
+    } on PluginHubException catch (e) {
+      if (mounted) {
+        setState(() {
+          _statusIsError = true;
+          _statusNotice = e.message;
+        });
+      }
+    }
+  }
+
+  Future<void> _updateSinglePlugin(PluginManifest plugin) async {
+    try {
+      final updated = await widget.pluginHub.updatePlugin(plugin);
+      if (!mounted) return;
+      setState(() {
+        _statusIsError = false;
+        _statusNotice = '已更新「${updated.name}」至 v${updated.version}';
+      });
+    } on PluginHubException catch (e) {
+      if (mounted) {
+        setState(() {
+          _statusIsError = true;
+          _statusNotice = e.message;
+        });
+      }
+    }
+  }
+
+  Future<void> _confirmUninstallPlugin(PluginManifest plugin) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        title: const Text('卸载扩展'),
+        content: Text('确认卸载「${plugin.name}」？卸载后将立即移除本地脚本缓存并撤销该扩展授权。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const ValueKey('plugin_uninstall_confirm_btn'),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('确认卸载'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.pluginHub.uninstallPlugin(plugin);
+      if (!mounted) return;
+      setState(() {
+        _statusIsError = false;
+        _statusNotice = '已卸载扩展「${plugin.name}」';
+      });
+    } on PluginHubException catch (e) {
+      if (mounted) {
+        setState(() {
+          _statusIsError = true;
+          _statusNotice = e.message;
+        });
+      }
+    }
+  }
+
+  Future<void> _openExtensionBrowse(PluginManifest plugin) async {
+    if (!widget.pluginHub.isPluginInstalled(plugin) ||
+        !widget.pluginHub.isPluginEnabled(plugin)) {
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ExtensionBrowsePage(
+          plugin: plugin,
+          pluginHub: widget.pluginHub,
+          onPlayEpisode: widget.onPlayEpisode,
+          onOpenComicDetail: widget.onOpenComicDetail,
+          onOpenVideoDetail: widget.onOpenVideoDetail,
+          gridDensity: widget.gridDensity,
+        ),
+      ),
+    );
   }
 
   Future<void> _openImportLocalPluginDialog() async {
@@ -645,6 +751,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
   void dispose() {
     widget.pluginHub.removeListener(_onHubChanged);
     _searchCtrl.dispose();
+    _storeFilterCtrl.dispose();
     super.dispose();
   }
 
@@ -654,192 +761,236 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     final colorScheme = theme.colorScheme;
     final size = MediaQuery.sizeOf(context);
     final isCompactLandscape = size.width >= 600 && size.height < 500;
-    final horizontalPad = widget.isModal
+    final baseHorizontalPad = widget.isModal
         ? 20.0
-        : (size.width >= 900 ? 36.0 : 20.0);
+        : (size.width >= 900 ? 36.0 : (size.width < 360 ? 12.0 : 20.0));
     final topPad = widget.isModal
         ? 18.0
         : (isCompactLandscape ? 16.0 : 28.0);
     final bottomPad = (isCompactLandscape ? 24.0 : 36.0) +
         (widget.isModal ? 0.0 : cadenceExtraBottomClearance(context));
 
-    return SingleChildScrollView(
-      key: const ValueKey('plugin_hub_panel'),
-      padding: EdgeInsets.fromLTRB(
-        horizontalPad,
-        topPad,
-        horizontalPad,
-        bottomPad,
-      ),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1080),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _buildHeader(context),
-              if (!widget.pluginHub.hasCorruptedReposStorage &&
-                  widget.pluginHub.reposStorageError != null) ...[
-                const SizedBox(height: 16),
-                Text(
-                  widget.pluginHub.reposStorageError!,
-                  style: TextStyle(color: colorScheme.error),
-                ),
-              ],
-              if (_statusNotice != null) ...[
-                const SizedBox(height: 16),
-                Container(
-                  key: ValueKey(
-                    _statusIsError
-                        ? 'plugin_repo_error_banner'
-                        : 'plugin_repo_success_banner',
-                  ),
-                  width: double.infinity,
-                  padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
-                  decoration: BoxDecoration(
-                    color: _statusIsError
-                        ? colorScheme.errorContainer
-                        : colorScheme.primaryContainer,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        _statusIsError
-                            ? Icons.error_outline_rounded
-                            : Icons.check_circle_outline_rounded,
-                        size: 16,
-                        color: _statusIsError
-                            ? colorScheme.onErrorContainer
-                            : colorScheme.onPrimaryContainer,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 260 || constraints.maxHeight < 120) {
+          return const SizedBox.shrink();
+        }
+        final sidePad = math.max(
+          baseHorizontalPad,
+          (constraints.maxWidth - 1080.0) / 2,
+        );
+        final compactTabs = constraints.maxWidth < 380;
+
+        return CustomScrollView(
+          key: const ValueKey('plugin_hub_panel'),
+          slivers: [
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(sidePad, topPad, sidePad, 0),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _buildHeader(context),
+                    if (!widget.pluginHub.hasCorruptedReposStorage &&
+                        widget.pluginHub.reposStorageError != null) ...[
+                      const SizedBox(height: 16),
+                      Text(
+                        widget.pluginHub.reposStorageError!,
+                        style: TextStyle(color: colorScheme.error),
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          _statusNotice!,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: _statusIsError
-                                ? colorScheme.onErrorContainer
-                                : colorScheme.onPrimaryContainer,
-                          ),
+                    ],
+                    if (_statusNotice != null) ...[
+                      const SizedBox(height: 16),
+                      Container(
+                        key: ValueKey(
+                          _statusIsError
+                              ? 'plugin_repo_error_banner'
+                              : 'plugin_repo_success_banner',
                         ),
-                      ),
-                      IconButton(
-                        tooltip: '关闭提示',
-                        constraints: const BoxConstraints(
-                          minWidth: 48,
-                          minHeight: 48,
-                        ),
-                        onPressed: () => setState(() => _statusNotice = null),
-                        icon: Icon(
-                          Icons.close_rounded,
-                          size: 16,
+                        width: double.infinity,
+                        padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
+                        decoration: BoxDecoration(
                           color: _statusIsError
-                              ? colorScheme.onErrorContainer
-                              : colorScheme.onPrimaryContainer,
+                              ? colorScheme.errorContainer
+                              : colorScheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              _statusIsError
+                                  ? Icons.error_outline_rounded
+                                  : Icons.check_circle_outline_rounded,
+                              size: 16,
+                              color: _statusIsError
+                                  ? colorScheme.onErrorContainer
+                                  : colorScheme.onPrimaryContainer,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _statusNotice!,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: _statusIsError
+                                      ? colorScheme.onErrorContainer
+                                      : colorScheme.onPrimaryContainer,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: '关闭提示',
+                              constraints: const BoxConstraints(
+                                minWidth: 48,
+                                minHeight: 48,
+                              ),
+                              onPressed: () =>
+                                  setState(() => _statusNotice = null),
+                              icon: Icon(
+                                Icons.close_rounded,
+                                size: 16,
+                                color: _statusIsError
+                                    ? colorScheme.onErrorContainer
+                                    : colorScheme.onPrimaryContainer,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
-                  ),
-                ),
-              ],
-              for (final repositories in [
-                if (widget.pluginHub.hasCorruptedReposStorage) true,
-                if (widget.pluginHub.hasCorruptedLocalPluginsStorage) false,
-              ]) ...[
-                const SizedBox(height: 16),
-                Container(
-                  key: ValueKey(repositories
-                      ? 'plugin_corrupted_repos_banner'
-                      : 'plugin_corrupted_storage_banner'),
-                  width: double.infinity,
-                  padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
-                  decoration: BoxDecoration(
-                    color: colorScheme.errorContainer,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.warning_amber_rounded,
-                        size: 18,
-                        color: colorScheme.onErrorContainer,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          repositories
-                              ? '订阅清单已损坏，已暂停仓库授权。重置将撤销所有旧订阅。'
-                              : widget.pluginHub.localPluginsStorageError!,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colorScheme.onErrorContainer,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      TextButton(
+                    for (final repositories in [
+                      if (widget.pluginHub.hasCorruptedReposStorage) true,
+                      if (widget.pluginHub.hasCorruptedLocalPluginsStorage)
+                        false,
+                    ]) ...[
+                      const SizedBox(height: 16),
+                      Container(
                         key: ValueKey(repositories
-                            ? 'plugin_reset_corrupted_repos_btn'
-                            : 'plugin_reset_corrupted_storage_btn'),
-                        onPressed: () => _resetCorruptedStorage(
-                          repositories: repositories,
+                            ? 'plugin_corrupted_repos_banner'
+                            : 'plugin_corrupted_storage_banner'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+                        decoration: BoxDecoration(
+                          color: colorScheme.errorContainer,
+                          borderRadius: BorderRadius.circular(12),
                         ),
-                        child: Text(
-                          '重置清单',
-                          style: TextStyle(color: colorScheme.onErrorContainer),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.warning_amber_rounded,
+                              size: 18,
+                              color: colorScheme.onErrorContainer,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                repositories
+                                    ? '订阅清单已损坏，已暂停仓库授权。重置将撤销所有旧订阅。'
+                                    : widget.pluginHub.localPluginsStorageError!,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: colorScheme.onErrorContainer,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            TextButton(
+                              key: ValueKey(repositories
+                                  ? 'plugin_reset_corrupted_repos_btn'
+                                  : 'plugin_reset_corrupted_storage_btn'),
+                              onPressed: () => _resetCorruptedStorage(
+                                repositories: repositories,
+                              ),
+                              child: Text(
+                                '重置清单',
+                                style: TextStyle(
+                                  color: colorScheme.onErrorContainer,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
-                  ),
-                ),
-              ],
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<_PluginHubSection>(
-                  key: const ValueKey('plugin_hub_section_segmented'),
-                  showSelectedIcon: false,
-                  style: const ButtonStyle(
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  segments: const [
-                    ButtonSegment(
-                      value: _PluginHubSection.installed,
-                      icon: Icon(Icons.extension_outlined, size: 17),
-                      label: Text(
-                        '已安装扩展',
-                        key: ValueKey('plugin_tab_installed'),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<_PluginHubSection>(
+                        key: const ValueKey('plugin_hub_section_segmented'),
+                        showSelectedIcon: false,
+                        style: const ButtonStyle(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        segments: [
+                          ButtonSegment(
+                            value: _PluginHubSection.installed,
+                            icon: compactTabs
+                                ? null
+                                : const Icon(Icons.extension_outlined,
+                                    size: 17),
+                            label: Text(
+                              '已安装',
+                              key: const ValueKey('plugin_tab_installed'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          ButtonSegment(
+                            value: _PluginHubSection.store,
+                            icon: compactTabs
+                                ? null
+                                : const Icon(Icons.storefront_outlined,
+                                    size: 17),
+                            label: Text(
+                              compactTabs ? '商店' : '扩展商店',
+                              key: const ValueKey('plugin_tab_store'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          ButtonSegment(
+                            value: _PluginHubSection.search,
+                            icon: compactTabs
+                                ? null
+                                : const Icon(Icons.search_rounded, size: 17),
+                            label: Text(
+                              compactTabs ? '探索' : '探索与搜索',
+                              key: const ValueKey('plugin_tab_search'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                        selected: {_activeSection},
+                        onSelectionChanged: (sel) {
+                          final next = sel.first;
+                          setState(() => _activeSection = next);
+                          if (next == _PluginHubSection.search &&
+                              !_hasRunSearch) {
+                            _hasRunSearch = true;
+                            _runSearch(_searchCtrl.text);
+                          }
+                        },
                       ),
                     ),
-                    ButtonSegment(
-                      value: _PluginHubSection.search,
-                      icon: Icon(Icons.search_rounded, size: 17),
-                      label: Text(
-                        '探索与搜索',
-                        key: ValueKey('plugin_tab_search'),
-                      ),
-                    ),
+                    const SizedBox(height: 18),
                   ],
-                  selected: {_activeSection},
-                  onSelectionChanged: (sel) {
-                    final next = sel.first;
-                    setState(() => _activeSection = next);
-                    if (next == _PluginHubSection.search && !_hasRunSearch) {
-                      _hasRunSearch = true;
-                      _runSearch(_searchCtrl.text);
-                    }
-                  },
                 ),
               ),
-              const SizedBox(height: 20),
-              if (_activeSection == _PluginHubSection.installed)
-                _buildSourcesSection(context)
-              else
-                _buildSearchAndDetailSection(context),
-            ],
-          ),
-        ),
-      ),
+            ),
+            if (_activeSection == _PluginHubSection.installed)
+              ..._buildInstalledSlivers(context, sidePad: sidePad)
+            else if (_activeSection == _PluginHubSection.store)
+              ..._buildStoreSlivers(context, sidePad: sidePad)
+            else
+              SliverPadding(
+                padding: EdgeInsets.symmetric(horizontal: sidePad),
+                sliver: SliverToBoxAdapter(
+                  child: _buildSearchAndDetailSection(context),
+                ),
+              ),
+            SliverToBoxAdapter(child: SizedBox(height: bottomPad)),
+          ],
+        );
+      },
     );
   }
 
@@ -979,46 +1130,21 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     );
   }
 
-  bool _matchesTypeFilter(String type) {
-    return switch (_typeFilter) {
-      _SourceTypeFilter.all => true,
-      _SourceTypeFilter.video => type != 'comic',
-      _SourceTypeFilter.comic => type == 'comic',
-    };
-  }
+  bool _matchesTypeFilter(String type) =>
+      matchesExtensionMedia(type, _typeFilter);
 
   bool _hasPendingUpdate(PluginManifest plugin) {
     return widget.pluginHub.availableUpdates.any(
-      (u) => u.current?.id == plugin.id && u.repoUrl == plugin.repoUrl,
+      (u) =>
+          (u.current?.id == plugin.id || u.latest.id == plugin.id) &&
+          u.repoUrl == plugin.repoUrl,
     );
   }
 
-  Widget _buildTypePill(BuildContext context, String type) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final isComic = type == 'comic';
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: isComic
-            ? colorScheme.tertiaryContainer
-            : colorScheme.primaryContainer,
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        isComic ? '漫画' : '影视',
-        style: theme.textTheme.labelSmall?.copyWith(
-          fontSize: 10.5,
-          fontWeight: FontWeight.w600,
-          color: isComic
-              ? colorScheme.onTertiaryContainer
-              : colorScheme.onPrimaryContainer,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildSourcesSection(BuildContext context) {
+  List<Widget> _buildInstalledSlivers(
+    BuildContext context, {
+    required double sidePad,
+  }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final repos = widget.pluginHub.repositories;
@@ -1029,347 +1155,509 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
     final showBuiltIn = _matchesTypeFilter(builtIn.type);
     final builtInEnabled = widget.pluginHub.isPluginEnabled(builtIn);
     final enabledCount = widget.pluginHub.enabledPlugins.length;
-    final totalCount = widget.pluginHub.allPlugins.length;
+    final totalInstalledCount = widget.pluginHub.installedPlugins.length;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: double.infinity,
-          child: Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final item in const [
-                    (_SourceTypeFilter.all, '全部'),
-                    (_SourceTypeFilter.video, '影视'),
-                    (_SourceTypeFilter.comic, '漫画'),
-                  ])
-                    ChoiceChip(
-                      selected: _typeFilter == item.$1,
-                      showCheckmark: false,
-                      visualDensity: VisualDensity.compact,
-                      label: Text(item.$2),
-                      onSelected: (_) => setState(() => _typeFilter = item.$1),
-                    ),
-                ],
-              ),
-              Text(
-                '已启用 $enabledCount / $totalCount',
-                style: CadenceTypography.tabular(
-                  theme.textTheme.bodySmall ?? const TextStyle(),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-        Material(
-          color: colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(16),
-          clipBehavior: Clip.antiAlias,
+    final slivers = <Widget>[
+      SliverPadding(
+        padding: EdgeInsets.symmetric(horizontal: sidePad),
+        sliver: SliverToBoxAdapter(
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Built-in demo source row (Mihon Extension row style)
-              if (showBuiltIn)
-                ListTile(
-                  key: const ValueKey('plugin_builtin_demo_card'),
-                  contentPadding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                  leading: Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: builtInEnabled
-                          ? colorScheme.primaryContainer
-                          : colorScheme.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Icon(
-                      Icons.movie_outlined,
-                      size: 20,
-                      color: builtInEnabled
-                          ? colorScheme.onPrimaryContainer
-                          : colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  title: Text(
-                    '内置示例库',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      color: builtInEnabled
-                          ? colorScheme.onSurface
-                          : colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  subtitle: Padding(
-                    padding: const EdgeInsets.only(top: 3),
-                    child: Row(
+              SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
                       children: [
-                        _buildTypePill(context, 'video'),
-                        const SizedBox(width: 8),
-                        Flexible(
-                          child: Text(
-                            builtInEnabled ? '3 部精选示例影片' : '已停用',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                        for (final item in ExtensionMediaFilter.values)
+                          ChoiceChip(
+                            selected: _typeFilter == item,
+                            showCheckmark: false,
+                            visualDensity: VisualDensity.compact,
+                            label: Text(item.label),
+                            onSelected: (_) =>
+                                setState(() => _typeFilter = item),
                           ),
-                        ),
                       ],
                     ),
-                  ),
-                  trailing: Switch(
-                    key: ValueKey(
-                      'plugin_switch_${builtIn.repoUrl}_${builtIn.id}',
+                    Text(
+                      '已启用 $enabledCount / $totalInstalledCount',
+                      style: CadenceTypography.tabular(
+                        theme.textTheme.bodySmall ?? const TextStyle(),
+                      ),
                     ),
-                    value: builtInEnabled,
-                    onChanged: (v) => _togglePlugin(builtIn, v),
-                  ),
+                  ],
                 ),
-              // Locally imported JS plugins
-              for (var i = 0; i < locals.length; i++) ...[
-                if (showBuiltIn || i > 0)
-                  const Divider(height: 1, indent: 68, endIndent: 16),
-                _buildLocalPluginRow(context, locals[i]),
-              ],
-              // Subscribed HTTPS repositories and their per-source switches
-              for (final repo in repos) ...[
-                const Divider(height: 1),
-                Padding(
-                  key: ValueKey('plugin_repo_card_${repo.repoUrl}'),
-                  padding: const EdgeInsets.fromLTRB(16, 10, 8, 8),
+              ),
+              const SizedBox(height: 12),
+              if (showBuiltIn || locals.isNotEmpty)
+                Material(
+                  color: colorScheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(16),
+                  clipBehavior: Clip.antiAlias,
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.rss_feed_rounded,
-                            size: 16,
-                            color: colorScheme.primary,
+                      if (showBuiltIn)
+                        ListTile(
+                          key: const ValueKey('plugin_builtin_demo_card'),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 6,
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
+                          leading: ExtensionAvatar(
+                            plugin: builtIn,
+                            enabled: builtInEnabled,
+                            size: 40,
+                          ),
+                          title: Text(
+                            '内置示例库',
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              color: builtInEnabled
+                                  ? colorScheme.onSurface
+                                  : colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          subtitle: Padding(
+                            padding: const EdgeInsets.only(top: 3),
                             child: Row(
                               children: [
+                                ExtensionMicroBadge.mediaType(context, 'video'),
+                                const SizedBox(width: 8),
                                 Flexible(
                                   child: Text(
-                                    _displayRepoHost(repo.repoUrl),
-                                    style: theme.textTheme.labelLarge?.copyWith(
-                                      color: colorScheme.primary,
-                                    ),
+                                    builtInEnabled ? '3 部精选示例影片' : '已停用',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  '${repo.plugins.length} 个扩展',
-                                  style: theme.textTheme.labelSmall,
-                                ),
                               ],
                             ),
                           ),
-                          IconButton(
-                            tooltip: '刷新订阅',
-                            constraints: const BoxConstraints(
-                              minWidth: 44,
-                              minHeight: 44,
+                          trailing: Switch(
+                            key: ValueKey(
+                              'plugin_switch_${builtIn.repoUrl}_${builtIn.id}',
                             ),
-                            onPressed:
-                                widget.pluginHub.isSubscribing(repo.repoUrl)
-                                    ? null
-                                    : () => _refreshRepo(repo.repoUrl),
-                            icon: const Icon(Icons.refresh_rounded, size: 18),
+                            value: builtInEnabled,
+                            onChanged: (v) => _togglePlugin(builtIn, v),
                           ),
-                          IconButton(
-                            tooltip: '移除订阅',
-                            constraints: const BoxConstraints(
-                              minWidth: 44,
-                              minHeight: 44,
-                            ),
-                            onPressed: () => _removeRepo(repo.repoUrl),
-                            icon: const Icon(
-                              Icons.delete_outline_rounded,
-                              size: 18,
-                            ),
-                          ),
-                        ],
-                      ),
-                      for (final plugin in repo.plugins
-                          .where((p) => _matchesTypeFilter(p.type)))
-                        _buildRepoPluginRow(context, plugin),
+                        ),
+                      for (var i = 0; i < locals.length; i++) ...[
+                        if (showBuiltIn || i > 0)
+                          const Divider(height: 1, indent: 66, endIndent: 14),
+                        _buildLocalPluginRow(context, locals[i]),
+                      ],
                     ],
                   ),
                 ),
-              ],
             ],
           ),
         ),
-      ],
+      ),
+    ];
+
+    for (final repo in repos) {
+      final isV2 = PluginHubController.isV2Repository(repo);
+      final installedEntries = <PluginManifest>[];
+      for (final p in repo.plugins) {
+        if (!_matchesTypeFilter(p.type)) continue;
+        if (!isV2) {
+          installedEntries.add(p);
+        } else {
+          final pinned = widget.pluginHub.installedManifestFor(p);
+          if (pinned != null) installedEntries.add(pinned);
+        }
+      }
+      final installedTotalForRepo = isV2
+          ? repo.plugins
+              .where((p) => widget.pluginHub.installedManifestFor(p) != null)
+              .length
+          : repo.plugins.length;
+
+      slivers.add(
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(sidePad, 12, sidePad, 0),
+          sliver: SliverToBoxAdapter(
+            child: Material(
+              key: ValueKey('plugin_repo_card_${repo.repoUrl}'),
+              color: colorScheme.surfaceContainerLow,
+              borderRadius: installedEntries.isEmpty
+                  ? BorderRadius.circular(16)
+                  : const BorderRadius.vertical(top: Radius.circular(16)),
+              clipBehavior: Clip.antiAlias,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 10, 6, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.rss_feed_rounded,
+                          size: 16,
+                          color: colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  _displayRepoHost(repo.repoUrl),
+                                  style: theme.textTheme.labelLarge?.copyWith(
+                                    color: colorScheme.primary,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                isV2
+                                    ? '已装 $installedTotalForRepo / ${repo.plugins.length}'
+                                    : '${repo.plugins.length} 个扩展',
+                                style: CadenceTypography.tabular(
+                                  theme.textTheme.labelSmall ??
+                                      const TextStyle(),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '刷新订阅',
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          onPressed:
+                              widget.pluginHub.isSubscribing(repo.repoUrl)
+                                  ? null
+                                  : () => _refreshRepo(repo.repoUrl),
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                        ),
+                        IconButton(
+                          tooltip: '移除订阅',
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          onPressed: () => _removeRepo(repo.repoUrl),
+                          icon: const Icon(
+                            Icons.delete_outline_rounded,
+                            size: 18,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (isV2 && installedTotalForRepo == 0)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(0, 2, 8, 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '此仓库支持按需安装，尚未安装扩展',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () => setState(
+                                () => _activeSection = _PluginHubSection.store,
+                              ),
+                              child: const Text('去商店安装'),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      if (installedEntries.isNotEmpty) {
+        slivers.add(
+          SliverPadding(
+            padding: EdgeInsets.symmetric(horizontal: sidePad),
+            sliver: SliverList.builder(
+              itemCount: installedEntries.length,
+              itemBuilder: (context, index) {
+                final plugin = installedEntries[index];
+                final isLast = index == installedEntries.length - 1;
+                return Material(
+                  color: colorScheme.surfaceContainerLow,
+                  borderRadius: isLast
+                      ? const BorderRadius.vertical(bottom: Radius.circular(16))
+                      : BorderRadius.zero,
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Divider(height: 1, indent: 14, endIndent: 14),
+                      _buildRepoPluginRow(context, plugin),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+      }
+    }
+
+    return slivers;
+  }
+
+  List<Widget> _buildStoreSlivers(
+    BuildContext context, {
+    required double sidePad,
+  }) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final catalog = widget.pluginHub.catalogPlugins;
+    final repos = widget.pluginHub.repositories;
+    final filtered = filterAndSortCatalogExtensions(
+      catalog: catalog,
+      isInstalled: (p) =>
+          p.schemaVersion != 2 || widget.pluginHub.isPluginInstalled(p),
+      query: _storeFilterCtrl.text,
+      mediaFilter: _storeMediaFilter,
+      langFilter: _storeLangFilter,
+      showNsfw: _showNsfwInStore,
     );
+
+    final slivers = <Widget>[
+      SliverPadding(
+        padding: EdgeInsets.symmetric(horizontal: sidePad),
+        sliver: SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (repos.isNotEmpty) ...[
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final repo in repos) ...[
+                        InputChip(
+                          key: ValueKey('store_repo_chip_${repo.repoUrl}'),
+                          avatar: const Icon(Icons.rss_feed_rounded, size: 15),
+                          label: Text(
+                            '${_displayRepoHost(repo.repoUrl)} (${repo.plugins.length})',
+                            style: CadenceTypography.tabular(
+                              theme.textTheme.labelSmall ?? const TextStyle(),
+                            ),
+                          ),
+                          onPressed:
+                              widget.pluginHub.isSubscribing(repo.repoUrl)
+                                  ? null
+                                  : () => _refreshRepo(repo.repoUrl),
+                          onDeleted: () => _removeRepo(repo.repoUrl),
+                          deleteButtonTooltipMessage: '移除订阅',
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
+              ExtensionStoreFilterBar(
+                filterController: _storeFilterCtrl,
+                onFilterChanged: (_) => setState(() {}),
+                mediaFilter: _storeMediaFilter,
+                onMediaFilterChanged: (next) =>
+                    setState(() => _storeMediaFilter = next),
+                langFilter: _storeLangFilter,
+                onLangFilterChanged: (next) =>
+                    setState(() => _storeLangFilter = next),
+                showNsfw: _showNsfwInStore,
+                onShowNsfwChanged: (next) =>
+                    setState(() => _showNsfwInStore = next),
+                visibleCount: filtered.length,
+                totalCount: catalog.length,
+              ),
+              const SizedBox(height: 14),
+            ],
+          ),
+        ),
+      ),
+    ];
+
+    if (catalog.isEmpty) {
+      slivers.add(
+        SliverPadding(
+          padding: EdgeInsets.symmetric(horizontal: sidePad),
+          sliver: SliverToBoxAdapter(
+            child: Container(
+              key: const ValueKey('extension_store_empty_state'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 32),
+              decoration: BoxDecoration(
+                color: colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                children: [
+                  Icon(
+                    Icons.storefront_outlined,
+                    size: 32,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(height: 10),
+                  Text('尚未订阅扩展仓库', style: theme.textTheme.titleSmall),
+                  const SizedBox(height: 4),
+                  Text(
+                    '添加 HTTPS 仓库后即可按需浏览并安装扩展，零自动下载负担',
+                    style: theme.textTheme.bodySmall,
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 14),
+                  FilledButton.tonalIcon(
+                    onPressed: widget.pluginHub.hasCorruptedReposStorage
+                        ? null
+                        : _openAddSubscriptionDialog,
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('添加订阅'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      return slivers;
+    }
+
+    if (filtered.isEmpty) {
+      slivers.add(
+        SliverPadding(
+          padding: EdgeInsets.symmetric(horizontal: sidePad),
+          sliver: SliverToBoxAdapter(
+            child: Container(
+              key: const ValueKey('extension_store_no_match'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+              decoration: BoxDecoration(
+                color: colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                children: [
+                  Text('没有符合当前筛选条件的扩展', style: theme.textTheme.titleSmall),
+                  const SizedBox(height: 4),
+                  Text(
+                    '尝试清空关键词或调整语言 / 媒体筛选',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 12),
+                  TextButton(
+                    onPressed: () {
+                      _storeFilterCtrl.clear();
+                      setState(() {
+                        _storeMediaFilter = ExtensionMediaFilter.all;
+                        _storeLangFilter = ExtensionLangFilter.all;
+                      });
+                    },
+                    child: const Text('重置筛选'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      return slivers;
+    }
+
+    slivers.add(
+      SliverPadding(
+        padding: EdgeInsets.symmetric(horizontal: sidePad),
+        sliver: SliverList.builder(
+          key: const ValueKey('extension_store_sliver_list'),
+          itemCount: filtered.length,
+          itemBuilder: (context, index) {
+            final plugin = filtered[index];
+            final installedManifest =
+                widget.pluginHub.installedManifestFor(plugin);
+            final isInstalled = plugin.schemaVersion == 2
+                ? installedManifest != null
+                : true;
+            final activeManifest = installedManifest ?? plugin;
+            return ExtensionCatalogTile(
+              plugin: plugin,
+              installedManifest: installedManifest,
+              isInstalled: isInstalled,
+              isInstalling: widget.pluginHub.isPluginInstalling(plugin),
+              isUninstalling: widget.pluginHub.isPluginUninstalling(plugin),
+              isEnabled: widget.pluginHub.isPluginEnabled(activeManifest),
+              hasUpdate: isInstalled && _hasPendingUpdate(activeManifest),
+              onInstall: () => unawaited(_installPlugin(plugin)),
+              onUpdate: () => unawaited(_updateSinglePlugin(activeManifest)),
+              onUninstall: plugin.schemaVersion == 2
+                  ? () => unawaited(_confirmUninstallPlugin(activeManifest))
+                  : null,
+              onBrowse: (activeManifest.supportsPopular ||
+                      activeManifest.supportsLatest)
+                  ? () => unawaited(_openExtensionBrowse(activeManifest))
+                  : null,
+            );
+          },
+        ),
+      ),
+    );
+    return slivers;
   }
 
   Widget _buildLocalPluginRow(BuildContext context, LocalPluginRecord local) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
     final plugin = local.manifest;
     final enabled = widget.pluginHub.isPluginEnabled(plugin);
-    final isComic = plugin.type == 'comic';
-
-    return ListTile(
-      key: ValueKey('plugin_local_card_${plugin.id}'),
-      contentPadding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
-      leading: Container(
-        width: 40,
-        height: 40,
-        decoration: BoxDecoration(
-          color: enabled
-              ? (isComic
-                  ? colorScheme.tertiaryContainer
-                  : colorScheme.primaryContainer)
-              : colorScheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Icon(
-          isComic ? Icons.auto_stories_outlined : Icons.extension_outlined,
-          size: 20,
-          color: enabled
-              ? (isComic
-                  ? colorScheme.onTertiaryContainer
-                  : colorScheme.onPrimaryContainer)
-              : colorScheme.onSurfaceVariant,
-        ),
-      ),
-      title: Text(
-        plugin.name,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: theme.textTheme.titleSmall?.copyWith(
-          color: enabled ? colorScheme.onSurface : colorScheme.onSurfaceVariant,
-        ),
-      ),
-      subtitle: Padding(
-        padding: const EdgeInsets.only(top: 3),
-        child: Row(
-          children: [
-            _buildTypePill(context, plugin.type),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                'v${plugin.version} · 本地导入${enabled ? '' : ' · 已停用'}',
-                style: CadenceTypography.tabular(
-                  theme.textTheme.bodySmall ?? const TextStyle(),
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
-        ),
-      ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Switch(
-            key: ValueKey('plugin_switch_${plugin.repoUrl}_${plugin.id}'),
-            value: enabled,
-            onChanged: (v) => _togglePlugin(plugin, v),
-          ),
-          IconButton(
-            tooltip: '移除本地扩展',
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-            onPressed: () => _removeLocalPlugin(plugin.id),
-            icon: const Icon(Icons.delete_outline_rounded, size: 18),
-          ),
-        ],
-      ),
+    return ExtensionInstalledTile(
+      tileKey: ValueKey('plugin_local_card_${plugin.id}'),
+      plugin: plugin,
+      enabled: enabled,
+      isLocal: true,
+      canUninstall: true,
+      onToggle: (v) => _togglePlugin(plugin, v),
+      onBrowse: (plugin.supportsPopular || plugin.supportsLatest)
+          ? () => unawaited(_openExtensionBrowse(plugin))
+          : null,
+      onUninstall: () => _removeLocalPlugin(plugin.id),
     );
   }
 
   Widget _buildRepoPluginRow(BuildContext context, PluginManifest plugin) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
     final enabled = widget.pluginHub.isPluginEnabled(plugin);
-    final isComic = plugin.type == 'comic';
     final hasUpdate = _hasPendingUpdate(plugin);
+    final isBusy = widget.pluginHub.isPluginInstalling(plugin) ||
+        widget.pluginHub.isPluginUninstalling(plugin);
 
-    return ListTile(
-      contentPadding: const EdgeInsets.fromLTRB(4, 2, 4, 2),
-      leading: Container(
-        width: 38,
-        height: 38,
-        decoration: BoxDecoration(
-          color: enabled
-              ? (isComic
-                  ? colorScheme.tertiaryContainer
-                  : colorScheme.secondaryContainer)
-              : colorScheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Icon(
-          isComic ? Icons.auto_stories_outlined : Icons.extension_outlined,
-          size: 19,
-          color: enabled
-              ? (isComic
-                  ? colorScheme.onTertiaryContainer
-                  : colorScheme.onSecondaryContainer)
-              : colorScheme.onSurfaceVariant,
-        ),
-      ),
-      title: Row(
-        children: [
-          Flexible(
-            child: Text(
-              plugin.name,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: enabled
-                    ? colorScheme.onSurface
-                    : colorScheme.onSurfaceVariant,
-                fontWeight: FontWeight.w500,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          if (hasUpdate) ...[
-            const SizedBox(width: 6),
-            Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(
-                color: colorScheme.tertiary,
-                shape: BoxShape.circle,
-              ),
-            ),
-          ],
-        ],
-      ),
-      subtitle: Padding(
-        padding: const EdgeInsets.only(top: 2),
-        child: Row(
-          children: [
-            _buildTypePill(context, plugin.type),
-            const SizedBox(width: 8),
-            Text(
-              'v${plugin.version}${enabled ? '' : ' · 已停用'}',
-              style: CadenceTypography.tabular(
-                theme.textTheme.bodySmall ?? const TextStyle(),
-              ),
-            ),
-          ],
-        ),
-      ),
-      trailing: Switch(
-        key: ValueKey('plugin_switch_${plugin.repoUrl}_${plugin.id}'),
-        value: enabled,
-        onChanged: (v) => _togglePlugin(plugin, v),
-      ),
+    return ExtensionInstalledTile(
+      plugin: plugin,
+      enabled: enabled,
+      hasUpdate: hasUpdate,
+      canUninstall: plugin.schemaVersion == 2,
+      isBusy: isBusy,
+      onToggle: (v) => _togglePlugin(plugin, v),
+      onBrowse: (plugin.supportsPopular || plugin.supportsLatest)
+          ? () => unawaited(_openExtensionBrowse(plugin))
+          : null,
+      onUpdate: hasUpdate ? () => unawaited(_updateSinglePlugin(plugin)) : null,
+      onUninstall: plugin.schemaVersion == 2
+          ? () => unawaited(_confirmUninstallPlugin(plugin))
+          : null,
     );
   }
 
@@ -1379,7 +1667,7 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
       return const [];
     }
     final hubHasComicManifests =
-        widget.pluginHub.allPlugins.any((p) => p.type == 'comic');
+        widget.pluginHub.installedPlugins.any((p) => p.type == 'comic');
     final enabledComics = widget.pluginHub.enabledComicPlugins;
     if (comicHub.hasRemoteSearchCallback) {
       if (enabledComics.isEmpty) return const [];
@@ -1426,8 +1714,11 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
         final enabledComicPlugins = widget.pluginHub.enabledComicPlugins;
         final hasOfflineDemoComics = includeComics &&
             !comicHub.hasRemoteSearchCallback &&
-            widget.pluginHub.allPlugins.every((p) => p.type != 'comic') &&
+            widget.pluginHub.installedPlugins.every((p) => p.type != 'comic') &&
             comicHub.allComics.isNotEmpty;
+        final browsablePlugins = widget.pluginHub.enabledPlugins
+            .where((p) => p.supportsPopular || p.supportsLatest)
+            .toList(growable: false);
         final hasAnyComicSources =
             includeComics && (enabledComicPlugins.isNotEmpty || hasOfflineDemoComics);
         final hasAnyVideoSources = _selectedPlugin != null
@@ -1476,6 +1767,36 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (browsablePlugins.isNotEmpty) ...[
+              Text('热门 / 最新浏览', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 10),
+              SingleChildScrollView(
+                key: const ValueKey('plugin_explore_browse_strip'),
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final plugin in browsablePlugins) ...[
+                      ActionChip(
+                        key: ValueKey(
+                          'explore_browse_chip_${plugin.repoUrl}_${plugin.id}',
+                        ),
+                        avatar: Icon(
+                          plugin.type == 'comic'
+                              ? Icons.auto_stories_outlined
+                              : Icons.movie_outlined,
+                          size: 16,
+                        ),
+                        label: Text(plugin.name),
+                        onPressed: () =>
+                            unawaited(_openExtensionBrowse(plugin)),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+            ],
             Text('跨源聚合搜索', style: theme.textTheme.titleMedium),
             const SizedBox(height: 12),
             if (enabledPlugins.length > 1) ...[
@@ -2018,7 +2339,8 @@ class _AddSubscriptionDialogState extends State<_AddSubscriptionDialog> {
       final manifests =
           await widget.pluginHub.subscribeRepository(_urlCtrl.text);
       if (!mounted) return;
-      Navigator.of(context).pop(manifests.length);
+      final isV2 = manifests.any((m) => m.schemaVersion == 2);
+      Navigator.of(context).pop((count: manifests.length, isV2: isV2));
     } on PluginHubException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } catch (e) {

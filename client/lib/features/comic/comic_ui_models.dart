@@ -124,6 +124,9 @@ class ComicShelfEntry {
   final String description;
   final List<String> tags;
   final String coverUrl;
+  /// Local-only HTTP headers for cover image loading (Red Line 6).
+  /// Never persisted or transmitted in room sync payloads.
+  final Map<String, String> coverHeaders;
   final int coverSeed;
   final ComicReadingMode defaultMode;
   final List<ComicChapterItem> chapters;
@@ -149,6 +152,7 @@ class ComicShelfEntry {
     this.description = '',
     this.tags = const [],
     this.coverUrl = '',
+    this.coverHeaders = const {},
     this.coverSeed = 0,
     this.defaultMode = ComicReadingMode.webtoon,
     this.chapters = const [],
@@ -204,6 +208,7 @@ class ComicShelfEntry {
     String? description,
     List<String>? tags,
     String? coverUrl,
+    Map<String, String>? coverHeaders,
     int? coverSeed,
     ComicReadingMode? defaultMode,
     List<ComicChapterItem>? chapters,
@@ -227,6 +232,7 @@ class ComicShelfEntry {
       description: description ?? this.description,
       tags: tags ?? this.tags,
       coverUrl: coverUrl ?? this.coverUrl,
+      coverHeaders: coverHeaders ?? this.coverHeaders,
       coverSeed: coverSeed ?? this.coverSeed,
       defaultMode: defaultMode ?? this.defaultMode,
       chapters: chapters ?? this.chapters,

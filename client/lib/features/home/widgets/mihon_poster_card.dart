@@ -82,6 +82,7 @@ const List<(Color, Color, Color, IconData)> _kVideoPosterPalettes = [
 class VideoPosterArtwork extends StatelessWidget {
   final String mediaId;
   final String coverUrl;
+  final Map<String, String> coverHeaders;
   final int paletteIndex;
   final bool showMonogram;
 
@@ -89,6 +90,7 @@ class VideoPosterArtwork extends StatelessWidget {
     super.key,
     required this.mediaId,
     this.coverUrl = '',
+    this.coverHeaders = const {},
     this.paletteIndex = 0,
     this.showMonogram = true,
   });
@@ -154,6 +156,7 @@ class VideoPosterArtwork extends StatelessWidget {
 
     return Image.network(
       url,
+      headers: coverHeaders.isEmpty ? null : coverHeaders,
       fit: BoxFit.cover,
       errorBuilder: (_, __, ___) => fallback,
       loadingBuilder: (context, child, progress) {

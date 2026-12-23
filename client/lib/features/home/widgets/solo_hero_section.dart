@@ -30,6 +30,8 @@ class LocalCatalogItem {
   final List<String> tags;
   final Duration duration;
   final int updatedAtMs;
+  final String coverUrl;
+  final Map<String, String> coverHeaders;
   final List<PlayLine> lines;
 
   const LocalCatalogItem({
@@ -40,6 +42,8 @@ class LocalCatalogItem {
     this.tags = const [],
     required this.duration,
     this.updatedAtMs = 0,
+    this.coverUrl = '',
+    this.coverHeaders = const {},
     required this.lines,
   });
 

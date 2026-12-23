@@ -116,6 +116,7 @@ class ComicCoverArtwork extends StatelessWidget {
 
     return Image.network(
       url,
+      headers: comic.coverHeaders.isEmpty ? null : comic.coverHeaders,
       fit: BoxFit.cover,
       errorBuilder: (_, __, ___) => fallback,
       loadingBuilder: (context, child, progress) {

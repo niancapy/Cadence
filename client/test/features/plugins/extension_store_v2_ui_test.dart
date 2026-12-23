@@ -1,0 +1,1214 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:cadence_client/core/player/local_player_controller.dart';
+import 'package:cadence_client/core/plugin/plugin_models.dart';
+import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
+import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/core/sync/sync_session_controller.dart';
+import 'package:cadence_client/features/comic/comic_detail_page.dart';
+import 'package:cadence_client/features/comic/comic_library.dart';
+import 'package:cadence_client/features/home/home_hub_page.dart';
+import 'package:cadence_client/features/home/video_detail_page.dart';
+import 'package:cadence_client/features/home/widgets/plugin_hub_sheet.dart';
+import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
+import 'package:cadence_client/features/plugins/widgets/extension_browse_page.dart';
+import 'package:cadence_client/main.dart';
+import 'package:cadence_client/theme/cadence_theme.dart';
+import 'package:cadence_client/theme/material_compat.dart';
+import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../core/player/test_player.dart';
+import '../../core/plugin/test_runtime.dart';
+
+const _v2RepoUrl = 'https://store.cadence.test/index.v2.json';
+
+class _PartialDeleteStorage extends MemoryStorage {
+  final Set<String> failures = <String>{};
+
+  @override
+  Future<void> remove(String key) async {
+    if (failures.contains('script') && key.startsWith('plugin.script:')) {
+      throw StateError('disk busy');
+    }
+    await super.remove(key);
+  }
+}
+
+Map<String, dynamic> _v2PluginEntry({
+  required String id,
+  required String name,
+  required String mediaType,
+  required String lang,
+  String version = '1.0.0',
+  bool nsfw = false,
+  String sha = '',
+  List<String>? capabilities,
+  String scriptUrl = './script.js',
+  String description = '',
+}) {
+  return {
+    'schemaVersion': 2,
+    'id': id,
+    'name': name,
+    'version': version,
+    'mediaType': mediaType,
+    'lang': lang,
+    'nsfw': nsfw,
+    'contentWarning': nsfw ? 'nsfw' : 'safe',
+    'capabilities': capabilities ??
+        [
+          'popular',
+          'latest',
+          'search',
+          'detail',
+          mediaType == 'comic' ? 'pages' : 'streams',
+        ],
+    'scriptUrl': scriptUrl,
+    'sha256': sha.isEmpty ? '0' * 64 : sha,
+    if (description.isNotEmpty) 'description': description,
+  };
+}
+
+List<int> _buildV2ComicScript({
+  required String id,
+  required String name,
+  String version = '1.0.0',
+  String lang = 'zh-Hans',
+}) {
+  final meta = {
+    'schemaVersion': 2,
+    'id': id,
+    'name': name,
+    'version': version,
+    'mediaType': 'comic',
+    'lang': lang,
+    'nsfw': false,
+    'capabilities': ['popular', 'latest', 'search', 'detail', 'pages'],
+  };
+  return utf8.encode('''
+globalThis.manifest = ${jsonEncode(meta)};
+globalThis.getPopular = async (page = 1) => ({
+  items: page === 1
+    ? [{ mediaId: 'k1:cG9wMQ', title: '热门国漫第一话', cover: 'https://cdn.cadence.test/pop1.jpg', remark: '更新至120话', coverHeaders: { Referer: 'https://comic.cadence.test/', 'X-Cover-Token': 'p1' } }]
+    : [{ mediaId: 'k1:cG9wMg', title: '热门国漫第二页', cover: 'https://cdn.cadence.test/pop2.jpg', remark: '连载中', coverHeaders: { Referer: 'https://comic.cadence.test/' } }],
+  hasNextPage: page === 1
+});
+globalThis.getLatest = async (page = 1) => ({
+  items: [{ mediaId: 'k1:bGF0ZXN0MQ', title: '最新连载漫作', cover: 'https://cdn.cadence.test/latest1.jpg', remark: '刚刚更新', coverHeaders: { Referer: 'https://latest.cadence.test/' } }],
+  hasNextPage: false
+});
+globalThis.search = async (keyword) => ({
+  items: [{ mediaId: 'k1:c2VhcmNoMQ', title: '星际迷航漫话 ' + keyword, cover: '', remark: '第12话' }],
+  hasNextPage: false
+});
+globalThis.getDetail = async (mediaId) => ({
+  title: '热门国漫第一话',
+  cover: '',
+  desc: '精彩奇幻冒险故事',
+  author: '青禾',
+  status: '连载中',
+  tags: ['奇幻', '冒险'],
+  chapters: [
+    { chapter_id: 'k1:Y2gx', title: '第1话 启程', index: 0 },
+    { chapter_id: 'k1:Y2gy', title: '第2话 远航', index: 1 }
+  ]
+});
+globalThis.getChapterPages = async (comicId, chapterId) => ({
+  pages: [{ index: 0, url: 'https://cdn.cadence.test/page0.jpg', httpHeaders: { Referer: 'https://comic.cadence.test/' } }]
+});
+''');
+}
+
+List<int> _buildV2VideoScript({
+  required String id,
+  required String name,
+  String version = '1.0.0',
+  String lang = 'zh',
+}) {
+  final meta = {
+    'schemaVersion': 2,
+    'id': id,
+    'name': name,
+    'version': version,
+    'mediaType': 'video',
+    'lang': lang,
+    'nsfw': false,
+    'capabilities': ['popular', 'latest', 'search', 'detail', 'streams'],
+  };
+  return utf8.encode('''
+globalThis.manifest = ${jsonEncode(meta)};
+globalThis.getPopular = async (page = 1) => ({
+  items: [{ mediaId: 'k1:dmlkMQ', title: '热门剧集影院', cover: 'https://cdn.cadence.test/vid1.jpg', remark: '更新至08集', coverHeaders: { Referer: 'https://video.cadence.test/' } }],
+  hasNextPage: false
+});
+globalThis.getLatest = async (page = 1) => ({
+  items: [{ mediaId: 'k1:dmlkMg', title: '最新上线剧集', cover: '', remark: 'HD' }],
+  hasNextPage: false
+});
+globalThis.search = async (keyword) => ({
+  items: [{ mediaId: 'k1:dmlkMQ', title: '热门剧集影院 ' + keyword, cover: '', remark: '1080P' }],
+  hasNextPage: false
+});
+globalThis.getDetail = async (mediaId) => ({
+  title: '热门剧集影院',
+  cover: 'https://cdn.cadence.test/vid1.jpg',
+  desc: '高分科幻剧集简介',
+  lines: [{ name: '超清线路', episodes: [{ epId: 'k1:ZXAx', title: '第01集' }] }]
+});
+globalThis.getStream = async (mediaId, epId) => ({
+  url: 'https://cdn.cadence.test/stream.m3u8',
+  format: 'hls',
+  httpHeaders: { Referer: 'https://video.cadence.test/' }
+});
+''');
+}
+
+Future<void> _pumpUntil(
+  WidgetTester tester,
+  bool Function() predicate, {
+  int maxTries = 80,
+}) async {
+  for (var i = 0; i < maxTries; i++) {
+    await tester.pump();
+    if (predicate()) return;
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 25)),
+    );
+  }
+  await tester.pump();
+}
+
+void main() {
+  setUpAll(() => buildQuickJs(directory: 'ext_v2_ui_quickjs'));
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  group('Spec v2 Extension Store UI (250+ virtual list, filters, NSFW)', () {
+    testWidgets(
+        'subscribing 260-entry Spec v2 repo fetches 0 scripts, renders virtually, hides NSFW by default, and filters locally without triggering remote search',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final requests = <String>[];
+      final catalogEntries = <Map<String, dynamic>>[
+        _v2PluginEntry(
+          id: 'kei.zh.manhuawu',
+          name: '漫画屋中文站',
+          mediaType: 'comic',
+          lang: 'zh-Hans',
+          scriptUrl: './manhuawu.js',
+        ),
+        _v2PluginEntry(
+          id: 'kei.zh.twcomic',
+          name: '繁中漫画精选',
+          mediaType: 'comic',
+          lang: 'zh-Hant',
+          scriptUrl: './twcomic.js',
+        ),
+        _v2PluginEntry(
+          id: 'kei.zh.cine',
+          name: '极光中文影视',
+          mediaType: 'video',
+          lang: 'zh',
+          scriptUrl: './cine.js',
+        ),
+        _v2PluginEntry(
+          id: 'kei.en.mangadex',
+          name: 'English Reader Hub',
+          mediaType: 'comic',
+          lang: 'en',
+          scriptUrl: './en.js',
+        ),
+        _v2PluginEntry(
+          id: 'kei.ja.raws',
+          name: '日文原版漫库',
+          mediaType: 'comic',
+          lang: 'ja',
+          scriptUrl: './ja.js',
+        ),
+        _v2PluginEntry(
+          id: 'kei.ko.toon',
+          name: '韩漫精选',
+          mediaType: 'comic',
+          lang: 'ko',
+          scriptUrl: './ko.js',
+        ),
+        _v2PluginEntry(
+          id: 'kei.zh.nsfw_secret',
+          name: '成人限定漫画',
+          mediaType: 'comic',
+          lang: 'zh',
+          nsfw: true,
+          scriptUrl: './nsfw.js',
+        ),
+        for (var i = 0; i < 253; i++)
+          _v2PluginEntry(
+            id: 'kei.en.bulk_$i',
+            name: 'Bulk Source #$i',
+            mediaType: i.isEven ? 'comic' : 'video',
+            lang: i % 5 == 0 ? 'ja' : 'en',
+            nsfw: i == 10,
+            scriptUrl: './bulk_$i.js',
+          ),
+      ];
+
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            requests.add(options.uri.path);
+            handler.resolve(
+              Response<String>(
+                requestOptions: options,
+                statusCode: 200,
+                data: jsonEncode({
+                  'schemaVersion': 2,
+                  'repo': {'id': 'kei-demo', 'name': 'Keiyoushi Demo'},
+                  'plugins': catalogEntries,
+                }),
+              ),
+            );
+          },
+        ),
+      );
+      final storage = MemoryStorage();
+      final repoService = PluginRepositoryService(dio: dio, storage: storage);
+      var remoteSearchCalls = 0;
+      final hub = PluginHubController(
+        repositoryService: repoService,
+        onListCatalogPlugins: repoService.listCatalogPlugins,
+        onListInstalledPlugins: repoService.listInstalledPlugins,
+        onInstallPlugin: (p) =>
+            repoService.installPlugin(repoUrl: p.repoUrl, pluginId: p.id),
+        onUninstallPlugin: (p) =>
+            repoService.uninstallPlugin(repoUrl: p.repoUrl, pluginId: p.id),
+        onSearchPlugin: (p, q) async {
+          remoteSearchCalls++;
+          return const [];
+        },
+      );
+      addTearDown(() {
+        hub.dispose();
+        repoService.dispose();
+        dio.close(force: true);
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: hub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Subscribe v2 repository via dialog -> auto-switches to 扩展商店
+      await tester.tap(find.byKey(const ValueKey('plugin_open_subscribe_btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_repo_url_input')),
+        _v2RepoUrl,
+      );
+      await tester.tap(find.byKey(const ValueKey('plugin_repo_subscribe_btn')));
+      await tester.pumpAndSettle();
+
+      // Zero script downloads on subscribe; 260 catalog items, 0 v2 installed
+      expect(requests, ['/index.v2.json']);
+      expect(hub.catalogPlugins.length, 260);
+      expect(await repoService.listInstalledPlugins(), isEmpty);
+
+      // Virtualized rendering: only a small visible slice is materialized (not 260!)
+      expect(
+        find.byKey(const ValueKey('extension_store_sliver_list')),
+        findsOneWidget,
+      );
+      final builtTiles = find.byWidgetPredicate(
+        (w) =>
+            w.key is ValueKey<String> &&
+            (w.key as ValueKey<String>).value.startsWith('store_ext_tile_'),
+      );
+      expect(builtTiles.evaluate().length, lessThan(40));
+
+      // Default hides the 2 NSFW entries -> 258 / 260
+      expect(find.text('258 / 260'), findsOneWidget);
+      expect(find.text('成人限定漫画'), findsNothing);
+
+      // Chinese sources are prioritized at the top of the list
+      expect(find.text('漫画屋中文站'), findsOneWidget);
+      expect(find.text('繁中漫画精选'), findsOneWidget);
+      expect(find.text('极光中文影视'), findsOneWidget);
+      // Zero banned legacy copy
+      expect(find.textContaining('片源'), findsNothing);
+      expect(find.textContaining('同看'), findsNothing);
+
+      // Language filter: 中文 -> matches zh, zh-Hans, zh-Hant (3 safe items)
+      await tester.tap(find.byKey(const ValueKey('store_lang_filter_zh')));
+      await tester.pumpAndSettle();
+      expect(find.text('3 / 260'), findsOneWidget);
+      expect(find.text('漫画屋中文站'), findsOneWidget);
+      expect(find.text('繁中漫画精选'), findsOneWidget);
+      expect(find.text('极光中文影视'), findsOneWidget);
+      expect(find.text('成人限定漫画'), findsNothing);
+
+      // Toggle NSFW ON -> reveals the hidden Chinese NSFW extension with NSFW badge
+      await tester.tap(find.byKey(const ValueKey('store_show_nsfw_toggle')));
+      await tester.pumpAndSettle();
+      expect(find.text('4 / 260'), findsOneWidget);
+      expect(find.text('成人限定漫画'), findsOneWidget);
+      expect(find.text('NSFW'), findsOneWidget);
+
+      // Toggle NSFW back OFF
+      await tester.tap(find.byKey(const ValueKey('store_show_nsfw_toggle')));
+      await tester.pumpAndSettle();
+      expect(find.text('3 / 260'), findsOneWidget);
+      expect(find.text('成人限定漫画'), findsNothing);
+
+      // Media filter: 影视 + 中文 -> only 极光中文影视
+      await tester.tap(find.byKey(const ValueKey('store_media_filter_video')));
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 260'), findsOneWidget);
+      expect(find.text('极光中文影视'), findsOneWidget);
+      expect(find.text('漫画屋中文站'), findsNothing);
+
+      // Reset media filter to 全部, test 日文 (51 safe ja items: 50 bulk + 日文原版漫库)
+      await tester.tap(find.byKey(const ValueKey('store_media_filter_all')));
+      await tester.tap(find.byKey(const ValueKey('store_lang_filter_ja')));
+      await tester.pumpAndSettle();
+      expect(find.text('51 / 260'), findsOneWidget);
+      // Narrow via local filter input inside 日文 to verify 日文原版漫库 is included
+      await tester.enterText(
+        find.byKey(const ValueKey('extension_store_filter_input')),
+        '日文原版',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 260'), findsOneWidget);
+      expect(find.text('日文原版漫库'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const ValueKey('extension_store_filter_clear_btn')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('store_lang_filter_other')));
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 260'), findsOneWidget);
+      expect(find.text('韩漫精选'), findsOneWidget);
+
+      // Local name filter input filters catalog without EVER invoking remote search
+      await tester.tap(find.byKey(const ValueKey('store_lang_filter_all')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('extension_store_filter_input')),
+        'Bulk Source #240',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 260'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('store_ext_tile_$_v2RepoUrl::kei.en.bulk_240')),
+        findsOneWidget,
+      );
+      expect(remoteSearchCalls, 0);
+    });
+  });
+
+  group('On-demand install, SHA-256 rejection, update, uninstall & revocation',
+      () {
+    testWidgets(
+        'installs on demand with progress, blocks SHA-256 tampering without dirty state, reconciles cleanly after uninstall',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      const goodId = 'kei.zh.good_comic';
+      const badId = 'kei.zh.bad_sha';
+      var goodVersion = '1.0.0';
+      var goodBytes = _buildV2ComicScript(
+        id: goodId,
+        name: '可信国漫源',
+        version: goodVersion,
+      );
+      final badBytes = _buildV2ComicScript(id: badId, name: '被篡改源');
+      final installGate = Completer<void>();
+      var gateNextGoodDownload = true;
+
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) async {
+            final path = options.uri.path;
+            if (path.endsWith('.json')) {
+              handler.resolve(
+                Response<String>(
+                  requestOptions: options,
+                  statusCode: 200,
+                  data: jsonEncode({
+                    'schemaVersion': 2,
+                    'repo': {'id': 'sec', 'name': 'Security Repo'},
+                    'plugins': [
+                      _v2PluginEntry(
+                        id: goodId,
+                        name: '可信国漫源',
+                        mediaType: 'comic',
+                        lang: 'zh-Hans',
+                        version: goodVersion,
+                        sha: sha256.convert(goodBytes).toString(),
+                        scriptUrl: './good.js',
+                      ),
+                      _v2PluginEntry(
+                        id: badId,
+                        name: '被篡改源',
+                        mediaType: 'comic',
+                        lang: 'zh-Hans',
+                        sha: 'a' * 64, // Deliberately mismatched SHA-256
+                        scriptUrl: './bad.js',
+                      ),
+                    ],
+                  }),
+                ),
+              );
+              return;
+            }
+            if (path.endsWith('/good.js')) {
+              if (gateNextGoodDownload) {
+                gateNextGoodDownload = false;
+                await installGate.future;
+              }
+              handler.resolve(
+                Response<List<int>>(
+                  requestOptions: options,
+                  statusCode: 200,
+                  data: goodBytes,
+                ),
+              );
+              return;
+            }
+            handler.resolve(
+              Response<List<int>>(
+                requestOptions: options,
+                statusCode: 200,
+                data: badBytes,
+              ),
+            );
+          },
+        ),
+      );
+
+      final storage = _PartialDeleteStorage();
+      final repoService = PluginRepositoryService(dio: dio, storage: storage);
+      final hub = createPluginHub(repoService);
+      addTearDown(() {
+        hub.dispose();
+        repoService.dispose();
+        dio.close(force: true);
+      });
+
+      await tester.runAsync(() async {
+        await hub.loadSavedRepositories();
+        await hub.subscribeRepository(_v2RepoUrl);
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: hub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Switch to Store tab
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_store')));
+      await tester.pumpAndSettle();
+
+      // 1. Tampered SHA-256 extension fails cleanly with friendly message & 0 dirty state
+      await tester.tap(
+        find.byKey(const ValueKey('store_install_btn_${_v2RepoUrl}_$badId')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('plugin_repo_error_banner')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('SHA-256'), findsOneWidget);
+      expect(await repoService.isPluginInstalled(_v2RepoUrl, badId), isFalse);
+      expect(
+        hub.installedPlugins.any((p) => p.id == badId),
+        isFalse,
+      );
+
+      // 2. Valid extension shows lightweight installing spinner while downloading
+      await tester.tap(
+        find.byKey(const ValueKey('store_install_btn_${_v2RepoUrl}_$goodId')),
+      );
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('store_installing_${_v2RepoUrl}_$goodId')),
+        findsOneWidget,
+      );
+
+      // Release download -> installs cleanly in core and UI
+      installGate.complete();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(await repoService.isPluginInstalled(_v2RepoUrl, goodId), isTrue);
+      expect(hub.enabledComicPlugins.map((p) => p.id), contains(goodId));
+
+      // 3. Publish v2.0.0 -> Check updates -> Single-plugin update from Installed tab
+      goodVersion = '2.0.0';
+      goodBytes = _buildV2ComicScript(
+        id: goodId,
+        name: '可信国漫源',
+        version: goodVersion,
+      );
+      await tester.runAsync(() => hub.checkForUpdates());
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_installed')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('plugin_update_btn_${_v2RepoUrl}_$goodId')),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey('plugin_update_btn_${_v2RepoUrl}_$goodId')),
+      );
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('v2.0.0'), findsOneWidget);
+      expect((await repoService.listInstalledPlugins()).single.version, '2.0.0');
+
+      // 4. Uninstall even when cache file removal fails -> core & UI both revoke (zero ghost source)
+      storage.failures.add('script');
+      final revBeforeUninstall = hub.catalogRevision;
+      await tester.tap(
+        find.byKey(const ValueKey('plugin_uninstall_btn_${_v2RepoUrl}_$goodId')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('plugin_uninstall_confirm_btn')));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(hub.catalogRevision, greaterThan(revBeforeUninstall));
+      expect(await repoService.isPluginInstalled(_v2RepoUrl, goodId), isFalse);
+      expect(hub.enabledComicPlugins.any((p) => p.id == goodId), isFalse);
+
+      // Fresh hub rehydration confirms zero ghost sources
+      final reopenedHub = createPluginHub(repoService);
+      addTearDown(reopenedHub.dispose);
+      await tester.runAsync(() => reopenedHub.loadSavedRepositories());
+      expect(reopenedHub.installedPlugins.any((p) => p.id == goodId), isFalse);
+      expect(reopenedHub.catalogPlugins.any((p) => p.id == goodId), isTrue);
+    });
+
+    testWidgets(
+        'uninstalling a v2 extension immediately clears Explore search hits and blocks room LOAD_MEDIA',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      const comicId = 'kei.zh.revoke_comic';
+      const videoId = 'kei.zh.revoke_video';
+      final comicBytes = _buildV2ComicScript(id: comicId, name: '撤权漫画源');
+      final videoBytes = _buildV2VideoScript(id: videoId, name: '撤权影视源');
+
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            final path = options.uri.path;
+            if (path.endsWith('.json')) {
+              handler.resolve(
+                Response<String>(
+                  requestOptions: options,
+                  statusCode: 200,
+                  data: jsonEncode({
+                    'schemaVersion': 2,
+                    'repo': {'id': 'rev', 'name': 'Revoke Repo'},
+                    'plugins': [
+                      _v2PluginEntry(
+                        id: comicId,
+                        name: '撤权漫画源',
+                        mediaType: 'comic',
+                        lang: 'zh',
+                        sha: sha256.convert(comicBytes).toString(),
+                        scriptUrl: './comic.js',
+                      ),
+                      _v2PluginEntry(
+                        id: videoId,
+                        name: '撤权影视源',
+                        mediaType: 'video',
+                        lang: 'zh',
+                        sha: sha256.convert(videoBytes).toString(),
+                        scriptUrl: './video.js',
+                      ),
+                    ],
+                  }),
+                ),
+              );
+              return;
+            }
+            handler.resolve(
+              Response<List<int>>(
+                requestOptions: options,
+                statusCode: 200,
+                data: path.endsWith('/comic.js') ? comicBytes : videoBytes,
+              ),
+            );
+          },
+        ),
+      );
+
+      final storage = MemoryStorage();
+      final repoService = PluginRepositoryService(dio: dio, storage: storage);
+      final hub = createPluginHub(repoService);
+      final localComic = createLocalComic(repoService);
+      final comicHub = createComicHub(repoService, localComic);
+      final player = Player(platformPlayer: TestPlayer());
+      final localPlayer = LocalPlayerController(
+        player: player,
+        resolveStream: hub.resolveStream,
+      );
+      final syncSession = SyncSessionController(
+        localPlayer: localPlayer,
+        localComic: localComic,
+        pluginRepository: repoService,
+      );
+
+      addTearDown(() async {
+        syncSession.dispose();
+        comicHub.dispose();
+        localComic.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+        hub.dispose();
+        repoService.dispose();
+        dio.close(force: true);
+      });
+
+      await tester.runAsync(() async {
+        await hub.loadSavedRepositories();
+        await hub.subscribeRepository(_v2RepoUrl);
+        await hub.installPlugin(
+          hub.catalogPlugins.firstWhere((p) => p.id == comicId),
+        );
+        await hub.installPlugin(
+          hub.catalogPlugins.firstWhere((p) => p.id == videoId),
+        );
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: hub,
+              comicHub: comicHub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Search in Explore -> wait for initial empty search to settle, then search '星河'
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await _pumpUntil(
+        tester,
+        () {
+          final btnFinder = find.byKey(const ValueKey('plugin_hub_search_btn'));
+          if (btnFinder.evaluate().isEmpty) return false;
+          return tester.widget<FilledButton>(btnFinder).onPressed != null;
+        },
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        '星河',
+      );
+      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await _pumpUntil(
+        tester,
+        () =>
+            find
+                .byKey(const ValueKey(
+                    'plugin_search_hit_$_v2RepoUrl::$videoId::k1:dmlkMQ'))
+                .evaluate()
+                .isNotEmpty &&
+            find
+                .byKey(const ValueKey(
+                    'plugin_comic_hit_$_v2RepoUrl::$comicId::k1:c2VhcmNoMQ'))
+                .evaluate()
+                .isNotEmpty,
+      );
+
+      expect(
+        find.byKey(const ValueKey(
+            'plugin_search_hit_$_v2RepoUrl::$videoId::k1:dmlkMQ')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey(
+            'plugin_comic_hit_$_v2RepoUrl::$comicId::k1:c2VhcmNoMQ')),
+        findsOneWidget,
+      );
+
+      // Uninstall both extensions -> hits vanish & room authorization immediately rejects LOAD_MEDIA
+      await tester.runAsync(() async {
+        await hub.uninstallPlugin(
+          hub.installedPlugins.firstWhere((p) => p.id == videoId),
+        );
+        await hub.uninstallPlugin(
+          hub.installedPlugins.firstWhere((p) => p.id == comicId),
+        );
+      });
+      await _pumpUntil(
+        tester,
+        () => find
+            .byKey(const ValueKey(
+                'plugin_search_hit_$_v2RepoUrl::$videoId::k1:dmlkMQ'))
+            .evaluate()
+            .isEmpty,
+      );
+
+      expect(
+        find.byKey(const ValueKey(
+            'plugin_search_hit_$_v2RepoUrl::$videoId::k1:dmlkMQ')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey(
+            'plugin_comic_hit_$_v2RepoUrl::$comicId::k1:c2VhcmNoMQ')),
+        findsNothing,
+      );
+
+      const videoDescriptor = SharedMediaDescriptor(
+        pluginId: videoId,
+        repoUrl: _v2RepoUrl,
+        mediaId: 'k1:dmlkMQ',
+        lineIndex: 0,
+        epId: 'k1:ZXAx',
+        title: '热门剧集影院',
+      );
+      await expectLater(
+        repoService.checkPlaybackAuthorization(videoDescriptor),
+        throwsStateError,
+      );
+      await expectLater(
+        repoService.checkComicAuthorization(
+          repoUrl: _v2RepoUrl,
+          pluginId: comicId,
+        ),
+        throwsStateError,
+      );
+      await expectLater(
+        repoService.resolve(videoDescriptor),
+        throwsStateError,
+      );
+    });
+  });
+
+  group('Popular / Latest browse pagination, coverHeaders & detail routing',
+      () {
+    testWidgets(
+        'browses popular with pagination, switches to latest, passes coverHeaders, routes to ComicDetailPage and VideoDetailPage, and clears on revocation',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      const comicId = 'kei.zh.browse_comic';
+      const videoId = 'kei.zh.browse_video';
+      final comicBytes = _buildV2ComicScript(id: comicId, name: '浏览漫源');
+      final videoBytes = _buildV2VideoScript(id: videoId, name: '浏览影源');
+
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            final path = options.uri.path;
+            if (path.endsWith('.json')) {
+              handler.resolve(
+                Response<String>(
+                  requestOptions: options,
+                  statusCode: 200,
+                  data: jsonEncode({
+                    'schemaVersion': 2,
+                    'repo': {'id': 'br', 'name': 'Browse Repo'},
+                    'plugins': [
+                      _v2PluginEntry(
+                        id: comicId,
+                        name: '浏览漫源',
+                        mediaType: 'comic',
+                        lang: 'zh-Hans',
+                        sha: sha256.convert(comicBytes).toString(),
+                        scriptUrl: './comic.js',
+                      ),
+                      _v2PluginEntry(
+                        id: videoId,
+                        name: '浏览影源',
+                        mediaType: 'video',
+                        lang: 'zh',
+                        sha: sha256.convert(videoBytes).toString(),
+                        scriptUrl: './video.js',
+                      ),
+                    ],
+                  }),
+                ),
+              );
+              return;
+            }
+            handler.resolve(
+              Response<List<int>>(
+                requestOptions: options,
+                statusCode: 200,
+                data: path.endsWith('/comic.js') ? comicBytes : videoBytes,
+              ),
+            );
+          },
+        ),
+      );
+
+      final storage = MemoryStorage();
+      final repoService = PluginRepositoryService(dio: dio, storage: storage);
+      final hub = createPluginHub(repoService);
+      final localComic = createLocalComic(repoService);
+      final comicHub = createComicHub(repoService, localComic);
+      final player = Player(platformPlayer: TestPlayer());
+      final localPlayer = LocalPlayerController(
+        player: player,
+        resolveStream: hub.resolveStream,
+      );
+      final syncSession = SyncSessionController(
+        localPlayer: localPlayer,
+        localComic: localComic,
+        pluginRepository: repoService,
+      );
+
+      addTearDown(() async {
+        syncSession.dispose();
+        comicHub.dispose();
+        localComic.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+        hub.dispose();
+        repoService.dispose();
+        dio.close(force: true);
+      });
+
+      await tester.runAsync(() async {
+        await hub.loadSavedRepositories();
+        await hub.subscribeRepository(_v2RepoUrl);
+        await hub.installPlugin(
+          hub.catalogPlugins.firstWhere((p) => p.id == comicId),
+        );
+        await hub.installPlugin(
+          hub.catalogPlugins.firstWhere((p) => p.id == videoId),
+        );
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: HomeHubPage(
+            localPlayer: localPlayer,
+            syncSession: syncSession,
+            deviceId: 'dev_test',
+            pluginHub: hub,
+            comicHub: comicHub,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open「扩展」tab -> tap Browse on 浏览漫源
+      await tester.tap(find.text('扩展'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('plugin_browse_btn_${_v2RepoUrl}_$comicId')),
+      );
+      await _pumpUntil(
+        tester,
+        () => find.text('热门国漫第一话').evaluate().isNotEmpty,
+      );
+
+      expect(find.byKey(const ValueKey('extension_browse_page')), findsOneWidget);
+      expect(find.text('热门国漫第一话'), findsOneWidget);
+
+      // Verify coverHeaders passthrough on Image.network (Red Line 6)
+      final comicImg = tester.widget<Image>(find.byType(Image).first);
+      final netImg = comicImg.image as NetworkImage;
+      expect(netImg.headers, {
+        'Referer': 'https://comic.cadence.test/',
+        'X-Cover-Token': 'p1',
+      });
+
+      // Pagination: tap 加载更多 -> loads page 2
+      await tester.tap(
+        find.byKey(const ValueKey('extension_browse_load_more_btn')),
+      );
+      await _pumpUntil(
+        tester,
+        () => find.text('热门国漫第二页').evaluate().isNotEmpty,
+      );
+      expect(find.text('热门国漫第二页'), findsOneWidget);
+      expect(find.text('已显示全部内容'), findsOneWidget);
+
+      // Tap comic card -> opens ComicDetailPage directly
+      await tester.tap(
+        find.byKey(
+          const ValueKey('extension_browse_item_$_v2RepoUrl::$comicId::k1:cG9wMQ'),
+        ),
+      );
+      await _pumpUntil(
+        tester,
+        () => find.byType(ComicDetailPage).evaluate().isNotEmpty,
+      );
+      expect(find.byType(ComicDetailPage), findsOneWidget);
+      expect(find.text('第1话 启程'), findsOneWidget);
+
+      // Back to browse page -> switch to 最新 tab
+      await tester.tap(find.byKey(const ValueKey('comic_detail_back_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('extension_browse_tab_latest')),
+      );
+      await _pumpUntil(
+        tester,
+        () => find.text('最新连载漫作').evaluate().isNotEmpty,
+      );
+      expect(find.text('最新连载漫作'), findsOneWidget);
+
+      // Disabling extension while BrowsePage is open immediately clears items and shows revoked notice
+      await tester.runAsync(() async {
+        await hub.setPluginEnabled(
+          hub.installedPlugins.firstWhere((p) => p.id == comicId),
+          false,
+        );
+      });
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('extension_browse_revoked_notice')),
+        findsOneWidget,
+      );
+      expect(find.text('最新连载漫作'), findsNothing);
+
+      // Go back -> open Video extension browse -> tap video card -> VideoDetailPage
+      await tester.tap(find.byKey(const ValueKey('extension_browse_back_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('plugin_browse_btn_${_v2RepoUrl}_$videoId')),
+      );
+      await _pumpUntil(
+        tester,
+        () => find.text('热门剧集影院').evaluate().isNotEmpty,
+      );
+      expect(find.text('热门剧集影院'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(
+          const ValueKey('extension_browse_item_$_v2RepoUrl::$videoId::k1:dmlkMQ'),
+        ),
+      );
+      await _pumpUntil(
+        tester,
+        () => find.byType(VideoDetailPage).evaluate().isNotEmpty,
+      );
+      expect(find.byType(VideoDetailPage), findsOneWidget);
+      expect(find.text('第01集'), findsOneWidget);
+    });
+  });
+
+  group('4-viewport responsive & Android 48dp nav bar safe area + tiny guard',
+      () {
+    final viewports = <({String label, Size size, double bottomViewPadding, double bottomPadding})>[
+      (label: '1280x800 desktop', size: const Size(1280, 800), bottomViewPadding: 0, bottomPadding: 0),
+      (label: '390x844 mobile portrait (48dp 3-button nav, padding=48)', size: const Size(390, 844), bottomViewPadding: 48, bottomPadding: 48),
+      (label: '390x844 mobile portrait (48dp 3-button nav, padding=0)', size: const Size(390, 844), bottomViewPadding: 48, bottomPadding: 0),
+      (label: '844x390 mobile landscape', size: const Size(844, 390), bottomViewPadding: 24, bottomPadding: 24),
+      (label: '320x700 ultra-narrow', size: const Size(320, 700), bottomViewPadding: 48, bottomPadding: 0),
+    ];
+
+    for (final vp in viewports) {
+      testWidgets('PluginHubPanel & ExtensionBrowsePage zero overflow at ${vp.label}',
+          (tester) async {
+        tester.view.physicalSize = vp.size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final samplePlugin = const PluginManifest(
+          id: 'kei.zh.resp_demo',
+          name: '超长名称中文漫画与影视综合扩展源',
+          version: '1.6.12',
+          type: 'comic',
+          repoUrl: _v2RepoUrl,
+          schemaVersion: 2,
+          lang: 'zh-Hans',
+          nsfw: false,
+          capabilities: ['popular', 'latest', 'search', 'detail', 'pages'],
+        );
+        final extraCatalog = [
+          samplePlugin,
+          for (var i = 0; i < 60; i++)
+            PluginManifest(
+              id: 'kei.en.src_$i',
+              name: 'Extension $i',
+              version: '1.0.$i',
+              type: i.isEven ? 'comic' : 'video',
+              repoUrl: _v2RepoUrl,
+              schemaVersion: 2,
+              lang: i % 3 == 0 ? 'zh' : 'en',
+              nsfw: false,
+              capabilities: [
+                'popular',
+                'latest',
+                'search',
+                'detail',
+                i.isEven ? 'pages' : 'streams',
+              ],
+            ),
+        ];
+
+        final hub = PluginHubController(
+          onListCatalogPlugins: () async => extraCatalog,
+          onListInstalledPlugins: () async => [samplePlugin],
+          onBrowsePopular: (_, {int page = 1}) async => const MediaPageResult(
+            items: [
+              MediaSearchItem(
+                mediaId: 'k1:bTE',
+                title: '响应式测试作品标题',
+                cover: '',
+                remark: '第10话',
+              ),
+            ],
+            hasNextPage: true,
+          ),
+          onBrowseLatest: (_, {int page = 1}) async =>
+              const MediaPageResult(items: [], hasNextPage: false),
+        );
+        addTearDown(hub.dispose);
+        await hub.loadSavedRepositories();
+
+        final errors = <FlutterErrorDetails>[];
+        final prevOnError = FlutterError.onError;
+        FlutterError.onError = (details) {
+          errors.add(details);
+        };
+        addTearDown(() => FlutterError.onError = prevOnError);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildCadenceLightTheme(SessionMode.solo),
+            home: MediaQuery(
+              data: MediaQueryData(
+                size: vp.size,
+                viewPadding: EdgeInsets.only(bottom: vp.bottomViewPadding),
+                padding: EdgeInsets.only(bottom: vp.bottomPadding),
+              ),
+              child: Scaffold(
+                body: PluginHubPanel(
+                  pluginHub: hub,
+                  onPlayEpisode: (_, __) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Check Installed tab -> Store tab -> Search tab -> Browse page
+        await tester.tap(find.byKey(const ValueKey('plugin_tab_store')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+        await tester.pumpAndSettle();
+
+        // Push ExtensionBrowsePage and check zero overflow there too
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildCadenceLightTheme(SessionMode.solo),
+            home: MediaQuery(
+              data: MediaQueryData(
+                size: vp.size,
+                viewPadding: EdgeInsets.only(bottom: vp.bottomViewPadding),
+                padding: EdgeInsets.only(bottom: vp.bottomPadding),
+              ),
+              child: ExtensionBrowsePage(
+                plugin: samplePlugin,
+                pluginHub: hub,
+                onPlayEpisode: (_, __) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(errors, isEmpty, reason: 'Errors at ${vp.label}: $errors');
+      });
+    }
+
+    testWidgets('tiny Android warm-up viewport (<260x120) renders safely without overflow',
+        (tester) async {
+      const tiny = Size(200, 100);
+      tester.view.physicalSize = tiny;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final hub = PluginHubController();
+      addTearDown(hub.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: Scaffold(
+            body: PluginHubPanel(
+              pluginHub: hub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+  });
+}

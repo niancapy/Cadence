@@ -386,6 +386,9 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                                           child: VideoPosterArtwork(
                                             mediaId:
                                                 widget.item.descriptor.mediaId,
+                                            coverUrl: widget.item.coverUrl,
+                                            coverHeaders:
+                                                widget.item.coverHeaders,
                                           ),
                                         ),
                                       ),
@@ -623,6 +626,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                                     height: coverHeight,
                                     child: VideoPosterArtwork(
                                       mediaId: widget.item.descriptor.mediaId,
+                                      coverUrl: widget.item.coverUrl,
+                                      coverHeaders: widget.item.coverHeaders,
                                     ),
                                   ),
                                 ),

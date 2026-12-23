@@ -89,6 +89,26 @@ PluginHubController createPluginHub(PluginRepositoryService repository) {
     onGetDetail: (plugin, mediaId) =>
         withRuntime(plugin, (runtime) => runtime.getDetail(mediaId)),
     onResolveStream: repository.resolve,
+    onListCatalogPlugins: repository.listCatalogPlugins,
+    onListInstalledPlugins: repository.listInstalledPlugins,
+    onInstallPlugin: (plugin) => repository.installPlugin(
+      repoUrl: plugin.repoUrl,
+      pluginId: plugin.id,
+    ),
+    onUninstallPlugin: (plugin) => repository.uninstallPlugin(
+      repoUrl: plugin.repoUrl,
+      pluginId: plugin.id,
+    ),
+    onBrowsePopular: (plugin, {int page = 1}) => repository.browsePopular(
+      repoUrl: plugin.repoUrl,
+      pluginId: plugin.id,
+      page: page,
+    ),
+    onBrowseLatest: (plugin, {int page = 1}) => repository.browseLatest(
+      repoUrl: plugin.repoUrl,
+      pluginId: plugin.id,
+      page: page,
+    ),
   );
 }
 

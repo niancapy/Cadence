@@ -276,6 +276,16 @@ typedef PluginDetailBridge = Future<MediaDetail> Function(
 typedef PluginResolveBridge = Future<PlayStreamSource> Function(
   SharedMediaDescriptor descriptor,
 );
+typedef PluginCatalogListBridge = Future<List<PluginManifest>> Function();
+typedef PluginInstalledListBridge = Future<List<PluginManifest>> Function();
+typedef PluginInstallBridge = Future<PluginManifest> Function(
+  PluginManifest plugin,
+);
+typedef PluginUninstallBridge = Future<void> Function(PluginManifest plugin);
+typedef PluginBrowsePageBridge = Future<MediaPageResult> Function(
+  PluginManifest plugin, {
+  int page,
+});
 
 /// Feature-layer coordinator bridging `PluginRepositoryService`, built-in
 /// offline demo catalog, UI search/detail panels, local script imports,
@@ -314,11 +324,21 @@ class PluginHubController extends ChangeNotifier {
   final PluginSearchBridge? onSearchPlugin;
   final PluginDetailBridge? onGetDetail;
   final PluginResolveBridge? onResolveStream;
+  final PluginCatalogListBridge? onListCatalogPlugins;
+  final PluginInstalledListBridge? onListInstalledPlugins;
+  final PluginInstallBridge? onInstallPlugin;
+  final PluginUninstallBridge? onUninstallPlugin;
+  final PluginBrowsePageBridge? onBrowsePopular;
+  final PluginBrowsePageBridge? onBrowseLatest;
 
   List<SubscribedRepoRecord> _repositories = const [];
   List<LocalPluginRecord> _localPlugins = const [];
   final Set<String> _disabledPlugins = <String>{};
   final Set<String> _verifiedRemotePlugins = <String>{};
+  final Map<String, PluginManifest> _installedRemotePlugins =
+      <String, PluginManifest>{};
+  final Set<String> _installingPluginKeys = <String>{};
+  final Set<String> _uninstallingPluginKeys = <String>{};
   List<PluginUpdateItem> _availableUpdates = const [];
   final _subscribing = <String>{};
   bool _checkingUpdates = false;
@@ -344,6 +364,12 @@ class PluginHubController extends ChangeNotifier {
     this.onSearchPlugin,
     this.onGetDetail,
     this.onResolveStream,
+    this.onListCatalogPlugins,
+    this.onListInstalledPlugins,
+    this.onInstallPlugin,
+    this.onUninstallPlugin,
+    this.onBrowsePopular,
+    this.onBrowseLatest,
   })  : _repositoryService = repositoryService,
         _readOnlyDio = readOnlyHttpClient,
         _prefsProvider = prefsProvider ?? SharedPreferences.getInstance;
@@ -386,16 +412,45 @@ class PluginHubController extends ChangeNotifier {
 
   bool isSubscribing(String repoUrl) => _subscribing.contains(repoUrl);
 
+  Set<String> get installingPluginKeys =>
+      Set.unmodifiable(_installingPluginKeys);
+
+  bool isPluginInstalling(PluginManifest manifest) =>
+      _installingPluginKeys.contains(pluginKey(manifest.repoUrl, manifest.id));
+
+  bool isPluginUninstalling(PluginManifest manifest) =>
+      _uninstallingPluginKeys
+          .contains(pluginKey(manifest.repoUrl, manifest.id));
+
   String? get reposStorageError => _reposStorageError;
 
-  /// All available plugins: built-in demo, locally imported, then repos.
+  /// All catalog plugins from subscribed repositories (v1 & v2).
+  List<PluginManifest> get catalogPlugins => [
+        for (final repo in _repositories) ...repo.plugins,
+      ];
+
+  /// Only installed plugins: built-in demo, locally imported, all subscribed v1
+  /// repo entries, and explicitly installed v2 repo entries (pinned version).
+  List<PluginManifest> get installedPlugins => [
+        builtInDemoManifest,
+        for (final local in _localPlugins) local.manifest,
+        for (final repo in _repositories)
+          for (final plugin in repo.plugins)
+            if (plugin.schemaVersion != 2)
+              plugin
+            else if (_installedRemotePlugins
+                .containsKey(pluginKey(repo.repoUrl, plugin.id)))
+              _installedRemotePlugins[pluginKey(repo.repoUrl, plugin.id)]!,
+      ];
+
+  /// All known plugins across built-in, local, and subscribed catalogs.
   List<PluginManifest> get allPlugins => [
         builtInDemoManifest,
         for (final local in _localPlugins) local.manifest,
         for (final repo in _repositories) ...repo.plugins,
       ];
 
-  /// Only plugins currently enabled via the Material 3 Switch toggle.
+  /// Only installed plugins currently enabled via the Material 3 Switch toggle.
   List<PluginManifest> get enabledVideoPlugins =>
       enabledPlugins.where((plugin) => plugin.type == 'video').toList();
 
@@ -408,13 +463,16 @@ class PluginHubController extends ChangeNotifier {
       );
 
   List<PluginManifest> get enabledPlugins =>
-      allPlugins.where(isPluginEnabled).toList();
+      installedPlugins.where(isPluginEnabled).toList();
 
   static bool isBuiltInPlugin(PluginManifest manifest) =>
       manifest.repoUrl.isEmpty && manifest.id == builtInDemoManifest.id;
 
   static bool isLocalPlugin(PluginManifest manifest) =>
       manifest.repoUrl == localPluginRepoUrl;
+
+  static bool isV2Repository(SubscribedRepoRecord repo) =>
+      repo.plugins.any((plugin) => plugin.schemaVersion == 2);
 
   static String pluginKey(String repoUrl, String pluginId) =>
       '$repoUrl::$pluginId';
@@ -426,12 +484,25 @@ class PluginHubController extends ChangeNotifier {
   bool isPluginEnabled(PluginManifest manifest) =>
       !_disabledPlugins.contains(_toggleKey(manifest));
 
+  PluginManifest? installedManifestFor(PluginManifest manifest) {
+    if (isBuiltInPlugin(manifest) || isLocalPlugin(manifest)) {
+      return manifest;
+    }
+    if (manifest.schemaVersion != 2) {
+      return manifest;
+    }
+    return _installedRemotePlugins[pluginKey(manifest.repoUrl, manifest.id)];
+  }
+
   bool isPluginInstalled(PluginManifest manifest) {
     if (isBuiltInPlugin(manifest) || isLocalPlugin(manifest)) {
       return true;
     }
-    return _verifiedRemotePlugins
-        .contains(pluginKey(manifest.repoUrl, manifest.id));
+    final key = pluginKey(manifest.repoUrl, manifest.id);
+    if (manifest.schemaVersion == 2) {
+      return _installedRemotePlugins.containsKey(key);
+    }
+    return _verifiedRemotePlugins.contains(key);
   }
 
   void _bumpCatalogRevision() {
@@ -516,7 +587,10 @@ class PluginHubController extends ChangeNotifier {
       _disabledPlugins.addAll(rawDisabled);
     }
 
-    if (_repositoryService != null || _repositories.isNotEmpty) {
+    if (_repositoryService != null ||
+        _repositories.isNotEmpty ||
+        onListCatalogPlugins != null ||
+        onListInstalledPlugins != null) {
       final before = jsonEncode(_repositories);
       String localManifests() =>
           jsonEncode(_localPlugins.map((p) => p.manifest.toJson()).toList());
@@ -549,11 +623,73 @@ class PluginHubController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _syncInstalledFromCore() async {
+    if (_repositoryService == null && onListInstalledPlugins == null) return;
+    final installed = onListInstalledPlugins != null
+        ? await onListInstalledPlugins!()
+        : await repositoryService.listInstalledPlugins();
+    _installedRemotePlugins
+      ..clear()
+      ..addEntries(
+        installed
+            .where((p) => !isLocalPlugin(p) && !isBuiltInPlugin(p))
+            .map((p) => MapEntry(pluginKey(p.repoUrl, p.id), p)),
+      );
+    final v2CatalogKeys = {
+      for (final repo in _repositories)
+        for (final plugin in repo.plugins)
+          if (plugin.schemaVersion == 2) pluginKey(repo.repoUrl, plugin.id),
+    };
+    _verifiedRemotePlugins.removeWhere(
+      (key) =>
+          v2CatalogKeys.contains(key) &&
+          !_installedRemotePlugins.containsKey(key),
+    );
+    for (final entry in _installedRemotePlugins.entries) {
+      if (entry.value.schemaVersion == 2) {
+        _verifiedRemotePlugins.add(entry.key);
+      }
+    }
+  }
+
   // UI preferences are a projection. Only the core may authorize a source.
   Future<void> _reconcileCatalog() async {
-    final plugins = await repositoryService.listPlugins();
+    final catalog = onListCatalogPlugins != null
+        ? await onListCatalogPlugins!()
+        : await repositoryService.listCatalogPlugins();
+    final installed = onListInstalledPlugins != null
+        ? await onListInstalledPlugins!()
+        : await repositoryService.listInstalledPlugins();
+
+    _installedRemotePlugins
+      ..clear()
+      ..addEntries(
+        installed
+            .where((p) => !isLocalPlugin(p) && !isBuiltInPlugin(p))
+            .map((p) => MapEntry(pluginKey(p.repoUrl, p.id), p)),
+      );
+    final v2Keys = {
+      for (final p in catalog)
+        if (p.schemaVersion == 2 && !isLocalPlugin(p) && !isBuiltInPlugin(p))
+          pluginKey(p.repoUrl, p.id),
+    };
+    _verifiedRemotePlugins.removeWhere(
+      (key) => v2Keys.contains(key) && !_installedRemotePlugins.containsKey(key),
+    );
+    for (final entry in _installedRemotePlugins.entries) {
+      if (entry.value.schemaVersion == 2) {
+        _verifiedRemotePlugins.add(entry.key);
+      }
+    }
+
     if (!_reposStorageCorrupted) {
-      final urls = await repositoryService.subscribedUrls();
+      final urls = (_repositoryService != null || onListCatalogPlugins == null)
+          ? await repositoryService.subscribedUrls()
+          : {
+              for (final p in catalog)
+                if (!isLocalPlugin(p) && !isBuiltInPlugin(p) && p.repoUrl.isNotEmpty)
+                  p.repoUrl,
+            };
       final dates = {
         for (final repo in _repositories) repo.repoUrl: repo.subscribedAtMs
       };
@@ -563,7 +699,7 @@ class PluginHubController extends ChangeNotifier {
             SubscribedRepoRecord(
                 repoUrl: url,
                 subscribedAtMs: dates[url] ?? 0,
-                plugins: plugins.where((p) => p.repoUrl == url).toList()),
+                plugins: catalog.where((p) => p.repoUrl == url).toList()),
       ];
     }
     if (!_localPluginsStorageCorrupted &&
@@ -572,14 +708,14 @@ class PluginHubController extends ChangeNotifier {
         for (final local in _localPlugins) local.manifest.id: local.importedAtMs
       };
       _localPlugins = [
-        for (final plugin in plugins.where(isLocalPlugin))
+        for (final plugin in installed.where(isLocalPlugin))
           LocalPluginRecord(
               manifest: plugin,
               code: await repositoryService.localSource(plugin.id),
               importedAtMs: dates[plugin.id] ?? 0),
       ];
     }
-    if (onPluginToggle != null) {
+    if (onPluginToggle != null && _repositoryService != null) {
       for (final plugin in allPlugins) {
         final key = _toggleKey(plugin);
         final oldKey = pluginKey(plugin.repoUrl, plugin.id);
@@ -598,7 +734,11 @@ class PluginHubController extends ChangeNotifier {
     _availableUpdates = _availableUpdates
         .where((item) =>
             isPluginEnabled(item.latest) &&
-            _repositories.any((r) => r.repoUrl == item.repoUrl))
+            _repositories.any((r) => r.repoUrl == item.repoUrl) &&
+            (item.latest.schemaVersion != 2 ||
+                _installedRemotePlugins.containsKey(
+                  pluginKey(item.repoUrl, item.latest.id),
+                )))
         .toList();
   }
 
@@ -635,6 +775,7 @@ class PluginHubController extends ChangeNotifier {
     _reposStorageCorrupted = false;
     _reposStorageError = null;
     _verifiedRemotePlugins.clear();
+    _installedRemotePlugins.clear();
     _availableUpdates = const [];
     _bumpCatalogRevision();
     notifyListeners();
@@ -971,6 +1112,7 @@ class PluginHubController extends ChangeNotifier {
         record,
         ..._repositories.where((r) => r.repoUrl != normalizedUrl),
       ];
+      await _syncInstalledFromCore();
       await _persistRepositories();
       if (!_repositories.contains(record)) throw RepositoryNotSubscribedError();
       return manifests;
@@ -1017,6 +1159,7 @@ class PluginHubController extends ChangeNotifier {
 
     _repositories = _repositories.where((r) => r.repoUrl != repoUrl).toList();
     _verifiedRemotePlugins.removeWhere((k) => k.startsWith('$repoUrl::'));
+    _installedRemotePlugins.removeWhere((k, _) => k.startsWith('$repoUrl::'));
     _disabledPlugins.removeWhere((k) => k.startsWith('$repoUrl::'));
     _availableUpdates =
         _availableUpdates.where((item) => item.repoUrl != repoUrl).toList();
@@ -1032,6 +1175,222 @@ class PluginHubController extends ChangeNotifier {
     if (cleanupError != null) {
       throw PluginHubException(
           '已退订，脚本缓存清理失败，请检查存储权限：${formatPluginError(cleanupError)}');
+    }
+  }
+
+  /// Explicitly installs a subscribed Spec v2 (or v1) extension on demand,
+  /// verifying integrity via core `PluginRepositoryService.installPlugin`.
+  /// Never writes dirty state on SHA-256 or manifest validation failure.
+  Future<PluginManifest> installPlugin(PluginManifest plugin) async {
+    if (isBuiltInPlugin(plugin) || isLocalPlugin(plugin)) {
+      return plugin;
+    }
+    final key = pluginKey(plugin.repoUrl, plugin.id);
+    if (!_installingPluginKeys.add(key)) {
+      throw const PluginHubException('该扩展正在安装中，请稍候');
+    }
+    notifyListeners();
+    try {
+      final installed = onInstallPlugin != null
+          ? await onInstallPlugin!(plugin)
+          : await repositoryService.installPlugin(
+              repoUrl: plugin.repoUrl,
+              pluginId: plugin.id,
+            );
+      _installedRemotePlugins[key] = installed;
+      _verifiedRemotePlugins.add(key);
+      if (_repositoryService != null) {
+        if (await repositoryService.isPluginEnabled(installed.id)) {
+          _disabledPlugins.remove(_toggleKey(installed));
+        } else {
+          _disabledPlugins.add(_toggleKey(installed));
+        }
+      }
+      _bumpCatalogRevision();
+      notifyListeners();
+      return installed;
+    } catch (e) {
+      if (e is PluginHubException) rethrow;
+      throw PluginHubException(formatPluginError(e));
+    } finally {
+      _installingPluginKeys.remove(key);
+      notifyListeners();
+    }
+  }
+
+  /// Uninstalls an installed Spec v2 (or local) extension. Revokes core
+  /// registration FIRST so stale hits and room playback are invalidated
+  /// immediately even if cache cleanup throws.
+  Future<void> uninstallPlugin(PluginManifest plugin) async {
+    if (isBuiltInPlugin(plugin)) {
+      throw const PluginHubException('内置示例库不支持卸载，可通过开关停用');
+    }
+    if (isLocalPlugin(plugin)) {
+      await removeLocalPlugin(plugin.id);
+      return;
+    }
+    final key = pluginKey(plugin.repoUrl, plugin.id);
+    if (!_uninstallingPluginKeys.add(key)) {
+      return;
+    }
+    notifyListeners();
+    Object? cleanupError;
+    try {
+      try {
+        if (onUninstallPlugin != null) {
+          await onUninstallPlugin!(plugin);
+        } else {
+          await repositoryService.uninstallPlugin(
+            repoUrl: plugin.repoUrl,
+            pluginId: plugin.id,
+          );
+        }
+      } catch (e) {
+        final stillInstalled = _repositoryService != null
+            ? await repositoryService.isPluginInstalled(
+                plugin.repoUrl,
+                plugin.id,
+              )
+            : true;
+        if (stillInstalled) {
+          if (e is PluginHubException) rethrow;
+          throw PluginHubException(formatPluginError(e));
+        }
+        cleanupError = e;
+      }
+      _installedRemotePlugins.remove(key);
+      _verifiedRemotePlugins.remove(key);
+      _availableUpdates = _availableUpdates
+          .where((item) =>
+              !(item.repoUrl == plugin.repoUrl &&
+                  (item.current?.id == plugin.id ||
+                      item.latest.id == plugin.id)))
+          .toList();
+      _bumpCatalogRevision();
+      notifyListeners();
+      if (cleanupError != null) {
+        throw PluginHubException(
+          '已卸载扩展，缓存清理失败，请检查存储权限：${formatPluginError(cleanupError)}',
+        );
+      }
+    } finally {
+      _uninstallingPluginKeys.remove(key);
+      notifyListeners();
+    }
+  }
+
+  /// Updates a single installed extension to its latest verified release.
+  Future<PluginManifest> updatePlugin(PluginManifest plugin) async {
+    _requireHealthyRepos();
+    final key = pluginKey(plugin.repoUrl, plugin.id);
+    final matchingUpdate = _availableUpdates
+        .where((u) =>
+            u.repoUrl == plugin.repoUrl &&
+            (u.current?.id == plugin.id || u.latest.id == plugin.id))
+        .firstOrNull;
+    final item = matchingUpdate ??
+        PluginUpdateItem(
+          repoUrl: plugin.repoUrl,
+          current: installedManifestFor(plugin) ?? plugin,
+          latest: plugin,
+        );
+    try {
+      final updated = onApplyUpdates != null
+          ? await onApplyUpdates!(item)
+          : await repositoryService.updatePlugin(
+              plugin.id,
+              repoUrl: plugin.repoUrl,
+            );
+      if (updated.schemaVersion == 2) {
+        _installedRemotePlugins[key] = updated;
+        _verifiedRemotePlugins.add(key);
+      }
+      _availableUpdates = _availableUpdates
+          .where((u) =>
+              !(u.repoUrl == plugin.repoUrl && u.latest.id == plugin.id))
+          .toList();
+      final repoChanged = _syncRepositoryPlugins((repo) => [
+            for (final p in repo.plugins)
+              if (repo.repoUrl == plugin.repoUrl && p.id == plugin.id)
+                updated
+              else
+                p,
+          ]);
+      _bumpCatalogRevision();
+      if (repoChanged) {
+        await _persistRepositories();
+      }
+      notifyListeners();
+      return updated;
+    } on Exception catch (error) {
+      if (error is ObsoletePluginUpdateError) {
+        _availableUpdates = _availableUpdates
+            .where((u) =>
+                !(u.repoUrl == plugin.repoUrl && u.latest.id == plugin.id))
+            .toList();
+        notifyListeners();
+      }
+      if (error is PluginHubException) rethrow;
+      throw PluginHubException(formatPluginError(error));
+    } on StateError catch (error) {
+      if (error is ObsoletePluginUpdateError) {
+        _availableUpdates = _availableUpdates
+            .where((u) =>
+                !(u.repoUrl == plugin.repoUrl && u.latest.id == plugin.id))
+            .toList();
+        notifyListeners();
+      }
+      throw PluginHubException(formatPluginError(error));
+    }
+  }
+
+  /// Browses popular items from an installed & enabled Spec v2 extension.
+  Future<MediaPageResult> browsePopular(
+    PluginManifest plugin, {
+    int page = 1,
+  }) =>
+      _browseExtension(plugin, page: page, latest: false);
+
+  /// Browses latest items from an installed & enabled Spec v2 extension.
+  Future<MediaPageResult> browseLatest(
+    PluginManifest plugin, {
+    int page = 1,
+  }) =>
+      _browseExtension(plugin, page: page, latest: true);
+
+  Future<MediaPageResult> _browseExtension(
+    PluginManifest plugin, {
+    required int page,
+    required bool latest,
+  }) async {
+    if (!isPluginInstalled(plugin) || !isPluginEnabled(plugin)) {
+      throw const PluginHubException('该扩展未安装或已停用，无法浏览');
+    }
+    if (latest && !plugin.supportsLatest) {
+      throw const PluginHubException('该扩展不支持「最新」浏览');
+    }
+    if (!latest && !plugin.supportsPopular) {
+      throw const PluginHubException('该扩展不支持「热门」浏览');
+    }
+    try {
+      final bridge = latest ? onBrowseLatest : onBrowsePopular;
+      if (bridge != null) {
+        return await bridge(plugin, page: page);
+      }
+      return latest
+          ? await repositoryService.browseLatest(
+              repoUrl: plugin.repoUrl,
+              pluginId: plugin.id,
+              page: page,
+            )
+          : await repositoryService.browsePopular(
+              repoUrl: plugin.repoUrl,
+              pluginId: plugin.id,
+              page: page,
+            );
+    } catch (e) {
+      if (e is PluginHubException) rethrow;
+      throw PluginHubException(formatPluginError(e));
     }
   }
 
@@ -1080,10 +1439,17 @@ class PluginHubController extends ChangeNotifier {
           try {
             final latestManifests =
                 await _fetchReadOnlyIndex(client, repo.repoUrl);
+            final isV2 = isV2Repository(repo);
             final currentById = {
-              for (final p in repo.plugins) p.id: p,
+              for (final p in repo.plugins)
+                if (!isV2)
+                  p.id: p
+                else if (_installedRemotePlugins
+                    .containsKey(pluginKey(repo.repoUrl, p.id)))
+                  p.id: _installedRemotePlugins[pluginKey(repo.repoUrl, p.id)]!,
             };
             for (final latest in latestManifests) {
+              if (isV2 && !currentById.containsKey(latest.id)) continue;
               if (!isPluginEnabled(latest)) continue;
               final current = currentById[latest.id];
               if (current == null || current.version != latest.version) {
@@ -1144,11 +1510,14 @@ class PluginHubController extends ChangeNotifier {
     final seenIds = <String>{};
     final manifests = <PluginManifest>[];
     for (final item in data['plugins'] as List) {
-      if (item is! Map<String, dynamic> || item['script_url'] is! String) {
+      if (item is! Map<String, dynamic>) {
+        throw const FormatException('Invalid plugin entry');
+      }
+      final path = item['scriptUrl'] ?? item['script_url'];
+      if (path is! String) {
         throw const FormatException('Invalid plugin entry');
       }
       final manifest = PluginManifest.validated(item, repoUrl: repo.toString());
-      final path = item['script_url'] as String;
       final script = repo.resolve(path);
       if (path.trim().isEmpty ||
           script.scheme != 'https' ||
@@ -1202,13 +1571,25 @@ class PluginHubController extends ChangeNotifier {
 
       _availableUpdates =
           _availableUpdates.where((item) => !completed.contains(item)).toList();
-      if (installed.isNotEmpty &&
-          _syncRepositoryPlugins((repo) => [
-                for (final plugin in repo.plugins)
-                  installed[pluginKey(repo.repoUrl, plugin.id)] ?? plugin,
-              ])) {
-        _bumpCatalogRevision();
-        await _persistRepositories();
+      if (installed.isNotEmpty) {
+        var v2Updated = false;
+        for (final entry in installed.entries) {
+          if (entry.value.schemaVersion == 2) {
+            _installedRemotePlugins[entry.key] = entry.value;
+            _verifiedRemotePlugins.add(entry.key);
+            v2Updated = true;
+          }
+        }
+        final repoChanged = _syncRepositoryPlugins((repo) => [
+              for (final plugin in repo.plugins)
+                installed[pluginKey(repo.repoUrl, plugin.id)] ?? plugin,
+            ]);
+        if (repoChanged || v2Updated) {
+          _bumpCatalogRevision();
+        }
+        if (repoChanged) {
+          await _persistRepositories();
+        }
       }
       if (failures.isNotEmpty) {
         throw PluginHubException([
@@ -1532,7 +1913,16 @@ class PluginHubController extends ChangeNotifier {
 
       final resolve = onResolveStream ?? repositoryService.resolve;
       final source = await resolve(targetDescriptor);
-      if (needsAlign) _verifiedRemotePlugins.add(key);
+      if (needsAlign) {
+        _verifiedRemotePlugins.add(key);
+        final catalogMatch = catalogPlugins
+            .where((p) =>
+                p.repoUrl == effectiveRepo && p.id == descriptor.pluginId)
+            .firstOrNull;
+        if (catalogMatch != null && catalogMatch.schemaVersion == 2) {
+          _installedRemotePlugins[key] = catalogMatch;
+        }
+      }
       resolveState.value = MediaResolveState.idle;
       notifyListeners();
       return source;
@@ -1742,7 +2132,9 @@ class PluginHubController extends ChangeNotifier {
     return quote == null && !inBlockComment && stack.isEmpty;
   }
 
-  static bool declaresComic(String code) => _manifestString(code, 'type') == 'comic';
+  static bool declaresComic(String code) =>
+      _manifestString(code, 'mediaType') == 'comic' ||
+      _manifestString(code, 'type') == 'comic';
 
   static bool _hasRequiredExports(String code) {
     bool declares(String fn) {
@@ -1753,13 +2145,21 @@ class PluginHubController extends ChangeNotifier {
 
     return declares('search') &&
         declares('getDetail') &&
-        declares(declaresComic(code) ? 'getChapterPages' : 'getPlayUrl');
+        (declaresComic(code)
+            ? declares('getChapterPages')
+            : (declares('getPlayUrl') || declares('getStream')));
   }
 
   static String formatPluginError(Object error) {
     if (error is PluginHubException) return error.message;
     if (error is FormatException) {
       final msg = error.message;
+      if (msg.contains('SHA-256')) {
+        return '扩展脚本完整性校验失败（SHA-256 不匹配），已阻止安装以保护安全';
+      }
+      if (msg.contains('Reserved extension type')) {
+        return '该扩展类型暂未开放（当前仅支持影视与漫画扩展）';
+      }
       if (msg.contains('HTTPS')) {
         return '仅支持 HTTPS 插件仓库地址（安全校验未通过）';
       }
@@ -1785,6 +2185,9 @@ class PluginHubController extends ChangeNotifier {
       final msg = error.message;
       if (msg.contains('Repository not subscribed')) {
         return '该插件所属仓库尚未订阅，请先在插件中心订阅仓库源';
+      }
+      if (msg.contains('Plugin not installed')) {
+        return '该扩展尚未安装，请先在扩展商店中安装';
       }
       if (msg.contains('Plugin not in subscribed index')) {
         return '已订阅仓库中不包含该插件，请刷新仓库索引后重试';

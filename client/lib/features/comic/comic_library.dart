@@ -115,6 +115,7 @@ ComicHubController createComicHub(
               mediaId: hit.item.mediaId,
               title: hit.item.title,
               coverUrl: hit.item.cover,
+              coverHeaders: hit.item.coverHeaders,
               statusText: hit.item.remark,
               sourceLabel: hit.plugin.name,
               isFavorited: false,
@@ -141,7 +142,13 @@ ComicHubController createComicHub(
       ];
       final updated = comic.copyWith(
           title: detail.title,
-          coverUrl: detail.cover,
+          coverUrl: detail.cover.isNotEmpty ? detail.cover : comic.coverUrl,
+          coverHeaders: detail.coverHeaders.isNotEmpty
+              ? detail.coverHeaders
+              : comic.coverHeaders,
+          author: detail.author ?? comic.author,
+          statusText: detail.status ?? comic.statusText,
+          tags: detail.tags.isNotEmpty ? detail.tags : comic.tags,
           description: detail.desc,
           chapters: chapters);
       await store.cacheBook(updated.mediaFor(chapters.first),
