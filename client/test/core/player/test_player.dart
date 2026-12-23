@@ -29,6 +29,7 @@ class TestPlayer extends PlatformPlayer {
     opened.add(playable as Media);
     state = PlayerState(
       playing: play,
+      volume: state.volume,
       duration: hasDuration ? const Duration(hours: 1) : Duration.zero,
     );
     playingController.add(play);
@@ -37,6 +38,11 @@ class TestPlayer extends PlatformPlayer {
   @override
   Future<void> seek(Duration duration) async {
     state = state.copyWith(position: duration);
+  }
+
+  @override
+  Future<void> setVolume(double volume) async {
+    state = state.copyWith(volume: volume);
   }
 
   @override

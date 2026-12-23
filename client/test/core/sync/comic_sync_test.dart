@@ -801,6 +801,121 @@ void main() {
   });
 
   testWidgets(
+      'pending and rejected switches keep the video session interactive',
+      (tester) async {
+    await start(tester, attach: false);
+    session.attachSpace(duo);
+    final next = ComicMedia.fromJson(media);
+    await session.switchToComic(next);
+    expect(socket.connected, isTrue);
+    expect(socket.sent, isEmpty);
+    socket.receive('ROOM_SNAPSHOT', {
+      'comic': true,
+      'media': episode.toJson(),
+      'pause_reason': 'ALL_OFFLINE',
+    });
+    await tester.pump();
+    expect(session.pauseReason, 'ALL_OFFLINE');
+    await session.switchToComic(next);
+    expect(session.pauseReason, isEmpty);
+    expect(session.activeMediaKind, ActiveRoomMediaKind.video);
+    expect(comic.promoting, isFalse);
+    session.localPlayer.onUserSeek!(2300);
+    expect(socket.sent.map((e) => e.$1), ['LOAD_MEDIA', 'PLAY_STATE']);
+    socket.receive('ERROR', {'code': 'COMIC_CAPABILITY_REQUIRED'});
+    await tester.pump();
+    expect(session.latestNotice, contains('旧版'));
+    expect(session.activeCredentials, same(duo));
+    expect(socket.connected, isTrue);
+    await session.switchToComic(next);
+    socket.onDisconnect!();
+    expect(session.isSolo, isFalse);
+    expect(session.activeMediaKind, ActiveRoomMediaKind.video);
+    expect(comic.supported, isFalse);
+    socket.receive('ROOM_SNAPSHOT', {'comic': true, 'media': episode.toJson()});
+    await tester.pump();
+    expect(socket.sent.where((e) => e.$1 == 'LOAD_MEDIA'), hasLength(2));
+  });
+
+  testWidgets('a newer video invalidates an in-flight comic authorization',
+      (tester) async {
+    final repository = PendingAuthorization();
+    await start(tester, repository: repository, attach: false);
+    session.attachSpace(duo);
+    socket.receive('ROOM_SNAPSHOT', {'comic': true});
+    await tester.pump();
+    final attempt = session.switchToComic(ComicMedia.fromJson(media));
+    socket.receive('LOAD_MEDIA', {...episode.toJson(), 'repo_url': ''}, seq: 2);
+    await tester.pump();
+    repository.result.complete(const PluginManifest(
+        id: 'mock_comic_demo', name: '漫画', version: '1', type: 'comic'));
+    await attempt;
+    expect(session.activeMediaKind, ActiveRoomMediaKind.video);
+    expect(socket.sent.map((event) => event.$1), ['CLIENT_READY']);
+  });
+
+  testWidgets('missing local permission cannot evict the sender or a receiver',
+      (tester) async {
+    final repository = PendingAuthorization();
+    await start(tester, repository: repository, attach: false);
+    session.attachSpace(duo);
+    socket.receive('ROOM_SNAPSHOT', {'comic': true});
+    await tester.pump();
+    expect(session.activeMediaKind, ActiveRoomMediaKind.none);
+    final attempt = session.switchToComic(ComicMedia.fromJson(media));
+    repository.result.completeError(StateError('disabled'));
+    await attempt;
+    expect(session.latestNotice, contains('漫画源不可用'));
+    expect(socket.sent, isEmpty);
+    expect(session.activeCredentials, same(duo));
+    loader = (_) async => throw StateError('disabled');
+    socket.receive('LOAD_MEDIA', media, seq: 2);
+    await tester.pump();
+    expect(session.activeMediaKind, ActiveRoomMediaKind.comic);
+    expect(session.isDetached, isTrue);
+    expect(session.latestNotice, isNotEmpty);
+    expect(socket.sent.single.$1, 'PEER_STATUS');
+    expect(socket.sent.single.$2, {'state': 'DETACHED'});
+    expect(socket.connected, isTrue);
+  });
+
+  testWidgets('confirmed comic cancels scheduled play and stale detached state',
+      (tester) async {
+    await start(tester, attach: false);
+    session.attachSpace(duo);
+    socket.receive('ROOM_SNAPSHOT', {'comic': true});
+    socket.receive('LOAD_MEDIA', episode.toJson(), seq: 2);
+    await tester.pump();
+    final player = session.localPlayer.player;
+    await player.setVolume(42);
+    socket.receive('PLAY_AT', {'target_server_ts': 10200, 'position_ms': 0},
+        seq: 3);
+    await tester.pump();
+    session.isDetached = true;
+    socket.receive('LOAD_MEDIA', media, seq: 4);
+    await tester.pump();
+    await tick(tester, 500);
+    expect(session.isDetached, isFalse);
+    expect(session.isWaitingRoomReady, isFalse);
+    expect(session.roomMedia, isNull);
+    expect(player.state.volume, 0);
+    expect(player.state.playing, isFalse);
+    expect((await credentials.loadLatestDuo())?.lastMedia, isNull);
+    expect(
+        (await credentials.loadLatestDuo())?.lastComic?.position.pageIndex, 1);
+    await session.switchToVideo(episode);
+    socket.receive('ERROR', {'message': '写入失败'}, seq: 4);
+    await tester.pump();
+    expect(comic.active, isTrue);
+    expect(player.state.volume, 0);
+    socket.receive('LOAD_MEDIA', episode.toJson(), seq: 5);
+    await tester.pump();
+    expect(player.state.volume, 42);
+    expect(session.isWaitingRoomReady, isTrue);
+    expect(socket.sent.last.$1, 'CLIENT_READY');
+  });
+
+  testWidgets(
       'switching from playing video to comic pauses audio without sending a playback command',
       (tester) async {
     await start(tester, attach: false);

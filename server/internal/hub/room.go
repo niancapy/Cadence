@@ -457,7 +457,7 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 			return
 		}
 		if media.MediaType == "comic" {
-			if sender.State == "BACKGROUND" || sender.State == "DETACHED" {
+			if sender.State == "BACKGROUND" || (r.comic != nil && sender.State == "DETACHED") {
 				r.sendError(sender, "请先归队再切话")
 				return
 			}
@@ -472,7 +472,8 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		}
 		if err := r.store.SaveWatchProgress(r.SpaceID, &media, media.StartPositionMs); err != nil {
 			r.storageError(sender, err)
-			if r.pauseReason == "" && (media.MediaType == "comic" || r.comic != nil) {
+			// Replaying the current video snapshot would interrupt a rejected switch.
+			if r.comic != nil {
 				r.sendSnapshot(sender)
 			}
 			return
@@ -504,10 +505,11 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 			r.broadcastRoster()
 			return
 		}
+		wasComic := r.comic != nil
 		r.comic = nil
 		r.isBuffering = true
 		for _, p := range r.peers {
-			if p.State != "BACKGROUND" && p.State != "DETACHED" {
+			if p.State != "BACKGROUND" && (wasComic || p == sender || p.State != "DETACHED") {
 				p.State = "BUFFERING"
 			}
 		}

@@ -36,6 +36,8 @@ class LocalPlayerController extends ChangeNotifier {
   int _playbackCycle = 0;
   int get playbackCycle => _playbackCycle;
   Completer<void>? _waitingForDuration;
+  double? _volumeBeforeComic;
+  Future<void>? _suspension;
 
   /// Optional callback wired when a sync session (`DUO_PRIVATE` or `PARTY_ROOM`) is attached.
   void Function(bool isPlaying)? onUserPlayPause;
@@ -194,10 +196,37 @@ class LocalPlayerController extends ChangeNotifier {
     if (pending != null && !pending.isCompleted) pending.complete();
   }
 
+  Future<void> suspendForCrossMedia() async {
+    cancelPendingOpen();
+    _volumeBeforeComic ??= player.state.volume;
+    // Issue both commands immediately, even if play state or disk I/O lags.
+    final silence = _suspension = runRemoteAction(() async {
+      await Future.wait([player.setVolume(0), player.pause()]);
+    });
+    await Future.wait([silence, _persistLocalProgress()]);
+  }
+
+  Future<void> restoreAfterCrossMedia() async {
+    final volume = _volumeBeforeComic;
+    if (volume == null) return;
+    final suspension = _suspension;
+    await suspension;
+    if (_disposed || suspension != _suspension) return;
+    await runRemoteAction(() => player.setVolume(volume));
+    if (suspension == _suspension) {
+      _volumeBeforeComic = null;
+      _suspension = null;
+    }
+  }
+
   Future<void> _open(SharedMediaDescriptor descriptor,
       {required bool solo, PluginRepositoryService? repository}) async {
     cancelPendingOpen();
     final id = _openId;
+    if (_volumeBeforeComic != null) {
+      await restoreAfterCrossMedia();
+      if (id != _openId) return;
+    }
     await _persistLocalProgress();
     if (solo &&
         descriptor.startPositionMs == 0 &&
@@ -282,11 +311,17 @@ class LocalPlayerController extends ChangeNotifier {
     await _persistLocalProgress(positionMs: target.inMilliseconds);
   }
 
-  Future<void> setSpeedByUser(double speed) async {
+  Future<void> setTemporarySpeed(double speed) async {
     if (!speed.isFinite || speed <= 0) {
       throw ArgumentError.value(speed, 'speed');
     }
     await _runGuarded(() => player.setRate(speed));
+  }
+
+  Future<void> clearTemporarySpeed() => setTemporarySpeed(baseSpeed);
+
+  Future<void> setSpeedByUser(double speed) async {
+    await setTemporarySpeed(speed);
     baseSpeed = speed;
     notifyListeners();
     onUserSpeedChange?.call(speed);

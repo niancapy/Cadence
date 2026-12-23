@@ -491,6 +491,43 @@ async function comicParty() {
   console.log("PASS comic PARTY_ROOM: mixed version barrier, FREE_READ, HOST_ONLY, designated leader, targeted resync, CO_CONTROL, chapter change, video barrier");
 }
 
+async function crossMedia(kind) {
+  const owner = await register("owner", { kind });
+  const member = await register("member", { code: owner.code }, undefined, true);
+  const host = await connect(owner, true);
+  const guest = await connect(member, true);
+  const peers = [host, guest];
+  host.send("LOAD_MEDIA", media);
+  for (const peer of peers) {
+    assert.deepEqual(await peer.expect("LOAD_MEDIA"), media);
+    assert.equal((await peer.expect("BARRIER_STATUS")).target_count, 2);
+  }
+  guest.send("PEER_STATUS", { state: "DETACHED" });
+  guest.send("LOAD_MEDIA", examples.comic);
+  for (const peer of peers) {
+    assert.equal((await peer.expect("BARRIER_STATUS")).target_count, 1);
+    assert.deepEqual(await peer.expect("LOAD_MEDIA"), examples.comic);
+    const state = await peer.expect("COMIC_SYNC_STATE");
+    assert.equal(state.mode, kind === "DUO_PRIVATE" ? "VIEWPORT_FOLLOW" : "FREE_READ");
+    assert.ok(state.members.every(m => m.mode !== "DETACHED"));
+  }
+  guest.send("PEER_STATUS", { state: "DETACHED" });
+  for (const peer of peers) await peer.expect("COMIC_SYNC_STATE");
+  host.send("LOAD_MEDIA", media);
+  for (const peer of peers) {
+    assert.deepEqual(await peer.expect("LOAD_MEDIA"), media);
+    assert.equal((await peer.expect("BARRIER_STATUS")).target_count, 2);
+    peer.send("CLIENT_READY", { ep_id: media.ep_id });
+  }
+  for (const peer of peers) {
+    assert.equal((await peer.expect("BARRIER_STATUS")).ready_count, 1);
+    assert.equal((await peer.expect("PLAY_AT")).position_ms, 1200);
+  }
+  host.send("PLAY_STATE", pause);
+  assert.equal((await guest.expect("PLAY_STATE")).position_ms, 45678);
+  return [owner, member];
+}
+
 try {
   execFileSync("go", ["build", "-o", binary, "./cmd/cadence-server"], {
     cwd: new URL("../server/", import.meta.url),
@@ -502,11 +539,21 @@ try {
     await party();
     return comicDuo();
   });
-  await withServer(async () => {
+  const switched = await withServer(async () => {
     await resumeComic(readers);
     await comicParty();
     await duoReactions();
     await partySettings();
+    return [...await crossMedia("DUO_PRIVATE"), ...await crossMedia("PARTY_ROOM")];
+  });
+  await withServer(async () => {
+    for (const member of switched) {
+      const { snapshot } = await connect(member, true);
+      assert.deepEqual(snapshot.media, { ...media, start_position_ms: 45678 });
+      assert.equal(snapshot.position_ms, 45678);
+      assert.equal(snapshot.comic_state, undefined);
+    }
+    console.log("PASS DUO_PRIVATE + PARTY_ROOM video -> comic -> video, detached reset, restart at 45678 ms");
   });
 } finally {
   rmSync(temp, { recursive: true, force: true, maxRetries: 3 });

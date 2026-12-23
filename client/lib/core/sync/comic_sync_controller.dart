@@ -9,6 +9,7 @@ class ComicSyncController {
   bool _capable = false;
   bool _invite = false;
   bool _requested = false;
+  bool _switchingInRoom = false;
   bool _background = false;
   bool _ready = false;
   bool _resyncing = false;
@@ -27,7 +28,7 @@ class ComicSyncController {
   bool get active => _media != null;
   bool get promoting => _invite || _requested;
   bool get supported => _capable;
-  bool get _blocksVideo => active || _invite || _requested;
+  bool get _blocksVideo => active || promoting;
   int? get mediaSeq => _mediaSeq;
   ComicMedia? get media => _media;
   ComicMedia? get duoSnapshot => _duoSnapshot;
@@ -78,6 +79,11 @@ class ComicSyncController {
   }
 
   bool _error(String message) {
+    if (_switchingInRoom) {
+      _switchingInRoom = false;
+      _session._setNotice(message.isEmpty ? '切换漫画失败，请重试' : message);
+      return true;
+    }
     if (_invite || _requested) {
       _leave(message.isEmpty ? '共读请求被拒绝，请确认各端均支持漫画' : message);
       return true;
@@ -91,7 +97,7 @@ class ComicSyncController {
     return false;
   }
 
-  Future<void> loadMedia(ComicMedia next) async {
+  Future<void> loadMedia(ComicMedia next, {bool inRoomSwitch = true}) async {
     if (_session.localComic == null) {
       _session._setNotice('请先打开漫画阅读器');
       return;
@@ -101,7 +107,7 @@ class ComicSyncController {
       return;
     }
     if (!_capable) {
-      _leave('中转服或客户端不支持漫画共读，请升级后重试');
+      _session._setNotice('中转服或客户端不支持漫画共读，请升级后重试');
       return;
     }
     if (!_session.canControlRoom) {
@@ -123,20 +129,28 @@ class ComicSyncController {
       }
       if (generation != _generation || !_capable) return;
       if (!_session.canControlRoom) {
-        if (_requested) _leave('控场权限已变更，已保留独看进度');
+        if (_requested) {
+          _leave('控场权限已变更，已保留独看进度');
+        } else {
+          _session._setNotice('控场权限已变更，仅房主或主持人可切换漫画');
+        }
         return;
       }
     }
-    _requested = true;
+    if (inRoomSwitch) {
+      _switchingInRoom = true;
+      if (!active) _session.isDetached = false;
+      _session._clearOfflinePause();
+    }
     _socket?.send('LOAD_MEDIA', next.toJson());
   }
 
   void _unauthorized() {
     const message = '漫画源不可用，请检查订阅或启用本机漫画源';
-    if (active) {
-      _session._setNotice(message);
-    } else {
+    if (_requested) {
       _leave(message);
+    } else {
+      _session._setNotice(message);
     }
   }
 
@@ -159,7 +173,7 @@ class ComicSyncController {
         _leave('当前无法邀请共读，请先打开漫画并确认控场权限');
       } else {
         _requested = true;
-        unawaited(loadMedia(current));
+        unawaited(loadMedia(current, inRoomSwitch: false));
       }
       return true;
     }
@@ -197,7 +211,7 @@ class ComicSyncController {
     final video = _video(env.payload);
     if ((active || !video) && env.seq <= _lastSeq) return true;
     if (video) {
-      if (!active && !_requested) return false;
+      // A newer video also supersedes a pending comic authorization.
       _clearChapter();
       _requested = false;
       _duoSnapshot = null;
@@ -205,7 +219,7 @@ class ComicSyncController {
       return false;
     }
     if (!_capable) {
-      _leave('当前服务端未确认漫画能力');
+      _session._setNotice('当前服务端未确认漫画能力');
       return true;
     }
     final next = ComicMedia.fromJson(env.payload);
@@ -217,8 +231,9 @@ class ComicSyncController {
   }
 
   void _begin(ComicMedia next, int mediaSeq, int seq, ComicSyncState? state) {
-    final video = _session.localPlayer;
-    if (video.isPlaying) unawaited(video.runRemoteAction(video.player.pause));
+    unawaited(_session.localPlayer.suspendForCrossMedia());
+    _session.timekeeperId = '';
+    _session.localPlayer.baseSpeed = 1;
     _media = next;
     _mediaSeq = mediaSeq;
     _lastSeq = _stateSeq = seq;
@@ -515,6 +530,7 @@ class ComicSyncController {
   }
 
   void _clearChapter() {
+    _switchingInRoom = false;
     _generation++;
     _cancelGesture();
     _cooldown?.cancel();
@@ -542,6 +558,10 @@ class ComicSyncController {
   void _disconnect() {
     _capable = false;
     _cancelGesture();
+    if (_switchingInRoom) {
+      _switchingInRoom = false;
+      _session._setNotice('切换漫画时连接中断，正在重连');
+    }
     if (_invite || _requested) _leave('邀请共读时连接中断，请重试');
   }
 

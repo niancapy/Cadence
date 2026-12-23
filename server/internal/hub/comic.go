@@ -74,9 +74,10 @@ func (r *Room) startComic(sender string) {
 		c.Mode = "VIEWPORT_FOLLOW"
 		c.LeaderID = sender
 	}
+	crossMedia := r.comic == nil
 	r.comic = c
 	for _, p := range r.peers {
-		if p.State == "BUFFERING" || p.State == "READY" {
+		if p.State == "BUFFERING" || p.State == "READY" || (crossMedia && p.State == "DETACHED") {
 			p.State = "ONLINE"
 		}
 		r.initReader(p)

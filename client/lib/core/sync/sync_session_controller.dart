@@ -15,6 +15,8 @@ part 'comic_sync_controller.dart';
 
 enum MediaFailure { repositoryNotSubscribed, resolutionFailed, timeout }
 
+enum ActiveRoomMediaKind { none, video, comic }
+
 /// Pluggable Synchronization Overlay Controller.
 /// - In `SessionMode.solo`: completely dormant (no WebSocket, pure local playback).
 /// - Can hot-attach to `SessionMode.duoPrivate` or `SessionMode.partyRoom` at any time
@@ -67,6 +69,13 @@ class SyncSessionController extends ChangeNotifier {
   bool _preparing = false;
   SharedMediaDescriptor? _roomMedia;
   SharedMediaDescriptor? get roomMedia => _roomMedia;
+  ActiveRoomMediaKind get activeMediaKind {
+    if (comic.active) return ActiveRoomMediaKind.comic;
+    return roomMedia == null
+        ? ActiveRoomMediaKind.none
+        : ActiveRoomMediaKind.video;
+  }
+
   WsClient? _wsClient;
   StreamSubscription? _wsSub;
   Timer? _tickTimer;
@@ -261,6 +270,12 @@ class SyncSessionController extends ChangeNotifier {
     activeCredentials = null;
     _setNotice('已退出同步房间，继续单人本地播放');
   }
+
+  Future<void> switchToVideo(SharedMediaDescriptor descriptor) =>
+      loadMedia(descriptor);
+
+  Future<void> switchToComic(ComicMedia next) =>
+      comic.loadMedia(next, inRoomSwitch: !isSolo);
 
   /// Unified entry to load an episode in whichever mode is active (Solo, Duo, or Party).
   Future<void> loadMedia(SharedMediaDescriptor descriptor) async {
@@ -570,7 +585,10 @@ class SyncSessionController extends ChangeNotifier {
         }
         break;
       case 'ERROR':
-        final msg = env.payload['message'] as String? ?? '';
+        final msg = env.payload['message'] as String? ??
+            (env.payload['code'] == 'COMIC_CAPABILITY_REQUIRED'
+                ? '房间内有旧版客户端，请全员升级后再共读'
+                : '');
         if (comic._error(msg)) return;
         if (msg.isNotEmpty) _setNotice(msg);
         break;
@@ -847,6 +865,10 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void _resetPlaybackSync() {
+    if (mediaError != null || latestNotice?.startsWith('此前全员离线') == true) {
+      _noticeClearTimer?.cancel();
+      latestNotice = null;
+    }
     _pauseReason = '';
     _roomMedia = null;
     mediaError = null;

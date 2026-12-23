@@ -434,6 +434,169 @@ func TestComicPinsAndGeneration(t *testing.T) {
 	}
 }
 
+func TestCrossMediaRoundTrip(t *testing.T) {
+	for _, kind := range []SpaceKind{SpaceKindDuoPrivate, SpaceKindPartyRoom} {
+		t.Run(string(kind), func(t *testing.T) {
+			dir := t.TempDir()
+			store := newStore(t, dir)
+			sp, code := createSpace(t, store, kind)
+			if _, _, err := store.JoinByCode(code, "a", "a"); err != nil {
+				t.Fatal(err)
+			}
+			r := NewRoom(sp, store)
+			host, a := readerPeer(t, r, "host"), readerPeer(t, r, "a")
+			send(r, host, MsgLoadMedia, mediaJSON)
+			send(r, a, MsgPeerStatus, `{"state":"DETACHED"}`)
+			send(r, a, MsgLoadMedia, comicJSON)
+			state := receive[ComicState](t, host, MsgComicSyncState)
+			if state.MediaSeq != 2 || host.State != "ONLINE" || a.State != "ONLINE" ||
+				r.isPlaying || r.isBuffering || r.barrierTimer != nil || len(r.readyPeers) != 0 || r.timekeeperID != "" {
+				t.Fatal("old video state survived the switch")
+			}
+			leader := host
+			if kind == SpaceKindDuoPrivate {
+				leader = a
+			}
+			if state.LeaderID != leader.DeviceID {
+				t.Fatalf("leader = %q", state.LeaderID)
+			}
+			progress(r, leader, 3, strings.Replace(progressJSON, `"media_seq":1`, `"media_seq":2`, 1))
+			send(r, leader, MsgComicPinBubble, strings.Replace(pinJSON, `"media_seq":1`, `"media_seq":2`, 1))
+			reload := func() *Room {
+				s := newStore(t, dir)
+				saved, _ := s.GetSpaceSnapshot(r.SpaceID)
+				return NewRoom(saved, s)
+			}
+			book := reload()
+			if book.comic == nil || book.media.ComicPosition != (ComicPosition{"river:2", 3, .42}) ||
+				book.anchorPosMs != 0 || len(book.comic.pins) != 0 || len(r.comic.pins) != 1 {
+				t.Fatal("wrong comic checkpoint or transient pins")
+			}
+			send(r, a, MsgPeerStatus, `{"state":"DETACHED"}`)
+			send(r, a, MsgLoadMedia, comicJSON)
+			receive[map[string]string](t, a, MsgError)
+			send(r, host, MsgLoadMedia, mediaJSON)
+			if r.comic != nil || a.reader.mode != "" || a.State != "BUFFERING" || host.State != "BUFFERING" {
+				t.Fatal("old comic state survived the switch")
+			}
+			send(r, host, MsgClientReady, readyJSON)
+			expectNone(t, MsgPlayAt, host)
+			send(r, a, MsgClientReady, readyJSON)
+			if got := receive[PlayAtPayload](t, host, MsgPlayAt); got.PositionMs != 1234 {
+				t.Fatalf("start = %+v", got)
+			}
+			video := reload()
+			if video.comic != nil || video.media.EpID != "ep1" || video.anchorPosMs != 1234 || video.pauseReason != "" {
+				t.Fatal("wrong video checkpoint")
+			}
+		})
+	}
+}
+
+func TestCrossMediaPermissions(t *testing.T) {
+	r, _, _, _, legacy := party(t)
+	host, a := readerPeer(t, r, "host"), readerPeer(t, r, "a")
+	send(r, host, MsgRoomMode, `{"control_mode":"HOST_ONLY"}`)
+	send(r, host, MsgTransferPresenter, `{"target_device_id":"a"}`)
+	send(r, a, MsgLoadMedia, mediaJSON)
+	send(r, host, MsgClientReady, readyJSON)
+	timer := r.barrierTimer
+	send(r, host, MsgLoadMedia, comicJSON)
+	if got := receive[map[string]string](t, host, MsgError); got["code"] != "COMIC_CAPABILITY_REQUIRED" ||
+		r.barrierTimer != timer || !r.readyPeers["host"] || legacy.State != "BUFFERING" {
+		t.Fatal("mixed version rejection disturbed barrier")
+	}
+	b := readerPeer(t, r, "b")
+	send(r, b, MsgLoadMedia, comicJSON)
+	receive[map[string]string](t, b, MsgError)
+	if r.media.EpID != "ep1" || r.barrierTimer != timer || !r.readyPeers["host"] {
+		t.Fatal("unauthorized member changed video")
+	}
+	send(r, b, MsgPeerStatus, `{"state":"BACKGROUND"}`)
+	send(r, host, MsgPeerStatus, `{"state":"DETACHED"}`)
+	send(r, a, MsgLoadMedia, comicJSON)
+	if r.comic == nil || host.State != "ONLINE" || b.State != "BACKGROUND" {
+		t.Fatal("presenter switch failed to reset detached owner or changed background member")
+	}
+	send(r, b, MsgLoadMedia, mediaJSON)
+	receive[map[string]string](t, b, MsgError)
+	if r.media.ChapterID != "river:2" {
+		t.Fatal("unauthorized member replaced comic")
+	}
+	send(r, host, MsgLoadMedia, mediaJSON)
+	if r.comic != nil || r.presenterID != "a" || b.State != "BACKGROUND" {
+		t.Fatal("owner switch disturbed presenter or background member")
+	}
+	r.barrierTimer.Stop()
+}
+
+func TestCrossMediaFailedSavePreservesVideo(t *testing.T) {
+	dir := t.TempDir()
+	store := newStore(t, dir)
+	sp, _ := createSpace(t, store, SpaceKindDuoPrivate)
+	r := NewRoom(sp, store)
+	host := readerPeer(t, r, "host")
+	send(r, host, MsgLoadMedia, mediaJSON)
+	send(r, host, MsgClientReady, readyJSON)
+	receive[PlayAtPayload](t, host, MsgPlayAt)
+	tmp := store.filePath + ".tmp"
+	if err := os.Mkdir(tmp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	send(r, host, MsgLoadMedia, comicJSON)
+	if len(host.SendCh) != 1 || !r.isPlaying || r.media.EpID != "ep1" {
+		t.Fatal("failed switch restarted or replaced the playing video")
+	}
+	receive[map[string]string](t, host, MsgError)
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	r.RemovePeer("host", host.Conn)
+	host = readerPeer(t, r, "host")
+	if receive[RoomSnapshotPayload](t, host, MsgRoomSnapshot).PauseReason != "ALL_OFFLINE" {
+		t.Fatal("missing offline pause before switch")
+	}
+	send(r, host, MsgLoadMedia, comicJSON)
+	saved, _ := newStore(t, dir).GetSpaceSnapshot(r.SpaceID)
+	if r.pauseReason != "" || saved.PauseReason != "" || saved.LastMedia.MediaType != "comic" {
+		t.Fatal("comic inherited offline pause")
+	}
+}
+
+func TestConcurrentCrossMedia(t *testing.T) {
+	r, host, a := comicDuo(t)
+	send(r, a, MsgPeerStatus, `{"state":"DETACHED"}`)
+	var wg sync.WaitGroup
+	for _, op := range []struct {
+		peer    *PeerConn
+		typ     MsgType
+		payload string
+	}{
+		{host, MsgLoadMedia, mediaJSON}, {a, MsgLoadMedia, comicJSON},
+		{host, MsgComicProgress, progressJSON}, {host, MsgClientReady, readyJSON},
+		{host, MsgPlayState, `{"action":"PAUSE","position_ms":321}`},
+	} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			send(r, op.peer, op.typ, op.payload)
+		}()
+	}
+	wg.Wait()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.barrierTimer != nil {
+		r.barrierTimer.Stop()
+	}
+	saved, _ := newStore(t, filepath.Dir(r.store.filePath)).GetSpaceSnapshot(r.SpaceID)
+	if a.State == "DETACHED" || saved.LastMedia.MediaType != r.media.MediaType || saved.LastPosMs != r.anchorPosMs {
+		t.Fatal("inconsistent final media, position or membership")
+	}
+	if r.comic != nil && (r.isBuffering || r.isPlaying || len(r.readyPeers) > 0 || r.media.PageIndex != 0) {
+		t.Fatal("late events crossed into new comic")
+	}
+}
+
 func TestComicVideoIsolationAndPeerReplacement(t *testing.T) {
 	r, host, a := comicDuo(t)
 	send(r, host, MsgClientReady, `{"ep_id":""}`)

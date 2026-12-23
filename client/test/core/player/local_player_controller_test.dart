@@ -23,6 +23,48 @@ class MemoryHistory implements LocalHistoryStore {
 }
 
 void main() {
+  testWidgets('suspension cancels pending playback and restores volume once',
+      (tester) async {
+    final platform = TestPlayer();
+    final player = Player(platformPlayer: platform);
+    final history = MemoryHistory();
+    final pending = Completer<void>();
+    final local = LocalPlayerController(
+        player: player,
+        historyStore: history,
+        resolveStream: (desc) async {
+          if (desc.mediaId == 'slow') await pending.future;
+          return source;
+        });
+    addTearDown(() async {
+      local.dispose();
+      await player.dispose();
+    });
+    await local.openAndPlaySolo(episode);
+    await player.setVolume(37);
+    await player.seek(const Duration(seconds: 9));
+    final opening = local.openAndPlaySolo(SharedMediaDescriptor.fromJson(
+        {...episode.toJson(), 'media_id': 'slow'}));
+    await tester.pump();
+    await local.suspendForCrossMedia();
+    pending.complete();
+    await opening;
+    await local.suspendForCrossMedia();
+    expect(platform.opened, hasLength(1));
+    expect(player.state.playing, isFalse);
+    expect(player.state.volume, 0);
+    expect(history.saved?.startPositionMs, 9000);
+    await local.prepareForSyncBarrier(episode);
+    expect(player.state.volume, 37);
+    expect(player.state.playing, isFalse);
+    expect(platform.opened, hasLength(1));
+    await player.setVolume(0);
+    await local.suspendForCrossMedia();
+    await local.openAndPlaySolo(episode);
+    expect(player.state.playing, isTrue);
+    expect(player.state.volume, 0);
+  });
+
   testWidgets(
       'solo speed follows changes without overriding room playback or an explicit seek',
       (tester) async {
@@ -43,6 +85,12 @@ void main() {
         SyncSessionController(localPlayer: local, createClient: (_) => socket);
     await session.loadMedia(episode);
     expect(local.currentPositionMs, 0);
+    expect(player.state.rate, 1.5);
+    await local.setTemporarySpeed(2);
+    expect(player.state.rate, 2);
+    expect(local.baseSpeed, 1.5);
+    expect(preferences.value.defaultSpeed, 1.5);
+    await local.clearTemporarySpeed();
     expect(player.state.rate, 1.5);
     await preferences.update(preferences.value.copyWith(defaultSpeed: 1.25));
     expect(player.state.rate, 1.25);
