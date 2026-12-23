@@ -8,7 +8,7 @@ Cadence 是本地优先的视频播放器和漫画阅读器。你可以独自看
 | --- | --- |
 | 发现 | 无需账号或中转服即可看剧、读漫画。按影视、漫画或收藏筛选，从本机历史继续播放或阅读。 |
 | 房间 | 创建、加入或返回已保存的情侣房和多人房。独看时也能邀请好友，房内点「切换内容」换片或共读。 |
-| 扩展 | 订阅仓库、导入和管理本地扩展，搜索已启用的影视与漫画源。 |
+| 扩展 | 订阅仓库、管理扩展，浏览热门与最新作品，搜索已启用的影视与漫画源。成人内容默认隐藏。 |
 | 设置 | 分为外观与显示、视频播放设置、漫画阅读设置、房间与连接、关于与数据。 |
 
 **情侣房**绑定两台设备后永久锁房。双方都能播控、接管领读，在分镜上发气泡，也能戳一戳、发心意和悄悄话。**多人房**支持共同操作或房主控场。房主离线且主持人空缺时，在线成员按加入顺序接任。房主或主持人可以移交主持权，房主重连后恢复主持权。两类房间全员离线时视频自动暂停并保存进度，回来后手动续播。
@@ -29,9 +29,22 @@ Cadence 是本地优先的视频播放器和漫画阅读器。你可以独自看
 | [plugins-repo/](plugins-repo/) · [plugins/](plugins/) | [影视索引](plugins-repo/index.json)、[漫画索引](plugins/repo/comic-index.json)、示例与模板 |
 | [docs/](docs/) · [scripts/](scripts/) | 架构、设计、计划、工程规则与索引生成脚本 |
 
+## Extension Spec v2 与 Keiyoushi 转换器
+
+[Extension Spec v2](docs/architecture/subsystems/extension-spec-v2.md) 兼容 v1 影视与漫画插件。订阅 v2 仓库时只拉取索引，按需安装脚本并校验 SHA-256。不同仓库的插件即使 ID 相同也可独立启停。
+
+在仓库根目录用 Node.js 26 和 Git 运行[通用转换器](tools/keiyoushi-converter/README.md)。第一条命令下载上游索引和源码，在工作树外的新目录生成仓库。已有产物可直接运行第二条命令复核。
+
+```powershell
+node tools/keiyoushi-converter/cli.mjs --out-dir "$env:TEMP/cadence-keiyoushi-repo"
+node tools/keiyoushi-converter/cli.mjs --verify-only --out-dir "$env:TEMP/cadence-keiyoushi-repo"
+```
+
+将 `index.v2.json` 和 `plugins/` 按原目录结构托管到同一 HTTPS 站点，在「扩展」中订阅索引 URL。查看 `conversion-report.md` 可了解哪些源需要手工适配。
+
 ## 本地运行与验证
 
-使用 Go 1.23、Flutter stable（Dart `>=3.5.0 <4.0.0`）和 Node.js 26。CI 使用 Node.js 24 跑插件契约、26 跑服务端联调。以下各组命令从仓库根目录开始。
+使用 Go 1.23、Flutter stable（Dart `>=3.5.0 <4.0.0`）和 Node.js 26。CI 使用 Node.js 24 跑插件契约、26 跑服务端和 Flutter 联调。以下各组命令从仓库根目录开始。
 
 **服务端**使用独立数据目录。[systemd 服务](server/deploy/cadence.service)从 `/opt/cadence/data` 读取空间记录，迁移已有部署时需同步迁入 `spaces.json`。启动后访问 `http://127.0.0.1:8080/healthz` 验活。
 

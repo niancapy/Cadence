@@ -37,16 +37,12 @@
 - **做法**：在 `Stack` 的直接子节点上按抽屉类型设稳定的 `ValueKey`。`f382607` 的[邀请回归 P1-1](client/test/features/home/mihon_r3_review_regressions_test.dart)在等待时改表单，分别走解析成功和失败重试，核对面板 Element 身份与首次建房参数。
 - **计数**：Seen 1× (2026-12-23) | 状态：active
 
-### 插件撤权或切入本地收藏时作废旧查询，隔离本地筛选词
-- **证据**：`3d3f1cd` 用[退订回归](client/test/core/e2e_plugin_sync_wiring_test.dart)阻止迟到索引写回。`f8e8a82` 切页后仍会外发收藏词并接受旧漫画结果，`fb2f185` 撤权后仍能点击旧命中。
-- **做法**：目录变更或进入收藏时作废影视、漫画查询和详情，按当前授权过滤扩展命中。外搜只读允许外发的查询，离开收藏时清除本地词。用[隐私回归 P1-3](client/test/features/home/mihon_r2_review_regressions_test.dart)核对两类插件回调和迟到结果，用[撤权回归 P1-2a/b](client/test/features/home/uiux_skeleton_v2_test.dart)核对退订、移除或停用写盘失败后旧命中消失、收藏保留。
-- **房间换片**：`92ae19d` 中停用源仍能触发全房切换。提交前复核[内置源与仓库授权](client/test/core/e2e_plugin_sync_wiring_test.dart)及控场权，按[切换器测试](client/test/features/rooms/cross_media_switch_ui_test.dart)在打开详情后停用源，调用旧回调，断言没有 `LOAD_MEDIA`。
-- **计数**：Seen 2× (2026-12-22, 2026-12-23) | 状态：active
-
-### Go、Dart 和 JSON Schema 共用原始 URL 与 IPv6 正反例
+### 在解析前检查原始输入，跨端用相同反例验证契约
 - **证据**：`933ac57` 的 Schema 放行了两端拒绝的图片路径。`d3b8d8b`、`3589c05` 复审又发现路径规范化会抹去非法片段，Go 1.23 能把非法主机 `[abcd]` 写入书签，过长的压缩地址会让 Dart 抛出范围异常。
 - **做法**：规范化前检查原始主机、端口、路径和 Unicode 空白，方括号内须是合法 IPv6。把边界值加入[共享样例](shared/protocol/media-examples.json)，用最低支持版和本机 Go、Dart、[Schema 测试](scripts/comic-schema.test.mjs) 对拍。`1049054` 的 [Go 回归](server/internal/hub/comic_test.go)还核对拒绝后无广播、重启后旧书签可用。
-- **计数**：Seen 2× (2026-12-22, 2026-12-23) | 状态：active
+- **插件 HTTP**：`9ac117d` 的双参 POST 把正文里的 `query` 移入 URL，`4fb6de3` 又漏掉已编码的上游输入。请求、跳转、[仓库订阅](client/test/core/plugin/plugin_repository_v2_lazy_install_test.dart)与相对地址在 URI 解析前拒绝原始 `0x00–0x1F` 和 `0x7F`。[运行时测试](client/test/core/plugin/extension_spec_v2_runtime_test.dart)核对零发包及 `{query, page}` 完整入正文。仅含 `body` 和至少一个已知选项的对象才按旧式选项解包，同形正文显式传第三参 `{}`。
+- **转换器**：`9ac117d` 只验脚本会放行客户端拒绝的索引。用[CLI 反例](tools/keiyoushi-converter/test/converter.test.mjs)删除或破坏 `repo` 元数据，断言 `--verify-only` 非零退出，再用[商店联调](client/test/e2e_extension_v2_converter_wiring_test.dart)验证生成物能订阅、安装和执行。
+- **计数**：URL 校验 Seen 2× (2026-12-22, 2026-12-23)，POST 与索引各 Seen 1× (2026-12-23) | 状态：active
 
 ### 真实画布要区分同代次重排与新目标定位
 - **证据**：`933ac57` 的连续小步滚动被吞、缩放后偏移漂移，窄屏还会提前标读。`d3b8d8b` 把图片补齐尺寸和二次缩放当作新目标，清掉了待发手势。
@@ -87,6 +83,13 @@
 
 ## 已固化的 P0 回归（移出活跃清单）
 
+### 每次外发前复核查询范围与封面请求头
+- **证据**：`3d3f1cd` 用[退订回归](client/test/core/e2e_plugin_sync_wiring_test.dart)阻止迟到索引写回。`f8e8a82` 切页后仍会外发收藏词并接受旧漫画结果，`fb2f185` 撤权后仍能点击旧命中。
+- **做法**：目录变更或进入收藏时作废影视、漫画查询和详情，按当前授权过滤扩展命中。外搜只读允许外发的查询，离开收藏时清除本地词。用[隐私回归 P1-3](client/test/features/home/mihon_r2_review_regressions_test.dart)核对两类插件回调和迟到结果，用[撤权回归 P1-2a/b](client/test/features/home/uiux_skeleton_v2_test.dart)核对退订、移除或停用写盘失败后旧命中消失、收藏保留。
+- **成人源**：`9ac117d` 的已安装源仍会收到搜索词，`4fb6de3` 在等待脚本期间关闭 NSFW 仍会分发。[商店、已装列表、浏览与搜索](client/test/features/plugins/extension_review_test.dart)默认隐藏，关闭时清标题、卡片和旧命中。[安装与分发](client/test/core/plugin/plugin_repository_v2_lazy_install_test.dart)拒绝评级冲突，`ensureInstalled` 返回后复核可见性和查询代次，即使关后重开也要断言旧词未交给脚本。
+- **封面**：`9ac117d` 的跨源 302 泄漏私有头，`4fb6de3` 请求失败后同键仍挂在 pending 缓存。详情只继承同源头，逐跳检查并在跨源时去头。加载或解码失败按 URL 与请求头组成的键驱逐。[双源回环](client/test/features/plugins/extension_cover_test.dart)核对同源保留、跨源去头、原键可重试且其他键可复用。
+- **计数**：查询授权 Seen 2× (2026-12-22, 2026-12-23)，封面 Seen 1× (2026-12-23) | 状态：已固化（`4fb6de3`、`16dab89`）
+
 ### Android 冷启先等视口可布局，海报网格独立保证非负宽度
 - **证据**：`7b10447` 在 API 36 模拟器的 `0×0` 预热帧按三列计算 `(0 − 2 × 10) / 3 ≈ −6.7dp`，导致 `Wrap` 挂载中断。筛选后残留三张视频卡，搜索聚焦触发 `_FocusInheritedScope`、`_dependents.isEmpty` 红屏，白屏点击时报 `RenderStack NEEDS-LAYOUT`。仅拦截零尺寸仍漏掉 `10×10` 小正视口。
 - **做法**：按[布局约束](docs/architecture/subsystems/ui-design.md)，宽不足 260dp **或**高不足 120dp 时延后首页布局。各分区共用 `mihonGridLayout`，列间距占满可用宽度时退为单列，剩余宽度下限为 0。[首页回归](client/test/features/home/home_hub_page_test.dart)覆盖三种密度、书架先后恢复、零尺寸与小正视口恢复、筛选和搜索收起。
@@ -109,10 +112,14 @@
 - **回归**：[旧书架](client/test/core/comic/local_comic_test.dart)与[多房凭证](client/test/core/space_credentials_store_test.dart)读取旧标题后再保存新房。[Go 读盘](server/internal/hub/offline_test.go)、[跨房写回](server/internal/hub/store_test.go)与[章节重连](server/internal/hub/comic_test.go)核对标题、45678 ms 进度和原章节锚点。
 - **计数**：Seen 1× (2026-12-23) | 状态：已固化（`29e19b0`、`09af611`、`dd4fce8`、`29013ff`）
 
-### 插件授权、页表与脚本缓存按注册代次隔离
+### 按仓库隔离插件授权，房间发包与本机解析采用同一来源
 - **证据**：`933ac57` 撤权后仍能带请求头取图。`d3b8d8b` 同版本重订后，在途下载可覆盖新脚本，退订清理失败也会留下可执行缓存。
 - **做法**：撤权即失效旧页表与预取。执行脚本和写缓存前在串行区复核注册代次，重新授权前清空残留脚本。[插件测试](client/test/core/plugin/comic_plugin_test.dart)覆盖迟到下载、删除失败后重启重订，[回环联调](client/test/e2e_comic_sync_wiring_test.dart)核对撤权后取图请求数。
-- **计数**：Seen 2× (2026-12-22, 2026-12-23) | 状态：已固化（`d3b8d8b`、`3589c05`）
+- **房间换片**：`92ae19d` 中停用源仍能触发全房切换。提交前复核[内置源与仓库授权](client/test/core/e2e_plugin_sync_wiring_test.dart)及控场权，按[切换器测试](client/test/features/rooms/cross_media_switch_ui_test.dart)在打开详情后停用源，调用旧回调，断言没有 `LOAD_MEDIA`。
+- **授权范围**：`4fb6de3` 安装仓库 B 的插件会重新启用仓库 A 中已停用的同 ID 源。按 `(repoUrl, pluginId)` 隔离[启停权限](client/test/core/plugin/plugin_repository_v2_lazy_install_test.dart)。各中心共享已提交的开关，选源回调归会话持有，防止第二中心覆盖或释放主中心的选择。
+- **旧坐标**：`55c9671` 在等待授权时可能换了首选仓库。缺 `repo_url` 时在串行区内选源并验权。监听器返回后、发送 `LOAD_MEDIA` 前同步复核来源登记代次，旧坐标再查目录代次和首选源。失效时取消并恢复 `ALL_OFFLINE`。[房间联调](client/test/core/e2e_plugin_sync_wiring_test.dart)覆盖排队刷新、多中心释放、取消及回送解析。
+- **旧停用迁移**：`dc567cc` 把核心无记录当作启用，抢在偏好恢复完成前抹掉旧停用项。按空仓库键、旧 ID 键依次读取显式启用、停用或无记录。仅两者都缺失时沿用旧界面选择，串行复读后再迁移。[三态回归](client/test/core/e2e_plugin_sync_wiring_test.dart)暂停首次读取，并覆盖延迟创建、跨服务改开关和重启。
+- **计数**：授权与缓存 Seen 2× (2026-12-22, 2026-12-23)，旧坐标与迁移各 Seen 1× (2026-12-23) | 状态：已固化（`d3b8d8b`、`3589c05`、`16dab89`、`9b9000b`、`bc7e19e`、`005f62b`）
 
 ### 下行展示数据逐条校验，保留有效房间状态
 - **证据**：`933ac57` 中昵称 `reader.png` 触发全房暂离。`d3b8d8b` 中一条过期气泡仍能阻断有效锚点。
