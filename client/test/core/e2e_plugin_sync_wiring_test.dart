@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:cadence_client/core/player/local_player_controller.dart';
 import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
@@ -9,6 +10,7 @@ import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:cadence_client/core/sync/ws_client.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/main.dart' show createPluginHub;
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
@@ -142,11 +144,13 @@ void main() {
 
   void start(
       {bool useRepository = true,
+      ResolveStreamCallback? resolveStream,
       SpaceCredentialsStore credentialsStore = store}) {
     local = LocalPlayerController(
       player: Player(platformPlayer: platform),
-      resolveStream: (_) async =>
-          useRepository ? fail('Unexpected legacy resolver') : source,
+      resolveStream: resolveStream ??
+          ((_) async =>
+              useRepository ? fail('Unexpected legacy resolver') : source),
     );
     platform.controller = local;
     session = SyncSessionController(
@@ -545,6 +549,195 @@ void main() {
     expect(prefs.getString(key), contains('"version":"2"'));
     expect(requests, [repo, script, repo, repo, script]);
     expect((await restored.checkForUpdates()).updates, isEmpty);
+  });
+
+  void serveV2Video() {
+    final manifest = {
+      'schemaVersion': 2,
+      'id': pluginId,
+      'name': 'Demo',
+      'version': '1.0',
+      'mediaType': 'video',
+      'lang': 'en',
+      'nsfw': false,
+      'capabilities': ['search', 'detail', 'streams'],
+    };
+    final bytes = utf8.encode('''
+      globalThis.manifest = ${jsonEncode(manifest)};
+      globalThis.search = async () => ({items:[],hasNextPage:false});
+      globalThis.getDetail = async () => ({});
+      globalThis.getStream = async () => ({url:"https://cdn.test/movie.m3u8",
+        format:"hls",httpHeaders:${jsonEncode(headers)}});
+    ''');
+    final index = jsonEncode({
+      'schemaVersion': 2,
+      'repo': {'id': 'test', 'name': 'Test'},
+      'plugins': [
+        {
+          ...manifest,
+          'scriptUrl': 'video.js',
+          'sha256': sha256.convert(bytes).toString()
+        },
+      ],
+    });
+    dio.interceptors.insert(0,
+        InterceptorsWrapper(onRequest: (options, handler) {
+      final url = options.uri.toString();
+      requests.add(url);
+      final data = switch (url) {
+        repo => index,
+        script => bytes,
+        _ => fail('Unexpected network request: $url'),
+      };
+      handler.resolve(
+          Response(requestOptions: options, statusCode: 200, data: data));
+    }));
+  }
+
+  final legacy = SharedMediaDescriptor.fromJson(
+      Map<String, dynamic>.from(coordinates)..remove('repo_url'));
+  const unavailable = '视频源不可用，请检查订阅或启用该扩展';
+  for (final schema in [1, 2]) {
+    for (final promote in [false, true]) {
+      test(
+          'legacy video v$schema blocks disabled source on ${promote ? "promotion" : "direct load"}',
+          () async {
+        if (schema == 2) serveV2Video();
+        final hub = createPluginHub(repository);
+        addTearDown(hub.dispose);
+        start(resolveStream: hub.resolveStream);
+        addTearDown(finish);
+        final plugin = (await hub.subscribeRepository(repo)).single;
+        if (schema == 2) await hub.installPlugin(plugin);
+        if (promote) {
+          await session.loadMedia(legacy);
+          expect(platform.opened.single.httpHeaders, headers);
+          expect(local.currentMedia!.repoUrl, isEmpty);
+        } else {
+          expect((await hub.resolveStream(legacy)).headers, headers);
+        }
+        await hub.setPluginEnabled(plugin, false);
+        await expectLater(
+            hub.resolveStream(legacy), throwsA(isA<PluginDisabledError>()));
+        session.attachSpace(room, promoteCurrentPlayback: promote);
+        socket.receive('ROOM_SNAPSHOT', {'space_kind': 'DUO_PRIVATE'});
+        await Future<void>.delayed(Duration.zero);
+        expect(session.canControlRoom, isTrue);
+        if (!promote) await session.loadMedia(legacy);
+        expect(socket.sent.where((event) => event.$1 == 'LOAD_MEDIA'), isEmpty);
+        expect(session.latestNotice, unavailable);
+        await hub.setPluginEnabled(plugin, true);
+        await session.loadMedia(legacy);
+        expect(socket.sent.single.$1, 'LOAD_MEDIA');
+        expect(requests, [repo, script]);
+      });
+    }
+  }
+
+  test('legacy video uses the local source before a same-ID subscription',
+      () async {
+    final hub = createPluginHub(repository);
+    addTearDown(hub.dispose);
+    start(resolveStream: hub.resolveStream);
+    addTearDown(finish);
+    session.attachSpace(room);
+    await session.loadMedia(legacy);
+    expect(socket.sent, isEmpty);
+    expect(session.latestNotice, unavailable);
+    final remote = (await hub.subscribeRepository(repo)).single;
+    final imported =
+        await hub.importLocalPlugin(id: 'demo', name: 'Demo', code: '''
+      globalThis.manifest = {id:"demo",name:"Demo",version:"1",type:"video"};
+      globalThis.search = async () => [];
+      globalThis.getDetail = async () => ({});
+      globalThis.getPlayUrl = async () => ({url:"https://cdn.test/local.mp4",format:"mp4"});
+    ''');
+    await hub.setPluginEnabled(imported, false);
+    await expectLater(
+        hub.resolveStream(legacy), throwsA(isA<PluginDisabledError>()));
+    await session.loadMedia(legacy);
+    expect(socket.sent, isEmpty);
+    await hub.setPluginEnabled(imported, true);
+    await hub.setPluginEnabled(remote, false);
+    expect((await hub.resolveStream(legacy)).url, 'https://cdn.test/local.mp4');
+    await session.loadMedia(legacy);
+    expect(socket.sent.single.$1, 'LOAD_MEDIA');
+    expect(requests, [repo]);
+  });
+
+  test(
+      'legacy video follows subscription order when two repositories share an ID',
+      () async {
+    const other = 'https://z.test/index.json';
+    dio.interceptors.insert(0,
+        InterceptorsWrapper(onRequest: (options, handler) {
+      if (options.uri.toString() != other) return handler.next(options);
+      handler.resolve(Response(
+          requestOptions: options,
+          statusCode: 200,
+          data:
+              '{"plugins":[{"id":"demo","name":"Other","version":"1","type":"video","script_url":"video.js"}]}'));
+    }));
+    final hub = createPluginHub(repository);
+    addTearDown(hub.dispose);
+    start(resolveStream: hub.resolveStream);
+    addTearDown(finish);
+    session.attachSpace(room);
+    await hub.subscribeRepository(repo);
+    final latest = (await hub.subscribeRepository(other)).single;
+    await hub.setPluginEnabled(latest, false);
+    final standalone = PluginRepositoryService(dio: dio, storage: storage);
+    addTearDown(standalone.dispose);
+    await expectLater(standalone.checkPlaybackAuthorization(legacy),
+        throwsA(isA<RepositoryNotSubscribedError>()));
+    await expectLater(
+        hub.resolveStream(legacy), throwsA(isA<PluginDisabledError>()));
+    await session.loadMedia(legacy);
+    expect(socket.sent, isEmpty);
+    expect(session.latestNotice, unavailable);
+    await hub.removeRepository(other);
+    await standalone.checkPlaybackAuthorization(legacy);
+    await session.loadMedia(legacy);
+    expect(socket.sent.single.$1, 'LOAD_MEDIA');
+    expect(requests, [repo]);
+  });
+
+  test('legacy video ID-only enablement includes the built-in across restart',
+      () async {
+    const builtIn = PluginHubController.builtInDemoManifest;
+    pluginId = builtIn.id;
+    final hub = createPluginHub(repository);
+    addTearDown(hub.dispose);
+    final remote = (await hub.subscribeRepository(repo)).single;
+    await hub.setPluginEnabled(builtIn, false);
+    final reopened = PluginRepositoryService(dio: dio, storage: storage);
+    addTearDown(reopened.dispose);
+    for (final service in [repository, reopened]) {
+      expect(await service.isPluginEnabled(pluginId, repoUrl: ''), isFalse);
+      expect(await service.isPluginEnabled(pluginId, repoUrl: repo), isTrue);
+      expect(await service.isPluginEnabled(pluginId), isFalse);
+    }
+    start(resolveStream: hub.resolveStream);
+    addTearDown(finish);
+    session.attachSpace(room);
+    final demo = SharedMediaDescriptor.fromJson({
+      ...legacy.toJson(),
+      'plugin_id': pluginId,
+      'ep_id': 'bbb_demo_ep1',
+    });
+    await session.loadMedia(demo);
+    expect(socket.sent, isEmpty);
+    await hub.setPluginEnabled(builtIn, true);
+    await hub.setPluginEnabled(remote, false);
+    expect(await reopened.isPluginEnabled(pluginId), isFalse);
+    await hub.resolveStream(demo);
+    await session.loadMedia(demo);
+    expect(socket.sent.single.$1, 'LOAD_MEDIA');
+    await hub.setPluginEnabled(remote, true);
+    expect(await reopened.isPluginEnabled(pluginId), isTrue);
+    await hub.setPluginEnabled(remote, false);
+    await hub.removeRepository(repo);
+    expect(await reopened.isPluginEnabled(pluginId), isTrue);
   });
 
   test('room submission checks the current built-in and repository permissions',

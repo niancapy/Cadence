@@ -103,6 +103,9 @@ class PluginRepositoryService extends ChangeNotifier {
   final SharedPreferencesAsync _storage;
   final bool _ownsDio;
 
+  // Only the hub knows the user's subscription order for legacy video IDs.
+  String? Function(String pluginId)? legacyVideoRepo;
+
   PluginRepositoryService({Dio? dio, SharedPreferencesAsync? storage})
       : _dio = dio ??
             Dio(BaseOptions(
@@ -412,10 +415,14 @@ class PluginRepositoryService extends ChangeNotifier {
     if (repoUrl != null) return settings[_repoKey(repoUrl)] ?? fallback;
     // An ID-only read must not report success for a partially disabled ID.
     if (settings.values.every((value) => value == fallback)) return fallback;
-    final matches = (await listCatalogPlugins()).where((p) => p.id == pluginId);
-    return matches.isEmpty
+    final sources = [
+      if (pluginId == PluginManifest.builtInDemoId) '',
+      for (final plugin in await listCatalogPlugins())
+        if (plugin.id == pluginId) plugin.repoUrl,
+    ];
+    return sources.isEmpty
         ? settings.values.every((value) => value)
-        : matches.every((p) => settings[p.repoUrl] ?? fallback);
+        : sources.every((repo) => settings[repo] ?? fallback);
   }
 
   Future<void> _requireEnabled(String repoUrl, String pluginId) async {
@@ -588,11 +595,26 @@ class PluginRepositoryService extends ChangeNotifier {
 
   /// Room submissions and stream reuse need authorization without script execution.
   Future<void> checkPlaybackAuthorization(SharedMediaDescriptor media) async {
-    if (media.repoUrl.isEmpty) {
-      await _serialized(() => _requireEnabled(media.repoUrl, media.pluginId));
-      return;
+    final id = media.pluginId;
+    var repo = media.repoUrl;
+    if (repo.isEmpty) {
+      if (id == PluginManifest.builtInDemoId) {
+        await _serialized(() => _requireEnabled('', id));
+        return;
+      }
+      final lookup = legacyVideoRepo;
+      final source = lookup == null ? await _catalogVideoRepo(id) : lookup(id);
+      if (source == null) throw RepositoryNotSubscribedError();
+      repo = source;
     }
-    await _authorization(media.repoUrl, media.pluginId, 'video');
+    await _authorization(repo, id, 'video');
+  }
+
+  Future<String?> _catalogVideoRepo(String id) async {
+    final matches = (await listCatalogPlugins()).where((p) => p.id == id);
+    if (matches.any((p) => p.isLocalCustom)) return PluginManifest.localRepoUrl;
+    // Without the hub, never guess between subscriptions by storage key order.
+    return matches.singleOrNull?.repoUrl;
   }
 
   Future<PluginManifest> checkComicAuthorization({

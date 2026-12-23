@@ -302,7 +302,7 @@ class PluginHubController extends ChangeNotifier {
   static const String localPluginRepoUrl = 'local://custom';
 
   static const PluginManifest builtInDemoManifest = PluginManifest(
-    id: 'mock_vod_demo',
+    id: PluginManifest.builtInDemoId,
     name: '公开测试流演示源',
     version: '1.1.0',
     type: 'video',
@@ -377,6 +377,7 @@ class PluginHubController extends ChangeNotifier {
         _readOnlyDio = readOnlyHttpClient,
         _prefsProvider = prefsProvider ?? SharedPreferences.getInstance {
     _roomInstalls = repositoryService?.roomInstalls.listen(_onRoomInstall);
+    repositoryService?.legacyVideoRepo = _legacyVideoRepo;
   }
 
   void _onRoomInstall(PluginManifest plugin) {
@@ -390,7 +391,9 @@ class PluginHubController extends ChangeNotifier {
   PluginRepositoryService get repositoryService {
     final existing = _repositoryService;
     if (existing != null) return existing;
-    final created = PluginRepositoryService()..showNsfw = _showNsfw;
+    final created = PluginRepositoryService()
+      ..showNsfw = _showNsfw
+      ..legacyVideoRepo = _legacyVideoRepo;
     _roomInstalls = created.roomInstalls.listen(_onRoomInstall);
     _repositoryService = created;
     _ownsRepositoryService = true;
@@ -1845,7 +1848,9 @@ class PluginHubController extends ChangeNotifier {
   /// subscribed QuickJS plugins, updating [resolveState] so `WatchPage` can
   /// display alignment & retry UI.
   Future<PlayStreamSource> resolveStream(SharedMediaDescriptor descriptor) async {
-    final effectiveRepo = _resolveRepoUrlFor(descriptor);
+    final effectiveRepo = descriptor.repoUrl.isEmpty
+        ? _legacyVideoRepo(descriptor.pluginId) ?? ''
+        : descriptor.repoUrl;
 
     // Built-in offline demo source (zero server / zero subscription required)
     if (effectiveRepo.isEmpty && descriptor.pluginId == builtInDemoManifest.id) {
@@ -1991,20 +1996,17 @@ class PluginHubController extends ChangeNotifier {
     }
   }
 
-  String _resolveRepoUrlFor(SharedMediaDescriptor descriptor) {
-    if (descriptor.repoUrl.trim().isNotEmpty) {
-      return descriptor.repoUrl.trim();
-    }
-    if (descriptor.pluginId == builtInDemoManifest.id) return '';
-    if (_localPlugins.any((p) => p.manifest.id == descriptor.pluginId)) {
+  String? _legacyVideoRepo(String pluginId) {
+    if (pluginId == builtInDemoManifest.id) return '';
+    if (_localPlugins.any((p) => p.manifest.id == pluginId)) {
       return localPluginRepoUrl;
     }
     for (final repo in _repositories) {
-      if (repo.plugins.any((p) => p.id == descriptor.pluginId)) {
+      if (repo.plugins.any((p) => p.id == pluginId)) {
         return repo.repoUrl;
       }
     }
-    return '';
+    return null;
   }
 
   /// Extracts the statically declared `manifest.id` string literal from a JS
@@ -2247,6 +2249,9 @@ class PluginHubController extends ChangeNotifier {
   @override
   void dispose() {
     _roomInstalls?.cancel();
+    if (_repositoryService?.legacyVideoRepo == _legacyVideoRepo) {
+      _repositoryService?.legacyVideoRepo = null;
+    }
     if (_ownsRepositoryService) {
       _repositoryService?.dispose();
     }

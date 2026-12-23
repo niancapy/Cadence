@@ -34,7 +34,7 @@ SDK 调用失败会拒绝 Promise。加载失败清空当前清单。宿主校�
 | 方法 | 行为 |
 | --- | --- |
 | `listPlugins()` | 返回已订阅索引内的所有清单和本地导入清单，包含禁用和待下载的插件。 |
-| `setPluginEnabled(pluginId, enabled, repoUrl: ...)`、`isPluginEnabled(pluginId, repoUrl: ...)` | 界面和运行时按仓库地址与 ID 区分授权。旧版按 ID 保存的布尔值作为未单独配置仓库的默认值。省略 `repoUrl` 写入时统一设置该 ID，读取时同 ID 的已知来源须全部启用。禁用后聚合搜索跳过该来源，共看解析抛出 `PluginDisabledError`。v2 用户主动卸载后重装，验证登记成功仅恢复当前仓库的授权。 |
+| `setPluginEnabled(pluginId, enabled, repoUrl: ...)`、`isPluginEnabled(pluginId, repoUrl: ...)` | 界面和运行时按仓库地址与 ID 区分授权。旧版按 ID 保存的布尔值作为未单独配置仓库的默认值。省略 `repoUrl` 写入时统一设置该 ID，读取时同 ID 的已知来源（含空仓库键的内置源、本地导入和订阅源）须全部启用。禁用后聚合搜索跳过该来源，共看解析抛出 `PluginDisabledError`。v2 用户主动卸载后重装，验证登记成功仅恢复当前仓库的授权。 |
 | `importLocalPlugin(id:, name:, version:, sourceCode:)` | 在 QuickJS 校验可信脚本。ID 允许字母、数字、下划线、短横线和分段用的点，禁止媒体直链标识。脚本可省略清单，已有清单须与输入匹配。通过后一次写入清单和脚本，返回 `isLocalCustom == true` 的清单。同 ID 再导入可替换本地版本，校验失败保留原件。 |
 | `unsubscribe(repoUrl)` | 先撤销仓库授权，再清理该仓库各版本的脚本缓存。清理失败时片源中心按核心登记移除仓库并提示错误。重新登记前串行抹除该仓库所有残留脚本，空值按缓存缺失处理，抹除失败则中止登记。后续安装和共看解析抛出 `RepositoryNotSubscribedError`。 |
 | `removeLocalPlugin(pluginId)` | 删除本地清单和脚本，后续点播提示重新导入。两种移除操作均保留 SDK 用户数据和按仓库与 ID 记录的启停偏好。 |
@@ -46,6 +46,7 @@ SDK 调用失败会拒绝 Promise。加载失败清空当前清单。宿主校�
 
 ## 逻辑坐标与缺源对齐
 - 独看按搜索、详情、选集、解析顺序执行。共看时 `LOAD_MEDIA` 只传 `plugin_id`、`repo_url`、`media_id`、`line_index`、`ep_id`、`title`、`start_position_ms` 和可选展示字段 `episode_title`。解析和热升级发送前均按[服务端规则](sync-server.md)检查三个逻辑标识，拦截空值和直链。
+- 旧视频坐标省略 `repo_url` 时，播放、房间换片和独看转房间按内置源、本地导入、插件中心订阅列表的顺序选取首个同 ID 来源。房间发包前由核心复核该来源的启停和登记状态。来源缺失、停用或已卸载时拦截发送，禁止跳到同名来源。单独使用仓库服务且缺少插件中心的订阅顺序时，多个同名订阅需显式指定仓库。
 - [仓库服务](../../../client/lib/core/plugin/plugin_repository_service.dart)的 `subscribe(repoUrl)` 由本机显式订阅或刷新 HTTPS 索引。同一规范化仓库地址只接受最新订阅请求的响应，退订立即作废在途请求，写盘前在串行区内复核请求代数。脚本须同源，下载禁用重定向。索引包含重复 ID、缺失字段或无效地址时保留上次有效订阅。
 - `ensureInstalled(repoUrl: ..., pluginId: ...)` 统一检查启用状态。`local://custom` 核对本机登记 ID，远端仓库按订阅快照、插件 ID、版本与脚本地址复用本机缓存，缺失时下载。安装和升级在下载前记录登记代次，在串行区内、执行脚本及写缓存前复核授权和代次。同版本退订重订也会使旧下载失效。漫画解析返回前再次复核。调用方负责对返回的运行时执行 `dispose()`。
 - [播放与同步](player-sync-client.md)通过 `PluginRepositoryService.resolve(SharedMediaDescriptor)` 自动安装已订阅的缺失插件、调用 `getPlayUrl` 并释放上下文。未订阅时抛出 `RepositoryNotSubscribedError`（兼容 `StateError`），订阅须由本机明确发起。安装或解析失败时会话上报暂离，只有成功定位和暂停后才可发送 `CLIENT_READY`。注入方负责释放仓库服务。
