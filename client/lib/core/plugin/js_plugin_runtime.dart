@@ -9,6 +9,9 @@ import 'package:quickjs_engine/quickjs_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xpath_selector_html_parser/xpath_selector_html_parser.dart';
 
+import '../comic/comic_models.dart' as comic;
+import 'plugin_html.dart';
+import 'plugin_http.dart';
 import 'plugin_models.dart';
 
 class JsPluginRuntime {
@@ -16,12 +19,15 @@ class JsPluginRuntime {
   final bool _ownsDio;
   final SharedPreferencesAsync _storage;
   QuickJsRuntime2? _js;
+  PluginHtml? _html;
+  final bool Function()? isAuthorized;
   PluginManifest? _manifest;
   late List<String> _storageScope;
 
   PluginManifest? get manifest => _manifest;
 
-  JsPluginRuntime({Dio? dio, SharedPreferencesAsync? storage})
+  JsPluginRuntime(
+      {Dio? dio, SharedPreferencesAsync? storage, this.isAuthorized})
       : _storage = storage ?? SharedPreferencesAsync(),
         _ownsDio = dio == null,
         _dio = dio ??
@@ -33,6 +39,10 @@ class JsPluginRuntime {
   Future<PluginManifest> loadPluginScript(String jsCode,
       {String repoUrl = '', PluginManifest? registration}) async {
     _closeScript();
+    if (registration != null &&
+        !const ['video', 'comic'].contains(registration.type)) {
+      throw const FormatException('Reserved extension type');
+    }
     final js = QuickJsRuntime2(
       memoryLimit: 64 * 1024 * 1024,
       // The engine's default logger prints arbitrary plugin data, including URLs.
@@ -57,20 +67,38 @@ class JsPluginRuntime {
       }
       final declared = PluginManifest.validated(data,
           repoUrl: registration?.repoUrl ?? repoUrl);
+      if (!const ['video', 'comic'].contains(declared.type)) {
+        throw const FormatException('Reserved extension type');
+      }
       if (registration != null &&
-          (declared.id != registration.id ||
+          (declared.schemaVersion != registration.schemaVersion ||
+              declared.id != registration.id ||
               declared.name != registration.name ||
               declared.version != registration.version ||
               declared.type != registration.type)) {
         throw const FormatException('Plugin manifest differs from index');
       }
-      final resolver =
-          declared.type == 'comic' ? 'getChapterPages' : 'getPlayUrl';
-      _evaluate('''
-        if (typeof globalThis.search !== 'function' ||
-            typeof globalThis.getDetail !== 'function' ||
-            typeof globalThis.$resolver !== 'function') throw Error('Missing plugin exports');
-      ''');
+      final capabilities = {
+        ...declared.capabilities,
+        ...?registration?.capabilities
+      };
+      const methods = {
+        'popular': 'getPopular',
+        'latest': 'getLatest',
+        'search': 'search',
+        'detail': 'getDetail',
+        'pages': 'getChapterPages',
+        'streams': 'getStream'
+      };
+      for (final capability in capabilities) {
+        final method = methods[capability]!;
+        final fallback = capability == 'streams'
+            ? "&& typeof globalThis.getPlayUrl !== 'function'"
+            : '';
+        _evaluate(
+            "if (typeof globalThis.$method !== 'function' $fallback) throw Error('Missing plugin export')");
+      }
+      _html = PluginHtml();
       // Standalone callers have no trusted registration and cannot share its keys.
       _storageScope = registration == null
           ? ['standalone', repoUrl, declared.id]
@@ -95,8 +123,11 @@ class JsPluginRuntime {
     final id = args['id'] as int;
     String reply;
     try {
-      if (_js != js || _manifest == null) throw StateError('Plugin not loaded');
+      if (_js != js || _manifest == null || isAuthorized?.call() == false) {
+        throw StateError('Plugin not loaded');
+      }
       final value = await _handle(method, args['params']);
+      if (isAuthorized?.call() == false) throw StateError('Plugin revoked');
       reply = jsonEncode({'value': value});
     } on Exception catch (error) {
       reply = jsonEncode({'error': '$method failed (${error.runtimeType})'});
@@ -113,60 +144,106 @@ class JsPluginRuntime {
   Future<Object> _handle(String method, Map<String, dynamic> params) async {
     switch (method) {
       case 'http.request':
-        final url = pluginHttpUri(params['url']);
-        final resp = await _dio.request<String>(
-          url.toString(),
-          data: params['body'],
-          queryParameters: params['query'] as Map<String, dynamic>?,
-          options: Options(
-            method: (params['method'] as String? ?? 'GET').toUpperCase(),
-            headers: pluginHeaders(params['headers']),
-            responseType: ResponseType.plain,
-            validateStatus: (_) => true,
-          ),
-        );
-        return {
-          'status': resp.statusCode,
-          'body': resp.data ?? '',
-          'headers': resp.headers.map.map((k, v) => MapEntry(k, v.join(','))),
-        };
+        return pluginRequest(_dio, _manifest!, params);
+      case 'html.parse':
+        return _html!.parse(params);
+      case 'html.query':
+        return _html!.query(params);
       case 'html.xpath':
         final doc = html_parser.parse(params['html'] as String);
         final result = HtmlXPath.node(doc).query(params['expr'] as String);
         return result.attrs.map((e) => e ?? '').toList();
       case 'crypto.md5':
         return md5.convert(utf8.encode(params['text'] as String)).toString();
-      case 'crypto.base64Encode':
-        return base64Encode(utf8.encode(params['text'] as String));
+      case 'crypto.sha256':
+        return sha256.convert(utf8.encode(params['text'] as String)).toString();
+      case 'crypto.hmacSha256':
+        return Hmac(sha256, utf8.encode(params['key'] as String))
+            .convert(utf8.encode(params['text'] as String))
+            .toString();
+      case 'crypto.base64UrlEncode':
+        return base64Url
+            .encode(utf8.encode(params['text'] as String))
+            .replaceAll('=', '');
+      case 'crypto.base64UrlDecode':
+        return utf8.decode(
+            base64Url.decode(base64Url.normalize(params['text'] as String)));
       case 'crypto.base64Decode':
         return utf8.decode(base64Decode(params['text'] as String));
+      case 'crypto.base64Encode':
+        return base64Encode(utf8.encode(params['text'] as String));
+      case 'storage.remove':
       case 'storage.get':
       case 'storage.set':
         final key = jsonEncode([..._storageScope, params['key'] as String]);
         if (method == 'storage.get') return await _storage.getString(key) ?? '';
-        await _storage.setString(key, params['value'] as String);
+        if (method == 'storage.remove') {
+          await _storage.remove(key);
+        } else {
+          await _storage.setString(key, params['value'] as String);
+        }
         return 'ok';
       default:
         throw UnsupportedError('Unknown SDK method');
     }
   }
 
-  Future<List<MediaSearchItem>> search(String keyword, {int page = 1}) async {
-    final comic = _manifest?.type == 'comic';
-    if (comic && page < 1) throw const FormatException('Invalid search page');
-    return _call('search', [keyword, page], (data) {
-      return (data as List).map((item) {
-        final hit = MediaSearchItem.fromJson(item);
-        if (comic) logicalComicId(hit.mediaId);
-        return hit;
-      }).toList();
+  bool get _v2 => _manifest?.schemaVersion == 2;
+
+  Future<List<MediaSearchItem>> search(String keyword, {int page = 1}) async =>
+      (await searchPage(keyword, page: page)).items;
+
+  Future<MediaPageResult> searchPage(String keyword,
+          {int page = 1, Map<String, Object?> filters = const {}}) =>
+      _page('search', page, [keyword, page, if (_v2) filters]);
+
+  Future<MediaPageResult> getPopular({int page = 1}) =>
+      _page('getPopular', page, [page]);
+  Future<MediaPageResult> getLatest({int page = 1}) =>
+      _page('getLatest', page, [page]);
+
+  Future<MediaPageResult> _page(
+      String method, int page, List<Object> args) async {
+    if (page < 1) throw const FormatException('Invalid page');
+    if ((method == 'getPopular' && _manifest?.supportsPopular != true) ||
+        (method == 'getLatest' && _manifest?.supportsLatest != true)) {
+      throw StateError('Undeclared plugin capability');
+    }
+    return _call(method, args, (data) {
+      final legacy = !_v2 && data is List;
+      if (!legacy && data is! Map) {
+        throw const FormatException('Invalid media page');
+      }
+      final rows = legacy ? data : data['items'] as List;
+      final items = <MediaSearchItem>[];
+      for (final row in rows) {
+        final hit = MediaSearchItem.fromJson(row);
+        if (_v2) {
+          comic.comicId(row['mediaId']);
+        } else if (_manifest?.type == 'comic') {
+          logicalComicId(hit.mediaId);
+        }
+        items.add(hit);
+      }
+      return MediaPageResult(
+          items: items,
+          hasNextPage: legacy ? false : data['hasNextPage'] as bool);
     });
   }
 
   Future<ComicDetail> getComicDetail(String comicId) async {
     if (_manifest?.type != 'comic') throw StateError('Expected comic plugin');
-    return _call('getDetail', [logicalComicId(comicId)],
-        (data) => ComicDetail.fromJson(data));
+    return _call(
+        'getDetail', [_v2 ? comic.comicId(comicId) : logicalComicId(comicId)],
+        (data) {
+      final detail = ComicDetail.fromJson(data);
+      if (_v2) {
+        for (final chapter in detail.chapters) {
+          comic.comicId(chapter.chapterId);
+        }
+      }
+      return detail;
+    });
   }
 
   Future<List<ComicPage>> getChapterPages(
@@ -175,9 +252,10 @@ class JsPluginRuntime {
     if (plugin == null || plugin.type != 'comic') {
       throw StateError('Expected comic plugin');
     }
-    final ids = [logicalComicId(comicId), logicalComicId(chapterId)];
+    final validate = _v2 ? comic.comicId : logicalComicId;
+    final ids = [validate(comicId), validate(chapterId)];
     // A one-argument SDK export uses a globally unique chapter ID.
-    final chapterOnly =
+    final chapterOnly = !_v2 &&
         _evaluate('globalThis.getChapterPages.length').stringResult == '1';
     return _call('getChapterPages', chapterOnly ? [chapterId] : ids,
         (data) => ComicPage.parsePages(data, pluginId: plugin.id));
@@ -185,35 +263,63 @@ class JsPluginRuntime {
 
   Future<MediaDetail> getDetail(String mediaId) async {
     if (_manifest?.type == 'comic') throw StateError('Expected video plugin');
-    return _call('getDetail', [mediaId], (data) => MediaDetail.fromJson(data));
+    return _call('getDetail', [_v2 ? comic.comicId(mediaId) : mediaId], (data) {
+      final detail = MediaDetail.fromJson(data);
+      if (_v2) {
+        for (final line in detail.lines) {
+          for (final episode in line.episodes) {
+            comic.comicId(episode.epId);
+          }
+        }
+      }
+      return detail;
+    });
   }
 
-  Future<PlayStreamSource> getPlayUrl(String epId) async {
+  Future<PlayStreamSource> getStream(String mediaId, String epId) =>
+      getPlayUrl(epId, mediaId: mediaId);
+
+  Future<PlayStreamSource> getPlayUrl(String epId, {String? mediaId}) async {
     if (_manifest?.type == 'comic') throw StateError('Expected video plugin');
+    if (_v2) {
+      comic.comicId(epId);
+      if (mediaId != null) comic.comicId(mediaId);
+    }
+    if (_manifest != null &&
+        _evaluate("typeof globalThis.getStream").stringResult == 'function') {
+      return _call('getStream', [comic.comicId(mediaId), epId],
+          (data) => PlayStreamSource.fromJson(data));
+    }
     return _call('getPlayUrl', [logicalEpisodeId(epId)],
         (data) => PlayStreamSource.fromJson(data));
   }
 
   Future<T> _call<T>(
       String method, List<Object> args, T Function(dynamic) parse) async {
-    if (_manifest == null) throw StateError('Plugin not loaded');
+    if (_manifest == null || isAuthorized?.call() == false) {
+      throw StateError('Plugin not loaded');
+    }
+    final context = _js;
     final result = _evaluate('''
       (async () => JSON.stringify(await globalThis.$method(...${jsonEncode(args)})))()
     ''');
     try {
       final raw = await (result.rawResult as Future)
           .timeout(const Duration(seconds: 30));
+      if (_js != context || isAuthorized?.call() == false) {
+        throw StateError('Plugin revoked');
+      }
       return parse(jsonDecode(raw as String));
     } on TypeError {
       throw FormatException('Invalid $method result');
     } on FormatException catch (error) {
       // Parser diagnostics can include source bytes or signed image URLs.
-      if (_manifest?.type == 'comic' && error.source != null) {
+      if ((_v2 || _manifest?.type == 'comic') && error.source != null) {
         throw FormatException('Invalid $method result');
       }
       rethrow;
     } on JSError catch (error) {
-      if (_manifest?.type == 'comic') throw StateError('$method failed');
+      if (_v2 || _manifest?.type == 'comic') throw StateError('$method failed');
       throw StateError('$method failed: ${error.message}');
     }
   }
@@ -222,6 +328,7 @@ class JsPluginRuntime {
     final js = _js;
     if (js == null) return;
     _manifest = null;
+    _html = null;
     _js = null;
     JavascriptRuntime.channelFunctionsRegistered
         .remove(js.getEngineInstanceId());
@@ -255,21 +362,66 @@ const _sdk = r'''
         send('cadence_host', stringify({id, method, params}));
       });
     }
+    function selectors(doc, node) {
+      const query = (css, options) => call('html.query', {doc, node, css, ...options});
+      function element(e) {
+        const key = name => String(name).toLowerCase();
+        return {
+          ...selectors(doc, e.node),
+          tag: e.tag, text: () => e.text, ownText: () => e.own,
+          html: () => e.html, outerHtml: () => e.outer, data: () => e.data,
+          attr: name => Object.hasOwn(e.attrs,key(name)) ? e.attrs[key(name)] : '',
+          hasAttr: name => Object.hasOwn(e.attrs,key(name)),
+          absUrl: name => Object.hasOwn(e.urls,key(name)) ? e.urls[key(name)] : ''
+        };
+      }
+      return {
+        select: async css => (await query(css)).map(element),
+        selectFirst: async css => {
+          const [e] = await query(css,{first:true});
+          return e ? element(e) : null;
+        },
+        extract: (css, fields) => query(css,{fields})
+      };
+    }
     globalThis.sdk = {
       http: {
         request: opts => call('http.request', opts),
         get: (url, headers = {}) => call('http.request', {url, method: 'GET', headers}),
         post: (url, body, headers = {}) => call('http.request', {url, method: 'POST', body, headers})
       },
-      html: {xpath: (html, expr) => call('html.xpath', {html, expr})},
+      html: {
+        xpath: (html, expr) => call('html.xpath', {html, expr}),
+        parse: async (html, baseUrl) => selectors(await call('html.parse',{html,baseUrl}))
+      },
       crypto: {
+        sha256: text => call('crypto.sha256', {text}),
+        hmacSha256: (key,text) => call('crypto.hmacSha256', {key,text}),
+        base64UrlEncode: text => call('crypto.base64UrlEncode', {text}),
+        base64UrlDecode: text => call('crypto.base64UrlDecode', {text}),
         md5: text => call('crypto.md5', {text}),
         base64Encode: text => call('crypto.base64Encode', {text}),
         base64Decode: text => call('crypto.base64Decode', {text})
       },
       storage: {
+        remove: key => call('storage.remove', {key}),
         get: key => call('storage.get', {key}),
         set: (key, value) => call('storage.set', {key, value})
+      }
+    };
+    globalThis.cadence = {
+      ...sdk,
+      http: {
+        request: sdk.http.request,
+        get: (url, options) => call('http.request', {...options,url,method:'GET'}),
+        post(url, body, options) {
+          if (options === undefined && body && typeof body === 'object' &&
+              ['body','headers','query','timeoutMs','followRedirects'].some(k => Object.hasOwn(body,k))) {
+            options = body;
+            body = options.body;
+          }
+          return call('http.request', {...options,url,body,method:'POST'});
+        }
       }
     };
   })(sendMessage);

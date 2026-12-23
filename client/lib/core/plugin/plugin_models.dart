@@ -1,9 +1,12 @@
 import 'dart:convert';
 
+import '../comic/comic_models.dart' show comicId, comicText;
+
 Uri pluginHttpUri(Object? value) {
   final uri = value is String ? Uri.tryParse(value) : null;
   if (uri == null ||
       !['http', 'https'].contains(uri.scheme) ||
+      RegExp(r'^[^:]+://@|[\r\n\\]').hasMatch(value as String) ||
       uri.host.isEmpty ||
       uri.userInfo.isNotEmpty) {
     throw const FormatException('Invalid plugin HTTP URL');
@@ -40,6 +43,21 @@ class PluginManifest {
   final String version;
   final String type; // video | audio | comic | novel
   final String repoUrl;
+  final int schemaVersion;
+  final String lang;
+  final bool nsfw;
+  final String contentWarning;
+  final String baseUrl;
+  final String iconUrl;
+  final List<String> mirrors;
+  final List<String> capabilities;
+  final String sha256;
+  final Map<String, Object?>? origin;
+  final String description;
+
+  String get mediaType => type;
+  bool get supportsPopular => capabilities.contains('popular');
+  bool get supportsLatest => capabilities.contains('latest');
 
   bool get isLocalCustom => repoUrl == localRepoUrl;
 
@@ -49,22 +67,46 @@ class PluginManifest {
     required this.version,
     required this.type,
     this.repoUrl = '',
-  });
+    this.schemaVersion = 1,
+    this.lang = 'all',
+    this.nsfw = false,
+    this.contentWarning = 'safe',
+    this.baseUrl = '',
+    this.iconUrl = '',
+    this.mirrors = const [],
+    List<String>? capabilities,
+    this.sha256 = '',
+    this.origin,
+    this.description = '',
+  }) : capabilities = capabilities ??
+            (type == 'comic'
+                ? const ['search', 'detail', 'pages']
+                : const ['search', 'detail', 'streams']);
 
   factory PluginManifest.fromJson(Map<String, dynamic> json,
       {String repoUrl = ''}) {
+    if (json.containsKey('mediaType') &&
+        json.containsKey('type') &&
+        json['mediaType'] != json['type']) {
+      throw const FormatException('Conflicting plugin type');
+    }
+    if (json.containsKey('schemaVersion') && json['schemaVersion'] != 1) {
+      return PluginManifest.validated(json,
+          repoUrl:
+              repoUrl.isEmpty ? json['repo_url'] as String? ?? '' : repoUrl);
+    }
     return PluginManifest(
       id: json['id'] as String,
       name: json['name'] as String,
       version: json['version'] as String? ?? '1.0.0',
-      type: json['type'] as String? ?? 'video',
+      type: (json['mediaType'] ?? json['type']) as String? ?? 'video',
       repoUrl: repoUrl.isEmpty ? json['repo_url'] as String? ?? '' : repoUrl,
     );
   }
 
   factory PluginManifest.video(Map<String, dynamic> json,
       {required String repoUrl}) {
-    if (json['type'] != 'video') {
+    if ((json['mediaType'] ?? json['type']) != 'video') {
       throw const FormatException('Expected video plugin');
     }
     return PluginManifest.validated(json, repoUrl: repoUrl);
@@ -78,13 +120,117 @@ class PluginManifest {
         throw FormatException('Invalid plugin $key');
       }
     }
-    if (json['type'] == 'comic') {
-      logicalComicId(json['id']);
-    } else if (json['type'] != 'video') {
-      throw const FormatException('Unsupported plugin type');
+    final schema =
+        json.containsKey('schemaVersion') ? json['schemaVersion'] : 1;
+    final type = json['mediaType'] ?? json['type'];
+    if (schema is! int ||
+        (schema != 1 && schema != 2) ||
+        (json.containsKey('mediaType') &&
+            json.containsKey('type') &&
+            json['mediaType'] != json['type']) ||
+        !const ['comic', 'video', 'audio', 'novel'].contains(type)) {
+      throw const FormatException('Invalid plugin schema or type');
     }
-    // Only the host can choose the storage namespace, even for standalone scripts.
-    return PluginManifest.fromJson({...json, 'repo_url': repoUrl});
+    if (schema == 1) {
+      if (type == 'comic') {
+        logicalComicId(json['id']);
+      } else if (type != 'video') {
+        throw const FormatException('Unsupported plugin type');
+      }
+      return PluginManifest.fromJson({...json, 'repo_url': repoUrl});
+    }
+
+    final id = comicId(json['id']);
+    final name = comicText(json['name']);
+    final version = json['version'] as String;
+    final lang = json['lang'];
+    final adult = json['nsfw'];
+    final warning = json.containsKey('contentWarning')
+        ? json['contentWarning']
+        : (adult == true ? 'nsfw' : 'safe');
+    final caps = json['capabilities'];
+    final origin = json['origin'];
+    final mirrors = json.containsKey('mirrors') ? json['mirrors'] : const [];
+    final description =
+        json.containsKey('description') ? comicText(json['description']) : '';
+    final hash = json.containsKey('sha256') ? json['sha256'] : '';
+    if (json['mediaType'] != type ||
+        !RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$').hasMatch(id) ||
+        !RegExp(r'^\d+(?:\.\d+)*$').hasMatch(version) ||
+        lang is! String ||
+        !RegExp(r'^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$').hasMatch(lang) ||
+        adult is! bool ||
+        !const ['safe', 'mixed', 'nsfw'].contains(warning) ||
+        (warning == 'nsfw') != adult ||
+        caps is! List ||
+        caps.toSet().length != caps.length ||
+        !const {'popular', 'latest', 'search', 'detail', 'pages', 'streams'}
+            .containsAll(caps) ||
+        !caps.contains('search') ||
+        !caps.contains('detail') ||
+        (type == 'comic' && !caps.contains('pages')) ||
+        (type == 'video' && !caps.contains('streams')) ||
+        mirrors is! List ||
+        description.runes.length > 240 ||
+        hash is! String ||
+        (json.containsKey('sha256') &&
+            !RegExp(r'^[0-9a-f]{64}$').hasMatch(hash))) {
+      throw const FormatException('Invalid extension manifest');
+    }
+    if (json.containsKey('origin') &&
+        (origin is! Map<String, dynamic> ||
+            origin['provider'] != 'keiyoushi' ||
+            [
+              'pkg',
+              'commit',
+              'convertedBy',
+              if (origin.containsKey('sourceId')) 'sourceId',
+              if (origin.containsKey('theme')) 'theme'
+            ].any((key) =>
+                origin[key] is! String ||
+                (origin[key] as String).trim().isEmpty))) {
+      throw const FormatException('Invalid extension origin');
+    }
+    for (final url in [
+      if (json.containsKey('baseUrl')) json['baseUrl'],
+      ...mirrors
+    ]) {
+      if (pluginHttpUri(url).hasFragment) {
+        throw const FormatException('Invalid extension base URL');
+      }
+    }
+    var icon = '';
+    if (json.containsKey('iconUrl')) {
+      final path = json['iconUrl'];
+      if (path is! String ||
+          path.trim().isEmpty ||
+          path.startsWith('//') ||
+          RegExp(r'[\s\\]|^[^:]+://@').hasMatch(path)) {
+        throw const FormatException('Invalid icon');
+      }
+      final uri = pluginHttpUri(Uri.parse(repoUrl).resolve(path).toString());
+      if (uri.scheme != 'https' || uri.hasFragment) {
+        throw const FormatException('Invalid icon');
+      }
+      icon = uri.toString();
+    }
+    return PluginManifest(
+        id: id,
+        name: name,
+        version: version,
+        type: type,
+        repoUrl: repoUrl,
+        schemaVersion: schema,
+        lang: lang,
+        nsfw: adult,
+        contentWarning: warning,
+        baseUrl: json['baseUrl'] ?? '',
+        iconUrl: icon,
+        mirrors: List.unmodifiable(mirrors),
+        capabilities: List.unmodifiable(caps),
+        sha256: hash,
+        origin: origin == null ? null : Map.unmodifiable(origin),
+        description: description);
   }
 
   Map<String, dynamic> toJson() => {
@@ -93,6 +239,20 @@ class PluginManifest {
         'version': version,
         'type': type,
         'repo_url': repoUrl,
+        if (schemaVersion == 2) ...{
+          'schemaVersion': schemaVersion,
+          'mediaType': type,
+          'lang': lang,
+          'nsfw': nsfw,
+          'contentWarning': contentWarning,
+          'capabilities': capabilities,
+          if (baseUrl.isNotEmpty) 'baseUrl': baseUrl,
+          if (iconUrl.isNotEmpty) 'iconUrl': iconUrl,
+          if (mirrors.isNotEmpty) 'mirrors': mirrors,
+          if (sha256.isNotEmpty) 'sha256': sha256,
+          if (origin != null) 'origin': origin,
+          if (description.isNotEmpty) 'description': description,
+        },
       };
 }
 
@@ -123,7 +283,15 @@ class PluginSearchResult {
   const PluginSearchResult({required this.items, required this.failures});
 }
 
+class MediaPageResult {
+  final List<MediaSearchItem> items;
+  final bool hasNextPage;
+
+  const MediaPageResult({required this.items, required this.hasNextPage});
+}
+
 class MediaSearchItem {
+  final Map<String, String> coverHeaders;
   final String mediaId;
   final String title;
   final String cover;
@@ -134,6 +302,7 @@ class MediaSearchItem {
     required this.title,
     required this.cover,
     this.remark = '',
+    this.coverHeaders = const {},
   });
 
   factory MediaSearchItem.fromJson(Map<String, dynamic> json) {
@@ -146,6 +315,7 @@ class MediaSearchItem {
       title: json['title'] as String? ?? '',
       cover: json['cover'] as String? ?? '',
       remark: json['remark'] as String? ?? '',
+      coverHeaders: pluginHeaders(json['coverHeaders']),
     );
   }
 
@@ -208,10 +378,18 @@ class ComicDetail {
   final String cover;
   final String desc;
   final List<ComicChapter> chapters;
+  final String? author;
+  final String? status;
+  final List<String> tags;
+  final Map<String, String> coverHeaders;
 
   const ComicDetail({
     required this.title,
     required this.chapters,
+    this.author,
+    this.status,
+    this.tags = const [],
+    this.coverHeaders = const {},
     this.cover = '',
     this.desc = '',
   });
@@ -242,6 +420,10 @@ class ComicDetail {
       cover: json['cover'] as String? ?? '',
       desc: json['desc'] as String? ?? '',
       chapters: List.unmodifiable(chapters),
+      author: json['author'],
+      status: json['status'],
+      tags: List<String>.unmodifiable(json['tags'] ?? const []),
+      coverHeaders: pluginHeaders(json['coverHeaders']),
     );
   }
 }
@@ -396,6 +578,8 @@ class PlayStreamSource {
   final String format;
   final Map<String, String> headers;
 
+  Map<String, String> get httpHeaders => headers;
+
   const PlayStreamSource({
     required this.url,
     this.format = 'hls',
@@ -403,11 +587,14 @@ class PlayStreamSource {
   });
 
   factory PlayStreamSource.fromJson(Map<String, dynamic> json) {
+    if (json.containsKey('headers') && json.containsKey('httpHeaders')) {
+      throw const FormatException('Conflicting stream headers');
+    }
     pluginHttpUri(json['url']);
     return PlayStreamSource(
       url: json['url'] as String,
       format: json['format'] as String? ?? 'hls',
-      headers: pluginHeaders(json['headers']),
+      headers: pluginHeaders(json['httpHeaders'] ?? json['headers']),
     );
   }
 

@@ -1,0 +1,425 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:cadence_client/core/plugin/plugin_models.dart';
+import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
+import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'test_runtime.dart';
+
+const repo = 'https://repo.test/index.v2.json';
+const id = 'kei.zh.demo';
+const media = SharedMediaDescriptor(
+    pluginId: id,
+    repoUrl: repo,
+    mediaId: 'show',
+    lineIndex: 0,
+    epId: 'ep',
+    title: 'Demo');
+
+class _Storage extends MemoryStorage {
+  final failures = <String>{};
+  @override
+  Future<void> remove(String key) async {
+    if (failures.contains('remove') && key.startsWith('plugin.script:')) {
+      throw StateError('cache busy');
+    }
+    await super.remove(key);
+  }
+
+  @override
+  Future<void> setString(String key, String value) async {
+    if (failures.contains('commit') && key.startsWith('plugin.index:')) {
+      throw StateError('index busy');
+    }
+    await super.setString(key, value);
+  }
+}
+
+void main() {
+  setUpAll(() => buildQuickJs(directory: 'lazy_quickjs'));
+  late _Storage storage;
+  late Dio dio;
+  late PluginRepositoryService service;
+  late Map<String, dynamic> index;
+  late Map<String, dynamic> entry;
+  late List<int> bytes;
+  late List<String> requests;
+
+  void release(
+      {String version = '1.0', bool comic = false, String extra = ''}) {
+    final meta = {
+      'schemaVersion': 2,
+      'id': id,
+      'name': '测试',
+      'version': version,
+      'mediaType': comic ? 'comic' : 'video',
+      'lang': 'zh-Hans',
+      'nsfw': false,
+      'capabilities': [
+        'search',
+        'detail',
+        'popular',
+        'latest',
+        comic ? 'pages' : 'streams'
+      ]
+    };
+    bytes = utf8.encode('''
+      globalThis.manifest=${jsonEncode(meta)};
+      globalThis.search=async keyword=>({items:[{mediaId:'show',title:keyword}],hasNextPage:false});
+      globalThis.getDetail=async()=>({});
+      globalThis.getStream=async(media,ep)=>({url:'https://cdn.test/'+media+'/'+ep,format:'mp4',httpHeaders:{Referer:'v$version'}});
+      globalThis.getChapterPages=async(book,ch)=>({pages:[{index:0,url:'https://cdn.test/'+book+'/'+ch}]});
+      globalThis.getPopular=async page=>({items:[{mediaId:'show',title:String(page)}],hasNextPage:true});
+      globalThis.getLatest=async()=>search('latest');
+      $extra
+    ''');
+    entry = {
+      ...meta,
+      'iconUrl': './icon.png',
+      'scriptUrl': './demo.js',
+      'sha256': sha256.convert(bytes).toString()
+    };
+    index = {
+      'schemaVersion': 2,
+      'repo': {'id': 'demo', 'name': 'Demo'},
+      'plugins': [entry],
+      '_installed': {id: entry}
+    };
+  }
+
+  setUp(() {
+    storage = _Storage();
+    dio = Dio();
+    service = PluginRepositoryService(dio: dio, storage: storage);
+    requests = [];
+    release();
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      expect(options.followRedirects, isFalse);
+      requests.add(options.uri.path);
+      handler.resolve(Response<dynamic>(
+          requestOptions: options,
+          statusCode: 200,
+          data:
+              options.uri.path.endsWith('.json') ? jsonEncode(index) : bytes));
+    }));
+  });
+  tearDown(() {
+    service.dispose();
+    dio.close(force: true);
+  });
+
+  Future<PluginManifest> install() =>
+      service.installPlugin(repoUrl: repo, pluginId: id);
+  Future<void> uninstall() =>
+      service.uninstallPlugin(repoUrl: repo, pluginId: id);
+  Iterable<String> scripts() =>
+      storage.values.keys.where((key) => key.startsWith('plugin.script:'));
+
+  test('250 catalog entries fetch zero scripts until one explicit installation',
+      () async {
+    index['plugins'] = [
+      entry,
+      for (var i = 1; i < 250; i++)
+        {...entry, 'id': 'kei.en.$i', 'lang': 'en', 'nsfw': i == 1}
+    ];
+    expect(await service.subscribe(repo), hasLength(250));
+    expect(await service.listCatalogPlugins(), hasLength(250));
+    expect(await service.listAvailableExtensions(), hasLength(249));
+    expect(
+        (await service.listAvailableExtensions(
+                repoUrl: repo, lang: 'zh', query: 'DEMO', mediaType: 'video'))
+            .single
+            .iconUrl,
+        'https://repo.test/icon.png');
+    expect(await service.listInstalledPlugins(), isEmpty);
+    expect(await service.isExtensionInstalled(repo, id), isFalse);
+    expect((await service.searchAcrossEnabledPlugins('key')).items, isEmpty);
+    expect(await service.checkForUpdates(), isEmpty);
+    await expectLater(
+        service.ensureInstalled(repoUrl: repo, pluginId: id), throwsStateError);
+    await expectLater(
+        service.checkPlaybackAuthorization(media), throwsStateError);
+    expect(requests, ['/index.v2.json']);
+    final installed = await service.installExtension(repo, id);
+    expect(installed.supportsPopular && installed.supportsLatest, isTrue);
+    expect((await service.listPlugins()).single.id, id);
+    expect(
+        (await service.searchAcrossEnabledPlugins('key'))
+            .items
+            .single
+            .item
+            .title,
+        'key');
+    expect(
+        (await service.browsePopular(repoUrl: repo, pluginId: id, page: 2))
+            .items
+            .single
+            .title,
+        '2');
+    expect(
+        (await service.browseLatest(repoUrl: repo, pluginId: id))
+            .items
+            .single
+            .title,
+        'latest');
+    expect((await service.resolve(media)).url, 'https://cdn.test/show/ep');
+    expect(requests, ['/index.v2.json', '/demo.js']);
+    await service.setPluginEnabled(id, false);
+    expect((await service.searchAcrossEnabledPlugins('key')).items, isEmpty);
+    await expectLater(
+        service.resolve(media), throwsA(isA<PluginDisabledError>()));
+    expect(await service.checkForUpdates(), isEmpty);
+    expect(requests, hasLength(2));
+  });
+
+  test('invalid index and conflicting aliases preserve the previous catalog',
+      () async {
+    await service.subscribe(repo);
+    for (final bad in [
+      {'id': 'a'},
+      {'id': 'abc.html'},
+      {'id': 'www.site'},
+      {'name': 'Cookie: private'},
+      {'schemaVersion': 1},
+      {'type': 'comic'},
+      {'lang': ''},
+      {'nsfw': 'yes'},
+      {'contentWarning': 'nsfw'},
+      {'version': 'v1'},
+      {
+        'capabilities': ['search', 'detail']
+      },
+      {'baseUrl': 'file:///bad'},
+      {'iconUrl': 'http://cdn.test/path'},
+      {
+        'origin': {'provider': 'keiyoushi'}
+      },
+      {'sha256': 'A' * 64},
+      {'sha256': null},
+      {'scriptUrl': 'https://other.test/file.js'},
+      {'scriptUrl': 'https://u@repo.test/file.js'},
+      {'scriptUrl': 'a.js#foo'},
+    ]) {
+      index['plugins'] = [
+        {...entry, ...bad}
+      ];
+      await expectLater(service.subscribe(repo), throwsFormatException,
+          reason: bad.keys.first);
+    }
+    index['plugins'] = [entry, entry];
+    await expectLater(service.subscribe(repo), throwsFormatException);
+    index['schemaVersion'] = 3;
+    await expectLater(service.subscribe(repo), throwsFormatException);
+    expect((await service.listCatalogPlugins()).single.id, id);
+    expect(scripts(), isEmpty);
+  });
+
+  test(
+      'reserved types cannot run and hash mismatch precedes decoding and evaluation',
+      () async {
+    entry['mediaType'] = 'audio';
+    await service.subscribe(repo);
+    await expectLater(install(), throwsFormatException);
+    expect(requests, hasLength(1));
+    release();
+    await service.unsubscribe(repo);
+    await service.subscribe(repo);
+    bytes = [0xff];
+    await expectLater(
+        install(),
+        throwsA(isA<FormatException>()
+            .having((e) => e.message, 'digest', contains('SHA-256'))));
+    for (final extra in [
+      "manifest.id='kei.zh.other';",
+      "delete globalThis.getPopular;",
+      "manifest.version='2';"
+    ]) {
+      release(extra: extra);
+      await service.subscribe(repo);
+      await expectLater(install(), throwsFormatException);
+    }
+    expect(scripts(), isEmpty);
+    expect(await service.listInstalledPlugins(), isEmpty);
+  });
+
+  test(
+      'a subscribed missing room source aligns once, uninstall persists despite a failed cache deletion',
+      () async {
+    await expectLater(
+        service.resolve(media), throwsA(isA<RepositoryNotSubscribedError>()));
+    await service.subscribe(repo);
+    expect((await service.resolve(media)).headers, {'Referer': 'v1.0'});
+    final previous = scripts().single;
+    storage.failures.add('remove');
+    await expectLater(uninstall(), throwsStateError);
+    expect(scripts(), contains(previous));
+    service.dispose();
+    service = PluginRepositoryService(dio: dio, storage: storage);
+    await service.subscribe(repo);
+    await expectLater(service.resolve(media), throwsStateError);
+    await expectLater(
+        service.checkPlaybackAuthorization(media), throwsStateError);
+    expect(await service.isPluginInstalled(repo, id), isFalse);
+    expect(requests, ['/index.v2.json', '/demo.js', '/index.v2.json']);
+    await install();
+    expect(scripts(), hasLength(2));
+    expect(requests.last, '/demo.js');
+    storage.values[scripts().last] = 'tampered';
+    await expectLater(service.resolve(media), throwsFormatException);
+  });
+
+  test('comic authorization and held runtime expire on uninstall', () async {
+    release(comic: true);
+    await service.subscribe(repo);
+    Future<void> authorize() async {
+      await service.checkComicAuthorization(repoUrl: repo, pluginId: id);
+    }
+
+    Future<List<ComicPage>> pages() => service.resolveComicChapterPages(
+        repoUrl: repo, pluginId: id, comicId: 'book', chapterId: 'ch');
+    await expectLater(authorize(), throwsStateError);
+    expect((await pages()).single.url, 'https://cdn.test/book/ch');
+    await authorize();
+    final generation = service.registrationGeneration(repo, id);
+    final held = await service.ensureInstalled(repoUrl: repo, pluginId: id);
+    addTearDown(held.dispose);
+    await service.uninstallExtension(repo, id);
+    expect(service.registrationGeneration(repo, id), greaterThan(generation));
+    await expectLater(authorize(), throwsStateError);
+    await expectLater(pages(), throwsStateError);
+    await install();
+    await expectLater(held.search('stale'), throwsStateError);
+    expect(
+        (await service.searchComicsAcrossEnabledPlugins('ok'))
+            .items
+            .single
+            .item
+            .title,
+        'ok');
+  });
+
+  test(
+      'refresh pins installed code, checks are read-only, updates publish only verified code',
+      () async {
+    await service.subscribe(repo);
+    await install();
+    release(version: '1.10');
+    await service.subscribe(repo);
+    expect((await service.listCatalogPlugins()).single.version, '1.10');
+    expect((await service.listInstalledPlugins()).single.version, '1.0');
+    final before = Map.of(storage.values);
+    expect((await service.checkForUpdates()).single.latest.version, '1.10');
+    expect(storage.values, before);
+    expect(requests.where((r) => r.endsWith('.js')), hasLength(1));
+    final good = bytes;
+    bytes = [...good, 0];
+    await expectLater(service.updateExtension(repo, id), throwsFormatException);
+    expect(storage.values, before);
+    bytes = good;
+    storage.failures.add('commit');
+    await expectLater(service.updateExtension(repo, id), throwsStateError);
+    expect((await service.resolve(media)).headers['Referer'], 'v1.0');
+    storage.failures.clear();
+    await service.updatePlugin(id, repoUrl: repo);
+    expect((await service.resolve(media)).headers['Referer'], 'v1.10');
+  });
+
+  test(
+      'v2 local imports preserve capabilities and host identity across restart',
+      () async {
+    Future<PluginManifest> importScript(String name) =>
+        service.importLocalPlugin(
+            id: id, name: name, version: '1.0', sourceCode: utf8.decode(bytes));
+    final plugin = await importScript('测试');
+    expect(plugin.schemaVersion, 2);
+    expect(plugin.isLocalCustom, isTrue);
+    expect(plugin.supportsLatest, isTrue);
+    await expectLater(importScript('spoof'), throwsFormatException);
+    service.dispose();
+    service = PluginRepositoryService(dio: dio, storage: storage);
+    final latest = await service.getLatest(PluginManifest.localRepoUrl, id);
+    expect(latest.items.single.title, 'latest');
+    expect(requests, isEmpty);
+  });
+
+  test('in-flight install cannot cross an uninstall or a disable/enable cycle',
+      () async {
+    await service.subscribe(repo);
+    for (final revoke in ['uninstall', 'disable']) {
+      dio.interceptors.insert(0,
+          InterceptorsWrapper(onRequest: (options, handler) async {
+        dio.interceptors.removeAt(0);
+        if (revoke == 'uninstall') {
+          await uninstall();
+        } else {
+          await service.setPluginEnabled(id, false);
+          await service.setPluginEnabled(id, true);
+        }
+        handler.next(options);
+      }));
+      await expectLater(install(), throwsStateError);
+      expect(scripts(), isEmpty);
+      expect(await service.isPluginInstalled(repo, id), isFalse);
+    }
+  });
+
+  test('unsafe video coordinates never trigger a room download', () async {
+    await service.subscribe(repo);
+    for (final bad in [
+      'file:secret',
+      'art.jpg',
+      'path/episode',
+      'token=secret'
+    ]) {
+      final descriptor = SharedMediaDescriptor(
+          pluginId: id,
+          repoUrl: repo,
+          mediaId: bad,
+          epId: 'ep',
+          lineIndex: 0,
+          title: 'bad');
+      await expectLater(service.resolve(descriptor), throwsFormatException);
+    }
+    expect(requests, ['/index.v2.json']);
+  });
+
+  for (final operation in ['install', 'update', 'check']) {
+    test(
+        'late $operation cannot cross unsubscribe and same-version registration',
+        () async {
+      await service.subscribe(repo);
+      if (operation != 'install') {
+        await install();
+        release(version: '2');
+      }
+      final pending = Completer<void>();
+      final resume = Completer<void>();
+      dio.interceptors.insert(0,
+          InterceptorsWrapper(onRequest: (options, handler) async {
+        if (operation != 'update' || options.uri.path.endsWith('.js')) {
+          dio.interceptors.removeAt(0);
+          pending.complete();
+          await resume.future;
+        }
+        handler.next(options);
+      }));
+      final future = switch (operation) {
+        'check' => expectLater(service.checkForUpdates(), completion(isEmpty)),
+        'update' => expectLater(
+            service.updatePlugin(id, repoUrl: repo), throwsStateError),
+        _ => expectLater(install(), throwsStateError),
+      };
+      await pending.future;
+      await service.unsubscribe(repo);
+      await service.subscribe(repo);
+      resume.complete();
+      await future;
+      expect(await service.isPluginInstalled(repo, id), isFalse);
+      expect(scripts(), isEmpty);
+    });
+  }
+}

@@ -1,17 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' show max;
+import 'dart:math' show Random, max;
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../comic/comic_models.dart' as comic;
 import '../protocol/ws_models.dart';
 import 'comic_demo.dart';
 import 'js_plugin_runtime.dart';
 import 'plugin_models.dart';
 
-typedef _Entry = ({PluginManifest manifest, Uri script});
+typedef _Entry = ({PluginManifest manifest, Uri script, String? generation});
 
 String _cacheKey(_Entry entry) {
   final plugin = entry.manifest;
@@ -21,6 +23,7 @@ String _cacheKey(_Entry entry) {
     plugin.version,
     entry.script.toString(),
     if (plugin.type == 'comic') plugin.name,
+    if (entry.generation != null) entry.generation,
   ];
   return 'plugin.script:${jsonEncode(identity)}';
 }
@@ -33,9 +36,8 @@ bool _isNewer(String latest, String current) {
   final next = latest.split('.');
   final previous = current.split('.');
   for (var i = 0; i < next.length || i < previous.length; i++) {
-    final a = i < next.length ? int.tryParse(next[i]) : 0;
-    final b = i < previous.length ? int.tryParse(previous[i]) : 0;
-    if (a == null || b == null) return false;
+    final a = i < next.length ? BigInt.parse(next[i]) : BigInt.zero;
+    final b = i < previous.length ? BigInt.parse(previous[i]) : BigInt.zero;
     if (a != b) return a > b;
   }
   return false;
@@ -55,7 +57,7 @@ class ObsoletePluginUpdateError extends StateError {
 
 class PluginRepositoryService extends ChangeNotifier {
   // A null key component matches every plugin in a repo, or every repo for an ID.
-  final _revisions = <(String?, String?), int>{};
+  static final _revisions = <(String?, String?), int>{};
 
   int registrationGeneration(String repoUrl, String id) {
     final local = repoUrl == PluginManifest.localRepoUrl;
@@ -106,31 +108,102 @@ class PluginRepositoryService extends ChangeNotifier {
     return response.data!;
   }
 
-  Map<String, _Entry> _parse(Uri repo, String index) {
+  Future<String> _download(_Entry entry) async {
+    if (entry.manifest.schemaVersion == 1) return _fetch(entry.script);
+    final response = await _dio
+        .getUri<dynamic>(entry.script,
+            options: Options(
+              responseType: ResponseType.bytes,
+              followRedirects: false,
+            ))
+        .timeout(const Duration(seconds: 30));
+    final data = response.data;
+    if (response.statusCode != 200 || data == null) {
+      throw StateError('Plugin repository HTTP ${response.statusCode}');
+    }
+    final bytes = data is String ? utf8.encode(data) : data as List<int>;
+    if (sha256.convert(bytes).toString() != entry.manifest.sha256) {
+      throw const FormatException('Plugin SHA-256 mismatch');
+    }
+    // Preserve a leading UTF-8 BOM in the string cache for later byte checks.
+    final code = utf8.decode(bytes);
+    return bytes.length >= 3 &&
+            bytes[0] == 0xef &&
+            bytes[1] == 0xbb &&
+            bytes[2] == 0xbf
+        ? '\ufeff$code'
+        : code;
+  }
+
+  _Entry _entry(Uri repo, dynamic item, int schema, {String? generation}) {
+    if (item is! Map<String, dynamic>) {
+      throw const FormatException('Invalid plugin entry');
+    }
+    final manifest = PluginManifest.validated(item, repoUrl: repo.toString());
+    final path = item['scriptUrl'] ?? item['script_url'];
+    if (manifest.schemaVersion != schema ||
+        (schema == 2 && manifest.sha256.isEmpty) ||
+        path is! String ||
+        path.trim().isEmpty ||
+        (item.containsKey('scriptUrl') &&
+            item.containsKey('script_url') &&
+            item['script_url'] != item['scriptUrl']) ||
+        RegExp(r'[\s\\#]|^(?:[^:/]+:)?//[^/]*@').hasMatch(path)) {
+      throw const FormatException('Invalid plugin entry');
+    }
+    final script = pluginHttpUri(repo.resolve(path).toString());
+    if (script.scheme != 'https' ||
+        script.origin != repo.origin ||
+        script.hasFragment) {
+      throw const FormatException('Invalid script URL');
+    }
+    return (manifest: manifest, script: script, generation: generation);
+  }
+
+  Map<String, _Entry> _parse(Uri repo, String index,
+      {bool installedOnly = false}) {
     final data = jsonDecode(index);
     if (data is! Map || data['plugins'] is! List) {
       throw const FormatException('Invalid plugin index');
     }
+    final schema =
+        data.containsKey('schemaVersion') ? data['schemaVersion'] : 1;
+    if (schema is! int || (schema != 1 && schema != 2)) {
+      throw const FormatException('Unsupported index version');
+    }
+    if (schema == 2) {
+      final meta = data['repo'];
+      if (meta is! Map ||
+          ['id', 'name'].any((key) =>
+              meta[key] is! String || (meta[key] as String).trim().isEmpty) ||
+          !repo.path.endsWith('.json') ||
+          repo.hasQuery) {
+        throw const FormatException('Invalid extension repository');
+      }
+      if (installedOnly) {
+        final installed = data['_installed'] as Map<String, dynamic>;
+        final registrations = <String, _Entry>{};
+        for (final pair in installed.entries) {
+          final record = pair.value;
+          if (record == null) continue;
+          if (record is! Map<String, dynamic> ||
+              record['id'] != pair.key ||
+              record['_generation'] is! String) {
+            throw const FormatException('Invalid extension registration');
+          }
+          registrations[pair.key] =
+              _entry(repo, record, 2, generation: record['_generation']);
+        }
+        return registrations;
+      }
+    }
     final entries = <String, _Entry>{};
     for (final item in data['plugins']) {
-      if (item is! Map<String, dynamic> || item['script_url'] is! String) {
-        throw const FormatException('Invalid plugin entry');
-      }
-      final manifest = PluginManifest.validated(item, repoUrl: repo.toString());
-      final path = item['script_url'] as String;
-      final script = repo.resolve(path);
-      if (path.trim().isEmpty ||
-          script.scheme != 'https' ||
-          script.host.isEmpty ||
-          script.origin != repo.origin ||
-          script.userInfo.isNotEmpty ||
-          script.hasFragment) {
-        throw const FormatException('Invalid script URL');
-      }
-      if (entries.containsKey(manifest.id)) {
+      final entry = _entry(repo, item, schema);
+      if (entries.containsKey(entry.manifest.id)) {
         throw const FormatException('Duplicate plugin ID');
       }
-      entries[manifest.id] = (manifest: manifest, script: script);
+      entries[entry.manifest.id] = entry;
     }
     return entries;
   }
@@ -169,10 +242,15 @@ class PluginRepositoryService extends ChangeNotifier {
     try {
       final index = await _fetch(repo);
       final entries = _parse(repo, index);
+      final data = jsonDecode(index) as Map<String, dynamic>;
+      final v2 = data['schemaVersion'] == 2;
       final key = '$_indexPrefix$repo';
       final previous = await _storage.getString(key);
       final replacements = <_Entry, String>{};
       if (previous != null) {
+        if ((jsonDecode(previous)['schemaVersion'] == 2) != v2) {
+          throw const FormatException('Repository schema changed');
+        }
         for (final old in _parse(repo, previous).values) {
           final next = entries[old.manifest.id];
           if (next == null) continue;
@@ -180,7 +258,8 @@ class PluginRepositoryService extends ChangeNotifier {
             throw const FormatException('Plugin type changed');
           }
           // Keep installed comics readable offline until the replacement validates.
-          if (next.manifest.type == 'comic' &&
+          if (!v2 &&
+              next.manifest.type == 'comic' &&
               _cacheKey(old) != _cacheKey(next) &&
               await isPluginEnabled(next.manifest.id) &&
               await _cachedScript(_cacheKey(old)) != null) {
@@ -222,7 +301,16 @@ class PluginRepositoryService extends ChangeNotifier {
               _cacheKey(replacement.key), replacement.value);
         }
         checkGeneration();
-        await _storage.setString(key, index);
+        if (v2) {
+          // Only the host can grant an installation. A null record is an explicit uninstall.
+          final installed = active == null
+              ? <String, dynamic>{}
+              : jsonDecode(active)['_installed'] as Map<String, dynamic>;
+          installed.removeWhere(
+              (id, record) => record != null && !entries.containsKey(id));
+          data['_installed'] = installed;
+        }
+        await _storage.setString(key, v2 ? jsonEncode(data) : index);
         _changed(repo.toString(), null);
       });
       if (_pendingSubscriptions[repo] != generation) {
@@ -329,16 +417,29 @@ class PluginRepositoryService extends ChangeNotifier {
     }
     logicalEpisodeId(id);
     if (sourceCode.trim().isEmpty) throw const FormatException('Empty script');
-    final manifest = PluginManifest.validated({
+    final fallback = PluginManifest.validated({
       'id': id,
       'name': name,
       'version': version,
       'type': type,
     }, repoUrl: PluginManifest.localRepoUrl);
     final code =
-        '$sourceCode\nglobalThis.manifest ??= ${jsonEncode(manifest.toJson())};';
-    final runtime = await _load(manifest, code);
-    runtime.dispose();
+        '$sourceCode\nglobalThis.manifest ??= ${jsonEncode(fallback.toJson())};';
+    final runtime = JsPluginRuntime(dio: _dio, storage: _storage);
+    final PluginManifest manifest;
+    try {
+      manifest = await runtime.loadPluginScript(code,
+          repoUrl: PluginManifest.localRepoUrl);
+      if (manifest.id != id ||
+          manifest.name != name ||
+          manifest.version != version ||
+          manifest.type != type) {
+        throw const FormatException(
+            'Plugin manifest differs from local registration');
+      }
+    } finally {
+      runtime.dispose();
+    }
     await _serialized(() async {
       final previous = await _storage.getString('$_localPrefix$id');
       if (previous != null &&
@@ -356,8 +457,36 @@ class PluginRepositoryService extends ChangeNotifier {
     return manifest;
   }
 
-  /// Includes subscribed entries before their first download.
-  Future<List<PluginManifest>> listPlugins() async {
+  Future<List<PluginManifest>> listPlugins() => listInstalledPlugins();
+  Future<List<PluginManifest>> listInstalledPlugins() =>
+      _list(installedOnly: true);
+  Future<List<PluginManifest>> listCatalogPlugins() =>
+      _list(installedOnly: false);
+
+  Future<List<PluginManifest>> listAvailableExtensions({
+    String? repoUrl,
+    String? mediaType,
+    String? lang,
+    bool includeNsfw = false,
+    String? query,
+  }) async {
+    final term = query?.trim().toLowerCase() ?? '';
+    final language = lang?.toLowerCase();
+    return (await listCatalogPlugins())
+        .where((p) =>
+            (repoUrl == null || p.repoUrl == repoUrl) &&
+            (mediaType == null || p.type == mediaType) &&
+            (language == null ||
+                p.lang.toLowerCase() == language ||
+                p.lang.toLowerCase().startsWith('$language-')) &&
+            (includeNsfw || !p.nsfw) &&
+            (term.isEmpty ||
+                p.name.toLowerCase().contains(term) ||
+                p.id.toLowerCase().contains(term)))
+        .toList();
+  }
+
+  Future<List<PluginManifest>> _list({required bool installedOnly}) async {
     final plugins = <PluginManifest>[];
     final keys = (await _storage.getKeys()).toList()..sort();
     for (final key in keys) {
@@ -365,7 +494,7 @@ class PluginRepositoryService extends ChangeNotifier {
         final repo = pluginHttpUri(key.substring(_indexPrefix.length));
         final index = await _storage.getString(key);
         if (index == null) continue;
-        final entries = _parse(repo, index);
+        final entries = _parse(repo, index, installedOnly: installedOnly);
         plugins.addAll(entries.values.map((entry) => entry.manifest));
       } else if (key.startsWith(_localPrefix)) {
         final raw = await _storage.getString(key);
@@ -391,7 +520,16 @@ class PluginRepositoryService extends ChangeNotifier {
     return jsonDecode(raw) as Map<String, dynamic>;
   }
 
-  _Entry _subscribedPlugin(Uri repo, String index, String pluginId) {
+  _Entry _subscribedPlugin(Uri repo, String index, String pluginId,
+      {bool explicit = false, bool room = false}) {
+    final installed = _parse(repo, index, installedOnly: true)[pluginId];
+    if (installed != null) return installed;
+    if (!explicit &&
+        (!room ||
+            (jsonDecode(index)['_installed'] as Map?)?.containsKey(pluginId) ==
+                true)) {
+      throw StateError('Plugin not installed');
+    }
     final entry = _parse(repo, index)[pluginId];
     if (entry == null) throw StateError('Plugin not in subscribed index');
     return entry;
@@ -429,14 +567,81 @@ class PluginRepositoryService extends ChangeNotifier {
         return plugin;
       });
 
+  Future<bool> isPluginInstalled(String repoUrl, String pluginId) async {
+    if (repoUrl == PluginManifest.localRepoUrl) {
+      return await _storage.getString('$_localPrefix$pluginId') != null;
+    }
+    if (_subscriptionsBlocked) return false;
+    final repo = pluginHttpUri(repoUrl);
+    final index = await _storage.getString('$_indexPrefix$repo');
+    return index != null &&
+        _parse(repo, index, installedOnly: true).containsKey(pluginId);
+  }
+
+  Future<bool> isExtensionInstalled(String repoUrl, String pluginId) =>
+      isPluginInstalled(repoUrl, pluginId);
+
+  Future<PluginManifest> installPlugin(
+      {required String repoUrl, required String pluginId}) async {
+    final runtime = await _install(repoUrl, pluginId, explicit: true);
+    final plugin = runtime.manifest!;
+    runtime.dispose();
+    return plugin;
+  }
+
+  Future<PluginManifest> installExtension(String repoUrl, String pluginId) =>
+      installPlugin(repoUrl: repoUrl, pluginId: pluginId);
+
+  Future<void> uninstallPlugin(
+      {required String repoUrl, required String pluginId}) {
+    if (repoUrl == PluginManifest.localRepoUrl) {
+      return removeLocalPlugin(pluginId);
+    }
+    final repo = pluginHttpUri(repoUrl);
+    return _serialized(() async {
+      final raw = await _subscribedIndex(repo);
+      final entry = _parse(repo, raw)[pluginId];
+      if (entry == null) throw StateError('Plugin not in subscribed index');
+      if (entry.manifest.schemaVersion == 1) {
+        throw StateError('Disable or unsubscribe a v1 plugin');
+      }
+      final index = jsonDecode(raw);
+      index['_installed'][pluginId] = null;
+      await _storage.setString('$_indexPrefix$repo', jsonEncode(index));
+      _changed(repo.toString(), pluginId);
+      final prefix =
+          'plugin.script:[${jsonEncode(repo.toString())},${jsonEncode(pluginId)},';
+      for (final key
+          in (await _scriptKeys(repo)).where((key) => key.startsWith(prefix))) {
+        await _storage.remove(key);
+      }
+    });
+  }
+
+  Future<void> uninstallExtension(String repoUrl, String pluginId) =>
+      uninstallPlugin(repoUrl: repoUrl, pluginId: pluginId);
+
+  Future<PluginManifest> updateExtension(String repoUrl, String pluginId) =>
+      updatePlugin(pluginId, repoUrl: repoUrl);
+
   /// The caller owns the returned runtime and must dispose it.
   Future<JsPluginRuntime> ensureInstalled(
           {required String repoUrl, required String pluginId}) =>
       _install(repoUrl, pluginId);
 
   Future<JsPluginRuntime> _install(String repoUrl, String pluginId,
-      {String? type}) async {
+      {String? type,
+      bool explicit = false,
+      bool room = false,
+      SharedMediaDescriptor? media}) async {
     void checkType(PluginManifest plugin) {
+      if (!const ['video', 'comic'].contains(plugin.type)) {
+        throw const FormatException('Reserved extension type');
+      }
+      if (media != null && plugin.schemaVersion == 2) {
+        comic.comicId(media.mediaId);
+        comic.comicId(media.epId);
+      }
       if (type != null && plugin.type != type) {
         throw StateError('Expected $type plugin');
       }
@@ -455,11 +660,20 @@ class PluginRepositoryService extends ChangeNotifier {
     await _requireEnabled(pluginId);
     final repo = pluginHttpUri(repoUrl);
     final index = await _subscribedIndex(repo);
-    final entry = _subscribedPlugin(repo, index, pluginId);
+    final entry = _subscribedPlugin(repo, index, pluginId,
+        explicit: explicit, room: room);
     checkType(entry.manifest);
     final key = _cacheKey(entry);
-    final cached = await _cachedScript(key);
-    final code = cached ?? await _fetch(entry.script);
+    final firstInstall =
+        entry.manifest.schemaVersion == 2 && entry.generation == null;
+    final cached = firstInstall ? null : await _cachedScript(key);
+    if (cached != null &&
+        entry.manifest.schemaVersion == 2 &&
+        sha256.convert(utf8.encode(cached)).toString() !=
+            entry.manifest.sha256) {
+      throw const FormatException('Cached script SHA-256 mismatch');
+    }
+    final code = cached ?? await _download(entry);
     return _serialized(() async {
       await _requireEnabled(pluginId);
       final active = await _subscribedIndex(repo);
@@ -467,21 +681,64 @@ class PluginRepositoryService extends ChangeNotifier {
         throw StateError('Plugin changed during install');
       }
       if (active != index) {
-        final current = _parse(repo, active)[pluginId];
-        if (current == null ||
-            _cacheKey(current) != key ||
+        final current = _subscribedPlugin(repo, active, pluginId,
+            explicit: explicit, room: room);
+        if (_cacheKey(current) != key ||
             current.manifest.name != entry.manifest.name ||
             current.manifest.type != entry.manifest.type) {
           throw StateError('Plugin changed during install');
         }
       }
+      if (firstInstall) {
+        return _activate(entry, code, jsonDecode(active), update: false);
+      }
       return _load(entry.manifest, code, cacheKey: cached == null ? key : null);
     });
   }
 
+  // The single index write publishes a pointer to a fresh, validated cache.
+  // A failed removal or interrupted update can only leave unreachable bytes.
+  Future<JsPluginRuntime> _activate(
+      _Entry entry, String code, Map<String, dynamic> index,
+      {required bool update}) async {
+    final plugin = entry.manifest;
+    final random = Random.secure();
+    final generation =
+        base64Url.encode(List.generate(16, (_) => random.nextInt(256)));
+    final key = _cacheKey(
+        (manifest: plugin, script: entry.script, generation: generation));
+    final runtime = await _load(plugin, code, cacheKey: key);
+    try {
+      final record = {...plugin.toJson(), 'scriptUrl': entry.script.toString()};
+      index['_installed'][plugin.id] = {...record, '_generation': generation};
+      if (update) {
+        final entries = index['plugins'] as List;
+        entries[entries.indexWhere((item) => item['id'] == plugin.id)] = record;
+      }
+      await _storage.setString(
+          '$_indexPrefix${plugin.repoUrl}', jsonEncode(index));
+    } catch (_) {
+      runtime.dispose();
+      rethrow;
+    }
+    if (update) {
+      _changed(plugin.repoUrl, plugin.id);
+    } else {
+      // The reader captures its generation before resolving a missing room source.
+      notifyListeners();
+    }
+    return runtime;
+  }
+
   Future<JsPluginRuntime> _load(PluginManifest expected, String code,
       {String? cacheKey}) async {
-    final runtime = JsPluginRuntime(dio: _dio, storage: _storage);
+    final generation = registrationGeneration(expected.repoUrl, expected.id);
+    final runtime = JsPluginRuntime(
+        dio: _dio,
+        storage: _storage,
+        isAuthorized: () =>
+            registrationGeneration(expected.repoUrl, expected.id) ==
+            generation);
     var installed = false;
     try {
       await runtime.loadPluginScript(code, registration: expected);
@@ -502,11 +759,12 @@ class PluginRepositoryService extends ChangeNotifier {
       final repo = pluginHttpUri(key.substring(_indexPrefix.length));
       final index = await _storage.getString(key);
       if (index == null) continue;
-      final entries = _parse(repo, index);
+      final entries = _parse(repo, index, installedOnly: true);
       final installed = <_Entry>[
         for (final entry in entries.values)
-          if (keys.contains(_cacheKey(entry)) &&
-              await _cachedScript(_cacheKey(entry)) != null &&
+          if ((entry.manifest.schemaVersion == 2 ||
+                  (keys.contains(_cacheKey(entry)) &&
+                      await _cachedScript(_cacheKey(entry)) != null)) &&
               await isPluginEnabled(entry.manifest.id))
             entry,
       ];
@@ -517,6 +775,7 @@ class PluginRepositoryService extends ChangeNotifier {
         final next = latest[current.id]?.manifest;
         if (next != null &&
             next.type == current.type &&
+            next.schemaVersion == current.schemaVersion &&
             _isNewer(next.version, current.version)) {
           updates.add(PluginUpdateInfo(current: current, latest: next));
         }
@@ -532,8 +791,9 @@ class PluginRepositoryService extends ChangeNotifier {
         }
         final raw = await _storage.getString('$_indexPrefix${plugin.repoUrl}');
         if (raw == null || _subscriptionsBlocked) continue;
-        final current =
-            _parse(pluginHttpUri(plugin.repoUrl), raw)[plugin.id]?.manifest;
+        final current = _parse(pluginHttpUri(plugin.repoUrl), raw,
+                installedOnly: true)[plugin.id]
+            ?.manifest;
         if (current?.version == plugin.version &&
             current?.type == plugin.type) {
           valid.add(update);
@@ -561,58 +821,89 @@ class PluginRepositoryService extends ChangeNotifier {
     if (latest == null) {
       throw ObsoletePluginUpdateError('远端索引已移除该插件，请重新检查更新');
     }
-    if (latest.manifest.type != current.type) {
+    if (latest.manifest.type != current.type ||
+        latest.manifest.schemaVersion != current.schemaVersion) {
       throw const FormatException('Plugin type changed');
     }
     if (!_isNewer(latest.manifest.version, current.version)) {
       throw ObsoletePluginUpdateError(
           '远端版本 ${latest.manifest.version} 不高于已安装版本 ${current.version}，请重新检查更新');
     }
-    final code = await _fetch(latest.script);
+    final code = await _download(latest);
 
     // Publish just the verified entry, leaving other plugins pinned.
     await _serialized(() async {
       await _requireEnabled(pluginId);
-      final index = jsonDecode(await _subscribedIndex(repo));
+      final raw = await _subscribedIndex(repo);
+      final index = jsonDecode(raw);
+      final installed =
+          _parse(repo, raw, installedOnly: true)[pluginId]?.manifest;
       final item = (index['plugins'] as List)
           .singleWhere((p) => p['id'] == pluginId, orElse: () => null);
       if (generation != registrationGeneration(current.repoUrl, pluginId) ||
           item == null ||
-          item['version'] != current.version ||
-          item['type'] != current.type) {
+          installed?.version != current.version ||
+          installed?.type != current.type ||
+          installed?.sha256 != current.sha256) {
         throw ObsoletePluginUpdateError('升级期间插件已变更，请重新检查更新');
+      }
+      if (current.schemaVersion == 2) {
+        (await _activate(latest, code, index, update: true)).dispose();
+        return;
       }
       final runtime =
           await _load(latest.manifest, code, cacheKey: _cacheKey(latest));
       runtime.dispose();
       item['name'] = latest.manifest.name;
       item['version'] = latest.manifest.version;
-      item['script_url'] = latest.script.toString();
+      item[item.containsKey('scriptUrl') ? 'scriptUrl' : 'script_url'] =
+          latest.script.toString();
       await _storage.setString('$_indexPrefix$repo', jsonEncode(index));
       _changed(repo.toString(), pluginId);
     });
     return latest.manifest;
   }
 
-  Future<T> _withPlugin<T>(String repoUrl, String pluginId, String type,
-      Future<T> Function(JsPluginRuntime) action) async {
+  Future<T> _withPlugin<T>(String repoUrl, String pluginId, String? type,
+      Future<T> Function(JsPluginRuntime) action,
+      {bool room = false, SharedMediaDescriptor? media}) async {
     final generation = registrationGeneration(repoUrl, pluginId);
-    final runtime = await _install(repoUrl, pluginId, type: type);
+    final runtime =
+        await _install(repoUrl, pluginId, type: type, room: room, media: media);
     try {
       final result = await action(runtime);
-      if (type == 'comic') {
-        final current =
-            await checkComicAuthorization(repoUrl: repoUrl, pluginId: pluginId);
-        if (current.version != runtime.manifest!.version ||
-            generation != registrationGeneration(repoUrl, pluginId)) {
-          throw StateError('Comic plugin changed during request');
-        }
+      await _authorization(repoUrl, pluginId, runtime.manifest!.type);
+      if (generation != registrationGeneration(repoUrl, pluginId)) {
+        throw StateError('Plugin changed during request');
       }
       return result;
+    } on StateError {
+      if (generation != registrationGeneration(repoUrl, pluginId)) {
+        await _authorization(repoUrl, pluginId, runtime.manifest!.type);
+      }
+      rethrow;
     } finally {
       runtime.dispose();
     }
   }
+
+  Future<MediaPageResult> browsePopular(
+          {required String repoUrl, required String pluginId, int page = 1}) =>
+      _withPlugin(
+          repoUrl, pluginId, null, (runtime) => runtime.getPopular(page: page));
+
+  Future<MediaPageResult> browseLatest(
+          {required String repoUrl, required String pluginId, int page = 1}) =>
+      _withPlugin(
+          repoUrl, pluginId, null, (runtime) => runtime.getLatest(page: page));
+
+  Future<MediaPageResult> getPopular(String repoUrl, String pluginId,
+          {int page = 1}) =>
+      browsePopular(repoUrl: repoUrl, pluginId: pluginId, page: page);
+
+  Future<MediaPageResult> getLatest(String repoUrl, String pluginId,
+          {int page = 1}) =>
+      browseLatest(repoUrl: repoUrl, pluginId: pluginId, page: page);
 
   Future<List<MediaSearchItem>> searchComics({
     required String repoUrl,
@@ -638,11 +929,12 @@ class PluginRepositoryService extends ChangeNotifier {
     required String chapterId,
   }) async {
     // Reject invalid room coordinates before downloading or executing any script.
-    logicalComicId(pluginId);
-    logicalComicId(comicId);
-    logicalComicId(chapterId);
+    comic.comicId(pluginId);
+    comic.comicId(comicId);
+    comic.comicId(chapterId);
     return _withPlugin(repoUrl, pluginId, 'comic',
-        (runtime) => runtime.getChapterPages(comicId, chapterId));
+        (runtime) => runtime.getChapterPages(comicId, chapterId),
+        room: true);
   }
 
   Future<PluginSearchResult> searchAcrossEnabledPlugins(String keyword) =>
@@ -654,6 +946,9 @@ class PluginRepositoryService extends ChangeNotifier {
 
   Future<PluginSearchResult> _searchEnabled(
       String keyword, String type, int page) async {
+    final generation = _nextGeneration;
+    bool current(PluginManifest p) =>
+        registrationGeneration(p.repoUrl, p.id) <= generation;
     final plugins =
         (await listPlugins()).where((plugin) => plugin.type == type);
     final results = await Future.wait(plugins.map((plugin) async {
@@ -675,8 +970,14 @@ class PluginRepositoryService extends ChangeNotifier {
       }
     }));
     return PluginSearchResult(
-      items: results.expand((result) => result.items).toList(),
-      failures: results.expand((result) => result.failures).toList(),
+      items: results
+          .expand((result) => result.items)
+          .where((hit) => current(hit.plugin))
+          .toList(),
+      failures: results
+          .expand((result) => result.failures)
+          .where((failure) => current(failure.plugin))
+          .toList(),
     );
   }
 
@@ -686,7 +987,8 @@ class PluginRepositoryService extends ChangeNotifier {
     }
     logicalEpisodeId(media.epId);
     return _withPlugin(media.repoUrl, media.pluginId, 'video',
-        (runtime) => runtime.getPlayUrl(media.epId));
+        (runtime) => runtime.getPlayUrl(media.epId, mediaId: media.mediaId),
+        room: true, media: media);
   }
 
   @override

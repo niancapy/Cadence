@@ -1,0 +1,363 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cadence.example/protocol/extension-index.v2.schema.json",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "repo",
+    "plugins"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 2
+    },
+    "repo": {
+      "type": "object",
+      "required": [
+        "id",
+        "name"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "shortName": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "website": {
+          "$ref": "#/$defs/httpUrl"
+        },
+        "iconUrl": {
+          "$ref": "#/$defs/httpsReference"
+        },
+        "updatedAt": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "upstreamCommit": {
+          "type": "string",
+          "pattern": "\\S"
+        }
+      }
+    },
+    "plugins": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/entry"
+      }
+    }
+  },
+  "$defs": {
+    "entry": {
+      "type": "object",
+      "$ref": "#/$defs/manifest",
+      "required": [
+        "sha256",
+        "scriptUrl"
+      ],
+      "properties": {
+        "scriptUrl": {
+          "$ref": "#/$defs/httpsReference"
+        },
+        "sha256": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "manifest": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "id",
+        "name",
+        "mediaType",
+        "version",
+        "lang",
+        "nsfw",
+        "capabilities"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": 2
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$",
+          "not": {
+            "pattern": "^(?:[dD][aA][tT][aA]|[jJ][aA][vV][aA][sS][cC][rR][iI][pP][tT]|[fF][iI][lL][eE]|[bB][lL][oO][bB]|[hH][tT][tT][pP][sS]?|[wW][sS][sS]?):|[wW][wW][wW]\\.|\\.(?:[jJ][pP][eE]?[gG]|[pP][nN][gG]|[gG][iI][fF]|[wW][eE][bB][pP]|[aA][vV][iI][fF]|[bB][mM][pP]|[sS][vV][gG]|[mM][pP]4|[mM]3[uU]8|[wW][eE][bB][mM]|[hH][tT][mM][lL]?)\\b"
+          }
+        },
+        "name": {
+          "type": "string",
+          "$ref": "#/$defs/PlainText",
+          "pattern": "\\S"
+        },
+        "mediaType": {
+          "enum": [
+            "video",
+            "comic",
+            "audio",
+            "novel"
+          ]
+        },
+        "type": {
+          "enum": [
+            "video",
+            "comic",
+            "audio",
+            "novel"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+(?:\\.\\d+)*$"
+        },
+        "lang": {
+          "type": "string",
+          "pattern": "^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$"
+        },
+        "nsfw": {
+          "type": "boolean"
+        },
+        "contentWarning": {
+          "enum": [
+            "safe",
+            "mixed",
+            "nsfw"
+          ]
+        },
+        "baseUrl": {
+          "$ref": "#/$defs/httpUrl"
+        },
+        "mirrors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/httpUrl"
+          }
+        },
+        "iconUrl": {
+          "$ref": "#/$defs/httpsReference"
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "popular",
+              "latest",
+              "search",
+              "detail",
+              "pages",
+              "streams"
+            ]
+          },
+          "allOf": [
+            {
+              "contains": {
+                "const": "search"
+              }
+            },
+            {
+              "contains": {
+                "const": "detail"
+              }
+            }
+          ]
+        },
+        "origin": {
+          "type": "object",
+          "required": [
+            "provider",
+            "pkg",
+            "commit",
+            "convertedBy"
+          ],
+          "properties": {
+            "provider": {
+              "const": "keiyoushi"
+            },
+            "pkg": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "sourceId": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "theme": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "commit": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "convertedBy": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          }
+        },
+        "description": {
+          "type": "string",
+          "$ref": "#/$defs/PlainText",
+          "maxLength": 240
+        },
+        "sha256": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mediaType": {
+                "const": "video"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "const": "video"
+              },
+              "capabilities": {
+                "type": "array",
+                "contains": {
+                  "const": "streams"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mediaType": {
+                "const": "comic"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "const": "comic"
+              },
+              "capabilities": {
+                "type": "array",
+                "contains": {
+                  "const": "pages"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mediaType": {
+                "const": "audio"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "const": "audio"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "mediaType": {
+                "const": "novel"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "const": "novel"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "nsfw": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "contentWarning": {
+                "const": "nsfw"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "nsfw": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "contentWarning": {
+                "enum": [
+                  "safe",
+                  "mixed"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "httpUrl": {
+      "type": "string",
+      "pattern": "^https?://[^\\s@/?#\\\\]+(?:[/?][^\\s#\\\\]*)?$"
+    },
+    "httpsReference": {
+      "type": "string",
+      "pattern": "^(?:https://[^\\s@/?#\\\\]+(?:[/?][^\\s#\\\\]*)?$|(?!//|[^/?#]*:)[^#\\s\\\\]+$)"
+    },
+    "PlainText": {
+      "type": "string",
+      "$ref": "#/$defs/DisplayText",
+      "not": {
+        "pattern": "//|\\\\|[wW][wW][wW]\\.|<[sS][cC][rR][iI][pP][tT]|[?&](?:[sS][iI][gG]|[tT][oO][kK][eE][nN]|[sS][iI][gG][nN][aA][tT][uU][rR][eE])=|\\.(?:[jJ][pP][eE]?[gG]|[pP][nN][gG]|[gG][iI][fF]|[wW][eE][bB][pP]|[aA][vV][iI][fF]|[bB][mM][pP]|[sS][vV][gG]|[mM][pP]4|[mM]3[uU]8|[wW][eE][bB][mM]|[hH][tT][mM][lL]?)\\b"
+      }
+    },
+    "DisplayText": {
+      "type": "string",
+      "$ref": "#/$defs/SafeText",
+      "not": {
+        "pattern": "://|(?:^|[^a-zA-Z0-9_+-])(?:(?:[dD][aA][tT][aA]|[jJ][aA][vV][aA][sS][cC][rR][iI][pP][tT]|[fF][iI][lL][eE]|[bB][lL][oO][bB]|[hH][tT][tT][pP][sS]?|[wW][sS][sS]?):|(?:[wW][wW][wW]\\.|//)\\S)"
+      }
+    },
+    "SafeText": {
+      "type": "string",
+      "not": {
+        "pattern": "[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]|<[^>]*>|(?:^|[^a-zA-Z0-9_])(?:(?:[sS][iI][gG]|[sS][iI][gG][nN][aA][tT][uU][rR][eE]|[tT][oO][kK][eE][nN]|[eE][xX][pP][iI][rR][eE][sS]|[xX]-[aA][mM][zZ]-(?:[sS][iI][gG][nN][aA][tT][uU][rR][eE]|[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL]|[sS][eE][cC][uU][rR][iI][tT][yY]-[tT][oO][kK][eE][nN]|[eE][xX][pP][iI][rR][eE][sS])|[xX]-[gG][oO][oO][gG]-(?:[sS][iI][gG][nN][aA][tT][uU][rR][eE]|[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL]|[eE][xX][pP][iI][rR][eE][sS])|[aA][cC][cC][eE][sS][sS][_-][tT][oO][kK][eE][nN]|[aA][pP][iI][_-][kK][eE][yY])\\s*=|(?:[aA][uU][tT][hH][oO][rR][iI][zZ][aA][tT][iI][oO][nN]|[cC][oO][oO][kK][iI][eE]|[rR][eE][fF][eE][rR][eE][rR]|[uU][sS][eE][rR]-[aA][gG][eE][nN][tT]|[hH][eE][aA][dD][eE][rR][sS]|[xX]-[aA][pP][iI]-[kK][eE][yY]|[xX]-[aA][uU][tT][hH]-[tT][oO][kK][eE][nN]|[xX]-[tT][oO][kK][eE][nN]|[aA][pP][iI]-[kK][eE][yY]|[xX]-[aA][cC][cC][eE][sS][sS]-[tT][oO][kK][eE][nN])\\s*[:：])"
+      }
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}
