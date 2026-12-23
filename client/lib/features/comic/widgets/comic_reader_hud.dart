@@ -400,6 +400,22 @@ class ComicReaderTopHudColumn extends StatelessWidget {
                                     ),
                                   ),
                                 ),
+                              if (!sync.isSolo &&
+                                  adapter.onOpenContentSwitcher != null)
+                                IconButton(
+                                  key: const ValueKey(
+                                    'comic_switch_content_btn',
+                                  ),
+                                  tooltip: sync.canControlRoom
+                                      ? '切换内容'
+                                      : '查看内容（由主持人控制）',
+                                  constraints: BoxConstraints(
+                                    minWidth: isCompactHeight ? 44 : 48,
+                                    minHeight: isCompactHeight ? 44 : 48,
+                                  ),
+                                  onPressed: adapter.onOpenContentSwitcher,
+                                  icon: const Icon(Icons.swap_horiz_rounded),
+                                ),
                               IconButton(
                                 key: const ValueKey(
                                   'comic_reader_chapters_btn',
@@ -1954,6 +1970,20 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
         if (sync.isParty) ...[
           const SizedBox(height: 18),
           _ComicPartyManageEmbedded(adapter: adapter),
+        ],
+        if (adapter.onOpenContentSwitcher != null) ...[
+          const SizedBox(height: 16),
+          FilledButton.tonalIcon(
+            key: const ValueKey('comic_drawer_switch_content_btn'),
+            onPressed: () {
+              widget.onClose();
+              adapter.onOpenContentSwitcher?.call();
+            },
+            icon: const Icon(Icons.swap_horiz_rounded, size: 18),
+            label: Text(
+              sync.canControlRoom ? '切换房间内容（影视 / 漫画）' : '查看房间内容',
+            ),
+          ),
         ],
         const SizedBox(height: 20),
         OutlinedButton.icon(

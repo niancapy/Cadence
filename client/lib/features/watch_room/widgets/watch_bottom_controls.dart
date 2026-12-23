@@ -1,10 +1,11 @@
+import '../../../core/player/video_aspect_mode.dart';
 import '../../../core/protocol/ws_models.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
 /// Cinema-grade minimal bottom controls layered over the dark video scrim.
 /// Features a slim progress bar that subtly thickens on pointer hover, crisp
-/// tabular timestamps, speed pill, mute, and immersive/fullscreen toggle.
+/// tabular timestamps, aspect mode, speed pill, mute, and native fullscreen toggle.
 class WatchBottomControls extends StatefulWidget {
   final SessionMode mode;
   final bool isPlaying;
@@ -13,11 +14,14 @@ class WatchBottomControls extends StatefulWidget {
   final double playbackSpeed;
   final int seekStepSeconds;
   final bool isMuted;
+  final bool isFullscreen;
+  final VideoAspectMode aspectMode;
   final TextEditingController bubbleController;
   final FocusNode bubbleFocusNode;
   final VoidCallback onTogglePlay;
   final ValueChanged<Duration> onSeek;
   final ValueChanged<double> onSpeedSelected;
+  final ValueChanged<VideoAspectMode>? onAspectModeSelected;
   final VoidCallback onToggleMute;
   final VoidCallback onToggleFullscreen;
   final ValueChanged<String> onSendBubble;
@@ -32,11 +36,14 @@ class WatchBottomControls extends StatefulWidget {
     required this.playbackSpeed,
     this.seekStepSeconds = 10,
     required this.isMuted,
+    this.isFullscreen = false,
+    this.aspectMode = VideoAspectMode.contain,
     required this.bubbleController,
     required this.bubbleFocusNode,
     required this.onTogglePlay,
     required this.onSeek,
     required this.onSpeedSelected,
+    this.onAspectModeSelected,
     required this.onToggleMute,
     required this.onToggleFullscreen,
     required this.onSendBubble,
@@ -66,12 +73,13 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final isCompact = constraints.maxWidth < 680;
+        final isUltraNarrow = constraints.maxWidth < 400;
         final showSeekButtons = constraints.maxWidth >= 520;
         return Container(
           padding: EdgeInsets.fromLTRB(
-            isCompact ? 10 : 14,
+            isUltraNarrow ? 6 : (isCompact ? 10 : 14),
             4,
-            isCompact ? 10 : 14,
+            isUltraNarrow ? 6 : (isCompact ? 10 : 14),
             isCompact ? 8 : 6,
           ),
           decoration: BoxDecoration(
@@ -142,10 +150,15 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
                             displayPos,
                             showSeekButtons: showSeekButtons,
                             flexibleTime: true,
+                            ultraNarrow: isUltraNarrow,
                           ),
                         ),
                         const SizedBox(width: 4),
-                        _buildRightControls(context, tokens),
+                        _buildRightControls(
+                          context,
+                          tokens,
+                          ultraNarrow: isUltraNarrow,
+                        ),
                       ],
                     ),
                     if (widget.mode != SessionMode.solo) ...[
@@ -191,13 +204,15 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
     Duration displayPos, {
     required bool showSeekButtons,
     bool flexibleTime = false,
+    bool ultraNarrow = false,
   }) {
     final timeText =
         '${CadenceTypography.formatDuration(displayPos)} / ${CadenceTypography.formatDuration(widget.duration)}';
+    final btnWidth = ultraNarrow ? 38.0 : 48.0;
     final iconStyle = IconButton.styleFrom(
       padding: EdgeInsets.zero,
-      minimumSize: const Size(48, 48),
-      fixedSize: const Size(48, 48),
+      minimumSize: Size(btnWidth, 48),
+      fixedSize: Size(btnWidth, 48),
       tapTargetSize: MaterialTapTargetSize.padded,
     );
     final timeWidget = Text(
@@ -288,17 +303,90 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
     );
   }
 
-  Widget _buildRightControls(BuildContext context, CadenceTokens tokens) {
+  Widget _buildRightControls(
+    BuildContext context,
+    CadenceTokens tokens, {
+    bool ultraNarrow = false,
+  }) {
     final colorScheme = Theme.of(context).colorScheme;
+    final btnWidth = ultraNarrow ? 36.0 : 48.0;
+    final pillMinWidth = ultraNarrow ? 36.0 : 48.0;
+    final pillHPad = ultraNarrow ? 6.0 : 9.0;
     final iconStyle = IconButton.styleFrom(
       padding: EdgeInsets.zero,
-      minimumSize: const Size(48, 48),
-      fixedSize: const Size(48, 48),
+      minimumSize: Size(btnWidth, 48),
+      fixedSize: Size(btnWidth, 48),
       tapTargetSize: MaterialTapTargetSize.padded,
     );
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (widget.onAspectModeSelected != null)
+          PopupMenuButton<VideoAspectMode>(
+            key: const ValueKey('watch_aspect_mode_btn'),
+            tooltip: '画面比例',
+            onSelected: (mode) {
+              widget.onUserInteraction();
+              widget.onAspectModeSelected!(mode);
+            },
+            itemBuilder: (_) => VideoAspectMode.values.map((m) {
+              final selected = widget.aspectMode == m;
+              return PopupMenuItem<VideoAspectMode>(
+                key: ValueKey('watch_aspect_option_${m.name}'),
+                value: m,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (selected)
+                      Icon(
+                        Icons.check_rounded,
+                        size: 16,
+                        color: colorScheme.primary,
+                      )
+                    else
+                      const SizedBox(width: 16),
+                    const SizedBox(width: 8),
+                    Text(
+                      m.label,
+                      style: TextStyle(
+                        fontWeight:
+                            selected ? FontWeight.w600 : FontWeight.w400,
+                        color: selected
+                            ? colorScheme.primary
+                            : colorScheme.onSurface,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }).toList(),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minWidth: pillMinWidth,
+                minHeight: 48,
+              ),
+              child: Center(
+                child: Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: pillHPad,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: tokens.overlayHud,
+                    borderRadius: BorderRadius.circular(tokens.radiusPill),
+                    border: Border.all(color: tokens.videoHudBorder),
+                  ),
+                  child: Text(
+                    widget.aspectMode.label,
+                    style: CadenceTypography.labelCaption(
+                      tokens,
+                      color: tokens.videoHudForeground,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         PopupMenuButton<double>(
           key: const ValueKey('watch_speed_btn'),
           tooltip: '播放倍速',
@@ -323,10 +411,10 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
             );
           }).toList(),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            constraints: BoxConstraints(minWidth: pillMinWidth, minHeight: 48),
             child: Center(
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                padding: EdgeInsets.symmetric(horizontal: pillHPad, vertical: 5),
                 decoration: BoxDecoration(
                   color: tokens.overlayHud,
                   borderRadius: BorderRadius.circular(tokens.radiusPill),
@@ -361,11 +449,13 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
         ),
         IconButton(
           key: const ValueKey('watch_fullscreen_btn'),
-          tooltip: '沉浸全屏 (F)',
+          tooltip: widget.isFullscreen ? '退出全屏 (F)' : '进入全屏 (F)',
           style: iconStyle,
           onPressed: widget.onToggleFullscreen,
           icon: Icon(
-            Icons.fullscreen_rounded,
+            widget.isFullscreen
+                ? Icons.fullscreen_exit_rounded
+                : Icons.fullscreen_rounded,
             color: tokens.videoHudSecondary,
             size: 22,
           ),

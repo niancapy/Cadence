@@ -585,15 +585,88 @@ class _RoleTag extends StatelessWidget {
   }
 }
 
-/// Restrained video overlay indicator for double-tap seek, volume, and speed.
+/// Restrained video overlay indicator for double-tap seek, volume, brightness,
+/// and speed feedback.
 class CinemaGestureIndicator extends StatelessWidget {
   final IconData icon;
   final String label;
+  final double? progress;
 
   const CinemaGestureIndicator({
     super.key,
     required this.icon,
     required this.label,
+    this.progress,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.cadence;
+    final hasProgress = progress != null;
+    return IgnorePointer(
+      child: Container(
+        key: const ValueKey('watch_gesture_indicator'),
+        padding: EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: hasProgress ? 11 : 10,
+        ),
+        decoration: BoxDecoration(
+          color: tokens.overlayHudStrong,
+          borderRadius: BorderRadius.circular(
+            hasProgress ? tokens.radiusControl : tokens.radiusPill,
+          ),
+          border: Border.all(color: tokens.videoHudBorder),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 19, color: tokens.videoHudForeground),
+                const SizedBox(width: 8),
+                Text(
+                  label,
+                  style: CadenceTypography.tabular(
+                    CadenceTypography.bodyCompact(
+                      tokens,
+                      color: tokens.videoHudForeground,
+                    ).copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
+            if (hasProgress) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                width: 132,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(tokens.radiusPill),
+                  child: LinearProgressIndicator(
+                    value: progress!.clamp(0.0, 1.0),
+                    minHeight: 3,
+                    backgroundColor: Colors.white24,
+                    valueColor: const AlwaysStoppedAnimation<Color>(
+                      Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Top-center pill shown while holding the video surface for 2.0x boost.
+class LongPressSpeedPill extends StatelessWidget {
+  final double speed;
+
+  const LongPressSpeedPill({
+    super.key,
+    this.speed = 2.0,
   });
 
   @override
@@ -601,8 +674,8 @@ class CinemaGestureIndicator extends StatelessWidget {
     final tokens = context.cadence;
     return IgnorePointer(
       child: Container(
-        key: const ValueKey('watch_gesture_indicator'),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        key: const ValueKey('watch_long_press_speed_pill'),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         decoration: BoxDecoration(
           color: tokens.overlayHudStrong,
           borderRadius: BorderRadius.circular(tokens.radiusPill),
@@ -611,18 +684,82 @@ class CinemaGestureIndicator extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 19, color: tokens.videoHudForeground),
-            const SizedBox(width: 8),
+            Icon(
+              Icons.fast_forward_rounded,
+              size: 16,
+              color: tokens.videoHudForeground,
+            ),
+            const SizedBox(width: 6),
             Text(
-              label,
+              '${speed.toStringAsFixed(1)}× 倍速快放中',
               style: CadenceTypography.tabular(
-                CadenceTypography.bodyCompact(
+                CadenceTypography.labelCaption(
                   tokens,
                   color: tokens.videoHudForeground,
                 ).copyWith(fontWeight: FontWeight.w600),
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Restrained left-edge screen-lock / unlock floating control over video.
+class WatchScreenLockOverlay extends StatelessWidget {
+  final bool locked;
+  final bool visible;
+  final VoidCallback onToggleLock;
+
+  const WatchScreenLockOverlay({
+    super.key,
+    required this.locked,
+    required this.visible,
+    required this.onToggleLock,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.cadence;
+    return AnimatedOpacity(
+      opacity: visible ? 1.0 : 0.0,
+      duration: CadenceTokens.modeTransitionDuration,
+      curve: CadenceTokens.modeTransitionCurve,
+      child: IgnorePointer(
+        ignoring: !visible,
+        child: Tooltip(
+          message: locked ? '解锁屏幕' : '锁定屏幕防误触',
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              key: ValueKey(locked ? 'watch_unlock_btn' : 'watch_lock_btn'),
+              onTap: onToggleLock,
+              customBorder: const CircleBorder(),
+              child: SizedBox(
+                width: 48,
+                height: 48,
+                child: Center(
+                  child: Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: locked
+                          ? tokens.overlayHudStrong
+                          : tokens.overlayHud,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: tokens.videoHudBorder),
+                    ),
+                    child: Icon(
+                      locked ? Icons.lock_rounded : Icons.lock_open_rounded,
+                      size: 19,
+                      color: tokens.videoHudForeground,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -972,12 +1109,13 @@ class MediaResolveErrorOverlay extends StatelessWidget {
 }
 
 /// Ultra-minimal centered empty-room guide:
-/// 1 soft icon + 1 short headline + 1 primary CTA ("选择影片").
+/// 1 soft icon + 1 short headline + primary media CTAs ("选择影片" / "选择漫画").
 class WatchEmptyMediaGuide extends StatelessWidget {
   final SessionMode mode;
   final bool canControl;
   final VoidCallback onOpenEpisodes;
   final VoidCallback? onOpenPluginSearch;
+  final VoidCallback? onOpenComicPicker;
 
   const WatchEmptyMediaGuide({
     super.key,
@@ -985,6 +1123,7 @@ class WatchEmptyMediaGuide extends StatelessWidget {
     required this.canControl,
     required this.onOpenEpisodes,
     this.onOpenPluginSearch,
+    this.onOpenComicPicker,
   });
 
   @override
@@ -993,7 +1132,10 @@ class WatchEmptyMediaGuide extends StatelessWidget {
     final colorScheme = theme.colorScheme;
     final tokens = context.cadence;
     final palette = tokens.modePalette;
-    final headline = canControl ? '选择影片开始观看' : '等待主持人选择影片';
+    final supportsComicChoice = onOpenComicPicker != null;
+    final headline = canControl
+        ? (supportsComicChoice ? '选择影视或漫画开始' : '选择影片开始观看')
+        : (supportsComicChoice ? '等待主持人选择内容' : '等待主持人选择影片');
 
     final isShort = MediaQuery.sizeOf(context).height < 460;
 
@@ -1028,7 +1170,9 @@ class WatchEmptyMediaGuide extends StatelessWidget {
                     shape: BoxShape.circle,
                   ),
                   child: Icon(
-                    Icons.movie_outlined,
+                    supportsComicChoice
+                        ? Icons.auto_awesome_motion_outlined
+                        : Icons.movie_outlined,
                     size: isShort ? 22 : 26,
                     color: palette.onAccentSurface,
                   ),
@@ -1049,6 +1193,18 @@ class WatchEmptyMediaGuide extends StatelessWidget {
                       child: const Text('选择影片'),
                     ),
                   ),
+                  if (supportsComicChoice) ...[
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.tonalIcon(
+                        key: const ValueKey('watch_empty_open_comic_btn'),
+                        onPressed: onOpenComicPicker,
+                        icon: const Icon(Icons.menu_book_outlined, size: 18),
+                        label: const Text('选择漫画'),
+                      ),
+                    ),
+                  ],
                   if (onOpenPluginSearch != null) ...[
                     const SizedBox(height: 6),
                     TextButton(

@@ -1,12 +1,15 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../core/config/app_config.dart';
 import '../../core/config/room_preferences.dart';
 import '../../core/player/local_player_controller.dart';
+import '../../core/player/player_fullscreen_adapter.dart';
+import '../../core/player/video_aspect_mode.dart';
 import '../../core/player/video_preferences.dart';
 import '../../core/plugin/plugin_models.dart';
 import '../../core/protocol/ws_models.dart';
@@ -14,11 +17,13 @@ import '../../core/sync/space_api_client.dart';
 import '../../core/sync/sync_session_controller.dart';
 import '../../theme/cadence_theme.dart';
 import '../../theme/material_compat.dart';
+import '../comic/comic_hub_controller.dart';
 import '../home/widgets/plugin_hub_sheet.dart';
 import '../home/widgets/solo_hero_section.dart';
 import '../plugins/plugin_hub_controller.dart';
 import '../rooms/widgets/duo_reaction_widgets.dart';
 import '../rooms/widgets/party_room_sheets.dart';
+import '../rooms/widgets/room_media_switcher_sheet.dart';
 import 'widgets/episode_selector_sheet.dart';
 import 'widgets/hot_promote_sheet.dart';
 import 'widgets/watch_bottom_controls.dart';
@@ -47,8 +52,8 @@ class _StepSpeedIntent extends Intent {
   const _StepSpeedIntent(this.direction);
 }
 
-class _ToggleImmersiveHudIntent extends Intent {
-  const _ToggleImmersiveHudIntent();
+class _ToggleFullscreenIntent extends Intent {
+  const _ToggleFullscreenIntent();
 }
 
 class _ToggleMuteIntent extends Intent {
@@ -138,6 +143,18 @@ class WatchPage extends StatefulWidget {
   /// Optional direct override for Duo intimate effects toggle.
   final bool? duoIntimateEffectsEnabled;
 
+  /// Optional native fullscreen adapter (defaults to [MediaKitFullscreenAdapter]).
+  final PlayerFullscreenAdapter? fullscreenAdapter;
+
+  /// Optional route-scoped [VideoController] reused across comic <-> video switches.
+  final VideoController? sharedVideoController;
+
+  /// Optional comic hub controller used by the in-room content switcher.
+  final ComicHubController? comicHub;
+
+  /// Optional custom content-switcher callback override.
+  final VoidCallback? onOpenContentSwitcher;
+
   const WatchPage({
     super.key,
     required this.localPlayer,
@@ -158,6 +175,10 @@ class WatchPage extends StatefulWidget {
     this.videoPreferences,
     this.roomPreferences,
     this.duoIntimateEffectsEnabled,
+    this.fullscreenAdapter,
+    this.sharedVideoController,
+    this.comicHub,
+    this.onOpenContentSwitcher,
   });
 
   @override
@@ -167,8 +188,11 @@ class WatchPage extends StatefulWidget {
 class _WatchPageState extends State<WatchPage>
     with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   static const List<double> _speedSteps = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+  static const Duration _hudAutoHideDelay = Duration(milliseconds: 3500);
 
   VideoController? _videoController;
+  final GlobalKey<VideoState> _videoKey = GlobalKey<VideoState>();
+  late final PlayerFullscreenAdapter _fullscreenAdapter;
   late final Widget _persistentVideoSurface;
   late final SpaceApiClient _api;
   late final AnimationController _pokeRippleCtrl;
@@ -195,6 +219,17 @@ class _WatchPageState extends State<WatchPage>
   double _volumeBeforeMute = 100.0;
 
   bool _hudVisible = true;
+  bool _isFullscreen = false;
+  VideoAspectMode _aspectMode = VideoAspectMode.contain;
+  double _cinemaBrightness = 1.0;
+  bool _screenLocked = false;
+  bool _lockButtonVisible = false;
+  bool _isLongPressBoosting = false;
+  double? _speedBeforeLongPress;
+  bool _longPressUsedSync = false;
+  bool _isVerticalDragging = false;
+  bool _verticalDraggingRight = false;
+  bool _contentSwitcherOpen = false;
   bool _bubblesHidden = false;
   bool _duoReactionsOpen = false;
   _ActiveDrawer _activeDrawer = _ActiveDrawer.none;
@@ -208,6 +243,7 @@ class _WatchPageState extends State<WatchPage>
   // Restrained cinema gesture/shortcut indicator
   IconData? _gestureIcon;
   String? _gestureLabel;
+  double? _gestureProgress;
   Alignment _gestureAlignment = Alignment.center;
 
   // Horizontal drag seek preview state
@@ -224,6 +260,7 @@ class _WatchPageState extends State<WatchPage>
   bool _wasDetached = false;
 
   Timer? _hudAutoHideTimer;
+  Timer? _lockButtonHideTimer;
   Timer? _pokeCooldownTimer;
   Timer? _pokeToastTimer;
   Timer? _localToastTimer;
@@ -264,20 +301,29 @@ class _WatchPageState extends State<WatchPage>
     WidgetsBinding.instance.addObserver(this);
     _api = widget.apiClient ??
         SpaceApiClient(credentialsStore: widget.syncSession.credentialsStore);
+    _fullscreenAdapter =
+        widget.fullscreenAdapter ?? MediaKitFullscreenAdapter();
+    _isFullscreen = _fullscreenAdapter.isFullscreen;
 
     // RED LINE 1: Build the video surface ONCE so Solo <-> Duo <-> Party mode
-    // switches, HUD toggles, and gestures NEVER destroy or recreate the player!
+    // switches, HUD toggles, aspect ratio changes, and fullscreen NEVER
+    // destroy or recreate the player or Video widget!
     if (widget.videoSurfaceBuilder != null) {
       _persistentVideoSurface = Builder(
         key: const ValueKey('cadence_persistent_video_surface'),
         builder: widget.videoSurfaceBuilder!,
       );
     } else {
-      _videoController = VideoController(widget.localPlayer.player);
-      _persistentVideoSurface = Video(
+      _videoController = widget.sharedVideoController ??
+          VideoController(widget.localPlayer.player);
+      _persistentVideoSurface = KeyedSubtree(
         key: const ValueKey('cadence_persistent_video_surface'),
-        controller: _videoController!,
-        controls: NoVideoControls,
+        child: Video(
+          key: _videoKey,
+          controller: _videoController!,
+          controls: NoVideoControls,
+          fit: _aspectMode.boxFit,
+        ),
       );
     }
 
@@ -301,6 +347,9 @@ class _WatchPageState extends State<WatchPage>
     });
     _playingSub = widget.localPlayer.player.stream.playing.listen((playing) {
       if (!mounted) return;
+      if (!playing && _isLongPressBoosting) {
+        _onLongPressBoostEnd();
+      }
       setState(() => _isPlaying = playing);
       if (playing) {
         _scheduleHudAutoHide();
@@ -329,6 +378,9 @@ class _WatchPageState extends State<WatchPage>
     }
     _reconcileInitialControlMode();
     _syncOverlayTimers();
+    if (_isPlaying && !_emptyRoom) {
+      _scheduleHudAutoHide();
+    }
     final pending = widget.pendingMedia;
     if (pending != null && widget.syncSession.isSolo) {
       _expectedSoloMedia = pending;
@@ -445,6 +497,15 @@ class _WatchPageState extends State<WatchPage>
         _activeDrawer == _ActiveDrawer.episodes) {
       _activeDrawer = _ActiveDrawer.none;
     }
+    if (widget.syncSession.activeMediaKind == ActiveRoomMediaKind.comic &&
+        (_isFullscreen || _fullscreenAdapter.isFullscreen)) {
+      unawaited(_exitFullscreenIfActive());
+    }
+    if (_isLongPressBoosting &&
+        !widget.syncSession.isSolo &&
+        !widget.syncSession.canControlRoom) {
+      _onLongPressBoostEnd();
+    }
     _reconcileInitialControlMode();
     _syncOverlayTimers();
   }
@@ -527,6 +588,7 @@ class _WatchPageState extends State<WatchPage>
   }
 
   void _revealHud({bool autoHide = true}) {
+    if (_screenLocked) return;
     if (!_hudVisible && mounted) {
       setState(() => _hudVisible = true);
     }
@@ -537,33 +599,109 @@ class _WatchPageState extends State<WatchPage>
     }
   }
 
-  void _toggleImmersiveHud() {
-    if (_hudVisible) {
-      _hudAutoHideTimer?.cancel();
-      setState(() => _hudVisible = false);
+  Future<void> _toggleFullscreen() async {
+    await _fullscreenAdapter.toggleFullscreen();
+    if (!mounted) return;
+    final next = _fullscreenAdapter.isFullscreen;
+    setState(() => _isFullscreen = next);
+    _showGestureIndicator(
+      icon: next ? Icons.fullscreen_rounded : Icons.fullscreen_exit_rounded,
+      label: next ? '已进入全屏' : '已退出全屏',
+    );
+    if (!_screenLocked) _revealHud();
+  }
+
+  Future<void> _exitFullscreenIfActive() async {
+    if (!_isFullscreen && !_fullscreenAdapter.isFullscreen) return;
+    if (mounted) {
+      setState(() => _isFullscreen = false);
     } else {
-      setState(() => _hudVisible = true);
-      _scheduleHudAutoHide();
+      _isFullscreen = false;
+    }
+    await _fullscreenAdapter.exitFullscreen();
+    if (mounted) {
+      setState(() => _isFullscreen = _fullscreenAdapter.isFullscreen);
     }
   }
 
+  void _setAspectMode(VideoAspectMode mode) {
+    if (_aspectMode == mode) return;
+    setState(() => _aspectMode = mode);
+    _videoKey.currentState?.update(fit: mode.boxFit);
+    _showGestureIndicator(
+      icon: Icons.aspect_ratio_rounded,
+      label: '画面：${mode.label}',
+    );
+    _revealHud();
+  }
+
+  void _toggleScreenLock() {
+    if (_screenLocked) {
+      _lockButtonHideTimer?.cancel();
+      setState(() {
+        _screenLocked = false;
+        _lockButtonVisible = false;
+        _hudVisible = true;
+      });
+      _showGestureIndicator(
+        icon: Icons.lock_open_rounded,
+        label: '已解锁屏幕',
+      );
+      _scheduleHudAutoHide();
+    } else {
+      if (_isLongPressBoosting) _onLongPressBoostEnd();
+      _hudAutoHideTimer?.cancel();
+      setState(() {
+        _screenLocked = true;
+        _hudVisible = false;
+        _duoReactionsOpen = false;
+        _activeDrawer = _ActiveDrawer.none;
+        _dragStartPosition = null;
+        _dragPreviewPosition = null;
+        _dragDeltaSeconds = 0;
+        _isVerticalDragging = false;
+        _lockButtonVisible = true;
+      });
+      _scheduleLockButtonHide();
+    }
+  }
+
+  void _revealUnlockButton() {
+    if (!_screenLocked || !mounted) return;
+    setState(() => _lockButtonVisible = true);
+    _scheduleLockButtonHide();
+  }
+
+  void _scheduleLockButtonHide() {
+    _lockButtonHideTimer?.cancel();
+    _lockButtonHideTimer = Timer(_hudAutoHideDelay, () {
+      if (mounted && _screenLocked) {
+        setState(() => _lockButtonVisible = false);
+      }
+    });
+  }
+
+  bool get _shouldPauseHudAutoHide =>
+      !_videoPrefs.autoHideHud ||
+      !_isPlaying ||
+      _screenLocked ||
+      _bubbleFocusNode.hasFocus ||
+      _whisperFocusNode.hasFocus ||
+      _isTextInputFocused() ||
+      _duoReactionsOpen ||
+      _contentSwitcherOpen ||
+      _isLongPressBoosting ||
+      _isVerticalDragging ||
+      _dragPreviewPosition != null ||
+      _activeDrawer != _ActiveDrawer.none;
+
   void _scheduleHudAutoHide() {
     _hudAutoHideTimer?.cancel();
-    if (!_videoPrefs.autoHideHud ||
-        !_isPlaying ||
-        _bubbleFocusNode.hasFocus ||
-        _whisperFocusNode.hasFocus ||
-        _duoReactionsOpen ||
-        _activeDrawer != _ActiveDrawer.none) {
+    if (_shouldPauseHudAutoHide) {
       return;
     }
-    _hudAutoHideTimer = Timer(const Duration(seconds: 3), () {
-      if (!mounted ||
-          !_videoPrefs.autoHideHud ||
-          _bubbleFocusNode.hasFocus ||
-          _whisperFocusNode.hasFocus ||
-          _duoReactionsOpen ||
-          _activeDrawer != _ActiveDrawer.none) {
+    _hudAutoHideTimer = Timer(_hudAutoHideDelay, () {
+      if (!mounted || _shouldPauseHudAutoHide) {
         return;
       }
       setState(() => _hudVisible = false);
@@ -582,12 +720,14 @@ class _WatchPageState extends State<WatchPage>
   void _showGestureIndicator({
     required IconData icon,
     required String label,
+    double? progress,
     Alignment alignment = Alignment.center,
   }) {
     if (!mounted) return;
     setState(() {
       _gestureIcon = icon;
       _gestureLabel = label;
+      _gestureProgress = progress;
       _gestureAlignment = alignment;
     });
     _gestureHintTimer?.cancel();
@@ -596,6 +736,7 @@ class _WatchPageState extends State<WatchPage>
         setState(() {
           _gestureIcon = null;
           _gestureLabel = null;
+          _gestureProgress = null;
         });
       }
     });
@@ -716,7 +857,159 @@ class _WatchPageState extends State<WatchPage>
     _showGestureIndicator(
       icon: next == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
       label: '音量 ${next.round()}%',
+      progress: next / 100.0,
     );
+  }
+
+  void _onLongPressBoostStart() {
+    if (_screenLocked ||
+        _emptyRoom ||
+        _activeDrawer != _ActiveDrawer.none ||
+        !_isPlaying ||
+        _isLongPressBoosting) {
+      return;
+    }
+    final session = widget.syncSession;
+    if (!session.isSolo && !session.canControlRoom) {
+      _showLocalToast('主持人模式下暂不支持长按倍速快放');
+      return;
+    }
+    _hudAutoHideTimer?.cancel();
+    HapticFeedback.lightImpact();
+    if (session.isSolo) {
+      _longPressUsedSync = false;
+      _speedBeforeLongPress = null;
+      setState(() => _isLongPressBoosting = true);
+      unawaited(widget.localPlayer.setTemporarySpeed(2.0));
+    } else {
+      _longPressUsedSync = true;
+      _speedBeforeLongPress = widget.localPlayer.baseSpeed;
+      setState(() => _isLongPressBoosting = true);
+      unawaited(widget.localPlayer.setSpeedByUser(2.0));
+    }
+  }
+
+  void _onLongPressBoostEnd() {
+    if (!_isLongPressBoosting) return;
+    final usedSync = _longPressUsedSync;
+    final restoreSpeed =
+        _speedBeforeLongPress ?? widget.localPlayer.baseSpeed;
+    _isLongPressBoosting = false;
+    _longPressUsedSync = false;
+    _speedBeforeLongPress = null;
+    if (usedSync && widget.syncSession.canControlRoom && !_emptyRoom) {
+      unawaited(widget.localPlayer.setSpeedByUser(restoreSpeed));
+    } else {
+      unawaited(widget.localPlayer.clearTemporarySpeed());
+    }
+    if (mounted) {
+      setState(() {});
+      _scheduleHudAutoHide();
+    }
+  }
+
+  void _onVerticalDragStart(
+    DragStartDetails details,
+    double viewportWidth,
+  ) {
+    if (_screenLocked || _emptyRoom || _activeDrawer != _ActiveDrawer.none) {
+      return;
+    }
+    _isVerticalDragging = true;
+    _verticalDraggingRight = details.localPosition.dx >= viewportWidth / 2;
+    _hudAutoHideTimer?.cancel();
+  }
+
+  void _onVerticalDragUpdate(
+    DragUpdateDetails details,
+    double viewportHeight,
+  ) {
+    if (!_isVerticalDragging || viewportHeight <= 0) return;
+    final span = (viewportHeight * 0.60).clamp(160.0, 420.0);
+    final deltaFraction = -details.delta.dy / span;
+    if (_verticalDraggingRight) {
+      final current = widget.localPlayer.player.state.volume;
+      final next = (current + deltaFraction * 100.0).clamp(0.0, 100.0);
+      unawaited(widget.localPlayer.player.setVolume(next));
+      setState(() {
+        _isMuted = next == 0;
+        if (next > 0) _volumeBeforeMute = next;
+      });
+      _showGestureIndicator(
+        icon: next == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+        label: '音量 ${next.round()}%',
+        progress: next / 100.0,
+      );
+    } else {
+      final next = (_cinemaBrightness + deltaFraction * 0.85).clamp(0.15, 1.0);
+      setState(() => _cinemaBrightness = next);
+      _showGestureIndicator(
+        icon: next < 0.45
+            ? Icons.brightness_low_rounded
+            : Icons.brightness_high_rounded,
+        label: '亮度 ${(next * 100).round()}%',
+        progress: next,
+      );
+    }
+  }
+
+  void _onVerticalDragEnd([DragEndDetails? _]) {
+    if (!_isVerticalDragging) return;
+    _isVerticalDragging = false;
+    _scheduleHudAutoHide();
+  }
+
+  void _onPointerScroll(PointerScrollEvent event) {
+    if (_screenLocked || _emptyRoom || _activeDrawer != _ActiveDrawer.none) {
+      return;
+    }
+    if (event.scrollDelta.dy == 0) return;
+    final delta = event.scrollDelta.dy < 0 ? 5.0 : -5.0;
+    unawaited(_adjustVolume(delta));
+  }
+
+  Future<void> _openContentSwitcher({
+    RoomMediaKind initialKind = RoomMediaKind.video,
+  }) async {
+    if (widget.onOpenContentSwitcher != null) {
+      widget.onOpenContentSwitcher!();
+      return;
+    }
+    if (_activeDrawer != _ActiveDrawer.none) {
+      setState(() => _activeDrawer = _ActiveDrawer.none);
+    }
+    final session = widget.syncSession;
+    _hudAutoHideTimer?.cancel();
+    setState(() {
+      _contentSwitcherOpen = true;
+      _hudVisible = true;
+    });
+    try {
+      await showRoomMediaSwitcherSheet(
+        context,
+        initialKind: initialKind,
+        canControl: session.canControlRoom,
+        controllerName: session.presenterMember?.nickname,
+        comicSupported: session.isSolo || session.comic.supported,
+        pluginHub: widget.pluginHub,
+        comicHub: widget.comicHub,
+        onSelectVideo: (descriptor, lines) {
+          if (!mounted) return;
+          unawaited(_selectCatalogMedia(descriptor, lines));
+        },
+        onSelectComic: (comicMedia) {
+          if (!mounted) return;
+          unawaited(session.switchToComic(comicMedia));
+        },
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _contentSwitcherOpen = false);
+        _scheduleHudAutoHide();
+      } else {
+        _contentSwitcherOpen = false;
+      }
+    }
   }
 
   Future<void> _stepSpeed(int direction) async {
@@ -848,7 +1141,7 @@ class _WatchPageState extends State<WatchPage>
     }
     final customRetry = retry ? widget.onRetryMedia : null;
     if (!session.isSolo && customRetry == null) {
-      return session.loadMedia(descriptor);
+      return session.switchToVideo(descriptor);
     }
     if (session.isSolo) {
       _expectedSoloMedia = descriptor;
@@ -1026,8 +1319,9 @@ class _WatchPageState extends State<WatchPage>
   }
 
   void _onHorizontalDragStart(DragStartDetails details) {
-    if (_emptyRoom) return;
+    if (_screenLocked || _emptyRoom) return;
     if (_activeDrawer != _ActiveDrawer.none) return;
+    _hudAutoHideTimer?.cancel();
     setState(() {
       _dragStartPosition = _position;
       _dragPreviewPosition = _position;
@@ -1069,6 +1363,7 @@ class _WatchPageState extends State<WatchPage>
     if (!_emptyRoom && preview != null && delta != 0) {
       unawaited(widget.localPlayer.seekByUser(preview));
     }
+    _scheduleHudAutoHide();
   }
 
   void _onHorizontalDragCancel() {
@@ -1078,6 +1373,7 @@ class _WatchPageState extends State<WatchPage>
       _dragPreviewPosition = null;
       _dragDeltaSeconds = 0;
     });
+    _scheduleHudAutoHide();
   }
 
   void _handleDismissOverlay() {
@@ -1089,7 +1385,22 @@ class _WatchPageState extends State<WatchPage>
     if (_activeDrawer != _ActiveDrawer.none) {
       setState(() => _activeDrawer = _ActiveDrawer.none);
       _watchFocusNode.requestFocus();
+      _scheduleHudAutoHide();
       return;
+    }
+    if (_duoReactionsOpen) {
+      setState(() => _duoReactionsOpen = false);
+      _watchFocusNode.requestFocus();
+      _scheduleHudAutoHide();
+      return;
+    }
+    if (_isFullscreen || _fullscreenAdapter.isFullscreen) {
+      unawaited(_exitFullscreenIfActive());
+      _watchFocusNode.requestFocus();
+      return;
+    }
+    if (_screenLocked) {
+      _revealUnlockButton();
     }
   }
 
@@ -1105,7 +1416,7 @@ class _WatchPageState extends State<WatchPage>
     SingleActivator(LogicalKeyboardKey.arrowDown): _AdjustVolumeIntent(-5),
     SingleActivator(LogicalKeyboardKey.bracketLeft): _StepSpeedIntent(-1),
     SingleActivator(LogicalKeyboardKey.bracketRight): _StepSpeedIntent(1),
-    SingleActivator(LogicalKeyboardKey.keyF): _ToggleImmersiveHudIntent(),
+    SingleActivator(LogicalKeyboardKey.keyF): _ToggleFullscreenIntent(),
     SingleActivator(LogicalKeyboardKey.keyM): _ToggleMuteIntent(),
     SingleActivator(LogicalKeyboardKey.keyP): _TriggerPokeIntent(),
     SingleActivator(LogicalKeyboardKey.keyR): _ResyncIntent(),
@@ -1117,7 +1428,7 @@ class _WatchPageState extends State<WatchPage>
   };
 
   Map<Type, Action<Intent>> _buildActions(SyncSessionController session) {
-    bool allowPlaybackKey() => !_isTextInputFocused();
+    bool allowPlaybackKey() => !_isTextInputFocused() && !_screenLocked;
 
     return {
       _TogglePlayPauseIntent: _GuardedAction<_TogglePlayPauseIntent>(
@@ -1147,9 +1458,9 @@ class _WatchPageState extends State<WatchPage>
         isAllowed: allowPlaybackKey,
         onInvoke: (intent) => unawaited(_stepSpeed(intent.direction)),
       ),
-      _ToggleImmersiveHudIntent: _GuardedAction<_ToggleImmersiveHudIntent>(
+      _ToggleFullscreenIntent: _GuardedAction<_ToggleFullscreenIntent>(
         isAllowed: allowPlaybackKey,
-        onInvoke: (_) => _toggleImmersiveHud(),
+        onInvoke: (_) => unawaited(_toggleFullscreen()),
       ),
       _ToggleMuteIntent: _GuardedAction<_ToggleMuteIntent>(
         isAllowed: allowPlaybackKey,
@@ -1196,6 +1507,20 @@ class _WatchPageState extends State<WatchPage>
 
   @override
   void dispose() {
+    if (_isLongPressBoosting) {
+      final usedSync = _longPressUsedSync;
+      final restoreSpeed =
+          _speedBeforeLongPress ?? widget.localPlayer.baseSpeed;
+      _isLongPressBoosting = false;
+      if (usedSync && widget.syncSession.canControlRoom && !_emptyRoom) {
+        unawaited(widget.localPlayer.setSpeedByUser(restoreSpeed));
+      } else {
+        unawaited(widget.localPlayer.clearTemporarySpeed());
+      }
+    }
+    if (_isFullscreen || _fullscreenAdapter.isFullscreen) {
+      unawaited(_fullscreenAdapter.exitFullscreen());
+    }
     if (_localResolve.isLoading && widget.syncSession.isSolo) {
       widget.localPlayer.cancelPendingOpen();
     }
@@ -1204,6 +1529,7 @@ class _WatchPageState extends State<WatchPage>
     _bubbleFocusNode.removeListener(_onBubbleFocusChanged);
     _whisperFocusNode.removeListener(_onBubbleFocusChanged);
     _hudAutoHideTimer?.cancel();
+    _lockButtonHideTimer?.cancel();
     _pokeCooldownTimer?.cancel();
     _pokeToastTimer?.cancel();
     _localToastTimer?.cancel();
@@ -1287,113 +1613,207 @@ class _WatchPageState extends State<WatchPage>
                   child: Focus(
                     focusNode: _watchFocusNode,
                     autofocus: true,
-                    child: Scaffold(
-                      backgroundColor: tokens.surfaceCinema,
-                      body: MouseRegion(
-                        onHover: (_) => _revealHud(),
-                        cursor: _hudVisible
-                            ? SystemMouseCursors.basic
-                            : SystemMouseCursors.none,
-                        child: LayoutBuilder(
-                          builder: (context, constraints) {
-                            final isShortLandscape =
-                                constraints.maxHeight < 480;
-                            final isCompactBottom =
-                                constraints.maxWidth < 680 && !session.isSolo;
-                            final showEditor =
-                                session.isDuoPrivate && _duoReactionsOpen;
-                            final compactEditor =
-                                showEditor && isShortLandscape;
-                            final editingWhisper = showEditor &&
-                                (isShortLandscape ||
-                                    _whisperFocusNode.hasFocus ||
-                                    MediaQuery.viewInsetsOf(themedContext)
-                                            .bottom >
-                                        0);
-                            final subtitleSafeBottom =
-                                (constraints.maxHeight * 0.22).clamp(
-                              isShortLandscape ? 72.0 : 96.0,
-                              220.0,
-                            );
-                            final isWideOverlay = constraints.maxWidth >= 680;
-                            final sideDrawerWidth =
-                                (constraints.maxWidth * 0.44)
-                                    .clamp(300.0, 340.0);
-                            final bottomDrawerHeight =
-                                (constraints.maxHeight * 0.62).clamp(
-                              260.0,
-                              (constraints.maxHeight * 0.78)
-                                  .clamp(260.0, 480.0),
-                            );
-                            final topHudMargin = isShortLandscape ? 4.0 : 10.0;
-                            final bottomHudMargin =
-                                isShortLandscape ? 4.0 : 10.0;
-                            final sideHudMargin =
-                                isShortLandscape ? 10.0 : 14.0;
-                            final hudRightInset = sideHudMargin +
-                                (isWideOverlay &&
-                                        _activeDrawer != _ActiveDrawer.none
-                                    ? sideDrawerWidth
-                                    : 0.0);
+                    child: PopScope(
+                      canPop: !_isFullscreen,
+                      onPopInvokedWithResult: (didPop, _) {
+                        if (!didPop && _isFullscreen) {
+                          unawaited(_exitFullscreenIfActive());
+                        }
+                      },
+                      child: Scaffold(
+                        backgroundColor: tokens.surfaceCinema,
+                        body: MouseRegion(
+                          onHover: (_) => _revealHud(),
+                          cursor: _hudVisible || _screenLocked
+                              ? SystemMouseCursors.basic
+                              : SystemMouseCursors.none,
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              final isShortLandscape =
+                                  constraints.maxHeight < 480;
+                              final isCompactBottom =
+                                  constraints.maxWidth < 680 && !session.isSolo;
+                              final showEditor =
+                                  session.isDuoPrivate && _duoReactionsOpen;
+                              final compactEditor =
+                                  showEditor && isShortLandscape;
+                              final editingWhisper = showEditor &&
+                                  (isShortLandscape ||
+                                      _whisperFocusNode.hasFocus ||
+                                      MediaQuery.viewInsetsOf(themedContext)
+                                              .bottom >
+                                          0);
+                              final subtitleSafeBottom =
+                                  (constraints.maxHeight * 0.22).clamp(
+                                isShortLandscape ? 72.0 : 96.0,
+                                220.0,
+                              );
+                              final isWideOverlay = constraints.maxWidth >= 680;
+                              final sideDrawerWidth =
+                                  (constraints.maxWidth * 0.44)
+                                      .clamp(300.0, 340.0);
+                              final bottomDrawerHeight =
+                                  (constraints.maxHeight * 0.62).clamp(
+                                260.0,
+                                (constraints.maxHeight * 0.78)
+                                    .clamp(260.0, 480.0),
+                              );
+                              final topHudMargin =
+                                  isShortLandscape ? 4.0 : 10.0;
+                              final bottomHudMargin =
+                                  isShortLandscape ? 4.0 : 10.0;
+                              final sideHudMargin = constraints.maxWidth < 360
+                                  ? 8.0
+                                  : (isShortLandscape ? 10.0 : 14.0);
+                              final hudRightInset = sideHudMargin +
+                                  (isWideOverlay &&
+                                          _activeDrawer != _ActiveDrawer.none
+                                      ? sideDrawerWidth
+                                      : 0.0);
+                              final videoViewportSize = _aspectMode
+                                  .computeViewportSize(constraints.biggest);
+                              final brightnessOverlayAlpha =
+                                  (((1.0 - _cinemaBrightness) / 0.85) * 0.72)
+                                      .clamp(0.0, 0.72);
+                              final canSwitchRoomMedia = !session.isSolo &&
+                                  (widget.comicHub != null ||
+                                      session.localComic != null ||
+                                      widget.onOpenContentSwitcher != null);
 
-                            return Stack(
-                              children: [
-                                // Z0: Persistent Video Surface (NEVER recreated on mode/HUD/gesture switches!)
-                                Positioned.fill(
-                                  key: const ValueKey(
-                                      'cadence_video_surface_slot'),
-                                  child: Offstage(
-                                    offstage: _emptyRoom,
-                                    child: videoChild!,
-                                  ),
-                                ),
-
-                                // Gesture zone: single-tap HUD toggle, left/right/center double-tap,
-                                // and horizontal drag seek preview.
-                                Positioned.fill(
-                                  child: GestureDetector(
-                                    key: const ValueKey('watch_gesture_layer'),
-                                    behavior: HitTestBehavior.translucent,
-                                    onTap: () {
-                                      if (_activeDrawer != _ActiveDrawer.none) {
-                                        setState(() =>
-                                            _activeDrawer = _ActiveDrawer.none);
-                                        return;
-                                      }
-                                      setState(() => _hudVisible = !_hudVisible);
-                                      if (_hudVisible) _scheduleHudAutoHide();
-                                    },
-                                    onDoubleTapDown: (details) {
-                                      final ratio = details.localPosition.dx /
-                                          constraints.maxWidth;
-                                      final step = _videoPrefs.seekStepSeconds;
-                                      if (ratio < 0.30) {
-                                        _seekRelative(
-                                          -step,
-                                          alignment: Alignment.centerLeft,
-                                        );
-                                      } else if (ratio > 0.70) {
-                                        _seekRelative(
-                                          step,
-                                          alignment: Alignment.centerRight,
-                                        );
-                                      } else {
-                                        unawaited(_togglePlayPause());
-                                      }
-                                    },
-                                    onHorizontalDragStart:
-                                        _onHorizontalDragStart,
-                                    onHorizontalDragUpdate: (details) =>
-                                        _onHorizontalDragUpdate(
-                                      details,
-                                      constraints.maxWidth,
+                              return Stack(
+                                children: [
+                                  // Z0: Persistent Video Surface in fixed Center -> SizedBox tree
+                                  // (NEVER recreated on mode/HUD/aspect/fullscreen switches!)
+                                  Positioned.fill(
+                                    key: const ValueKey(
+                                        'cadence_video_surface_slot'),
+                                    child: Offstage(
+                                      offstage: _emptyRoom,
+                                      child: Center(
+                                        child: SizedBox(
+                                          key: const ValueKey(
+                                              'watch_video_aspect_box'),
+                                          width: videoViewportSize.width,
+                                          height: videoViewportSize.height,
+                                          child: videoChild!,
+                                        ),
+                                      ),
                                     ),
-                                    onHorizontalDragEnd: _onHorizontalDragEnd,
-                                    onHorizontalDragCancel:
-                                        _onHorizontalDragCancel,
-                                    child: const SizedBox.expand(),
                                   ),
-                                ),
+
+                                  // Z0.5: Zero-dependency software cinema brightness dimmer
+                                  if (brightnessOverlayAlpha > 0.005)
+                                    Positioned.fill(
+                                      child: IgnorePointer(
+                                        child: ColoredBox(
+                                          key: const ValueKey(
+                                              'watch_brightness_overlay'),
+                                          color: Colors.black.withValues(
+                                            alpha: brightnessOverlayAlpha,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+
+                                  // Gesture zone: single-tap HUD/unlock toggle, 3-zone double-tap,
+                                  // long-press 2.0x boost, horizontal seek preview, left/right
+                                  // vertical brightness/volume swipe, and desktop wheel volume.
+                                  Positioned.fill(
+                                    child: Listener(
+                                      onPointerSignal: (event) {
+                                        if (event is PointerScrollEvent) {
+                                          _onPointerScroll(event);
+                                        }
+                                      },
+                                      child: GestureDetector(
+                                        key: const ValueKey(
+                                            'watch_gesture_layer'),
+                                        behavior: HitTestBehavior.translucent,
+                                        onTap: () {
+                                          if (_screenLocked) {
+                                            if (_lockButtonVisible) {
+                                              _lockButtonHideTimer?.cancel();
+                                              setState(() =>
+                                                  _lockButtonVisible = false);
+                                            } else {
+                                              _revealUnlockButton();
+                                            }
+                                            return;
+                                          }
+                                          if (_activeDrawer !=
+                                              _ActiveDrawer.none) {
+                                            setState(() => _activeDrawer =
+                                                _ActiveDrawer.none);
+                                            _scheduleHudAutoHide();
+                                            return;
+                                          }
+                                          setState(
+                                              () => _hudVisible = !_hudVisible);
+                                          if (_hudVisible) {
+                                            _scheduleHudAutoHide();
+                                          } else {
+                                            _hudAutoHideTimer?.cancel();
+                                          }
+                                        },
+                                        onDoubleTapDown: (details) {
+                                          if (_screenLocked ||
+                                              _emptyRoom ||
+                                              _activeDrawer !=
+                                                  _ActiveDrawer.none) {
+                                            return;
+                                          }
+                                          final ratio =
+                                              details.localPosition.dx /
+                                                  constraints.maxWidth;
+                                          final step =
+                                              _videoPrefs.seekStepSeconds;
+                                          if (ratio < 1 / 3) {
+                                            _seekRelative(
+                                              -step,
+                                              alignment: Alignment.centerLeft,
+                                            );
+                                          } else if (ratio > 2 / 3) {
+                                            _seekRelative(
+                                              step,
+                                              alignment: Alignment.centerRight,
+                                            );
+                                          } else {
+                                            unawaited(_togglePlayPause());
+                                          }
+                                        },
+                                        onLongPressStart: (_) =>
+                                            _onLongPressBoostStart(),
+                                        onLongPressEnd: (_) =>
+                                            _onLongPressBoostEnd(),
+                                        onLongPressCancel: _onLongPressBoostEnd,
+                                        onHorizontalDragStart:
+                                            _onHorizontalDragStart,
+                                        onHorizontalDragUpdate: (details) =>
+                                            _onHorizontalDragUpdate(
+                                          details,
+                                          constraints.maxWidth,
+                                        ),
+                                        onHorizontalDragEnd:
+                                            _onHorizontalDragEnd,
+                                        onHorizontalDragCancel:
+                                            _onHorizontalDragCancel,
+                                        onVerticalDragStart: (details) =>
+                                            _onVerticalDragStart(
+                                          details,
+                                          constraints.maxWidth,
+                                        ),
+                                        onVerticalDragUpdate: (details) =>
+                                            _onVerticalDragUpdate(
+                                          details,
+                                          constraints.maxHeight,
+                                        ),
+                                        onVerticalDragEnd: _onVerticalDragEnd,
+                                        onVerticalDragCancel:
+                                            _onVerticalDragEnd,
+                                        child: const SizedBox.expand(),
+                                      ),
+                                    ),
+                                  ),
 
                                 // Z1: Top & bottom protective gradient scrims
                                 Positioned(
@@ -1445,6 +1865,14 @@ class _WatchPageState extends State<WatchPage>
                                           canControl: session.canControlRoom,
                                           onOpenEpisodes: () => _openDrawer(
                                               _ActiveDrawer.episodes),
+                                          onOpenComicPicker: canSwitchRoomMedia
+                                              ? () => unawaited(
+                                                    _openContentSwitcher(
+                                                      initialKind:
+                                                          RoomMediaKind.comic,
+                                                    ),
+                                                  )
+                                              : null,
                                           onOpenPluginSearch:
                                               widget.pluginHub != null
                                                   ? _openPluginSearchSheet
@@ -1502,6 +1930,16 @@ class _WatchPageState extends State<WatchPage>
                                                 onOpenEpisodes: () =>
                                                     _openDrawer(
                                                         _ActiveDrawer.episodes),
+                                                onOpenContentSwitcher:
+                                                    !session.isSolo
+                                                        ? () => unawaited(
+                                                              _openContentSwitcher(
+                                                                initialKind:
+                                                                    RoomMediaKind
+                                                                        .video,
+                                                              ),
+                                                            )
+                                                        : null,
                                                 onTriggerPoke: _triggerDuoPoke,
                                                 onToggleDuoReactions:
                                                     session.isDuoPrivate
@@ -1961,6 +2399,42 @@ class _WatchPageState extends State<WatchPage>
                                     ),
                                   ),
 
+                                // Long-press 2.0x boost pill (top center)
+                                if (_isLongPressBoosting)
+                                  Positioned(
+                                    top: topHudMargin + 10,
+                                    left: sideHudMargin,
+                                    right: hudRightInset,
+                                    child: const SafeArea(
+                                      bottom: false,
+                                      child: Center(
+                                        child: LongPressSpeedPill(speed: 2.0),
+                                      ),
+                                    ),
+                                  ),
+
+                                // Restrained left-edge screen-lock / unlock control
+                                if (!_emptyRoom &&
+                                    !editingWhisper &&
+                                    (_screenLocked || _hudVisible))
+                                  Positioned(
+                                    left: sideHudMargin,
+                                    top: 0,
+                                    bottom: 0,
+                                    child: SafeArea(
+                                      right: false,
+                                      child: Center(
+                                        child: WatchScreenLockOverlay(
+                                          locked: _screenLocked,
+                                          visible: _screenLocked
+                                              ? _lockButtonVisible
+                                              : _hudVisible,
+                                          onToggleLock: _toggleScreenLock,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+
                                 // Restrained cinema gesture/shortcut indicator
                                 if (_gestureIcon != null &&
                                     _gestureLabel != null &&
@@ -1977,6 +2451,7 @@ class _WatchPageState extends State<WatchPage>
                                         child: CinemaGestureIndicator(
                                           icon: _gestureIcon!,
                                           label: _gestureLabel!,
+                                          progress: _gestureProgress,
                                         ),
                                       ),
                                     ),
@@ -2030,6 +2505,8 @@ class _WatchPageState extends State<WatchPage>
                                               seekStepSeconds:
                                                   _videoPrefs.seekStepSeconds,
                                               isMuted: _isMuted,
+                                              isFullscreen: _isFullscreen,
+                                              aspectMode: _aspectMode,
                                               bubbleController: _bubbleInput,
                                               bubbleFocusNode: _bubbleFocusNode,
                                               onTogglePlay: _togglePlayPause,
@@ -2037,9 +2514,11 @@ class _WatchPageState extends State<WatchPage>
                                                   lp.seekByUser(pos),
                                               onSpeedSelected: (rate) =>
                                                   lp.setSpeedByUser(rate),
+                                              onAspectModeSelected:
+                                                  _setAspectMode,
                                               onToggleMute: _toggleMute,
-                                              onToggleFullscreen:
-                                                  _toggleImmersiveHud,
+                                              onToggleFullscreen: () =>
+                                                  unawaited(_toggleFullscreen()),
                                               onSendBubble: _sendQuickBubble,
                                               onUserInteraction: () =>
                                                   _revealHud(),
@@ -2268,6 +2747,7 @@ class _WatchPageState extends State<WatchPage>
                           },
                         ),
                       ),
+                    ),
                     ),
                   ),
                 ),

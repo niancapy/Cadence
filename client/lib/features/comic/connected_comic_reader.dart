@@ -9,6 +9,8 @@ import '../../core/sync/space_api_client.dart';
 import '../../core/sync/sync_session_controller.dart';
 import '../../theme/cadence_theme.dart';
 import '../../theme/material_compat.dart';
+import '../plugins/plugin_hub_controller.dart';
+import '../rooms/widgets/room_media_switcher_sheet.dart';
 import 'comic_hub_controller.dart';
 import 'comic_library.dart';
 import 'comic_reader_adapter.dart';
@@ -28,6 +30,9 @@ class ConnectedComicReader extends StatefulWidget {
   final ValueChanged<bool>? onShowCornerPageBadgeChanged;
   final RoomPreferencesController? roomPreferences;
   final bool? duoIntimateEffectsEnabled;
+  final PluginHubController? pluginHub;
+  final VoidCallback? onOpenContentSwitcher;
+  final WidgetBuilder? canvasSurfaceBuilder;
   final VoidCallback onOpenSources;
 
   const ConnectedComicReader(
@@ -44,7 +49,10 @@ class ConnectedComicReader extends StatefulWidget {
       this.showCornerPageBadge,
       this.onShowCornerPageBadgeChanged,
       this.roomPreferences,
-      this.duoIntimateEffectsEnabled});
+      this.duoIntimateEffectsEnabled,
+      this.pluginHub,
+      this.onOpenContentSwitcher,
+      this.canvasSurfaceBuilder});
 
   @override
   State<ConnectedComicReader> createState() => _ConnectedComicReaderState();
@@ -96,6 +104,7 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
       onUpdateRoomSettings: session.updateRoomSettings,
       onToggleRoomLock: session.toggleRoomLock,
       onTransferPresenter: session.transferPresenter,
+      onOpenContentSwitcher: _openContentSwitcher,
       onSpreadLayout: (spread) => reader.spreadVisible = spread,
       onRelayout: reader.relayout,
       onPositionRequested: (page, ratio) => reader.positionAt(
@@ -225,6 +234,33 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(message)));
     }
+  }
+
+  void _openContentSwitcher() {
+    if (session.isSolo) return;
+    if (widget.onOpenContentSwitcher != null) {
+      widget.onOpenContentSwitcher!();
+      return;
+    }
+    unawaited(
+      showRoomMediaSwitcherSheet(
+        context,
+        initialKind: RoomMediaKind.comic,
+        canControl: session.canControlRoom,
+        controllerName: session.presenterMember?.nickname,
+        comicSupported: session.comic.supported,
+        pluginHub: widget.pluginHub,
+        comicHub: widget.hub,
+        onSelectVideo: (descriptor, _) {
+          if (!mounted) return;
+          unawaited(session.switchToVideo(descriptor));
+        },
+        onSelectComic: (comicMedia) {
+          if (!mounted) return;
+          unawaited(session.switchToComic(comicMedia));
+        },
+      ),
+    );
   }
 
   void _onRoomPreferencesChanged() {
@@ -525,5 +561,6 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
       adapter: adapter,
       serverBaseUrl: widget.serverUrl,
       nickname: widget.nickname,
-      onOpenSources: widget.onOpenSources);
+      onOpenSources: widget.onOpenSources,
+      canvasSurfaceBuilder: widget.canvasSurfaceBuilder);
 }

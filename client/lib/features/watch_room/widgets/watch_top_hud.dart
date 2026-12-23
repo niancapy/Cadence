@@ -16,6 +16,7 @@ class WatchTopHud extends StatelessWidget {
   final VoidCallback onBack;
   final VoidCallback onOpenHotPromote;
   final VoidCallback onOpenEpisodes;
+  final VoidCallback? onOpenContentSwitcher;
   final VoidCallback onTriggerPoke;
   final VoidCallback? onToggleDuoReactions;
   final VoidCallback onDetachToSolo;
@@ -36,6 +37,7 @@ class WatchTopHud extends StatelessWidget {
     required this.onBack,
     required this.onOpenHotPromote,
     required this.onOpenEpisodes,
+    this.onOpenContentSwitcher,
     required this.onTriggerPoke,
     this.onToggleDuoReactions,
     required this.onDetachToSolo,
@@ -184,6 +186,13 @@ class WatchTopHud extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
+                  if (onOpenContentSwitcher != null)
+                    _HudIconButton(
+                      key: const ValueKey('watch_switch_content_btn'),
+                      icon: Icons.swap_horiz_rounded,
+                      tooltip: '切换内容',
+                      onTap: onOpenContentSwitcher!,
+                    ),
                   _HudIconButton(
                     key: const ValueKey('watch_episodes_btn'),
                     icon: Icons.playlist_play_rounded,
@@ -248,6 +257,13 @@ class WatchTopHud extends StatelessWidget {
               reactionWidget,
             ],
             const SizedBox(width: 4),
+            if (onOpenContentSwitcher != null)
+              _HudIconButton(
+                key: const ValueKey('watch_switch_content_btn'),
+                icon: Icons.swap_horiz_rounded,
+                tooltip: '切换内容',
+                onTap: onOpenContentSwitcher!,
+              ),
             _HudIconButton(
               key: const ValueKey('watch_episodes_btn'),
               icon: Icons.playlist_play_rounded,
@@ -409,6 +425,13 @@ class WatchTopHud extends StatelessWidget {
               tooltip: bubblesHidden ? '开启弹幕' : '关闭弹幕',
               onTap: onToggleBubbles,
             ),
+            if (onOpenContentSwitcher != null)
+              _HudIconButton(
+                key: const ValueKey('watch_switch_content_btn'),
+                icon: Icons.swap_horiz_rounded,
+                tooltip: session.canControlRoom ? '切换内容' : '查看内容（由主持人控制）',
+                onTap: onOpenContentSwitcher!,
+              ),
             _HudIconButton(
               key: const ValueKey('watch_episodes_btn'),
               icon: Icons.playlist_play_rounded,

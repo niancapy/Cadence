@@ -1,3 +1,5 @@
+import 'package:cadence_client/core/player/player_fullscreen_adapter.dart';
+import 'package:cadence_client/core/player/video_aspect_mode.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
@@ -5,12 +7,34 @@ import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/sync/test_socket.dart';
 import '../test_helpers.dart';
+
+class _FakePlayerFullscreenAdapter extends PlayerFullscreenAdapter {
+  bool _fullscreen = false;
+  int enterCount = 0;
+  int exitCount = 0;
+
+  @override
+  bool get isFullscreen => _fullscreen;
+
+  @override
+  Future<void> enterFullscreen() async {
+    enterCount++;
+    _fullscreen = true;
+  }
+
+  @override
+  Future<void> exitFullscreen() async {
+    exitCount++;
+    _fullscreen = false;
+  }
+}
 
 class _LifecycleTrackingVideoSurface extends StatefulWidget {
   final VoidCallback onInit;
@@ -238,6 +262,8 @@ void main() {
         await player.dispose();
       });
 
+      final fullscreenAdapter = _FakePlayerFullscreenAdapter();
+
       await tester.pumpWidget(
         MaterialApp(
           theme: buildCadenceLightTheme(SessionMode.solo),
@@ -246,6 +272,7 @@ void main() {
             syncSession: session,
             deviceId: 'dev_me',
             availableLines: sampleLines,
+            fullscreenAdapter: fullscreenAdapter,
             videoSurfaceBuilder: (_) => const SizedBox.expand(),
           ),
         ),
@@ -305,7 +332,7 @@ void main() {
       expect(session.loadedDescriptors.first.epId, 'bbb_backup_720p');
       expect(session.loadedDescriptors.first.lineIndex, 1);
 
-      // Start playing -> HUD smoothly auto-hides after 3s idle
+      // Start playing -> HUD stays visible at 3.0s and auto-hides after 3.5s idle
       await player.play();
       await tester.pump();
       expect(
@@ -317,6 +344,15 @@ void main() {
         1.0,
       );
       await tester.pump(const Duration(seconds: 3));
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find.byKey(const ValueKey('watch_top_hud_opacity')),
+            )
+            .opacity,
+        1.0,
+      );
+      await tester.pump(const Duration(milliseconds: 600));
       expect(
         tester
             .widget<AnimatedOpacity>(
@@ -627,6 +663,8 @@ void main() {
         await player.dispose();
       });
 
+      final fullscreenAdapter = _FakePlayerFullscreenAdapter();
+
       await tester.pumpWidget(
         MaterialApp(
           theme: buildCadenceLightTheme(SessionMode.solo),
@@ -635,6 +673,7 @@ void main() {
             syncSession: session,
             deviceId: 'dev_me',
             availableLines: sampleLines,
+            fullscreenAdapter: fullscreenAdapter,
             videoSurfaceBuilder: (_) => const SizedBox.expand(),
           ),
         ),
@@ -684,18 +723,19 @@ void main() {
       await tester.pump();
       expect(localPlayer.baseSpeed, 1.25);
 
-      AnimatedOpacity topOpacity() => tester.widget<AnimatedOpacity>(
-            find.byKey(const ValueKey('watch_top_hud_opacity')),
-          );
-      expect(topOpacity().opacity, 1.0);
+      expect(fullscreenAdapter.isFullscreen, isFalse);
 
       await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
       await tester.pump();
-      expect(topOpacity().opacity, 0.0);
-
-      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
-      await tester.pump();
-      expect(topOpacity().opacity, 1.0);
+      expect(fullscreenAdapter.isFullscreen, isTrue);
+      expect(fullscreenAdapter.enterCount, 1);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('watch_fullscreen_btn')),
+          matching: find.byIcon(Icons.fullscreen_exit_rounded),
+        ),
+        findsOneWidget,
+      );
 
       await tester.sendKeyEvent(LogicalKeyboardKey.keyE);
       await tester.pumpAndSettle();
@@ -704,11 +744,26 @@ void main() {
         findsOneWidget,
       );
 
+      // Esc first closes open drawer while keeping fullscreen
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('watch_episode_selector_panel')),
         findsNothing,
+      );
+      expect(fullscreenAdapter.isFullscreen, isTrue);
+
+      // Next Esc exits native fullscreen
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(fullscreenAdapter.isFullscreen, isFalse);
+      expect(fullscreenAdapter.exitCount, 1);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('watch_fullscreen_btn')),
+          matching: find.byIcon(Icons.fullscreen_rounded),
+        ),
+        findsOneWidget,
       );
 
       await tester.pump(const Duration(seconds: 1));
@@ -1578,6 +1633,470 @@ void main() {
       await tester.pump(const Duration(seconds: 4));
       expect(initCount, 1);
       expect(disposeCount, 0);
+    });
+
+    testWidgets(
+        'Native fullscreen adapter toggles via button, PopScope exits before popping route, and dispose restores cleanly',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final player = FakePlayer(playing: false);
+      final localPlayer = createTestLocalPlayer(
+        player: player,
+        initialMedia: sampleMedia,
+      );
+      final session = TestSyncSessionController(localPlayer: localPlayer);
+      final fullscreen = _FakePlayerFullscreenAdapter();
+      var initCount = 0;
+      var disposeCount = 0;
+      addTearDown(() async {
+        session.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceDarkTheme(SessionMode.solo),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: FilledButton(
+                  key: const ValueKey('open_watch_route_btn'),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => WatchPage(
+                          localPlayer: localPlayer,
+                          syncSession: session,
+                          deviceId: 'dev_me',
+                          availableLines: sampleLines,
+                          fullscreenAdapter: fullscreen,
+                          videoSurfaceBuilder: (_) =>
+                              _LifecycleTrackingVideoSurface(
+                            onInit: () => initCount++,
+                            onDispose: () => disposeCount++,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('open_watch_route_btn')));
+      await tester.pumpAndSettle();
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      // Tap bottom fullscreen button -> enters real fullscreen without rebuilding Video
+      await tester.tap(find.byKey(const ValueKey('watch_fullscreen_btn')));
+      await tester.pump();
+      expect(fullscreen.isFullscreen, isTrue);
+      expect(fullscreen.enterCount, 1);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('watch_fullscreen_btn')),
+          matching: find.byIcon(Icons.fullscreen_exit_rounded),
+        ),
+        findsOneWidget,
+      );
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      // System back / Navigator.maybePop while fullscreen exits fullscreen instead of popping route
+      final navState = tester.state<NavigatorState>(find.byType(Navigator));
+      await navState.maybePop();
+      await tester.pumpAndSettle();
+      expect(navState.canPop(), isTrue);
+      expect(fullscreen.isFullscreen, isFalse);
+      expect(fullscreen.exitCount, 1);
+      expect(find.byKey(const ValueKey('watch_fullscreen_btn')), findsOneWidget);
+
+      // Re-enter fullscreen and unmount route directly -> dispose() restores non-fullscreen
+      await tester.tap(find.byKey(const ValueKey('watch_fullscreen_btn')));
+      await tester.pump();
+      expect(fullscreen.isFullscreen, isTrue);
+      navState.pop();
+      await tester.pumpAndSettle();
+      expect(fullscreen.isFullscreen, isFalse);
+      expect(fullscreen.exitCount, 2);
+
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets(
+        'Long-press 2.0x boost works in Solo without mutating baseSpeed, syncs in Duo, and is blocked for HOST_ONLY non-controller',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final player = FakePlayer(playing: true, rate: 1.25);
+      final localPlayer = createTestLocalPlayer(
+        player: player,
+        initialMedia: sampleMedia,
+      );
+      localPlayer.baseSpeed = 1.25;
+      final session = TestSyncSessionController(localPlayer: localPlayer);
+      addTearDown(() async {
+        session.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceDarkTheme(SessionMode.solo),
+          home: WatchPage(
+            localPlayer: localPlayer,
+            syncSession: session,
+            deviceId: 'dev_me',
+            availableLines: sampleLines,
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final center = tester.getCenter(
+        find.byKey(const ValueKey('watch_gesture_layer')),
+      );
+
+      // 1. Solo mode: long press boosts rate to 2.0 without modifying baseSpeed
+      final gesture1 = await tester.startGesture(center);
+      await tester.pump(const Duration(milliseconds: 650));
+      expect(player.state.rate, 2.0);
+      expect(localPlayer.baseSpeed, 1.25);
+      expect(
+        find.byKey(const ValueKey('watch_long_press_speed_pill')),
+        findsOneWidget,
+      );
+
+      await gesture1.up();
+      await tester.pump();
+      expect(player.state.rate, 1.25);
+      expect(localPlayer.baseSpeed, 1.25);
+      expect(
+        find.byKey(const ValueKey('watch_long_press_speed_pill')),
+        findsNothing,
+      );
+
+      // 2. Party HOST_ONLY non-controller: long press does NOT mutate playback rate
+      session.applyState(
+        mode: SessionMode.partyRoom,
+        spaceName: '主持人放映厅',
+        hostDeviceId: 'dev_host',
+        presenterId: 'dev_host',
+        controlMode: 'HOST_ONLY',
+        activeCredentials: const SpaceCredentials(
+          serverBaseUrl: 'http://127.0.0.1:8080',
+          spaceId: 'party_host_only',
+          spaceName: '主持人放映厅',
+          mode: SessionMode.partyRoom,
+          deviceId: 'dev_guest',
+          nickname: '小葵',
+          token: 'tok',
+        ),
+      );
+      await tester.pump();
+
+      final gesture2 = await tester.startGesture(center);
+      await tester.pump(const Duration(milliseconds: 650));
+      expect(player.state.rate, 1.25);
+      expect(
+        find.byKey(const ValueKey('watch_long_press_speed_pill')),
+        findsNothing,
+      );
+      expect(find.text('主持人模式下暂不支持长按倍速快放'), findsOneWidget);
+      await gesture2.up();
+      await tester.pump(const Duration(seconds: 4));
+    });
+
+    testWidgets(
+        '3-zone double-tap, left brightness & right volume vertical swipes, screen lock, 5-mode aspect ratio (zero Video rebuild), and 3.5s hover HUD',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final player = FakePlayer(
+        playing: true,
+        position: const Duration(seconds: 120),
+        duration: const Duration(minutes: 10),
+        volume: 60.0,
+      );
+      final localPlayer = createTestLocalPlayer(
+        player: player,
+        initialMedia: sampleMedia,
+      );
+      final session = TestSyncSessionController(localPlayer: localPlayer);
+      var initCount = 0;
+      var disposeCount = 0;
+      addTearDown(() async {
+        session.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceDarkTheme(SessionMode.solo),
+          home: WatchPage(
+            localPlayer: localPlayer,
+            syncSession: session,
+            deviceId: 'dev_me',
+            availableLines: sampleLines,
+            videoSurfaceBuilder: (_) => _LifecycleTrackingVideoSurface(
+              onInit: () => initCount++,
+              onDispose: () => disposeCount++,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      // 1. 5-mode aspect ratio switching via bottom control preserves Video node
+      await tester.tap(find.byKey(const ValueKey('watch_aspect_mode_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('watch_aspect_option_ratio4x3')));
+      await tester.pump();
+      final box4x3 = tester.widget<SizedBox>(
+        find.byKey(const ValueKey('watch_video_aspect_box')),
+      );
+      final expected4x3 =
+          VideoAspectMode.ratio4x3.computeViewportSize(const Size(1280, 800));
+      expect(box4x3.width, closeTo(expected4x3.width, 0.5));
+      expect(box4x3.height, closeTo(expected4x3.height, 0.5));
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      await tester.tap(find.byKey(const ValueKey('watch_aspect_mode_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('watch_aspect_option_contain')));
+      await tester.pump();
+      final boxContain = tester.widget<SizedBox>(
+        find.byKey(const ValueKey('watch_video_aspect_box')),
+      );
+      expect(boxContain.width, 1280.0);
+      expect(boxContain.height, 800.0);
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+
+      // 2. Left 1/3 double-tap seeks back 10s; right 1/3 seeks forward 10s
+      const leftPoint = Offset(180, 400);
+      await tester.tapAt(leftPoint);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(leftPoint);
+      await tester.pump();
+      expect(player.state.position, const Duration(seconds: 110));
+
+      const rightPoint = Offset(1100, 400);
+      await tester.tapAt(rightPoint);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(rightPoint);
+      await tester.pump();
+      expect(player.state.position, const Duration(seconds: 120));
+
+      // 3. Right-half vertical drag up increases volume; left-half drag down dims software brightness
+      await tester.dragFrom(const Offset(1000, 450), const Offset(0, -140));
+      await tester.pump();
+      expect(player.state.volume, greaterThan(60.0));
+
+      await tester.dragFrom(const Offset(260, 260), const Offset(0, 180));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('watch_brightness_overlay')),
+        findsOneWidget,
+      );
+
+      // 4. Screen lock hides HUD, blocks playback gestures, unlock restores HUD
+      await tester.tap(find.byKey(const ValueKey('watch_lock_btn')));
+      await tester.pump();
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find.byKey(const ValueKey('watch_top_hud_opacity')),
+            )
+            .opacity,
+        0.0,
+      );
+      expect(find.byKey(const ValueKey('watch_unlock_btn')), findsOneWidget);
+
+      // Double tap while locked must NOT seek
+      await tester.tapAt(rightPoint);
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tapAt(rightPoint);
+      await tester.pump();
+      expect(player.state.position, const Duration(seconds: 120));
+
+      // Tap unlock restores HUD
+      if (tester
+              .widget<AnimatedOpacity>(
+                find.ancestor(
+                  of: find.byKey(const ValueKey('watch_unlock_btn')),
+                  matching: find.byType(AnimatedOpacity),
+                ),
+              )
+              .opacity ==
+          0.0) {
+        await tester.tapAt(const Offset(640, 400));
+        await tester.pump();
+      }
+      await tester.tap(find.byKey(const ValueKey('watch_unlock_btn')));
+      await tester.pump();
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find.byKey(const ValueKey('watch_top_hud_opacity')),
+            )
+            .opacity,
+        1.0,
+      );
+
+      // 5. Idle 3.5s auto-hides HUD, desktop mouse hover reveals HUD again
+      await tester.pump(const Duration(milliseconds: 3600));
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find.byKey(const ValueKey('watch_top_hud_opacity')),
+            )
+            .opacity,
+        0.0,
+      );
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: const Offset(640, 400));
+      await mouse.moveTo(const Offset(660, 410));
+      await tester.pump();
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find.byKey(const ValueKey('watch_top_hud_opacity')),
+            )
+            .opacity,
+        1.0,
+      );
+      await mouse.removePointer();
+
+      await tester.pump(const Duration(seconds: 4));
+      expect(initCount, 1);
+      expect(disposeCount, 0);
+    });
+
+    testWidgets(
+        'WatchPage renders zero overflow across 4 viewports (1280x800, 844x390, 390x844, 320x700 + 48dp Android bar) with aspect & fullscreen controls',
+        (tester) async {
+      final sizes = <({Size size, double bottomBar})>[
+        (size: const Size(1280, 800), bottomBar: 0),
+        (size: const Size(844, 390), bottomBar: 0),
+        (size: const Size(390, 844), bottomBar: 48),
+        (size: const Size(320, 700), bottomBar: 48),
+      ];
+
+      for (final spec in sizes) {
+        tester.view.physicalSize = spec.size;
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.viewPadding = FakeViewPadding(bottom: spec.bottomBar);
+        tester.view.padding = FakeViewPadding(bottom: spec.bottomBar);
+
+        final player = FakePlayer(playing: false);
+        final localPlayer = createTestLocalPlayer(
+          player: player,
+          initialMedia: sampleMedia,
+        );
+        final session = TestSyncSessionController(localPlayer: localPlayer);
+        session.applyState(
+          mode: SessionMode.duoPrivate,
+          spaceName: '双人测试房',
+          activeCredentials: const SpaceCredentials(
+            serverBaseUrl: 'http://127.0.0.1:8080',
+            spaceId: 'duo_sizes',
+            spaceName: '双人测试房',
+            mode: SessionMode.duoPrivate,
+            deviceId: 'dev_me',
+            nickname: '念念',
+            token: 'tok',
+          ),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildCadenceDarkTheme(SessionMode.duoPrivate),
+            home: WatchPage(
+              localPlayer: localPlayer,
+              syncSession: session,
+              deviceId: 'dev_me',
+              availableLines: sampleLines,
+              videoSurfaceBuilder: (_) => const SizedBox.expand(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'Overflow at ${spec.size}',
+        );
+        expect(find.byKey(const ValueKey('watch_aspect_mode_btn')), findsOneWidget);
+        expect(find.byKey(const ValueKey('watch_fullscreen_btn')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('watch_switch_content_btn')),
+          findsOneWidget,
+        );
+
+        if (spec.bottomBar > 0) {
+          final fsRect =
+              tester.getRect(find.byKey(const ValueKey('watch_fullscreen_btn')));
+          expect(
+            fsRect.bottom,
+            lessThanOrEqualTo(spec.size.height - spec.bottomBar),
+            reason: 'Fullscreen button overlapped 48dp bar at ${spec.size}',
+          );
+        }
+
+        // Desktop 340dp right drawer avoids right controls
+        if (spec.size.width >= 1200) {
+          await tester.tap(find.byKey(const ValueKey('watch_episodes_btn')));
+          await tester.pumpAndSettle();
+          final drawerRect = tester.getRect(
+            find.byKey(const ValueKey('watch_episode_selector_panel')),
+          );
+          final fsRect = tester.getRect(
+            find.byKey(const ValueKey('watch_fullscreen_btn')),
+          );
+          expect(fsRect.right, lessThanOrEqualTo(drawerRect.left));
+        }
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        session.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      }
+
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+      tester.view.resetViewPadding();
+      tester.view.resetPadding();
     });
   });
 }

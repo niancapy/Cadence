@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/config/app_config.dart';
@@ -9,6 +10,7 @@ import '../../core/config/room_preferences.dart';
 import '../../core/comic/comic_models.dart';
 import '../../core/player/local_history_store.dart';
 import '../../core/player/local_player_controller.dart';
+import '../../core/player/player_fullscreen_adapter.dart';
 import '../../core/player/video_preferences.dart';
 import '../../core/plugin/plugin_models.dart';
 import '../../core/plugin/plugin_repository_service.dart';
@@ -80,6 +82,9 @@ class HomeHubPage extends StatefulWidget {
   /// [ComicReaderPage] (supports Red Line 1 tests and integration hooks).
   final WidgetBuilder? comicCanvasBuilder;
 
+  /// Optional native fullscreen adapter injected into [WatchPage].
+  final PlayerFullscreenAdapter? fullscreenAdapter;
+
   const HomeHubPage({
     super.key,
     required this.localPlayer,
@@ -100,6 +105,7 @@ class HomeHubPage extends StatefulWidget {
     this.onOpenComicDetail,
     this.onOpenComicReader,
     this.comicCanvasBuilder,
+    this.fullscreenAdapter,
   });
 
   @override
@@ -841,11 +847,94 @@ class _HomeHubPageState extends State<HomeHubPage> {
     // Once this route mounts WatchPage (e.g. Solo -> Duo/Party hot-promote),
     // `watchSurfaceMounted` becomes true and WatchPage + Video stay mounted.
     var watchSurfaceMounted = false;
+    VideoController? routeVideoController;
+    Widget? cachedWatchPage;
+    final routeFullscreenAdapter =
+        widget.fullscreenAdapter ?? MediaKitFullscreenAdapter();
+    ActiveRoomMediaKind? lastObservedKind =
+        soloComic != null ? ActiveRoomMediaKind.comic : null;
+
+    Widget obtainWatchPage() {
+      if (widget.videoSurfaceBuilder == null) {
+        routeVideoController ??= VideoController(widget.localPlayer.player);
+      }
+      return cachedWatchPage ??= WatchPage(
+        localPlayer: widget.localPlayer,
+        syncSession: widget.syncSession,
+        deviceId: widget.deviceId,
+        serverBaseUrl:
+            widget.syncSession.activeCredentials?.serverBaseUrl ?? _serverUrl,
+        nickname: _nickname,
+        availableLines: lines,
+        apiClient: _api,
+        pluginHub: _pluginHub,
+        comicHub: _comicHub,
+        pendingMedia: pendingMedia,
+        initialControlMode: initialControlMode,
+        videoSurfaceBuilder: widget.videoSurfaceBuilder,
+        sharedVideoController: routeVideoController,
+        fullscreenAdapter: routeFullscreenAdapter,
+        autoOpenHotPromote: autoOpenHotPromote,
+        videoPreferences: _videoPreferences,
+        roomPreferences: _roomPreferences,
+      );
+    }
+
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => AnimatedBuilder(
           animation: session,
-          builder: (context, child) {
+          builder: (routeContext, _) {
+            final currentKind = session.activeMediaKind;
+            if (!session.isSolo &&
+                lastObservedKind != null &&
+                lastObservedKind != currentKind) {
+              if (lastObservedKind == ActiveRoomMediaKind.video &&
+                  currentKind == ActiveRoomMediaKind.comic) {
+                if (routeFullscreenAdapter.isFullscreen) {
+                  unawaited(routeFullscreenAdapter.exitFullscreen());
+                }
+                final comic = session.comic.media;
+                if (comic != null) {
+                  final chapterText = comic.chapterTitle.isNotEmpty
+                      ? ' ${comic.chapterTitle}'
+                      : '';
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    final messenger = ScaffoldMessenger.maybeOf(routeContext);
+                    if (messenger == null || !routeContext.mounted) return;
+                    messenger.hideCurrentSnackBar();
+                    messenger.showSnackBar(
+                      SnackBar(
+                        content:
+                            Text('已切换为漫画：《${comic.title}》$chapterText'),
+                        duration: const Duration(milliseconds: 2200),
+                      ),
+                    );
+                  });
+                }
+              } else if (lastObservedKind == ActiveRoomMediaKind.comic &&
+                  currentKind == ActiveRoomMediaKind.video) {
+                final video = session.roomMedia;
+                if (video != null) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    final messenger = ScaffoldMessenger.maybeOf(routeContext);
+                    if (messenger == null || !routeContext.mounted) return;
+                    messenger.hideCurrentSnackBar();
+                    messenger.showSnackBar(
+                      SnackBar(
+                        content: Text('已切换为影视：${video.title}'),
+                        duration: const Duration(milliseconds: 2200),
+                      ),
+                    );
+                  });
+                }
+              }
+            }
+            if (currentKind != ActiveRoomMediaKind.none ||
+                session.hasRoomSnapshot) {
+              lastObservedKind = currentKind;
+            }
+
             if (session.localComic != null) {
               if (session.comic.active) {
                 reading = session.comic.media;
@@ -864,6 +953,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                 return ConnectedComicReader(
                     session: session,
                     hub: _comicHub,
+                    pluginHub: _pluginHub,
                     api: _api,
                     deviceId: widget.deviceId,
                     media: reading!,
@@ -872,36 +962,23 @@ class _HomeHubPageState extends State<HomeHubPage> {
                     nickname: _nickname,
                     initialMode: initialMode,
                     roomPreferences: _roomPreferences,
+                    canvasSurfaceBuilder: widget.comicCanvasBuilder,
                     onOpenSources: () {
-                      Navigator.of(context).popUntil((route) => route.isFirst);
+                      Navigator.of(routeContext)
+                          .popUntil((route) => route.isFirst);
                       setState(() => _activeTab = _HomeTab.sources);
                     });
               }
             }
             watchSurfaceMounted = true;
-            return child!;
+            return obtainWatchPage();
           },
-          child: WatchPage(
-            localPlayer: widget.localPlayer,
-            syncSession: widget.syncSession,
-            deviceId: widget.deviceId,
-            serverBaseUrl:
-                widget.syncSession.activeCredentials?.serverBaseUrl ??
-                    _serverUrl,
-            nickname: _nickname,
-            availableLines: lines,
-            apiClient: _api,
-            pluginHub: _pluginHub,
-            pendingMedia: pendingMedia,
-            initialControlMode: initialControlMode,
-            videoSurfaceBuilder: widget.videoSurfaceBuilder,
-            autoOpenHotPromote: autoOpenHotPromote,
-            videoPreferences: _videoPreferences,
-            roomPreferences: _roomPreferences,
-          ),
         ),
       ),
     );
+    if (routeFullscreenAdapter.isFullscreen) {
+      unawaited(routeFullscreenAdapter.exitFullscreen());
+    }
     if (!mounted) return;
     if (reading != null && session.localComic != null) {
       final reader = session.localComic!;

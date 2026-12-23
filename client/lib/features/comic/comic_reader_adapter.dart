@@ -93,6 +93,7 @@ class ComicReaderAdapter extends ChangeNotifier {
   final VoidCallback? onRelayout;
   final void Function(int page, double ratio)? onPositionRequested;
   final VoidCallback? onOpenPluginSources;
+  final VoidCallback? onOpenContentSwitcher;
   final ValueChanged<bool>? onShowCornerPageBadgeChanged;
   final ValueChanged<ComicPaperTheme>? onPaperThemeChanged;
   final SendComicDuoReactionCallback? onSendDuoReaction;
@@ -166,6 +167,7 @@ class ComicReaderAdapter extends ChangeNotifier {
     this.onRelayout,
     this.onPositionRequested,
     this.onOpenPluginSources,
+    this.onOpenContentSwitcher,
     this.onShowCornerPageBadgeChanged,
     this.onPaperThemeChanged,
     this.onSendDuoReaction,
