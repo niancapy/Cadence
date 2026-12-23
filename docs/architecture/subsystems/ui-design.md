@@ -25,7 +25,7 @@
 - **极轻带图标 tonal 筛选胶囊行**（`home_discovery_filter_segmented`）：`全部` · `影视` · `漫画` · `收藏`，将首屏 80%+ 面积交还给封面墙。
 - **紧凑横滑「继续看 / 继续读」条**：仅在存在本地历史时出现，复用 [MihonContinueCard](../../../client/lib/features/home/widgets/mihon_poster_card.dart)（`2:3` 缩略图 + 标题 + 等宽进度话/时间 + 2.5px 底部细进度线），严格由 [RecentActivityStore](../../../client/lib/features/home/recent_activity_store.dart) 维护跨媒体真实活动时间，区分主动重读/观看与后台失焦重复落盘。
 - **影视 & 漫画统一 Mihon `2:3` 海报网格**：[mihon_poster_card.dart](../../../client/lib/features/home/widgets/mihon_poster_card.dart) 统一驱动 [SoloHeroSection](../../../client/lib/features/home/widgets/solo_hero_section.dart)、[ComicShelfSection](../../../client/lib/features/comic/widgets/comic_shelf_section.dart) 与 [ComicCoverCard](../../../client/lib/features/comic/widgets/comic_cover_art.dart)：
-  - 响应式列数（`mihonGridColumnCount(width, density: gridDensity)`）：移动竖屏 2–4 列、横屏 4–5 列、桌面宽屏按宽与舒适度自适应 4–8 列；
+  - 首页在视口宽度不足 260dp 或高度不足 120dp 时延后布局，尺寸恢复后再构建。全部、影视、漫画和收藏共用 `mihonGridLayout`，移动竖屏 2–4 列、横屏 4–5 列、桌面宽屏按宽与舒适度自适应 4–8 列。列间距占满可用宽度时退为单列，卡片宽度下限为 0。
   - 纯净 `12px` 圆角 `2:3` 封面（零外框、封面外零按钮与杂乱文案），左上角轻 tonal 未读/剧集徽标（漫画严格按 `read_chapter_ids` 差集计算且归零隐藏，影视展示续播/集数；停用扩展自动隐藏或提供清晰恢复入口），仅混合视图右上角附极轻 `影视`/`漫画` 微标，底部自然渐暗 scrim 叠放 2 行标题；桌面悬停微抬升并淡现半透明快捷微钮（继续 / 一起看）。
 
 ### 2.「房间」主屏 — 已加入房间列表与渐进披露弹窗

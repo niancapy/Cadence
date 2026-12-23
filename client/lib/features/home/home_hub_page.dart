@@ -1490,8 +1490,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
       },
       child: LayoutBuilder(
         builder: (context, constraints) {
-          // Android can warm up at 0×0 before the first viewport metrics arrive.
-          if (constraints.biggest.isEmpty) return const SizedBox.shrink();
+          // Android warm-up sizes can be smaller than the title and four actions.
+          if (constraints.maxWidth < 260 || constraints.maxHeight < 120) {
+            return const SizedBox.shrink();
+          }
 
           final isDesktop = constraints.maxWidth >= 900;
           final isWideDesktop = constraints.maxWidth >= 1160;
@@ -2514,14 +2516,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
             else
               LayoutBuilder(
                 builder: (context, constraints) {
-                  final width = constraints.maxWidth;
-                  final isDesktop = width >= 820;
-                  final columns = mihonGridColumnCount(
-                    width,
+                  final (:isDesktop, :gap, :cardWidth) = mihonGridLayout(
+                    constraints.maxWidth,
                     density: _gridDensity,
                   );
-                  final gap = isDesktop ? 16.0 : 10.0;
-                  final cardWidth = (width - gap * (columns - 1)) / columns;
 
                   return Wrap(
                     spacing: gap,
@@ -2848,14 +2846,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
         return LayoutBuilder(
           key: const ValueKey('home_favorites_wall'),
           builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            final isDesktop = width >= 820;
-            final columns = mihonGridColumnCount(
-              width,
+            final (:isDesktop, :gap, :cardWidth) = mihonGridLayout(
+              constraints.maxWidth,
               density: _gridDensity,
             );
-            final gap = isDesktop ? 16.0 : 10.0;
-            final cardWidth = (width - gap * (columns - 1)) / columns;
 
             return Wrap(
               spacing: gap,

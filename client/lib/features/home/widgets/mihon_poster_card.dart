@@ -1,6 +1,8 @@
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
+const _mobileGridGap = 10.0;
+
 /// Computes Mihon-style responsive poster grid column count:
 /// - Mobile portrait (`< 520dp`): 3 columns (comfortable), 4 (compact), 2 (spacious)
 /// - Compact tablet / narrow landscape (`520..739dp`): 4 columns
@@ -20,13 +22,25 @@ int mihonGridColumnCount(
   } else {
     base = (availableWidth / 172).floor().clamp(4, 7);
   }
-  return switch (density) {
+  final columns = switch (density) {
     CadenceGridDensity.compact =>
       (base + 1).clamp(availableWidth < 520 ? 3 : 4, 8),
     CadenceGridDensity.comfortable => base,
     CadenceGridDensity.spacious =>
       (base - 1).clamp(2, availableWidth >= 900 ? 6 : 4),
   };
+  return availableWidth <= _mobileGridGap * (columns - 1) ? 1 : columns;
+}
+
+({bool isDesktop, double gap, double cardWidth}) mihonGridLayout(
+  double width, {
+  required CadenceGridDensity density,
+}) {
+  final isDesktop = width >= 820;
+  final gap = isDesktop ? 16.0 : _mobileGridGap;
+  final columns = mihonGridColumnCount(width, density: density);
+  final usableWidth = (width - gap * (columns - 1)).clamp(0.0, double.infinity);
+  return (isDesktop: isDesktop, gap: gap, cardWidth: usableWidth / columns);
 }
 
 /// Curated low-saturation cinema poster palettes matching `ComicCoverArtwork`.

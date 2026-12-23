@@ -117,6 +117,49 @@ void main() {
   }
 
   group('HomeHubPage minimal refined architecture & responsive layouts', () {
+    test('tiny poster grids use one nonnegative tile across densities', () {
+      for (final density in CadenceGridDensity.values) {
+        for (final width in [0.0, 10.0]) {
+          expect(mihonGridColumnCount(width, density: density), 1);
+          expect(mihonGridLayout(width, density: density).cardWidth, width);
+        }
+      }
+    });
+
+    for (final size in [const Size(390, 844), const Size(1280, 800)]) {
+      testWidgets('10x10 warm-up recovers posters and filters at $size',
+          (tester) async {
+        await pumpHomeHub(tester, surfaceSize: const Size(10, 10));
+        expect(tester.takeException(), isNull);
+        expect(find.byType(MihonPosterCard), findsNothing);
+
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        final video = find.byKey(const ValueKey('home_catalog_card_bbb_demo'));
+        final comic = find.byKey(const ValueKey('comic_shelf_card_clocktower'));
+        expect(tester.takeException(), isNull);
+        expect(video, findsOneWidget);
+        expect(comic, findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey('home_discovery_video_segment')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(video, findsOneWidget);
+        expect(comic, findsNothing);
+        expect(find.byType(MihonPosterCard), findsNWidgets(3));
+
+        await tester.tap(
+          find.byKey(const ValueKey('home_discovery_comic_segment')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(video, findsNothing);
+        expect(comic, findsOneWidget);
+      });
+    }
+
     for (final restoreFirst in [true, false]) {
       testWidgets(
           'Android zero-size warm-up, filters and inline search with '

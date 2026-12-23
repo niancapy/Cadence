@@ -227,11 +227,10 @@ class ComicShelfSection extends StatelessWidget {
     return LayoutBuilder(
       key: const ValueKey('comic_bookshelf_grid'),
       builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final isDesktop = width >= 820;
-        final columns = mihonGridColumnCount(width, density: gridDensity);
-        final gap = isDesktop ? 16.0 : 10.0;
-        final cardWidth = (width - gap * (columns - 1)) / columns;
+        final (:isDesktop, :gap, :cardWidth) = mihonGridLayout(
+          constraints.maxWidth,
+          density: gridDensity,
+        );
 
         return Wrap(
           spacing: gap,
