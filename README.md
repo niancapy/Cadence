@@ -1,14 +1,23 @@
 # Cadence
 
-Cadence 是本地优先的跨端播放器。Flutter 客户端负责播放，QuickJS 插件在各设备解析媒体，Go 服务端只管理空间与同步信令。当前处于视频 MVP 阶段，音频、阅读和语音见[路线图](docs/plans/2026-12-22-cadence-mvp-roadmap.md)。
+Cadence 是本地优先的视频播放器和漫画阅读器。你可以独自看剧、读漫画，也可以邀请另一台设备或一群好友加入。房内可直接在视频和漫画之间切换，保留同一个房间和连接。各设备通过 QuickJS 插件自行取流、取图，Go 中转服管理成员、同步信令和共享进度。
 
-## 三种观看模式
+## 从哪里开始
 
-| 模式 | 能力 |
+| 入口 | 可以做什么 |
 | --- | --- |
-| 本地独看 | 无需账号或同步服务，进度保存在本机。播放中可以邀请他人共看。 |
-| 私密双人 | 两台设备配对后永久锁房，共享剧集和续播位置，双方都能控制播放。 |
-| 好友多人 | 有效期内复用邀请码，房主可锁房或切换控场。后台与暂离成员免等，归队时追平进度。 |
+| 发现 | 无需账号或中转服即可看剧、读漫画。按影视、漫画或收藏筛选，从本机历史继续播放或阅读。 |
+| 房间 | 创建、加入或返回已保存的情侣房和多人房。独看时也能邀请好友，房内点「切换内容」换片或共读。 |
+| 扩展 | 订阅仓库、导入和管理本地扩展，搜索已启用的影视与漫画源。 |
+| 设置 | 分为外观与显示、视频播放设置、漫画阅读设置、房间与连接、关于与数据。 |
+
+**情侣房**绑定两台设备后永久锁房。双方都能播控、接管领读，在分镜上发气泡，也能戳一戳、发心意和悄悄话。**多人房**支持共同操作或房主控场。房主离线且主持人空缺时，在线成员按加入顺序接任。房主或主持人可以移交主持权，房主重连后恢复主持权。两类房间全员离线时视频自动暂停并保存进度，回来后手动续播。
+
+**视频**沿用 `media_kit_video` 实现原生全屏，零新增依赖。借鉴 Kazumi 和 PiliPlus 的操作方式，支持长按 2×、三区双击、横滑定位、左右竖滑调亮度和音量、桌面滚轮调音量、锁屏与五档画幅。**漫画**支持条漫、单页和双页，可跟随领读者，也可在同一话自由翻页后归队。
+
+## Wave 1–6 验收
+
+2026 年 12 月 23 日，公网 `/cadence` 子路径的健康检查和空列表房间摘要查询均返回 HTTP 200。Android API 36 模拟器实测视频出帧、原生全屏返回和离线漫画翻页，发现页修复后连续 10 次冷启动的 60 个检查阶段均通过。[五个发布包的工作流预演](https://github.com/niancapy/Cadence/actions/runs/51278410689)通过构建和 SHA256 校验。各阶段版本与待验项目见[路线图](docs/plans/2026-12-22-cadence-mvp-roadmap.md)。
 
 ## 仓库结构
 
@@ -16,13 +25,13 @@ Cadence 是本地优先的跨端播放器。Flutter 客户端负责播放，Quic
 | --- | --- |
 | [client/](client/) | `cadence_client`，播放器、插件宿主、同步会话与页面 |
 | [server/](server/) | `cadence-server`，含[启动入口](server/cmd/cadence-server/)与[部署配置](server/deploy/) |
-| [protocol/](protocol/) | [WebSocket 消息结构](shared/protocol/protocol.v1.json) |
-| [plugins-repo/](plugins-repo/) | [插件索引](plugins-repo/index.json)、示例与模板 |
+| [shared/protocol/](shared/protocol/) | [WebSocket 消息结构](shared/protocol/protocol.v1.json)与[跨端元数据样例](shared/protocol/media-examples.json) |
+| [plugins-repo/](plugins-repo/) · [plugins/](plugins/) | [影视索引](plugins-repo/index.json)、[漫画索引](plugins/repo/comic-index.json)、示例与模板 |
 | [docs/](docs/) · [scripts/](scripts/) | 架构、设计、计划、工程规则与索引生成脚本 |
 
 ## 本地运行与验证
 
-使用 Go 1.23、Flutter stable（Dart `>=3.5.0 <4.0.0`）和 Node.js（CI 使用 24）。以下各组命令从仓库根目录开始。
+使用 Go 1.23、Flutter stable（Dart `>=3.5.0 <4.0.0`）和 Node.js 26。CI 使用 Node.js 24 跑插件契约、26 跑服务端联调。以下各组命令从仓库根目录开始。
 
 **服务端**使用独立数据目录。[systemd 服务](server/deploy/cadence.service)从 `/opt/cadence/data` 读取空间记录，迁移已有部署时需同步迁入 `spaces.json`。启动后访问 `http://127.0.0.1:8080/healthz` 验活。
 
@@ -31,7 +40,7 @@ cd server
 go mod verify
 go vet ./...
 go build ./...
-go test ./...
+go test -race ./...
 go run ./cmd/cadence-server -addr 127.0.0.1:8080 -data ./data
 ```
 
@@ -45,12 +54,11 @@ flutter test --no-pub
 flutter run -d windows --dart-define=CADENCE_SERVER_URL=http://127.0.0.1:8080
 ```
 
-**协议、插件与规则**使用 Node.js 校验。修改规则头后先运行 `node scripts/rule-index.mjs write`。
+**全仓验证**运行 `make verify`，覆盖 Go 竞态检测、协议与插件契约、真实服务端联调、Flutter 静态分析和测试、规则索引。修改规则头后先运行 `node scripts/rule-index.mjs write`。也可以单独运行以下检查。
 
 ```sh
-node -e "for (const f of process.argv.slice(1)) { JSON.parse(require('node:fs').readFileSync(f, 'utf8')); console.log(f, 'OK') }" shared/protocol/protocol.v1.json shared/protocol/media-examples.json protocol/ws_messages.schema.json plugins-repo/index.json plugins/repo/comic-index.json
-node --check plugins-repo/examples/mock_vod_demo.js
-node --check plugins-repo/templates/maccms_v10_template.js
+make test-plugins
+make e2e-smoke
 node scripts/rule-index.mjs check
 node scripts/rule-index.mjs for server/internal/hub/room.go
 ```
@@ -75,4 +83,4 @@ Android 正式签名需在仓库 Actions Secrets 同时配置 `ANDROID_KEYSTORE_
 
 - [协作入口](AGENTS.md) · [规则索引](docs/rules/rule-index.md) · [测试规范](docs/rules/test-standards.md)
 - [架构不变量](docs/architecture/invariants.md) · [子系统索引](docs/architecture/subsystems/README.md) · [开源选型](docs/architecture/oss-references.md)
-- [同步协议](docs/architecture/subsystems/sync-server.md) · [插件 SDK](docs/architecture/subsystems/plugin-sdk.md) · [客户端播放与同步](docs/architecture/subsystems/player-sync-client.md) · [界面设计](docs/architecture/subsystems/ui-design.md)
+- [同步协议](docs/architecture/subsystems/sync-server.md) · [插件 SDK](docs/architecture/subsystems/plugin-sdk.md) · [客户端播放与同步](docs/architecture/subsystems/player-sync-client.md) · [漫画共读](docs/architecture/subsystems/comic-reader-sync.md) · [界面设计](docs/architecture/subsystems/ui-design.md)

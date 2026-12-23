@@ -67,6 +67,7 @@
 - **证据**：`29ea1e3` 中换行工具栏和三键栏遮挡操作，`fb2f185` 中父层消耗底部 `padding` 后导航标签被遮住。`29e19b0` 中横屏漫画悄悄话溢出 39 px，底栏挡住发送键。
 - **做法**：工具栏与提示顺排，弹窗补足安全区差额，底部导航用 `SafeArea(maintainBottomViewPadding: true)`。[导航回归](client/test/features/home/uiux_skeleton_v2_test.dart)覆盖 48 dp 三键栏和两种底部 padding。编辑时收起底栏，按 `09af611` 的[视频与漫画回归](client/test/features/rooms/rooms_and_split_settings_test.dart)在 844×390、键盘高 180 dp 时实点发送，收起后核对底栏恢复、画布实例保留。
 - **横屏切换器**：`92ae19d` 中软键盘遮住搜索框和结果。按 `viewInsets.bottom` 为键盘留位，剩余高度不足时缩减面板内容。[横屏回归](client/test/features/rooms/cross_media_switch_ui_test.dart)核对搜索框和首项都在键盘上方且可点击。
+- **隐藏 HUD**：漫画角落页码直接定位在全屏 `Stack` 中，底距须为 `viewPadding.bottom + 12dp`。`c315008` 的[页码回归](client/test/features/comic/comic_ui_test.dart)固定安全区 48dp，切换 `padding.bottom` 为 48/0。独立复审将两种取值分别用于 390×844 和 844×390，四组页码底边依次为 784、784、330、330dp。
 - **计数**：Seen 2× (2026-12-22, 2026-12-23) | 状态：active
 
 ### Windows 构建 Android 时先核对 JDK、Pub 缓存和工程所在盘符
@@ -74,14 +75,9 @@
 - **做法**：在 `client/` 让 `JAVA_HOME` 指向完整 JDK，用 `& "$env:JAVA_HOME\bin\javac.exe" -version` 核对。遇到跨盘报错时仅在当前 PowerShell 设置 `$env:GRADLE_OPTS += ' -Dorg.gradle.project.kotlin.incremental=false'`，再跑 `flutter build apk --debug`。
 - **计数**：Seen 1× (2026-12-22) | 状态：active
 
-### Android 播放验收要核对视频出帧和跳转后的画面
-- **证据**：`cadence-wave4-android-e2e.md`（`29ea1e3`）中 API 36 x86_64 模拟器计时推进却黑屏。`media_kit` 的 mpv 默认 `vo=gpu` 创建 EGL 上下文报 `EGL_BAD_ATTRIBUTE`，随后 `vid=no`、`vo-configured=no`。
-- **做法**：冷启动播放 HLS 和 MP4，暂停、跳转后对比截图并检查 mpv 日志。复现时可在调试进程对照 `vo=mediacodec_embed`、`hwdec=mediacodec`、`vid=1`，核对 `vo-configured=yes` 和实际画面，再重启验证默认路径。
-- **计数**：Seen 1× (2026-12-22) | 状态：active
-
-### 外部演示源要验证实际媒体请求
-- **证据**：`00a17a5` 的插件测试能解析出 Sintel 地址，`cadence-live-sintel.log` 记录了 HTTP 403。`7f88582`、`47c7687` 分别替换了插件和内置片库中的 Akamai 地址。
-- **做法**：用固定样例核对各集和备用线路的映射。联调时从插件和内置片库分别选播，带上源要求的请求头，检查 HLS 清单和首段或 MP4 范围请求的响应，并确认首帧。
+### 演示源验收要从实际媒体请求查到 Android 出帧
+- **证据**：`00a17a5` 能解析 Sintel，取流却返回 403（`7f88582`、`47c7687` 换源）。`29ea1e3` 在 API 36 x86_64 模拟器上计时推进却黑屏，mpv 创建 EGL 上下文报 `EGL_BAD_ATTRIBUTE`，随后 `vid=no`、`vo-configured=no`。
+- **做法**：从插件和内置片库分别选播，带所需请求头检查 HLS 清单和首段或 MP4 范围响应。对比首帧与跳转后的画面，黑屏时对照 `vo=mediacodec_embed`、`hwdec=mediacodec`、`vid=1` 和 `vo-configured=yes`，再重启验证默认路径。
 - **计数**：Seen 1× (2026-12-22) | 状态：active
 
 ### 建房新增命名参数时核对测试替身和首个 REST 请求
@@ -90,6 +86,11 @@
 - **计数**：Seen 1× (2026-12-22) | 状态：active
 
 ## 已固化的 P0 回归（移出活跃清单）
+
+### Android 冷启先等视口可布局，海报网格独立保证非负宽度
+- **证据**：`7b10447` 在 API 36 模拟器的 `0×0` 预热帧按三列计算 `(0 − 2 × 10) / 3 ≈ −6.7dp`，导致 `Wrap` 挂载中断。筛选后残留三张视频卡，搜索聚焦触发 `_FocusInheritedScope`、`_dependents.isEmpty` 红屏，白屏点击时报 `RenderStack NEEDS-LAYOUT`。仅拦截零尺寸仍漏掉 `10×10` 小正视口。
+- **做法**：按[布局约束](docs/architecture/subsystems/ui-design.md)，宽不足 260dp **或**高不足 120dp 时延后首页布局。各分区共用 `mihonGridLayout`，列间距占满可用宽度时退为单列，剩余宽度下限为 0。[首页回归](client/test/features/home/home_hub_page_test.dart)覆盖三种密度、书架先后恢复、零尺寸与小正视口恢复、筛选和搜索收起。
+- **计数**：Seen 1× (2026-12-23) | 状态：已固化（`c315008`、`bdcee46`）
 
 ### 写进度或解除起播屏障前先校验视频装载代次
 - **证据**：`92ae19d` 从第一集切到漫画再切第二集后，迟到的旧 `PAUSE` 把新集进度写成 98765 ms 并取消了就绪屏障。客户端消息序号与服务端装载序号独立，同集重载也会换代。
