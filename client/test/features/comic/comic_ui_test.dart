@@ -1088,6 +1088,28 @@ void main() {
       );
     });
 
+    testWidgets('Hidden HUD page badge clears Android 3-button navigation',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+      tester.view.padding = const FakeViewPadding(bottom: 48);
+      addTearDown(tester.view.reset);
+      final adapter = ComicReaderAdapter(comic: buildSampleComic());
+      addTearDown(adapter.dispose);
+      await tester.pumpWidget(
+        MaterialApp(home: ComicReaderPage(adapter: adapter)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(195, 422));
+      await tester.pumpAndSettle();
+      final badge = find.byKey(const ValueKey('comic_corner_page_badge'));
+      expect(tester.getBottomRight(badge).dy, 844 - 48 - 12);
+      tester.view.padding = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      expect(tester.getBottomRight(badge).dy, 844 - 48 - 12);
+    });
+
     testWidgets(
         'Narrow mobile reader keeps top HUD vertical flow zero-overlap, bottom controls & sheets clear 48dp Android 3-button nav bar, and Party mode handles return-to-leader & stay-on-old-chapter hot-detach',
         (tester) async {

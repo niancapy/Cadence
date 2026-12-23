@@ -421,11 +421,8 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                           adapter.pages.isNotEmpty)
                         Positioned(
                           right: showDesktopDrawer ? 354 : 14,
-                          bottom: 12 +
-                              cadenceExtraBottomClearance(
-                                themedCtx,
-                                includeKeyboard: false,
-                              ),
+                          bottom:
+                              12 + MediaQuery.viewPaddingOf(themedCtx).bottom,
                           child: IgnorePointer(
                             child: Container(
                               key: const ValueKey('comic_corner_page_badge'),

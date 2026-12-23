@@ -5,7 +5,10 @@ import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/sync/space_api_client.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
+import 'package:cadence_client/features/comic/comic_hub_controller.dart';
+import 'package:cadence_client/features/comic/comic_ui_models.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
+import 'package:cadence_client/features/home/widgets/mihon_poster_card.dart';
 import 'package:cadence_client/features/home/widgets/solo_hero_section.dart';
 import 'package:cadence_client/features/home/widgets/space_cards.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
@@ -73,6 +76,7 @@ void main() {
     SpaceApiClient? apiClient,
     String? initialServerUrl,
     CadenceThemeController? themeController,
+    ComicHubController? comicHub,
   }) async {
     tester.view.physicalSize = surfaceSize;
     tester.view.devicePixelRatio = 1.0;
@@ -104,6 +108,7 @@ void main() {
           apiClient: apiClient,
           initialServerUrl: initialServerUrl,
           themeController: themeController,
+          comicHub: comicHub,
           videoSurfaceBuilder: (_) => const SizedBox.expand(),
         ),
       ),
@@ -112,6 +117,85 @@ void main() {
   }
 
   group('HomeHubPage minimal refined architecture & responsive layouts', () {
+    for (final restoreFirst in [true, false]) {
+      testWidgets(
+          'Android zero-size warm-up, filters and inline search with '
+          'library restored ${restoreFirst ? "before" : "after"} viewport',
+          (tester) async {
+        SharedPreferences.setMockInitialValues({
+          CadenceThemeController.storageKey: 'dark',
+        });
+        final theme = CadenceThemeController();
+        final comics = ComicHubController(initialComics: const []);
+        addTearDown(theme.dispose);
+        addTearDown(comics.dispose);
+        await pumpHomeHub(tester,
+            surfaceSize: Size.zero, themeController: theme, comicHub: comics);
+        expect(tester.takeException(), isNull);
+
+        const phone = Size(412, 915);
+        if (!restoreFirst) {
+          tester.view.physicalSize = phone;
+          await tester.pump();
+          expect(find.byType(MihonPosterCard), findsNWidgets(3));
+        }
+        final books = [
+          for (final (id, title) in const [('river', '沿河'), ('train', '星夜列车')])
+            ComicShelfEntry(
+              pluginId: 'mock_comic_demo',
+              repoUrl: 'local://custom',
+              mediaId: id,
+              title: title,
+              isFavorited: false,
+            ),
+        ];
+        await Future.wait([
+          theme.load(),
+          Future.microtask(() => comics.replaceComics(books)),
+        ]);
+        await tester.pump();
+        if (restoreFirst) tester.view.physicalSize = phone;
+        await tester.pumpAndSettle();
+        expect(theme.themeMode, ThemeMode.dark);
+        expect(tester.takeException(), isNull);
+
+        for (final filter in ['all', 'video', 'comic']) {
+          if (filter != 'all') {
+            await tester.tap(
+              find.byKey(ValueKey('home_discovery_${filter}_segment')),
+            );
+            await tester.pumpAndSettle();
+          }
+          for (final id in ['bbb_demo', 'sintel_demo', 'tos_demo']) {
+            expect(find.byKey(ValueKey('home_catalog_card_$id')),
+                filter == 'comic' ? findsNothing : findsOneWidget);
+          }
+          for (final id in ['river', 'train']) {
+            expect(find.byKey(ValueKey('comic_shelf_card_$id')),
+                filter == 'video' ? findsNothing : findsOneWidget);
+          }
+          expect(tester.takeException(), isNull);
+        }
+
+        await tester.tap(find.byKey(const ValueKey('home_search_toggle_btn')));
+        tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+        addTearDown(tester.view.resetViewInsets);
+        await tester.pumpAndSettle();
+        final input = find.byKey(const ValueKey('home_search_input'));
+        await tester.enterText(input, '沿河');
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('comic_shelf_card_river')),
+            findsOneWidget);
+        expect(find.byType(MihonPosterCard), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('home_search_close_btn')));
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+        expect(input, findsNothing);
+        expect(find.byType(MihonPosterCard), findsNWidgets(2));
+        expect(tester.takeException(), isNull);
+      });
+    }
+
     testWidgets(
         'Discover tab hides Continue Watching completely when local video history is empty and shows unified Mihon 2:3 poster wall',
         (tester) async {

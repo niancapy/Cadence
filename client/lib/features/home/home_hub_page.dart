@@ -1490,6 +1490,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
       },
       child: LayoutBuilder(
         builder: (context, constraints) {
+          // Android can warm up at 0×0 before the first viewport metrics arrive.
+          if (constraints.biggest.isEmpty) return const SizedBox.shrink();
+
           final isDesktop = constraints.maxWidth >= 900;
           final isWideDesktop = constraints.maxWidth >= 1160;
           final isCompactLandscape = !isDesktop &&
