@@ -514,7 +514,9 @@ class SyncSessionController extends ChangeNotifier {
       }
       return;
     }
+    int? readyVideoSeq;
     if (env.type == 'ROOM_SNAPSHOT') {
+      if (isWaitingRoomReady && !_preparing) readyVideoSeq = _videoSeq;
       _resetPlaybackSync();
       _clientSeq = _latestSeq = 0;
     }
@@ -563,7 +565,7 @@ class SyncSessionController extends ChangeNotifier {
 
     switch (env.type) {
       case 'ROOM_SNAPSHOT':
-        await _handleRoomSnapshot(env.payload);
+        await _handleRoomSnapshot(env.payload, readyVideoSeq);
         break;
       case 'ROSTER_UPDATE':
       case 'ROOM_SETTINGS_UPDATE':
@@ -669,7 +671,8 @@ class SyncSessionController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _handleRoomSnapshot(Map<String, dynamic> payload) async {
+  Future<void> _handleRoomSnapshot(
+      Map<String, dynamic> payload, int? readyVideoSeq) async {
     // Hot-promote solo playback directly into the room!
     final promote = _promoteLocalMediaOnSnapshot;
     _promoteLocalMediaOnSnapshot = false;
@@ -689,10 +692,25 @@ class SyncSessionController extends ChangeNotifier {
       _applyRoomSpeed(payload, (payload['speed'] as num?)?.toDouble() ?? 1.0);
       final barrier =
           payload['is_playing'] == true || payload['is_buffering'] == true;
-      await _prepareAndReportReady(
-        desc.copyWith(startPositionMs: posMs),
-        barrier: barrier,
-      );
+      final media = desc.copyWith(startPositionMs: posMs);
+      if (!barrier &&
+          readyVideoSeq != null &&
+          readyVideoSeq == _videoSeq &&
+          localPlayer.currentMedia?.sameEpisode(media) == true) {
+        // This snapshot acknowledges CLIENT_READY. Preparing again would
+        // drop a PLAY immediately following the pause.
+        _roomMedia = media;
+        _saveRoomPosition(posMs);
+        notifyListeners();
+        await localPlayer.runRemoteAction(() async {
+          await Future.wait([
+            localPlayer.seekTo(Duration(milliseconds: posMs)),
+            localPlayer.player.setRate(localPlayer.effectiveSpeed),
+          ]);
+        });
+        return;
+      }
+      await _prepareAndReportReady(media, barrier: barrier);
     } else {
       unawaited(_saveSpace(clearLastMedia: true));
       localPlayer.cancelPendingOpen();

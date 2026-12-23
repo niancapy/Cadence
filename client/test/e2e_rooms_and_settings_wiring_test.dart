@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cadence_client/core/player/local_player_controller.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/sync/space_api_client.dart';
@@ -20,10 +22,10 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   Future<SyncSessionController> connect(SpaceCredentials credentials,
-      {List<WsEnvelope>? frames}) async {
+      {List<WsEnvelope>? frames, ResolveStreamCallback? resolveStream}) async {
     final player = Player(platformPlayer: TestPlayer());
     final local = LocalPlayerController(
-        player: player, resolveStream: (_) async => source);
+        player: player, resolveStream: resolveStream ?? (_) async => source);
     final session = SyncSessionController(
       localPlayer: local,
       createClient: (credentials) {
@@ -108,32 +110,87 @@ void main() {
         nickname: '房主',
         controlMode: 'CO_CONTROL');
 
-    test('$mode host seek preserves guest boost until release', () async {
+    test('$mode pause during late join resolution settles before resume',
+        () async {
       final owner = await createRoom();
       final host = await connect(owner);
+      await playTogether([host]);
+      final resolving = Completer<void>();
+      final release = Completer<void>();
       final frames = <WsEnvelope>[];
-      final guest = await connect(await join(owner, 'guest'), frames: frames);
-      await playTogether([host, guest]);
-      await host.localPlayer.setSpeedByUser(1.5);
-      await until(
-          'shared base speed', () => guest.localPlayer.baseSpeed == 1.5);
-      await guest.localPlayer.setTemporarySpeed(2);
-      await until(
-          'host boosted', () => host.localPlayer.player.state.rate == 2);
-      expect(host.timekeeperId, 'host');
+      final guest = await connect(await join(owner, 'guest'), frames: frames,
+          resolveStream: (_) async {
+        if (!resolving.isCompleted) resolving.complete();
+        await release.future;
+        return source;
+      });
+      await resolving.future;
       await host.localPlayer.seekByUser(const Duration(seconds: 41));
-      await until('guest received seek',
-          () => guest.localPlayer.currentPositionMs == 41000);
-      await guest.localPlayer.clearTemporarySpeed();
+      await until('host can pause', () => !host.localPlayer.inRemoteGuard);
+      await host.localPlayer.player.pause();
+      await until('pause while resolving',
+          () => frames.any((e) => e.payload['action'] == 'PAUSE'));
+      expect(guest.isWaitingRoomReady, isTrue);
       frames.clear();
-      await until('next timekeeper tick',
-          () => frames.any((frame) => frame.type == 'SYNC_TICK'));
-      for (final local in [host.localPlayer, guest.localPlayer]) {
-        expect(local.player.state.rate, 1.5);
-        expect(local.baseSpeed, 1.5);
-        expect(local.temporarySpeed, isNull);
-      }
+      release.complete();
+      await until('server acknowledged ready',
+          () => frames.any((e) => e.type == 'ROSTER_UPDATE'));
+      expect(guest.isWaitingRoomReady, isFalse);
+      expect(guest.barrierProgress, isNull);
+      expect(guest.localPlayer.currentPositionMs, 41000);
+      expect(guest.localPlayer.isPlaying, isFalse);
+      expect(frames.any((e) => e.type == 'PLAY_AT'), isFalse);
+      await host.localPlayer.player.play();
+      await until('guest received resume',
+          () => frames.any((e) => e.payload['action'] == 'PLAY'));
+      await until('resumed timekeeper tick',
+          () => frames.any((e) => e.type == 'SYNC_TICK'));
+      expect(guest.localPlayer.isPlaying, isTrue);
+      expect(guest.isWaitingRoomReady, isFalse);
+      await guest.localPlayer.seekByUser(const Duration(seconds: 66));
+      await until('guest controls the resumed room',
+          () => host.localPlayer.currentPositionMs == 66000);
     });
+
+    for (final action in ['pause', 'seek']) {
+      test('$mode host $action preserves guest boost until release', () async {
+        final owner = await createRoom();
+        final host = await connect(owner);
+        final frames = <WsEnvelope>[];
+        final guest = await connect(await join(owner, 'guest'), frames: frames);
+        await playTogether([host, guest]);
+        await host.localPlayer.setSpeedByUser(1.5);
+        await until(
+            'shared base speed', () => guest.localPlayer.baseSpeed == 1.5);
+        await guest.localPlayer.setTemporarySpeed(2);
+        await until(
+            'host boosted', () => host.localPlayer.player.state.rate == 2);
+        expect(host.timekeeperId, 'host');
+        if (action == 'pause') {
+          await until('host can pause', () => !host.localPlayer.inRemoteGuard);
+          await host.localPlayer.player.pause();
+          await until('guest paused', () => !guest.localPlayer.isPlaying);
+        } else {
+          await host.localPlayer.seekByUser(const Duration(seconds: 41));
+          await until('guest received seek',
+              () => guest.localPlayer.currentPositionMs == 41000);
+        }
+        await guest.localPlayer.clearTemporarySpeed();
+        frames.clear();
+        if (action == 'pause') {
+          await host.localPlayer.player.play();
+          await until('guest resumed', () => guest.localPlayer.isPlaying);
+        }
+        await until('next timekeeper tick',
+            () => frames.any((frame) => frame.type == 'SYNC_TICK'));
+        for (final local in [host.localPlayer, guest.localPlayer]) {
+          expect(local.isPlaying, isTrue);
+          expect(local.player.state.rate, 1.5);
+          expect(local.baseSpeed, 1.5);
+          expect(local.temporarySpeed, isNull);
+        }
+      });
+    }
 
     test('$mode speed restore preserves late join scheduled start', () async {
       final owner = await createRoom();

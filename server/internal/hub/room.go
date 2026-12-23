@@ -577,15 +577,18 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		if r.media == nil || ready.EpID != r.media.EpID || sender.State == "BACKGROUND" || sender.State == "DETACHED" {
 			return
 		}
-		if !r.isBuffering {
-			sender.awaitingVideo = false
-		}
 		sender.State = "READY"
 		r.electTimekeeperLocked()
 		r.readyPeers[sender.DeviceID] = true
 
-		if !r.isBuffering && r.isPlaying {
-			r.sendCatchUp(sender, now)
+		if !r.isBuffering {
+			if r.isPlaying {
+				sender.awaitingVideo = false
+				r.sendCatchUp(sender, now)
+			} else {
+				// Playback may have paused while the late joiner resolved the stream.
+				r.sendSnapshot(sender)
+			}
 		}
 		r.broadcastRoster()
 		r.evaluateBarrier(false)
@@ -644,6 +647,14 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		if st.Temporary && (st.Action != "SPEED" || st.Speed != 2) {
 			return
 		}
+		exclude := sender.DeviceID
+		if r.boostOwner != nil && st.Action == "SPEED" && !st.Temporary && st.Speed > 0 {
+			// Release can cross a PLAY or PAUSE from another connection. Confirm
+			// the restored speed to both sides without replaying a stale position.
+			st.PositionMs = r.currentPositionLocked(now)
+			st.IsPlaying = r.isPlaying
+			exclude = ""
+		}
 		reason := r.pauseReason
 		if st.IsPlaying {
 			reason = ""
@@ -668,8 +679,8 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 				r.speedBeforeBoost = r.speed
 			}
 			r.boostOwner = sender
-		} else if st.Action == "SEEK" && r.boostOwner != nil {
-			// SEEK carries the sender's base speed, not a speed change.
+		} else if st.Action != "SPEED" && r.boostOwner != nil {
+			// PLAY, PAUSE and SEEK carry the sender's base speed.
 			st.Speed = r.speed
 		} else if st.Speed > 0 {
 			r.boostOwner, r.speedBeforeBoost = nil, 0
@@ -680,7 +691,7 @@ func (r *Room) HandleMessage(sender *PeerConn, env Envelope) {
 		}
 		r.electTimekeeperLocked()
 		st.ActorNickname = sender.Nickname
-		r.broadcast(MsgPlayState, sender.DeviceID, r.seq, st, sender.DeviceID)
+		r.broadcast(MsgPlayState, sender.DeviceID, r.seq, st, exclude)
 
 	case MsgProgressTick:
 		var tick ProgressTickPayload

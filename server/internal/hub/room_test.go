@@ -383,6 +383,57 @@ func TestVideoGenerationAcrossComicSwitch(t *testing.T) {
 	}
 }
 
+func TestPausedLateReadySendsSnapshotOnlyAfterBarrier(t *testing.T) {
+	r, _, host, a, b := party(t)
+	send(r, host, MsgLoadMedia, mediaJSON)
+	for _, p := range []*PeerConn{host, a, b} {
+		receive[RoomSnapshotPayload](t, p, MsgRoomSnapshot)
+	}
+	send(r, host, MsgClientReady, readyJSON)
+	send(r, a, MsgClientReady, readyJSON)
+	expectNone(t, MsgRoomSnapshot, host, a, b)
+	if !r.isBuffering || r.isPlaying {
+		t.Fatal("started before the barrier released")
+	}
+	send(r, host, MsgForceStart, `{}`)
+	receive[PlayAtPayload](t, host, MsgPlayAt)
+	receive[PlayAtPayload](t, a, MsgPlayAt)
+	expectNone(t, MsgPlayAt, b)
+	send(r, host, MsgPlayState, `{"action":"PAUSE","position_ms":41000,"speed":1.5}`)
+	send(r, b, MsgClientReady, readyJSON)
+	snapshot := receive[RoomSnapshotPayload](t, b, MsgRoomSnapshot)
+	if snapshot.IsPlaying || snapshot.IsBuffering || snapshot.PositionMs != 41000 ||
+		snapshot.Speed != 1.5 || snapshot.MediaSeq != r.videoSeq || snapshot.Media == nil || snapshot.Media.EpID != "ep1" {
+		t.Fatalf("paused catch-up: %+v", snapshot)
+	}
+	expectNone(t, MsgRoomSnapshot, host, a)
+}
+
+func TestDelayedBoostReleaseCannotUndoResume(t *testing.T) {
+	r, _, host, a, b := party(t)
+	send(r, host, MsgLoadMedia, mediaJSON)
+	for _, p := range []*PeerConn{host, a, b} {
+		send(r, p, MsgClientReady, readyJSON)
+	}
+	send(r, a, MsgPlayState, `{"action":"SPEED","is_playing":true,"speed":1.5}`)
+	send(r, a, MsgPlayState, `{"action":"SPEED","is_playing":true,"speed":2,"temporary":true}`)
+	send(r, host, MsgPlayState, `{"action":"PAUSE","position_ms":41000,"speed":1.5}`)
+	send(r, host, MsgPlayState, `{"action":"PLAY","position_ms":42000,"is_playing":true,"speed":1.5}`)
+	messages(t, host, MsgPlayState)
+	messages(t, a, MsgPlayState)
+	send(r, a, MsgPlayState, `{"action":"SPEED","position_ms":41000,"is_playing":false,"speed":1.5}`)
+	for _, p := range []*PeerConn{host, a} {
+		restored := receive[PlayStatePayload](t, p, MsgPlayState)
+		if !restored.IsPlaying || restored.PositionMs < 42000 || restored.Speed != 1.5 || restored.BaseSpeed != 0 {
+			t.Fatalf("delayed release rewound playback: %+v", restored)
+		}
+	}
+	send(r, host, MsgProgressTick, `{"position_ms":43000}`)
+	if tick := receive[SyncTickPayload](t, a, MsgSyncTick); tick.Speed != 1.5 || tick.PositionMs != 43000 {
+		t.Fatalf("tick after release: %+v", tick)
+	}
+}
+
 func TestTemporarySpeedEndsWithControl(t *testing.T) {
 	r, _, host, a, b := party(t)
 	send(r, host, MsgLoadMedia, mediaJSON)
@@ -395,11 +446,14 @@ func TestTemporarySpeedEndsWithControl(t *testing.T) {
 		t.Fatal("boost never started")
 	}
 	messages(t, b, MsgPlayState)
-	send(r, host, MsgPlayState, `{"action":"SEEK","position_ms":41000,"is_playing":true,"speed":1.5}`)
-	for _, p := range []*PeerConn{a, b} {
-		st := receive[PlayStatePayload](t, p, MsgPlayState)
-		if st.Action != "SEEK" || st.PositionMs != 41000 || st.Speed != 2 || st.BaseSpeed != 1.5 {
-			t.Fatalf("seek during boost: %+v", st)
+	for _, action := range []string{"SEEK", "PAUSE", "PLAY"} {
+		playing := action != "PAUSE"
+		send(r, host, MsgPlayState, fmt.Sprintf(`{"action":%q,"position_ms":41000,"is_playing":%t,"speed":1.5}`, action, playing))
+		for _, p := range []*PeerConn{a, b} {
+			st := receive[PlayStatePayload](t, p, MsgPlayState)
+			if st.Action != action || st.IsPlaying != playing || st.PositionMs != 41000 || st.Speed != 2 || st.BaseSpeed != 1.5 {
+				t.Fatalf("%s during boost: %+v", action, st)
+			}
 		}
 	}
 	send(r, host, MsgRoomMode, `{"control_mode":"HOST_ONLY"}`)

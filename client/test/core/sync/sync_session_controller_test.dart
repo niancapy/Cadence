@@ -502,6 +502,48 @@ void main() {
     await finish();
   });
 
+  testWidgets(
+      'paused ready snapshot and immediate resume keep the prepared stream',
+      (tester) async {
+    start();
+    session.attachSpace(credentials(SessionMode.duoPrivate));
+    final snapshot = {
+      'media': episode.toJson(),
+      'media_seq': 3,
+      'is_buffering': false,
+      'is_playing': true,
+    };
+    socket.receive('ROOM_SNAPSHOT', snapshot, seq: 4);
+    await tester.pump();
+    expect(socket.sent.single.$1, 'CLIENT_READY');
+    final cycle = local.playbackCycle;
+    socket.receive(
+        'ROOM_SNAPSHOT',
+        {
+          ...snapshot,
+          'is_playing': false,
+          'position_ms': 41000,
+        },
+        seq: 5);
+    socket.receive(
+        'PLAY_STATE',
+        {
+          'action': 'PLAY',
+          'is_playing': true,
+          'position_ms': 41000,
+          'speed': 1.5,
+        },
+        seq: 6);
+    await tester.pump();
+    expect(session.isWaitingRoomReady, isFalse);
+    expect(local.isPlaying, isTrue);
+    expect(local.currentPositionMs, 41000);
+    expect(player.state.rate, 1.5);
+    expect(local.playbackCycle, cycle);
+    expect(socket.sent, hasLength(1));
+    await finish();
+  });
+
   for (final action in ['SPEED', 'PLAY', 'PAUSE', 'SEEK']) {
     testWidgets('$action before and after scheduling PLAY_AT', (tester) async {
       start();
