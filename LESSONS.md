@@ -12,6 +12,26 @@
 
 ## 活跃条目
 
+### Stack 中的抽屉要把稳定的 Key 放在最外层 Positioned
+- **证据**：`a15ab8a` 中解析遮层消失时，Flutter 重新匹配了相邻的无键 `Positioned`，卸载邀请表单，用户刚填的控场方式和昵称恢复成默认值。
+- **做法**：在 `Stack` 的直接子节点上按抽屉类型设稳定的 `ValueKey`。`f382607` 的[邀请回归 P1-1](client/test/features/home/mihon_r3_review_regressions_test.dart)在等待时改表单，分别走解析成功和失败重试，核对面板 Element 身份与首次建房参数。
+- **计数**：Seen 1× (2026-12-23) | 状态：active
+
+### 按当前路由是否已挂载视频区分冷进房与热升级
+- **证据**：`843105a` 等待房间快照时卸载了独看视频。`f8e8a82` 用共享播放器的 `currentMedia` 判断是否保留画面，冷进漫画房时闪现上次独看的视频。
+- **做法**：路由首次展示 `WatchPage` 后才记录已挂载。延迟首个快照 200 ms，按 `a15ab8a` 的[冷进房测试 P1-2](client/test/features/home/mihon_r2_review_regressions_test.dart)核对双人、多人房只显示加载页，按[热升级测试 P1-1](client/test/features/home/mihon_review_regressions_test.dart)核对原播放器页面和视频组件身份。
+- **计数**：Seen 1× (2026-12-23) | 状态：active
+
+### 跨媒体最近排序只在真实阅读活动发生时更新时间
+- **证据**：`f8e8a82` 重建书架后丢失漫画阅读时间。`a15ab8a` 播放视频时应用失焦，后台重复保存旧漫画进度，把它排到了新视频前面。
+- **做法**：持久化真实活动时间。主动重读同一页或进度变化时推进时间，重复落盘沿用原值。用[重建测试 P1-4](client/test/features/home/mihon_r2_review_regressions_test.dart)交替读看并重载目录，再按 `f382607` 的[失焦与重读对照 P1-4](client/test/features/home/mihon_r3_review_regressions_test.dart)核对「全部」和「收藏」的顺序。
+- **计数**：Seen 1× (2026-12-23) | 状态：active
+
+### 本地收藏筛选词与外部插件查询分开维护
+- **证据**：`843105a` 把收藏词发给插件。`f8e8a82` 在收藏页停止外搜后，切到片源仍会带出筛选词，先前的漫画搜索也能迟到写回。
+- **做法**：片源页只读取允许外搜的查询。进入收藏时同时作废影视与漫画搜索代次，清空外搜状态，离开时清除本地词。`a15ab8a` 的[搜索回归 P1-3](client/test/features/home/mihon_r2_review_regressions_test.dart)核对切页后两类插件均未收到筛选词，放行旧请求后结果仍为空。
+- **计数**：Seen 1× (2026-12-23) | 状态：active
+
 ### Go、Dart 和 JSON Schema 共用原始 URL 与 IPv6 正反例
 - **证据**：`933ac57` 的 Schema 放行了两端拒绝的图片路径。`d3b8d8b`、`3589c05` 复审又发现路径规范化会抹去非法片段，Go 1.23 能把非法主机 `[abcd]` 写入书签，过长的压缩地址会让 Dart 抛出范围异常。
 - **做法**：规范化前检查原始主机、端口、路径和 Unicode 空白，方括号内须是合法 IPv6。把边界值加入[共享样例](shared/protocol/media-examples.json)，用最低支持版和本机 Go、Dart、[Schema 测试](scripts/comic-schema.test.mjs) 对拍。`1049054` 的 [Go 回归](server/internal/hub/comic_test.go)还核对拒绝后无广播、重启后旧书签可用。
