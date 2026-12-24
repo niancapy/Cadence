@@ -192,3 +192,70 @@ function issues({ config, json }) {
     },
   };
 }
+
+export function mixed({ config, base, html, json, format, form, cards, details, chapters, images, pathOf }) {
+  const field = (row, key) => key ? key.split('.').reduce((value, part) => value?.[part], row) : row;
+  return {
+    async list(mode, page, keyword) {
+      const path = format(config[mode], page, keyword);
+      const url = path.startsWith('/') ? base + path : path;
+      const body = form(mode, page, keyword);
+      const extra = config.jsonBodies?.[mode] ? { 'Content-Type': 'application/json' } : {};
+      if ((config[mode + 'Mode'] || config.listMode) !== 'json') return cards(await html(url, body, extra), mode);
+      const data = await json(url, body, extra);
+      if (config.fragments) return cards(await cadence.html.parse(data[config.fragments].join(''), base), mode);
+      const list = config.mapping;
+      const rows = field(data, list.rows).map(row => ({
+        title: field(row, list.title), url: (list.prefix || '') + field(row, list.url),
+        cover: list.cover && field(row, list.cover),
+      }));
+      return { rows, hasNextPage: !!data.hasNextPage || !!data.next_page_url || page < (data.last_page || data.end) };
+    },
+    async detail(path) {
+      if (config.detailMode !== 'json') {
+        const doc = await html(path);
+        const result = await details(doc, path);
+        if (!config.postback) return result;
+        const targets = await doc.select(config.postback.targets);
+        if (!targets.length) return result;
+        const formNode = await doc.selectFirst(config.postback.form);
+        const action = pathOf(formNode.absUrl('action') || path);
+        const fields = Object.create(null);
+        for (const input of await formNode.select('input[name]')) {
+          const type = input.attr('type');
+          if (['submit', 'button', 'image', 'file'].includes(type)) continue;
+          if (['checkbox', 'radio'].includes(type) && !input.hasAttr('checked')) continue;
+          fields[input.attr('name')] = input.attr('value');
+        }
+        for (const select of await formNode.select('select[name]')) {
+          const option = await select.selectFirst('option[selected]') || await select.selectFirst('option');
+          fields[select.attr('name')] = option?.attr('value') || '';
+        }
+        for (const link of targets) {
+          const target = link.attr('href').match(/__doPostBack\('([^']+)'/);
+          if (!target) throw Error('Invalid chapter range');
+          const page = await html(action, { ...fields, __EVENTTARGET: target[1] });
+          result.chapters.push(...await chapters(page));
+        }
+        return result;
+      }
+      const data = await json(path);
+      return { title: field(data, config.title), cover: config.cover && field(data, config.cover),
+        chapters: field(data, config.chapters).map(ch => ({
+          url: (config.chapterPrefix || '') + field(ch, config.chapterUrl), title: field(ch, config.chapterTitle),
+        })) };
+    },
+    async pages(path) {
+      if (config.pagesMode !== 'json') return images(await html(path), path);
+      let data = await json(path);
+      if (config.textCodec) {
+        const { method, input, ...options } = config.textCodec;
+        const value = field(data, input);
+        const plaintext = method === 'xorBytes' ? await cadence.crypto.xorBytes({ ...options, data: value }) :
+          await cadence.crypto.aesDecrypt({ ...options, ciphertext: value });
+        data = JSON.parse(plaintext);
+      }
+      return field(data, config.pages).map(page => field(page, config.image));
+    },
+  };
+}

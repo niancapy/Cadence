@@ -1,94 +1,502 @@
-import { blocks, literal } from '../lib/source-scanner.mjs';
-import { restProfile } from './rest.mjs';
+import { blocks, literal, mask } from '../lib/source-scanner.mjs';
+import { restProfile, mixed } from './rest.mjs';
+
+const publicHeader = /^(?:Referer|Origin|User-Agent|Accept-Language|X-Requested-With|Accept|Cookie)$/i;
+const requiresAuth = /\b(?:authenticator|refreshToken|accessToken|signRequest|signedHeaders|Authorization|api[_-]?key)\b/i;
+const privateField = /^(?:token|sig|signature|access_token|password|secret|api[_-]?key|x-amz-[\w-]+)$/i;
+const headerCall = /\b(add|set|header|addHeader|removeHeader)\(\s*"([\w-]+)"\s*(?:,\s*"([^"]*)"\s*)?\)/g;
 
 export function extractHeaders(code, baseUrl) {
   const headers = {};
-  for (const match of code.matchAll(/\b(?:add|set|header|addHeader)\(\s*"([\w-]+)"\s*,\s*"([^"]*)"/g)) {
-    const [, key, raw] = match;
-    if (!/^(?:Referer|Origin|User-Agent|Accept-Language|X-Requested-With|Accept)$/i.test(key)) continue;
+  for (const [, action, key, raw] of code.matchAll(headerCall)) {
+    if (!publicHeader.test(key)) continue;
+    if (action === 'removeHeader') {
+      delete headers[key];
+      continue;
+    }
+    if (raw === undefined || (/^cookie$/i.test(key) && !/^(?:isAdult|adult|age_verified|over18|lang|locale)=[\w-]+$/i.test(raw))) continue;
     const value = raw.replace(/\$(?:baseUrl|\{baseUrl\})/g, baseUrl);
-    if (!/[$\r\n]/.test(value)) headers[key] = value;
+    if (!/[$\\\r\n]/.test(value)) headers[key] = value;
   }
   return headers;
 }
 
-function functions(code) {
-  const methods = {};
-  for (const block of blocks(code, /\bfun\s+(\w+)\s*\([^(){}]*\)\s*(?::\s*[\w<>?,. ]+)?\s*\{/g)) {
+export function classifyInterceptors(code) {
+  const clean = mask(code);
+  if (requiresAuth.test(code)) return false;
+  if (!/\b(?:Interceptor|addInterceptor|addNetworkInterceptor)\b/.test(clean)) return true;
+  if (/\b(?:toResponseBody|asResponseBody)\b/.test(clean)) return false;
+  const registrations = /\badd(?:Network)?Interceptor\s*\(\s*(?:acceptHeaderInterceptor|loginHintInterceptor|CommentsInterceptor|TextInterceptor|AddCookieHeaderInterceptor)\(\s*\)\s*\)/g;
+  const rest = code.replace(registrations, '');
+  const bodies = blocks(rest, /\b(?:add(?:Network)?Interceptor|Interceptor|fun\s+intercept\([^{}]*\)[^{}=]*)\s*\{/g);
+  const registered = [...mask(rest).matchAll(/\badd(?:Network)?Interceptor\b/g)];
+  if (registered.some(call => !bodies.some(block => block.start === call.index))) return false;
+  if (!bodies.length && code === rest) return false;
+  return bodies.every(({ body }) => {
+    const calls = [...body.matchAll(headerCall)];
+    if (!calls.length || calls.some(([raw, op, key]) => !publicHeader.test(key) ||
+        (op !== 'removeHeader' && !extractHeaders(raw, '/')[key]))) return false;
+    const residue = body.replace(headerCall, '');
+    return !/\b(?!(?:request|proceed|newBuilder|build|headers|rateLimit)\b)\w+\s*\(|[{}]/.test(residue);
+  });
+}
+
+export function functions(code) {
+  const methods = Object.create(null);
+  for (const block of blocks(code, /\bfun\s+(?:\w+\.)?(\w+)\s*\([^(){}]*\)\s*(?::\s*[\w<>?,. ]+)?\s*\{/g)) {
     methods[block.name] = block.body;
   }
-  for (const match of code.matchAll(/\bfun\s+(\w+)\s*\([^(){}\n]*\)\s*(?::\s*[\w<>?,. ]+)?\s*=\s*([^\n]+(?:\n\s*\.[^\n]+)*)/g)) {
-    let expression = match[2];
-    if (/\{[^}]*$/.test(expression)) {
-      const lambda = blocks(code.slice(match.index), /\{/g, true)[0];
-      if (lambda) expression += '\n' + lambda.body;
+  const clean = mask(code);
+  for (const match of clean.matchAll(/\bfun\s+(?:\w+\.)?(\w+)\s*\([^(){}]*\)\s*(?::\s*[\w<>?,. ]+)?\s*=/g)) {
+    const start = match.index + match[0].length;
+    let end = start;
+    let depth = 0;
+    for (; end < clean.length; end++) {
+      if ('({['.includes(clean[end])) depth++;
+      if (')}]'.includes(clean[end])) depth--;
+      if (depth < 0 || (!depth && (clean[end] === ';' ||
+          (clean[end] === '\n' && code.slice(start, end).trim() && !/^\s*\./.test(code.slice(end)))))) break;
     }
-    methods[match[1]] = expression;
+    methods[match[1]] = code.slice(start, end).trim();
   }
   return methods;
 }
 
-function route(body) {
-  const path = body?.match(/(?:\b(?:GET|get|POST|post)\(\s*|(?:val\s+(?:url|builder)\s*=|return)\s*|^)"((?:\$(?:baseUrl|\{baseUrl\}))?\/[^"]*)"/)?.[1];
-  if (!path) return;
-  const query = [...body.matchAll(/addQueryParameter\("([\w-]+)",\s*(query|page|keyword)(?:\.(?:toString|trim)\(\))?\)/g)]
-    .map(([, key, value]) => key + '=' + (value === 'page' ? '{page}' : '{q}'));
-  const url = path.replace(/^\$(?:baseUrl|\{baseUrl\})/, '').replace(/\$\{?page\b\}?/g, '{page}')
-    .replace(/\$\{?(?:query|keyword)\b\}?/g, '{q}') + (query.length ? (path.includes('?') ? '&' : '?') + query.join('&') : '');
-  if (!url.includes('$')) return url;
+function resolveHelper(methods, body = '', depth = 0) {
+  if (depth === 2) return body;
+  const calls = new Set([...mask(body).matchAll(/(?:\b(\w+)\s*\(|::(\w+))/g)].map(m => m[1] || m[2]));
+  return [body, ...[...calls].filter(name => methods[name] && methods[name] !== body)
+    .map(name => resolveHelper(methods, methods[name], depth + 1))].join('\n');
 }
 
-function resolveList(methods, body) {
-  const call = body?.match(/(?:return\s+|^)(\w+)\((?:document|doc|response|client\.get)/);
-  return methods[call?.[1]] || body;
+function collectConstants(code, source) {
+  const env = new Map([['baseUrl', source.baseUrl], ['lang', source.lang], ['query', '{q}'], ['keyword', '{q}'], ['page', '{page}']]);
+  for (const [, name, body] of code.matchAll(/\bval\s+(\w+)(?:\s*:\s*\w+)?\s*(?:get\(\)\s*)?=\s*when\s*\(lang\)\s*\{([^{}]+)\}/g)) {
+    const pair = [...body.matchAll(/"([\w-]+)"\s*->\s*"([^"]*)"/g)].find(m => m[1] === source.lang);
+    if (pair) env.set(name, pair[2]);
+  }
+  for (const [, name, map] of code.matchAll(/\bval\s+(\w+)\s*(?:get\(\)\s*)?=\s*(\w+)\.getValue\(lang\)/g)) {
+    const body = code.match(new RegExp('\\b' + map + '\\s*=\\s*mapOf\\(([^)]*)\\)'))?.[1] || '';
+    const pair = [...body.matchAll(/"([\w-]+)"\s+to\s+"([^"]+)"/g)].find(m => m[1] === source.lang);
+    if (pair) env.set(name, pair[2]);
+  }
+  const constants = [...code.matchAll(/\bval\s+(\w+)(?:\s*:\s*\w+)?\s*(?:get\(\)\s*)?=\s*([^\n;]+)/g)];
+  for (const [, name, value] of code.matchAll(/\bval\s+(\w+)\s+get\(\)\s*=\s*preferences\.getBoolean\(\w+,\s*(true|false)\)/g)) {
+    env.set(name, value);
+  }
+  for (let depth = 0; depth < 3; depth++) {
+    const prior = new Map(env);
+    for (const [, name, expr] of constants) {
+      if (env.has(name)) continue;
+      const value = evaluate(expr, prior);
+      if (value !== undefined && !value.includes('{')) env.set(name, value);
+    }
+  }
+  return env;
 }
 
-const css = body => body?.match(/\.select\("([^"]+)"\)/)?.[1];
-const child = body => body?.match(/\.select(?:First)?\("([^"]+)"\)/)?.[1];
-const attr = body => body?.match(/\.(?:absUrl|attr)\("(?:abs:)?([^"]+)"\)/)?.[1];
-
-function jsonAdapter({ config, base, json, format, form }) {
-  const field = (row, key) => key ? key.split('.').reduce((value, part) => value[part], row) : row;
-  return {
-    async list(mode, page, keyword) {
-      const data = await json(base + format(config[mode], page, keyword), form(mode, page, keyword));
-      return { rows: field(data, config.rows).map(row => ({
-        title: field(row, config.listTitle), url: field(row, config.url), cover: config.cover && field(row, config.cover),
-      })), hasNextPage: !!data.hasNextPage };
-    },
-    async detail(path) {
-      const data = await json(path);
-      return { title: field(data, config.title), desc: data.description,
-        chapters: field(data, config.chapters).map(ch => ({ url: field(ch, config.chapterUrl), title: field(ch, config.chapterTitle) })) };
-    },
-    async pages(path) {
-      const data = await json(path);
-      return field(data, config.pages).map(page => field(page, config.image));
-    },
-  };
+function evaluate(raw, env, depth = 0) {
+  if (!raw || depth > 6) return;
+  const expr = raw.trim().replace(/\.toString\(\)$/, '');
+  if (env.has(expr)) return env.get(expr);
+  const conditional = expr.match(/^if\s*\((\w+)\)\s*(.+?)\s+else\s+(.+)$/);
+  if (conditional && ['true', 'false'].includes(env.get(conditional[1]))) {
+    return evaluate(conditional[env.get(conditional[1]) === 'true' ? 2 : 3], env, depth + 1);
+  }
+  if (expr === 'true' || expr === 'false') return expr;
+  if (/^\d+$/.test(expr)) return expr;
+  if (/^(?:query|keyword)\.trim\(\)$/.test(expr)) return '{trim}';
+  if (/^"(?:\\.|[^"\\])*"$/.test(expr)) {
+    let valid = true;
+    const value = expr.slice(1, -1).replace(/\$(?:\{([^{}]+)\}|(\w+))/g, (_, template, id) => {
+      const result = evaluate(template || id, env, depth + 1);
+      if (result === undefined) valid = false;
+      return result;
+    });
+    if (valid && !/[$\\\r\n]/.test(value)) return value;
+    return;
+  }
+  const sum = mask(expr).indexOf('+');
+  if (sum !== -1 && expr.includes('"')) {
+    const left = evaluate(expr.slice(0, sum), env, depth + 1);
+    const right = evaluate(expr.slice(sum + 1), env, depth + 1);
+    if (left !== undefined && right !== undefined) return left + right;
+    return;
+  }
+  const arithmetic = expr.replace(/\s+/g, '').replace(/^(\w+)\*\(page-1\)$/, '(page-1)*$1');
+  if (/^\(?page-1\)?$/.test(arithmetic)) return '{page0}';
+  const offset = arithmetic.match(/^\(page-1\)\*(\w+)(\+1)?$/);
+  if (offset) {
+    const size = env.get(offset[1]) || offset[1];
+    if (/^[1-9]\d{0,6}$/.test(size)) return '{offset' + (offset[2] ? '1' : '') + ':' + size + '}';
+  }
+  if (expr.startsWith('(') && expr.endsWith(')')) return evaluate(expr.slice(1, -1), env, depth + 1);
 }
 
-function parseJson(methods, config) {
-  const list = methods.getSearchMangaList;
-  const detail = methods.getMangaUpdate;
-  const pages = methods.getPageList;
-  if (![list, detail, pages].every(method => method?.includes('parseAs<'))) return;
-  const mapping = body => body.match(/(?:parseAs<[^()]+>\(\)|\b\w+)\.([\w.]+?)\.map(?:Indexed)?\s*\{/)?.[1];
-  const field = (body, key) => body.match(new RegExp('\\b(?:' + key + ')\\s*=\\s*\\w+\\.([\\w.]+)'))?.[1];
-  const chapterPart = detail.slice(detail.indexOf('.map'));
-  const fields = {
-    rows: mapping(list), url: field(list, 'url'), listTitle: field(list, 'title'),
-    title: field(detail, 'title'), chapters: mapping(detail), chapterUrl: field(chapterPart, 'url'),
-    chapterTitle: field(chapterPart, 'title|name'), pages: mapping(pages),
-  };
-  if (Object.values(fields).some(value => !value)) return;
-  return { config: { ...config, ...fields, cover: field(list, 'thumbnailUrl'), image: field(pages, 'imageUrl') }, adapter: jsonAdapter };
+// Split Kotlin arguments without treating quoted commas or nested calls as separators.
+function calls(body, pattern) {
+  const clean = mask(body);
+  const result = [];
+  for (const match of clean.matchAll(pattern)) {
+    let from = match.index + match[0].length;
+    let depth = 1;
+    const args = [];
+    for (let i = from; i < clean.length; i++) {
+      if ('({['.includes(clean[i])) depth++;
+      if (')}]'.includes(clean[i])) depth--;
+      if (!depth || (depth === 1 && clean[i] === ',')) {
+        args.push(body.slice(from, i).trim());
+        from = i + 1;
+        if (!depth) break;
+      }
+    }
+    result.push({ name: match[1], args, index: match.index });
+  }
+  return result;
 }
 
-export function transpile({ code }, source) {
+function branch(body, search) {
+  const optional = /\b(?:filters\s*\.\s*(?:forEach(?:Indexed)?|firstInstance\w*)|\w+Filter\?\.(?=[^\n{}]*\.(?:let|filter|forEach)))[^\n{}]*(?:\{[^{}\n]*\}[^\n{}]*\.(?:let|forEach)\s*)?\{/g;
+  for (const block of blocks(body, /\bif\s*\(\s*filters?\.[^{}\n]*\)\s*\{/g).reverse()) {
+    body = body.slice(0, block.start) + body.slice(block.end);
+  }
+  for (const block of blocks(body, optional).reverse()) body = body.slice(0, block.start) + body.slice(block.end);
+  for (const block of blocks(body, /\bif\s*\(\s*(?:query\w*|keyword|q)(?:\.trim\(\))?\.(is(?:Not)?(?:Blank|Empty))\(\)\s*\)\s*\{/g).reverse()) {
+    const prefix = body.slice(0, block.start);
+    const positive = block.name.includes('Not') === search;
+    let suffix = body.slice(block.end);
+    const other = blocks(suffix, /^\s*else\s*\{/g, true)[0];
+    if (other) suffix = suffix.slice(other.end);
+    else if (/\breturn\b/.test(block.body) && positive) suffix = '';
+    body = prefix + (positive ? block.body : other?.body || '') + suffix;
+  }
+  return body.replace(/if\s*\(\s*query\.is(?:Blank|Empty)\(\)\s*\)\s*return[^\n]+/g, search ? '' : '$&');
+}
+
+export function extractRoute(body, constants, methods) {
+  const env = new Map(constants);
+  if (/\b(?:set(?:Encoded)?QueryParameter|removeAll(?:Encoded)?QueryParameters|port|fragment|encodedQuery|setPathSegment|setEncodedPathSegment)\s*\(/.test(mask(body))) return;
+  for (const [, name] of body.matchAll(/\bval\s+(\w+)\s*=\s*filters\.firstInstance<\w+Filter>\(\)\.selected/g)) {
+    const test = body.match(new RegExp('if\\s*\\(' + name + '\\s*!=\\s*"0"\\)\\s*addQueryParameter\\("[\\w-]+",\\s*' + name + '\\)'));
+    if (test) body = body.replace(test[0], '');
+  }
+  const terms = body.match(/val\s+(\w+)\s*=\s*\(?\s*listOfNotNull\(\s*query(?:\.replace\("[^"]+",\s*"[^"]+"\))*,\s*if\s*\((\w+)\.isNotEmpty\(\)\)\s*"([\w-]+):\$\2"/);
+  if (terms && env.has(terms[2])) {
+    const language = env.get(terms[2]);
+    env.set(terms[1], '{trim}' + (language ? ' ' + terms[3] + ':' + language : ''));
+  }
+  for (const [, alias] of body.matchAll(/val\s+(\w+)\s*=\s*filters\.firstInstance[^\n;]*\?:\s*page\b/g)) env.set(alias, '{page}');
+  for (const [, name, path] of body.matchAll(/val\s+(\w+)\s*=\s*if\s*\(\w+Filter\?\.state == true\)\s*\{[^{}]*\}\s*else\s*\{\s*"([^"]+)"/g)) {
+    env.set(name, evaluate('"' + path + '"', env));
+  }
+  for (const [, name, raw] of body.matchAll(/\b(?:val|var)\s+(\w+)(?:\s*:\s*\w+)?\s*=\s*([^\n;]+)/g)) {
+    const value = evaluate(raw, env);
+    if (value !== undefined) env.set(name, value);
+  }
+  const build = blocks(body, /\bbuildString\s*\{/g, true)[0];
+  const builder = body.match(/(?:^|[=\s(])("[^"\n]*"|\w+)\s*\.toHttpUrl\(\)\s*\.newBuilder\(\)/);
+  const request = calls(body, /\b(GET|POST|get|post)\s*\(/g).find(call => !/[\w.]$/.test(body.slice(0, call.index)) || body.slice(0, call.index).endsWith('client.'));
+  const factory = body.match(/=\s*(\w+Builder)\(\)/)?.[1];
+  if (methods[factory]) body = methods[factory] + '\n' + body;
+  let route;
+  if (build) route = '';
+  else if (body.includes('HttpUrl.Builder()')) {
+    const scheme = evaluate(calls(body, /\b(scheme)\(/g)[0]?.args[0], env);
+    const host = evaluate(calls(body, /\b(host)\(/g)[0]?.args[0], env);
+    if (!scheme || !host || /[{}]/.test(host)) return;
+    route = scheme + '://' + host;
+  } else {
+    const base = builder?.[1] || methods[factory]?.match(/("[^"]+"|\w+)\.toHttpUrl/)?.[1] ||
+      request?.args[0] || body.match(/(?:val\s+\w*[uU]rl\s*=|return|\w+List\()\s*("[^"]*")/)?.[1] || body.trim();
+    route = evaluate(base.replace(/\.toHttpUrl\(\)$/, '').replace(/^url\s*=\s*/, ''), env);
+  }
+  if (route === undefined) return;
+  const parts = calls(body, /\b(add(?:Encoded)?QueryParameter|add(?:Encoded)?PathSegments?|append|encodedPath)\s*\(/g);
+  const ranges = blocks(body, /\bif\s*\(\s*page\s*>\s*1\s*\)\s*\{/g);
+  const encode = text => text.split(/(\{[^{}]+\})/).map(piece => piece.startsWith('{') ? piece : encodeURIComponent(piece)).join('');
+  const query = [];
+  for (const { name, args, index } of parts) {
+    const value = evaluate(args[0], env);
+    if (value === undefined) return;
+    const paged = ranges.some(block => block.start < index && block.end > index) ||
+      /if\s*\(page\s*>\s*1\)\s*(?:\w+\.)?(?:addPathSegments?\([^\n{};]+\)\.)?$/.test(body.slice(0, index));
+    let part;
+    if (name.endsWith('QueryParameter')) {
+      const data = evaluate(args[1]?.replace(/\.ifEmpty\s*\{\s*"[^"]*"\s*\}$/, ''), env);
+      if (data === undefined || /[{}]/.test(value)) return;
+      const encoded = name.startsWith('addEncoded') ? encode(data).replace(/%25([\da-f]{2})/gi, '%$1') : encode(data);
+      part = (query.length || route.includes('?') ? '&' : '?') + encode(value) + '=' + encoded;
+      // A mandatory field following an optional first field owns the initial '?'.
+      if (!paged && query[0]?.startsWith('{paged:?')) {
+        query[0] = query[0].replace('{paged:?', '{paged:&');
+        query.unshift('?' + part.slice(1));
+        continue;
+      }
+      query.push(paged ? '{paged:' + part + '}' : part);
+    } else {
+      if (name === 'append' && !build) return;
+      if (name === 'append') part = value;
+      else if (name === 'encodedPath' || name.startsWith('addEncoded')) part = '/' + value.replace(/^\/+/, '');
+      else part = '/' + (name.endsWith('Segments') ? value.split('/').map(encode).join('/') : encode(value));
+      if (name !== 'append') route = route.replace(/\/$/, '');
+      route += paged ? '{paged:' + part + '}' : part;
+    }
+  }
+  route += query.join('');
+  if (route.startsWith('?')) route = '/' + route;
+  if (!/^(?:https?:\/\/[^/?#@\s{}]+(?:[/?]|\{paged:\/|$)|\/(?!\/))/.test(route) || /[$\\\s#]/.test(route) ||
+      /(?:[?&])(?:token|sig|signature|access_token|api_key|x-amz-[\w-]+)=/i.test(route)) return;
+  if (/^https?:/.test(route)) {
+    const firstPage = route.replace(/\{paged:(?:[^{}]|\{[^{}]*\})*\}/g, '');
+    if (!URL.canParse(firstPage)) return;
+    const parsed = new URL(firstPage);
+    if (parsed.username || parsed.password) return;
+    if (/^https?:\/\/[^/]+?\{paged:\//.test(route)) {
+      route = route.replace('{paged:/', '/{paged:');
+    }
+  }
+  return { route, env, post: /(?:post|POST)/.test(request?.name || '') };
+}
+
+function postFields(body, code, env) {
+  const json = /buildJsonObject|JSONObject\(|toJsonRequestBody|toRequestBody|RequestBody\.create/.test(body);
+  const fields = Object.create(null);
+  const numeric = [];
+  let entries = calls(body, json ? /\b(put)\s*\(/g : /\b(add)\s*\(/g).map(call => call.args);
+  if (json && !entries.length) {
+    const literalJson = body.match(/"""(\s*\{[^]*?\}\s*)"""/)?.[1] || body.match(/"(\{(?:\\.|[^"\\])*\})"/)?.[1]?.replace(/\\"/g, '"');
+    if (literalJson) {
+      const text = literalJson.replace(/:\s*\$(?:\{([^{}]+)\}|(\w+))\s*(?=[,}])/g, (_, expr, name) => {
+        const value = evaluate(expr || name, env);
+        return ': ' + (value ? JSON.stringify(value) : 'null');
+      });
+      let data;
+      try { data = JSON.parse(text); } catch (error) {
+        if (error instanceof SyntaxError) return;
+        throw error;
+      }
+      for (const [key, raw] of Object.entries(data)) {
+        if (privateField.test(key) || /^__(?:proto__|define)/.test(key) || raw === null || typeof raw === 'object') return;
+        const value = typeof raw === 'string' ? evaluate(JSON.stringify(raw), env) : raw;
+        if (value === undefined) return;
+        fields[key] = value;
+        if (/^\{(?:page0?|offset1?:\d+)\}$/.test(value)) numeric.push(key);
+      }
+      return { fields, numeric, json };
+    }
+    const dto = calls(body, /\b(\w+(?:Body|Request|Payload))\s*\(/g).find(({ name }) => /^[A-Z]/.test(name));
+    if (!dto) return;
+    const params = code.match(new RegExp('class\\s+' + dto.name + '\\s*\\(([^)]*)\\)'))?.[1];
+    if (!params) return;
+    const keys = [...params.matchAll(/\bval\s+(\w+)\s*:/g)].map(m => m[1]);
+    if (keys.length !== dto.args.length) return;
+    entries = dto.args.map((value, i) => {
+      const named = value.match(/^(\w+)\s*=\s*(.+)$/);
+      return ['"' + (named?.[1] || keys[i]) + '"', named?.[2] || value];
+    });
+  }
+  if (!entries.length || (!json && !body.includes('FormBody.Builder'))) return;
+  for (const [rawKey, raw] of entries) {
+    const key = evaluate(rawKey, env);
+    const value = evaluate(raw, env);
+    if (privateField.test(key) || key === '__proto__' || !key || key in fields || value === undefined || !/^[\w.[\]-]+$/.test(key)) return;
+    fields[key] = json && /^(true|false)$/.test(raw) ? raw === 'true' : value;
+    if (json && !/["']|\.toString\(\)/.test(raw) && /^(?:\d+|\{(?:page0?|offset1?:\d+)\})$/.test(value)) numeric.push(key);
+  }
+  return { fields, numeric, json };
+}
+
+const css = body => body?.match(/\bselect\(\s*"((?:\\.|[^"\\])+)"\s*,?\s*\)/)?.[1].replace(/\\"/g, '"');
+const child = body => body?.match(/\bselect(?:First)?\(\s*"((?:\\.|[^"\\])+)"\s*,?\s*\)/)?.[1].replace(/\\"/g, '"');
+const attrs = body => [...body.matchAll(/\b(?:absUrl|attr)\(\s*"(?:abs:)?([\w-]+)"\s*\)/g)].map(match => match[1]);
+const assignment = (body, field) => body.match(new RegExp('\\b(?:' + field + ')\\s*=\\s*[^\\n]*(?:\\n\\s*\\.[^\\n]*)*'))?.[0];
+
+function mapping(body) {
+  const parsed = body.match(/parseAs\s*<([^()]+)>\(\)/);
+  if (parsed?.[1].startsWith('List<') || /decodeToString\(\)\s*\.parseAs<List</.test(body)) return '';
+  return body.match(/(?:parseAs<[^()]+>\(\)|\b\w+)\.([\w.]+?)\.map(?:Indexed|NotNull)?\s*[{(]/)?.[1];
+}
+
+function field(body, key) {
+  if (key === 'title') {
+    const decoded = body.match(/\btitle\s*=\s*Parser\.unescapeEntities\((\w+),/);
+    if (decoded) return decoded[1];
+  }
+  const expr = body.match(new RegExp('\\b(?:' + key + ')\\s*=\\s*(?:(?:"[^"]*"|baseUrl)\\s*\\+\\s*)?([\\w.]+)'))?.[1]?.replace(/\.toString$/, '');
+  return expr?.replace(/\.(?:toHttpUrl(?:OrNull)?|takeIf|ifEmpty|orEmpty)$/, '').replace(/^\w+\./, '');
+}
+
+function parseList(body, methods, config, code) {
+  const fragments = body.match(/parseBodyFragment\(\s*(\w+)\.joinToString\(""\)/)?.[1];
+  const prefix = methods.getMangaUrl?.match(/"\$baseUrl(\/[^"$]*)\$\{?manga.url/)?.[1];
+  if (fragments) {
+    config.fragments = code.match(new RegExp('@SerialName\\("([^"]+)"\\)\\s*val\\s+' + fragments + '\\b'))?.[1] || fragments;
+    config.linkAttr = body.match(/\burl\s*=\s*\w+\.attr\("([^"]+)"\)/)?.[1];
+    config.linkPrefix = prefix;
+    return !!(config.linkAttr && prefix && css(body));
+  }
+  const rows = mapping(body);
+  const title = field(body, 'title');
+  const template = body.match(/\b(?:url|mangaUrl)\s*=\s*"(\/[^"$]*)\$\{\w+\.(\w+)\}"/);
+  const url = template?.[2] || field(body, 'url');
+  const path = template?.[1] || body.match(/\burl\s*=\s*"(\/[^"$]*)"\s*\+/)?.[1] || prefix;
+  if (rows === undefined || !url || !title || /^(?:SManga|it|this|manga|baseUrl)$/.test(url)) return false;
+  config.mapping = { rows, title, url, prefix: path, cover: field(body, 'thumbnailUrl') };
+  return true;
+}
+
+// Restrict data codecs to an explicit text-to-JSON chain with constant parameters.
+function textCodec(code, body) {
+  const match = body.match(/\b\w+\.([\w.]+)\.(?:decodeBase64\(\)|base64ToByteArray\(\))\s*\.\s*(?:xorBytes\((\w+)\.encodeToByteArray\(\)\)|aesDecrypt\(aesCbc\((\w+)\.encodeToByteArray\(\),\s*(\w+)\.encodeToByteArray\(\)\)\))\s*\.decodeToString\(\)\s*\.parseAs</);
+  if (!match) return;
+  const [, input, xor, aes, vector] = match;
+  const key = literal(code, xor || aes);
+  if (!key || key.includes('$')) return;
+  if (xor) return { method: 'xorBytes', input, key, dataEncoding: 'base64' };
+  const iv = literal(code, vector);
+  if (iv && !iv.includes('$') && Buffer.byteLength(iv) === 16 && [16, 24, 32].includes(Buffer.byteLength(key))) {
+    return { method: 'aesDecrypt', input, cipher: 'CBC', key, iv };
+  }
+}
+
+function declarative(code, source) {
+  const methods = functions(code);
+  const constants = collectConstants(code, source);
+  const config = {};
+  const routes = [
+    ['search', 'searchManga', 'getSearchMangaList'],
+    ['popular', 'popularManga', 'getPopularMangaList'],
+    ['latest', 'latestUpdates', 'getLatestMangaList'],
+  ];
+  for (const [mode, prefix, method] of routes) {
+    let raw = methods[prefix + 'Request'] || methods[prefix + 'Url'] || methods[method];
+    if (mode === 'popular' && (!raw || /^getSearchMangaList\(/.test(raw)) &&
+        /query\.is(?:Not)?(?:Blank|Empty)\(\)/.test(methods.getSearchMangaList)) raw = methods.getSearchMangaList;
+    if (!raw) continue;
+    const body = branch(raw, mode === 'search');
+    const helper = methods[prefix + 'RequestUrl'];
+    const request = extractRoute(helper ? branch(helper, mode === 'search') : body, constants, methods);
+    if (!request) continue;
+    const { route, env, post } = request;
+    const payload = post && postFields(body, code, env);
+    if (post && !payload) {
+      if (mode === 'search') return { reason: 'custom_post_body' };
+      continue;
+    }
+    const hasQuery = /\{(?:q|trim)\}/.test(route) || Object.values(payload?.fields || {}).some(v => /\{(?:q|trim)\}/.test(v));
+    if (hasQuery !== (mode === 'search')) continue;
+    const list = resolveHelper(methods, methods[prefix + 'Parse'] || body);
+    const json = /\bparseAs\s*(?:<|\()/.test(list);
+    if (json && mode === 'search' && !parseList(list, methods, config, code)) return { reason: 'unresolved_json_mapping' };
+    if (json && !config.mapping && !config.fragments) continue;
+    config[mode + 'Mode'] = json ? 'json' : 'html';
+    if (payload) {
+      const key = payload.json ? 'jsonBodies' : 'forms';
+      (config[key] ??= {})[mode] = payload.fields;
+      if (payload.numeric.length) (config.numeric ??= {})[mode] = payload.numeric;
+    }
+    config[mode] = route;
+    const selector = literal(code, prefix + 'Selector') || (list.includes('select(popularMangaSelector)') && literal(code, 'popularMangaSelector')) || css(list);
+    if (selector?.includes('$')) {
+      delete config[mode];
+      continue;
+    }
+    config[mode + 'Selector'] = selector;
+    config[mode + 'Next'] = literal(code, prefix + 'NextPageSelector') || child(assignment(list, 'hasNextPage'));
+    const parse = methods[prefix + 'FromElement'] || list;
+    config[mode + 'Link'] = child(parse.match(/(?:setUrlWithoutDomain|url\s*=|val\s+link\s*=)[^\n]*/)?.[0]) ||
+      parse.match(/mangaFromElement\(\w+,\s*"([^"$]+)"\)/i)?.[1];
+    config[mode + 'Title'] = child(assignment(parse, 'title'));
+    if (list.includes('buildManga(')) config[mode + 'Link'] ??= child(list.match(/buildManga\([^\n]*/)?.[0]);
+  }
+  if (!config.search) return { reason: 'unresolved_search_request' };
+  config.listMode = config.searchMode || 'html';
+  const detail = resolveHelper(methods, methods.mangaDetailsParse || methods.getMangaUpdate);
+  const pages = resolveHelper(methods, methods.pageListParse || methods.getPageList);
+  const chapter = methods.chapterFromElement || methods.toSChapters || '';
+  config.items = config.popularSelector || config.searchSelector;
+  config.link = config.popularLink;
+  config.listTitle = config.popularTitle;
+  const shared = /popularMangaSelector|popularMangaParse|parseManga/.test(methods.searchMangaSelector || methods.getSearchMangaList || '');
+  if (config.listMode === 'html' && (!config.items || (!config.searchSelector && !shared))) return { reason: 'unresolved_selectors' };
+  if (/\bparseAs</.test(detail) && !/\basJsoup\b/.test(detail)) {
+    const part = detail.slice(detail.indexOf('.map'));
+    config.detailMode = 'json';
+    config.title = field(detail, 'title');
+    config.cover = field(detail, 'thumbnailUrl');
+    config.chapters = mapping(detail);
+    config.chapterUrl = field(part, 'url');
+    config.chapterPrefix = part.match(/\burl\s*=\s*"(\/[^"$]*)"\s*\+/)?.[1];
+    config.chapterTitle = field(part, 'title|name');
+    if (!config.title || !config.chapters || !config.chapterTitle || !config.chapterUrl) return { reason: 'unresolved_json_mapping' };
+  } else {
+    const chapterBlock = methods.getMangaUpdate?.match(/\b(?:chapterList|chapters|updatedChapters)\s*=\s*[^;]{0,350}?\bselect\(\s*"(?:\\.|[^"\\])*"\s*\)/)?.[0];
+    config.chapters = literal(code, 'chapterListSelector') || css(methods.chapterListParse || methods.parseChapterList ||
+      methods.toSChapters || chapterBlock || detail.match(/select\(\s*"[^"]*chap[^"]*"\s*\)\s*\.map/i)?.[0]);
+    config.chapterLink = child(chapter.match(/(?:setUrlWithoutDomain|url\s*=|val\s+link\s*=)[^\n]*/)?.[0]);
+    if (methods.postBack && /\bpostBack\(/.test(detail)) {
+      const targets = detail.match(/\bval\s+(\w+)\s*=\s*\w+\.select\("([^"$]+)"\)\s*\.map\s*\{\s*\w+\.find\(it\.attr\("href"\)/);
+      const form = child(methods.postBack);
+      if (!form || !targets || !methods.postBack.includes('"__EVENTTARGET"') || !code.includes('__doPostBack')) return { reason: 'custom_post_body' };
+      config.postback = { form, targets: targets[2] };
+      config.chapterLink = child(assignment(detail, 'link'));
+    }
+    config.chapterName = child(assignment(chapter, 'name'));
+    config.title = child(assignment(detail, 'title')) || detail.match(/selectFirst\("([^"]*title[^"]*)"\).*title =/)?.[1];
+    config.cover = child(assignment(detail, 'thumbnailUrl'));
+    config.desc = child(assignment(detail, 'description'));
+    const parseChapters = methods.chapterListParse || methods.parseChapterList || '';
+    config.partSelector = parseChapters.includes('downTo 1') && parseChapters.match(/selectLast\("([^"]+)"\)/)?.[1];
+    config.single = /listOf\(\s*SChapter\b/.test(parseChapters) && parseChapters.includes('setUrlWithoutDomain(chapterUrl)');
+    if (/\bval chapter = SChapter\.create\(\)\.apply\s*\{\s*url = manga\.url/.test(detail) && /listOf\(chapter\)/.test(detail)) config.single = true;
+    if (/while\s*\(true\)/.test(parseChapters) && parseChapters.includes('next.absUrl("href")')) {
+      config.chapterNext = child(assignment(parseChapters, 'next'));
+    }
+    if (config.single) config.title ||= css(assignment(detail, 'fullTitle'));
+    if (!config.partSelector && !config.single && (!config.chapters || config.chapters.includes('$'))) return { reason: 'unresolved_selectors' };
+  }
+  if (/\bparseAs</.test(pages)) {
+    if (/\basJsoup\b/.test(pages) || /substringAfter|substringBefore/.test(pages)) return { reason: 'custom_page_logic' };
+    config.pagesMode = 'json';
+    config.textCodec = textCodec(code, pages);
+    config.pages = mapping(pages);
+    config.image = /imageUrl\s*=\s*\w+\s*[,)]/.test(pages) ? '' : field(pages, 'imageUrl');
+    if (config.pages === undefined || (!config.image && !/List<String>|imageUrl\s*=\s*\w+\s*[,)]/.test(pages))) return { reason: 'unresolved_json_mapping' };
+  } else {
+    config.pages = css(pages);
+    if (pages.includes('maxOrNull()') && pages.includes('addPathSegment(page.toString())') && pages.includes('flatMap')) {
+      config.pageNumbers = css(assignment(pages, 'lastPage'));
+      config.pages = css(pages.slice(pages.indexOf('flatMap')));
+    }
+    if (/^script\b/.test(config.pages)) return { reason: 'custom_page_logic' };
+    if (/while\s*\(\s*url\s*!=\s*null\s*\)/.test(pages)) {
+      config.pageNext = pages.match(/\burl\s*=\s*\w+\.selectFirst\("([^"$]+)"\)\?\.absUrl\("href"\)/)?.[1];
+    }
+    const keys = attrs(pages.slice(pages.indexOf('select('))).filter(key => !config.pageNext || key !== 'href');
+    if (pages.includes('data-prefix') && pages.includes('data-pages')) return { reason: 'custom_page_logic' };
+    const replace = methods.getImage?.match(/\.replace\("([^"$]+)",\s*"([^"$]*)"\)/);
+    if (replace) config.imageReplace = replace.slice(1);
+    const combined = pages.match(/select\("[^"]+"\)\s*\+\s*\w+\.select\("([^"]+)"\)/);
+    if (combined) config.pages += ', ' + combined[1];
+    config.pageAttr = keys.length > 1 ? keys : keys[0] || (/\bimgAttr\(/.test(pages) && 'data-src');
+    if (!config.pages || config.pages.includes('$') || !config.pageAttr || keys[0] === 'href') return { reason: 'unresolved_selectors' };
+  }
+  if ((!config.pageNext && /\bwhile\b/.test(pages)) || /\b(?:when|Unpacker|decrypt|evaluate)\b/.test(pages)) return { reason: 'custom_page_logic' };
+  return { config, adapter: config.mapping || config.fragments || config.detailMode || config.pagesMode || config.postback ? mixed : undefined };
+}
+
+export function transpile({ code, crypto }, source) {
+  if (crypto || /\b(?:decrypt|aesDecrypt|aesEncrypt|Cipher\.getInstance|xorBytes)\s*\(/.test(code)) {
+    if (classifyInterceptors(code) && (code.match(/\b(?:decrypt|aesDecrypt|xorBytes|aesEncrypt)\s*\(/g) || []).length === 1) {
+      const profile = declarative(code, source);
+      if (profile.config?.textCodec) return profile;
+    }
+    return { reason: 'unsupported_crypto_flow' };
+  }
+  if (requiresAuth.test(code)) return { reason: 'custom_interceptor_or_protocol' };
   const profile = restProfile(code, source);
   if (profile) return profile;
-  if (/\b(?:Interceptor|addInterceptor|addNetworkInterceptor|GraphQL|parseAsProto)\b/.test(code)) return { reason: 'custom_interceptor_or_protocol' };
+  if (!classifyInterceptors(code) || /\b(?:GraphQL|parseAsProto|QuickJs|graphQLBody|parseGraphQLAs)\b/.test(code)) return { reason: 'custom_interceptor_or_protocol' };
   if (!/\b(?:ParsedHttpSource|KeiSource|HttpSource)\b/.test(code)) return { reason: 'unknown_source_class' };
   if (code.includes('.content a.gallery-item[href]') && code.includes('a.tile[href]') && code.includes('div.item')) {
     return { config: {
@@ -128,57 +536,5 @@ export function transpile({ code }, source) {
       chapters: '.series-v72-chapter-list > a.series-v72-chapter-row', pages: '.reader-pages > img',
     } };
   }
-  const methods = functions(code);
-  const config = {};
-  const routes = [
-    ['popular', 'popularManga', 'getPopularMangaList'],
-    ['latest', 'latestUpdates', 'getLatestMangaList'],
-    ['search', 'searchManga', 'getSearchMangaList'],
-  ];
-  for (const [mode, prefix, method] of routes) {
-    const body = methods[prefix + 'Request'] || methods[prefix + 'Url'] || methods[method];
-    if (!body) continue;
-    if (/\b(?:post|POST)\(/.test(body)) {
-      const fields = [...body.matchAll(/\.add\("([\w-]+)",\s*(query|keyword|page(?:\.toString\(\))?|"[^"$]*")\)/g)];
-      if (!fields.length || fields.length !== (body.match(/\.add\(/g) || []).length) return { reason: 'custom_post_body' };
-      config.forms ??= {};
-      config.forms[mode] = Object.fromEntries(fields.map(([, key, value]) => {
-        if (value.startsWith('"')) return [key, value.slice(1, -1)];
-        return [key, value.startsWith('page') ? '{page}' : '{q}'];
-      }));
-    }
-    config[mode] = route(body);
-    const list = resolveList(methods, methods[method]);
-    config[mode + 'Selector'] = literal(code, prefix + 'Selector') || css(list);
-    config[mode + 'Next'] = literal(code, prefix + 'NextPageSelector');
-    const parse = methods[prefix + 'FromElement'] || list;
-    config[mode + 'Link'] = child(parse?.match(/(?:setUrlWithoutDomain|url\s*=|val\s+link\s*=)[^\n]*/)?.[0]);
-    config[mode + 'Title'] = child(parse?.match(/title\s*=[^\n]*/)?.[0]);
-  }
-  if (!config.search || !(config.search.includes('{q}') || Object.values(config.forms?.search || {}).includes('{q}'))) {
-    return { reason: 'unresolved_search_request' };
-  }
-  const json = parseJson(methods, config);
-  if (json) return json;
-  if (methods.getSearchMangaList?.includes('parseAs<')) return { reason: 'unresolved_json_mapping' };
-  const detail = methods.mangaDetailsParse || methods.getMangaUpdate;
-  const pages = methods.pageListParse || methods.getPageList;
-  const chapter = methods.chapterFromElement;
-  config.items = config.popularSelector || config.searchSelector;
-  config.link = config.popularLink;
-  config.listTitle = config.popularTitle;
-  const chapterBlock = methods.getMangaUpdate?.match(/(?:val\s+)?chapter(?:List|s)\s*=\s*[^\n]*/)?.[0];
-  config.chapters = literal(code, 'chapterListSelector') || css(methods.chapterListParse || methods.parseChapterList || chapterBlock);
-  config.chapterLink = child(chapter?.match(/(?:setUrlWithoutDomain|url\s*=|val\s+link\s*=)[^\n]*/)?.[0]);
-  config.chapterName = child(chapter?.match(/name\s*=[^\n]*/)?.[0]);
-  config.pages = css(pages);
-  config.pageAttr = attr(pages);
-  config.title = child(detail?.match(/title\s*=[^\n]*/)?.[0]) || detail?.match(/selectFirst\("([^"]*title[^"]*)"\).*title =/)?.[1];
-  config.cover = child(detail?.match(/thumbnailUrl\s*=[^\n]*/)?.[0]);
-  config.desc = child(detail?.match(/description\s*=[^\n]*/)?.[0]);
-  const sharedList = /popularMangaSelector|popularMangaParse|parseManga/.test(methods.searchMangaSelector || methods.getSearchMangaList || '');
-  if (!config.items || !config.chapters || !config.pages || !config.pageAttr || (!config.searchSelector && !sharedList) ||
-      config.chapters.includes('$') || config.pageAttr === 'href') return { reason: 'unresolved_selectors' };
-  if (/\b(?:while|when|Unpacker|parseAs|decrypt)\b/.test(pages)) return { reason: 'custom_page_logic' };
-  return { config };
+  return declarative(code, source);
 }

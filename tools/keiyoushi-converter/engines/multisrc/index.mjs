@@ -1,8 +1,68 @@
 import { literal } from '../../lib/source-scanner.mjs';
+import { classifyInterceptors, functions, extractRoute } from '../declarative-transpiler.mjs';
 import * as html from './html.mjs';
 import * as api from './api.mjs';
 
 const templates = {
+  hentaihand: { popular: true, latest: true, search: true },
+  guya: { popular: true, latest: true, search: true },
+  mangaverse: {
+    popular: true, search: true, items: '.series-card a.series-card-link', listTitle: '.series-card-title',
+    searchSelector: '.search-series-results .series-card a.series-card-link', next: '#load-more-series-grid',
+    title: 'h1.series-title', desc: '.series-description', cover: '.series-header-thumbnail img',
+    chapters: 'article.chapter-item a.chapter-link', pages: '.entry-content figure > img', pageAttr: 'data-src',
+  },
+  solomanga: { popular: true, search: true, chapters: '#ceo_latest_comics_widget-3 a', pages: '.entry-content img, .post-single-content img' },
+  zmanga: {
+    popular: '/advanced-search/{paged}?order=popular', latest: '/advanced-search/{paged}?order=update',
+    search: '/advanced-search/{paged}?title={q}', items: 'div.flexbox2-item', link: 'div.flexbox2-content a',
+    listTitle: 'div.flexbox2-title > span', cover: 'div.series-thumb img', desc: 'div.series-synops',
+    chapters: 'ul.series-chapterlist div.flexch-infoz a', chapterName: 'span', pages: 'div.reader-area img', pageAttr: 'data-lazy-src',
+  },
+  mangareader: {
+    popular: '/filter/?sort=most-viewed&page={page}', latest: '/filter/?sort=latest-updated&page={page}',
+    search: '/search?keyword={q}&page={page}', items: '.manga_list-sbs .manga-poster', next: 'ul.pagination > li.active + li',
+    title: '.manga-name', chapters: '#en-chapters > li.chapter-item', pages: '.container-reader-chapter > div > img',
+    ajax: '/ajax/image/list/{id}?mode=vertical',
+  },
+  vercomics: {
+    popular: '/page/{page}', search: '/page/{page}?s={q}', items: 'header:has(h1) ~ * .entry', link: 'a.popimg',
+    next: 'div.wp-pagenavi > span.current + a', single: true, pages: 'div.wp-content img',
+  },
+  gattsu: {
+    popular: '/{paged}', search: '/page/{page}/?s={q}&post_type=post', items: 'div.meio div.lista ul li a[href]',
+    next: 'ul.paginacao li.next > a', listTitle: 'span.thumb-titulo', title: 'h1.post-titulo', cover: 'div.post-capa > img.wp-post-image',
+    desc: 'div.post-texto p', single: true, pages: 'div.meio div.post-box ul.post-fotos li a > img, div.meio div.post-box.listaImagens div.galeriaHtml img',
+  },
+  multichan: {
+    popular: '/mostfavorites?offset={offset:20}', latest: '/manga/new?offset={offset:20}',
+    search: '/?do=search&subaction=search&story={q}&search_start={page}', items: 'div.content_row', link: 'h2 > a',
+    title: 'title', cover: 'img#cover', desc: 'div#description', chapters: 'table.table_cha tr:nth-child(n+3) a[href]',
+    next: 'a:contains(Вперед)', searchNext: 'a:contains(Далее), a:contains(Вперед)',
+  },
+  rawspa: {
+    popular: '/genre/all?page={page}', latest: '/latest-manga?page={page}', search: '/search?query={q}&page={page}',
+    pages: 'img[data-src]', pageAttr: 'data-src',
+  },
+  fansubscat: { popular: '/popular/{page}', latest: '/recent/{page}', search: '/search/{page}?query={q}' },
+  mangadventure: {
+    popular: '/series?page={page}&sort=-views', latest: '/series?page={page}&sort=-latest_upload', search: '/series?page={page}&title={q}',
+  },
+  monochrome: { popular: true, search: true },
+  bakkin: { popular: true, search: true },
+  mmlook: {
+    popular: true, latest: true, search: true, items: '.likedata', listTitle: '.le-t',
+    searchSelector: '.item-data > div', searchTitle: '.e-title, .title', title: '.comicInfo .detinfo h1',
+    cover: '.comicInfo img', desc: '.detinfo .content', chapters: '.chapterlistload > :first-child a[href]',
+  },
+  koi: {
+    popular: '/nhieu-xem-nhat/', latest: '/{paged}', search: true, items: 'ul.most-views.single-list-comic li.position-relative',
+    latestSelector: '.col-md-3.col-xs-6.comic-item', title: 'h2.info-title', chapters: '.chapter-table table tbody tr a.text-capitalize[href]',
+    cover: '.comic-intro img.img-thumbnail', desc: '.intro-container', pages: 'img',
+  },
+  mangahub: { popular: true, latest: true, search: true },
+  aurora: { popular: '/catalogo', latest: '/novidades', search: true },
+  mangotheme: { popular: true, latest: true, search: true },
   madara: {
     popular: true, latest: true, search: true, size: 25, directory: 'manga',
     items: 'div.page-item-detail, .manga__item, .c-tabs-item__content', link: '.post-title a',
@@ -123,6 +183,9 @@ const templates = {
 };
 
 const adapters = {
+  ...Object.fromEntries(['hentaihand', 'guya', 'rawspa', 'fansubscat', 'mangadventure', 'monochrome', 'bakkin',
+    'mangahub', 'mangotheme'].map(name => [name, api[name]])),
+  ...Object.fromEntries(['mangaverse', 'solomanga', 'mangareader', 'gattsu', 'multichan', 'mmlook', 'koi', 'aurora'].map(name => [name, html[name]])),
   madara: html.madara, mangathemesia: html.themesia, zeistmanga: html.zeist,
   keyoapp: html.keyo, galleryadults: html.gallery, mangacatalog: html.catalog,
   foolslide: html.foolslide, pizzareader: api.pizza, zinmangaart: api.zin, uzaymanga: api.uzay,
@@ -141,7 +204,100 @@ const overrides = {
   dateSelector: 'chapterDateSelector|dateSelector', dateFormat: 'dateFormat|datePattern|chapterDateFormat', itemPath: 'itemPath', cdn: 'cdnUrl', apiPath: 'apiPath', api: 'apiUrl',
 };
 
-export function multisrc({ theme, code }, source) {
+function isSafeThemeOverride(theme, methods, name, config) {
+  const body = methods[name]?.trim();
+  if (!body || /\b(?:POST|post|parseAs|decrypt|Regex|script|evaluate|WebView)\b/.test(body)) return false;
+  if (theme === 'sinmh' && ['getPageList', 'getImageUrl'].includes(name)) {
+    const count = methods.getPageList?.match(/selectFirst\("([^"$]+)"\)!!\.text\(\)\.toInt\(\)/)?.[1];
+    const selector = methods.pageImageUrl?.match(/^selectFirst\("([^"$]+)"\)!!\.absUrl\("src"\)$/)?.[1];
+    if (!count || !selector || !methods.getPageList.includes('"$id-$number.html"') ||
+        !methods.getImageUrl?.endsWith('.pageImageUrl()')) return false;
+    config.pageCount = count;
+    config.pages = selector;
+    config.title = methods.mangaDetailsParse?.match(/title\s*=\s*document\.selectFirst\("([^"]+)"/)?.[1] || config.title;
+    return true;
+  }
+  if (['parsePageList', 'pageListParse', 'parsePages'].includes(name)) {
+    const selector = body.match(/\bselect\(\s*"([^"$]+)"\s*\)\s*\.mapIndexed\s*\{/);
+    const attr = body.match(/\b(?:attr|absUrl)\("(?:abs:)?([\w-]+)"\)/)?.[1];
+    if (!selector || !attr || !/\bPage\(/.test(body) || (body.match(/\bselect\(/g) || []).length !== 1 ||
+        /(?:\.replace|\.split|if\s*\(|when\s*\(|client\.|\.let\s*\{)/.test(body)) return false;
+    Object.assign(config, { pages: selector[1], pageAttr: attr, pageOverride: true });
+    return true;
+  }
+  if (name === 'getSearchMangaList') {
+    if (/^(?:return\s+)?super\.getSearchMangaList\(\s*page,\s*query,\s*filters\s*\)(?:\.filterByLanguage\(\))?$/.test(body)) {
+      return !body.endsWith('.filterByLanguage()') || !!config.languageFilter;
+    }
+    if (theme === 'galleryadults' && /^val \w+ = filters\.firstInstance/.test(body) &&
+        body.endsWith('return super.getSearchMangaList(page, query, filters)') && !/client\.|query\./.test(body)) return true;
+    if (theme === 'mccms' && body.includes('return searchMangaParse(')) {
+      const request = extractRoute(body, new Map([['baseUrl', ''], ['query', '{q}'], ['page', '{page}']]), methods);
+      if (!request?.route.includes('{q}')) return false;
+      config.search = request.route;
+      return true;
+    }
+  }
+  if (name === 'parseChapterList' || name === 'fetchChapters') {
+    const call = body.match(/^(?:return\s+)?super\.(?:parseChapterList|fetchChapters)\(\s*\w+,\s*\w+(?:\.replace\("(\/[^"$]*)",\s*"(\/[^"$]*)"\))?\s*\)(\.reversed\(\)|\.distinct\(\))?$/);
+    if (!call) return false;
+    if (call[1]) config.chapterUrlReplace = [call[1], call[2]];
+    if (call[3] === '.reversed()') config.reverse = true;
+    return true;
+  }
+  return false;
+}
+
+function configureTheme(theme, config, code, source, methods) {
+  const language = source.lang;
+  if (methods.getSearchMangaList?.endsWith('.filterByLanguage()')) {
+    if (!methods.filterByLanguage?.includes('mangas.filter { it.matchesLanguage() }')) return false;
+    const predicate = methods.matchesLanguage || '';
+    const rules = [...predicate.matchAll(/"([\w-]+)"\s*->\s*(!?)title\.endsWith\("([^"$]+)"\)/g)];
+    if (!rules.length || !/else\s*->\s*true/.test(predicate)) return false;
+    const rule = rules.find(match => match[1] === language);
+    config.languageFilter = rule ? { exclude: !!rule[2], suffix: rule[3] } : {};
+  }
+  if (theme === 'hentaihand') {
+    config.single = /chapters\s*=\s*false/.test(code);
+    const pair = [...code.matchAll(/"([\w-]+)"\s*->\s*(?:listOf|emptyList)\(([\d, ]*)\)/g)].find(m => m[1] === language);
+    if (code.includes('hhLangId') && !pair) return false;
+    config.languages = pair?.[2] ? pair[2].split(',').map(Number) : [];
+  }
+  if (theme === 'mangaverse') config.locale = code.includes('lang.substringBefore("-")') ? language.split('-')[0] : language.toLowerCase();
+  if (theme === 'guya' && methods.filterMangas) {
+    const filter = methods.filterMangas.split('"' + language + '"')[1]?.split(')')[0];
+    if (!filter) return false;
+    config.suffixes = [...methods.filterMangas.split('"' + language + '"')[1].split('},')[0].matchAll(/endsWith\("([^"]+)"\)/g)].map(m => m[1]);
+    config.exclude = filter.includes('filterNot');
+  }
+  if (theme === 'solomanga') config.name = literal(code, 'mangaTitle') || source.name;
+  if (theme === 'zmanga' && methods.popularMangaFromElement) return false;
+  if (theme === 'gattsu' && methods.chapterListParse) return false;
+  if (theme === 'monochrome' && code.includes('preferences.getString')) return false;
+  if (theme === 'mangareader') {
+    const path = literal(code, 'searchPathSegment') ?? 'search';
+    const key = literal(code, 'searchKeyword') || 'keyword';
+    config.search = '/' + path + '?' + key + '={q}&page={page}';
+    const chapterId = literal(code, 'chapterIdSelect');
+    if (chapterId) config.chapters = '#' + chapterId + ' > li.chapter-item';
+    const ajax = literal(code, 'getAjaxUrl') || methods.getAjaxUrl?.match(/^"\$baseUrl([^"]+)"/)?.[1];
+    if (ajax) config.ajax = ajax.replace('$id', '{id}');
+  }
+  if (theme === 'vercomics') {
+    const suffix = literal(code, 'urlSuffix') || [...code.matchAll(/"([^"]+)"\s*->\s*"([\w-]+)"/g)].find(m => m[1] === source.name)?.[2];
+    if (suffix) {
+      config.popular = '/' + suffix + config.popular;
+      if (!/useSuffixOnSearch\s*=\s*false/.test(code)) config.search = '/' + suffix + config.search;
+    }
+    if (methods.popularMangaFromElement) config.link = methods.popularMangaFromElement.match(/selectFirst\("([^"]+)"/)?.[1];
+  }
+  if (theme === 'koi' && literal(code, 'popularPath')) config.popular = '/' + literal(code, 'popularPath') + '/';
+  return true;
+}
+
+export function multisrc({ theme, code, crypto, themeCode = '' }, source) {
+  if (crypto && !['mmlook', 'mccms', 'koi', 'mangahub', 'mangotheme', 'aurora'].includes(theme)) return { reason: 'unsupported_crypto_flow' };
   if (!Object.hasOwn(templates, theme)) return { reason: 'unsupported_theme' };
   if (theme === 'mccms' && /:\s*MCCMS\(/.test(code)) {
     const pictureApi = code.includes('/api/data/pic?cid=') && code.includes('/api/data/comicinfo?cid=');
@@ -155,15 +311,20 @@ export function multisrc({ theme, code }, source) {
     };
     return { adapter: api.mccms, config };
   }
-  const custom = code.match(/override (?:suspend )?fun (?:getPageList|pageListParse|parsePageList|parsePages|fetchChapterDocument|fetchChapters|getSearchMangaList|getMangaUpdate|getImageUrl|parseChapterList|intercept|fetchChapterList)\b|\badd(?:Network)?Interceptor\b/);
-  if (custom) return { reason: 'custom_kotlin_override', symbol: custom[0] };
   const config = { ...templates[theme] };
+  const methods = functions(code);
+  if (!classifyInterceptors(code) || !configureTheme(theme, config, code, source, methods)) return { reason: 'custom_kotlin_override' };
+  const overridesPattern = /override\s+(?:suspend\s+)?fun\s+(getPageList|pageListParse|parsePageList|parsePages|fetchChapterDocument|fetchChapters|getSearchMangaList|getMangaUpdate|getImageUrl|parseChapterList|intercept|fetchChapterList)\b/g;
+  for (const match of code.matchAll(overridesPattern)) {
+    if (!isSafeThemeOverride(theme, methods, match[1], config)) return { reason: 'custom_kotlin_override', symbol: match[0] };
+  }
   for (const [key, pattern] of Object.entries(overrides)) {
     const value = literal(code, pattern);
     if (value && !/\$\w|\$\{/.test(value)) config[key] = value;
   }
   config.dateFormat ??= code.match(/(?:dateFormat|chapterDateFormat)[^\n]*?(?:ofPattern|SimpleDateFormat)\("([^"]+)"/)?.[1];
   if (config.popularSelector && !config.searchSelector && !['keyoapp', 'zeistmanga'].includes(theme)) config.items = config.popularSelector;
+  config.searchParam = literal(code, 'searchQueryParameter|searchParam');
   if (theme === 'madara') {
     config.noAjax = /\bMadaraNoAjax\s*\(/.test(code);
     config.chapterMode = code.match(/chapterMode.*ChapterMode\.(\w+)/)?.[1] ??
@@ -196,6 +357,17 @@ export function multisrc({ theme, code }, source) {
       config.cover = '.comic-cover-large img';
     }
     config.imageHeaders = config.headers;
+    if (/encryptedPageList\s*=\s*true/.test(code)) {
+      config.paramsKey = literal(themeCode, 'PARAMS_KEY') || literal(code, 'PARAMS_KEY');
+      if (!config.paramsKey) return { reason: 'unsupported_crypto_flow' };
+      const select = (body, key) => body?.match(new RegExp(key + '\\s*=\\s*\\w+\\.selectFirst\\("([^"]+)"'))?.[1];
+      config.title = select(methods.mangaDetailsParse, 'title') || config.title;
+      config.cover = select(methods.mangaDetailsParse, 'thumbnailUrl') || config.cover;
+      config.link = methods.simpleMangaFromElement?.match(/selectFirst\("([^"]+)"\)/)?.[1] || config.link;
+      config.chapters = methods.chapterListParse?.match(/select\("([^"]+)"\)/)?.[1] || config.chapters;
+      if (/imageFetch\s+get\(\)/.test(code)) delete config.imageHeaders;
+      return { config, adapter: html.encryptedPages };
+    }
     if (/textSearchOnlyPageOne\s*=\s*true/.test(code)) config.search = '/search?key={q}';
   }
   if (theme === 'galleryadults') {
@@ -209,6 +381,13 @@ export function multisrc({ theme, code }, source) {
     config.listTitle = literal(code, 'mangaTitleSelector') || '.caption';
     config.items = config.popularSelector || config.items;
     config.search = config.search.replace('?q=', '?' + (literal(code, 'basicSearchKey') || 'q') + '=');
+    const basic = methods.basicSearchUrl || literal(code, 'basicSearchUrl');
+    if (basic) {
+      const route = extractRoute(basic.startsWith('/') ? '"' + basic + '"' : basic,
+        new Map([['baseUrl', ''], ['query', '{q}'], ['page', '{page}']]), methods)?.route;
+      if (!route?.includes('{q}')) return { reason: 'custom_kotlin_override' };
+      config.search = route;
+    }
     config.serverPrefix = literal(code, 'serverPrefix') || 'm';
   }
   if (theme === 'sinmh') config.desktop = /pageListUrl.*= baseUrl/.test(code);
@@ -216,6 +395,8 @@ export function multisrc({ theme, code }, source) {
   for (const mode of ['popular', 'latest', 'search']) {
     if (typeof config[mode] !== 'string') continue;
     let route = config[mode];
+    if (theme === 'zmanga') route = route.replace('advanced-search', literal(code, 'searchPath') || 'advanced-search');
+    if (theme === 'mangareader' && methods.addPage?.includes('"p"')) route = route.replace('&page=', '&p=');
     if (theme === 'foolslide') route = (literal(code, 'urlModifier') || '') + route;
     if (theme === 'mangathemesia') route = route.replace('/manga', literal(code, 'mangaUrlDirectory') || '/manga');
     if (theme === 'fmreader') route = route.replace('manga-list.html', literal(code, 'requestPath') || 'manga-list.html');
@@ -227,8 +408,30 @@ export function multisrc({ theme, code }, source) {
       route = route.replace('/manga/', '/' + (literal(code, 'directoryPath') || 'manga') + '/' + segment);
       if (/trailingSlash.*true/.test(code)) route = route.replace(/\?|$/, value => '/' + value);
     }
-    config[mode] = route.replace(/\?(s|q)=/, (_, key) => '?' + (literal(code, 'searchParam') || key) + '=');
+    config[mode] = route.replace(/\?(s|q|title|keywords)=/, (_, key) => '?' + (config.searchParam || key) + '=');
   }
   if (/supportsLatest\s*(?:get\(\)\s*)?=\s*false/.test(code)) delete config.latest;
+  if (theme === 'mmlook') {
+    const table = (themeCode || code).match(/when\s*\(index\)\s*\{([^{}]*)\}/)?.[1] || '';
+    config.keys = Object.fromEntries([...table.matchAll(/(\d+)\s*->\s*"([^"]+)"/g)].map(m => [m[1], m[2]]));
+    if (!Object.keys(config.keys).length) return { reason: 'unsupported_crypto_flow' };
+    return { config, adapter: html.mmlook, codecs: ['unpackPackedJs'] };
+  }
+  if (theme === 'koi' && /PBKDF2WithHmacSHA512/i.test(themeCode)) return { reason: 'unsupported_crypto_flow' };
+  if (theme === 'aurora' && themeCode.includes('/api/gate/start')) return { reason: 'access_challenge' };
+  if (theme === 'mangahub' && themeCode.includes('mhub_access')) return { reason: 'requires_session' };
+  if (theme === 'mangahub') {
+    config.source = literal(code, 'mangaSource');
+    if (!/^[a-zA-Z]\w*$/.test(config.source || '')) return { reason: 'missing_manga_source' };
+    config.thumb = literal(themeCode, 'baseThumbCdnUrl');
+    config.cdn = literal(themeCode, 'baseCdnUrl');
+  }
+  if (theme === 'koi') config.hash = /PBKDF2WithHmacSHA1\b/i.test(themeCode) ? 'sha1' : 'sha256';
+  if (theme === 'mangotheme') {
+    if (code.includes('api.${baseUrl.substringAfterLast("/")}/api')) config.api = source.baseUrl.replace('://', '://api.') + '/api';
+    config.salt = literal(themeCode, 'SALT') ?? 'salt';
+    config.key = literal(code, 'encryptionKey');
+    if (!config.key) return { reason: 'unsupported_crypto_flow' };
+  }
   return { config, adapter: adapters[theme] };
 }

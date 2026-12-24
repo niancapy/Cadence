@@ -13,7 +13,9 @@ import { parseIndexPb } from '../lib/index-pb.mjs';
 import { parseGradle, blocker } from '../lib/source-scanner.mjs';
 import { keyCodec } from '../lib/key-codec.mjs';
 import { verifyPlugin } from '../lib/verifier.mjs';
-import { exercise, scenarios, documentsFor, snapshots, crypto, dexResponse } from './fixtures/host.mjs';
+import { unpackPackedJs, parseNuxtIife, lzDecompressBase64 } from '../engines/codecs.mjs';
+import { render } from '../engines/runtime.mjs';
+import { node, exercise, scenarios, documentsFor, snapshots, crypto, dexResponse } from './fixtures/host.mjs';
 
 function varint(value) {
   let n = BigInt(value);
@@ -253,3 +255,580 @@ test('bad manifests, syntax, API use and missing methods fail closed', t => {
   assert.throws(() => verifyPlugin(source + 'fetch("https://example.com")'), /Forbidden/);
   assert.throws(() => verifyPlugin(source + '}'), SyntaxError);
 });
+
+const requestFixture = body => fixture('parsed').replace(/fun searchMangaRequest[^\n]+/, () =>
+  'fun searchMangaRequest(page: Int, query: String): Request {\n' + body + '\n}');
+const runParsed = script => exercise(script, documentsFor, snapshots(base, scenarios.parsed));
+
+test('HttpUrl builder resolves constants, encoded fields, conditional offset and query branches', async t => {
+  const code = requestFixture(`
+    val q = query.trim()
+    if (query.isNotBlank()) {
+      val builder = endpoint.toHttpUrl().newBuilder().apply {
+        addPathSegments("find/books")
+        addPathSegment(q)
+        addEncodedQueryParameter("q", q)
+        if (page > 1) addQueryParameter("start", ((page - 1) * SIZE + 1).toString())
+        filters.forEach { addQueryParameter("optional", it.value) }
+      }
+      return GET(builder.build())
+    } else { return GET("$baseUrl/default") }
+  `) + `
+    const val SIZE = 12
+    val api = "$baseUrl/api"
+    val endpoint = api + "/v2"
+  `;
+  const { script, out } = convert(t, { routes: ['', code] });
+  const { calls, host } = await runParsed(script('kei.en.routes'));
+  assert.equal(calls[1].url, base + '/api/v2/find/books/%E9%BE%99%20%26%20sky?q=%E9%BE%99%20%26%20sky&start=13');
+  await host.search(' $&/#? ', 1);
+  assert.equal(calls.at(-1).url, base + '/api/v2/find/books/%24%26%2F%23%3F?q=%24%26%2F%23%3F');
+  assert.equal(verifyRepo(out).verified, 1);
+});
+
+test('HttpUrl.Builder, buildString and templates keep page zero and offsets', async t => {
+  const cases = [
+    ['return GET(HttpUrl.Builder().scheme("https").host("api.example").addPathSegment("find").addQueryParameter("q", query).build())',
+      'https://api.example/find?q='],
+    ['val path = buildString { append(baseUrl); append("/"); append(page - 1); append("?q="); append(query) }\nreturn GET(path)', base + '/1?q='],
+    ['return GET(baseUrl + "/${(page - 1) * 25}?q=$query")', base + '/25?q='],
+  ];
+  for (const [body, expected] of cases) {
+    const { script } = convert(t, { path: ['', requestFixture(body)] });
+    const { calls } = await runParsed(script('kei.en.path'));
+    assert.equal(calls[1].url, expected + encodeURIComponent('龙 & sky'));
+  }
+});
+
+for (const [name, expression] of [
+  ['buildJsonObject', 'buildJsonObject { put("query", query.trim()); put("page", page); put("limit", 15) }.toJsonRequestBody()'],
+  ['JSONObject', 'JSONObject().put("query", query).put("page", page).put("limit", 15).toString().toRequestBody(media)'],
+  ['RequestBody', 'RequestBody.create(media, """{"query":"$query","page":$page,"limit":15}""")'],
+  ['SearchBody', 'SearchBody(query, page, 15).toJsonRequestBody()'],
+]) {
+  test(name + ' serializes JSON with original keyword and numeric pagination', async t => {
+    const code = requestFixture('val body = ' + expression + '\nreturn POST("$baseUrl/find", headers, body)') +
+      '\ndata class SearchBody(val query: String, val page: Int, val limit: Int)';
+    const { script } = convert(t, { post: ['', code] });
+    const { host, calls } = await runParsed(script('kei.en.post'));
+    const query = '字"&$&/{page}\\';
+    await host.search(query, 4);
+    const call = calls.at(-1);
+    assert.equal(call.options.headers['Content-Type'], 'application/json');
+    assert.equal(call.url, base + '/find');
+    assert.deepEqual(JSON.parse(call.body), { query, page: 4, limit: 15 });
+  });
+}
+
+test('FormBody keeps arbitrary characters and computes the zero-based offset', async t => {
+  const code = requestFixture(`
+    val payload = FormBody.Builder().apply {
+      add("q", query.trim())
+      add("p", "$page")
+      add("offset", ((page - 1) * 12).toString())
+    }.build()
+    return POST("$baseUrl/find", headers, payload)
+  `);
+  const { script } = convert(t, { form: ['', code] });
+  const { calls } = await runParsed(script('kei.en.form'));
+  assert.deepEqual({ ...calls[1].body }, { q: '龙 & sky', p: '2', offset: '12' });
+  assert.equal(calls[1].options.headers['Content-Type'], 'application/x-www-form-urlencoded');
+});
+
+const hybrid = `class Hybrid : KeiSource() {
+  override suspend fun getPopularMangaList(page: Int) = getCards(client.get("$baseUrl/popular").asJsoup())
+  private fun getCards(doc: Document) = doc.toCards()
+  private fun Document.toCards() = select(
+    "article"
+  ).map { it.toSManga() }
+  private fun Element.toSManga() = SManga.create().apply { title = selectFirst("a.title")!!.text() }
+  override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
+    val u = baseUrl.toHttpUrl().newBuilder().addPathSegment("search").addQueryParameter("q", query).build()
+    val dto = client.get(u).parseAs<Search>()
+    return MangasPage(dto.data.hit.map { book -> SManga.create().apply {
+      title = book.name
+      url = "/book/" + book.slug
+    } }, false)
+  }
+  override suspend fun getMangaUpdate(manga: SManga) {
+    val doc = client.get(baseUrl + manga.url).asJsoup()
+    return SMangaUpdate(doc.toDetails(), doc.toSChapters())
+  }
+  private fun Document.toDetails() = SManga.create().apply { title = selectFirst("h1")!!.text() }
+  private fun Document.toSChapters() = select(".chapter").map { it.toChapter() }
+  override suspend fun getPageList(chapter: SChapter) = client.get(baseUrl + chapter.url).asJsoup()
+    .select(
+      "img.page"
+    )
+    .mapIndexed { index, img -> Page(index, imageUrl = img.absUrl("data-original").ifEmpty { img.absUrl("data-file") }) }
+}`;
+const hybridDocs = () => snapshots(base, { ...scenarios.parsed, title: 'h1', link: 'a[href]' });
+
+test('JSON search and HTML details follow two helpers, multiline selectors and attribute fallbacks', async t => {
+  for (const array of [false, true]) {
+    const code = array ? hybrid.replace('parseAs<Search>()', 'parseAs<List<Entry>>()').replace('dto.data.hit', 'dto') : hybrid;
+    const { script, out } = convert(t, { hybrid: ['', code] });
+    const books = [{ slug: '1', name: 'Story' }];
+    const { calls } = await exercise(script('kei.en.hybrid'), url =>
+      url.pathname === '/search' ? array ? books : { data: { hit: books } } : documentsFor(url), hybridDocs());
+    assert.equal(calls[2].url, base + '/book/1');
+    assert.equal(verifyRepo(out).verified, 1);
+  }
+});
+
+test('HTML search and JSON page arrays run independently', async t => {
+  const code = fixture('parsed').replace(/fun pageListParse[^]*?    }/, 'fun pageListParse() = response.parseAs<List<String>>().mapIndexed { i, url -> Page(i, imageUrl = url) }');
+  const { script } = convert(t, { mixed: ['', code] });
+  await exercise(script('kei.en.mixed'), url => url.pathname === '/reader/2' ? ['/1.jpg', '/2.jpg'] : documentsFor(url), snapshots(base, scenarios.parsed));
+});
+
+test('dynamic requests, authentication and response mutation fail closed', t => {
+  const { report } = convert(t, {
+    unknown: ['', requestFixture('return GET("$baseUrl/find?q=$query&x=$unknown")')],
+    signature: ['', requestFixture('val url = baseUrl.toHttpUrl().newBuilder().addQueryParameter("sig", sign(query)).addQueryParameter("q", query)\nreturn GET(url)')],
+    body: ['', requestFixture('POST("$baseUrl/find", headers, FormBody.Builder().add("q", query).add("k", secret()).build())')],
+    unsafe: ['', fixture('parsed') + '\naddInterceptor { chain -> refreshToken(); chain.proceed(request) }'],
+    mutated: ['', fixture('parsed') + '\naddInterceptor { chain -> rewrite(chain.proceed(request)) }'],
+    unknownOverride: ['madara', 'override fun parsePages() = executeRemote()'],
+    encrypted: ['', 'class Library : KeiSource() { fun read() = data.aesDecrypt(cipher) }'],
+  });
+  assert.equal(report.stats.passed, 0);
+  assert.equal(report.stats.manual.unresolved_search_request, 2);
+  assert.equal(report.stats.manual.custom_post_body, 1);
+  assert.equal(report.stats.manual.custom_interceptor_or_protocol, 2);
+  assert.equal(report.stats.manual.unsupported_crypto_flow, 1);
+  assert.equal(report.stats.manual.custom_kotlin_override, 1);
+});
+
+test('hard blockers take precedence over supported themes and text codecs', t => {
+  const { report } = convert(t, {
+    image: ['mmlook', 'val x = response.aesDecrypt(cipher)'],
+    binary: ['mccms', 'val b = response.body.bytes()\nval data = b.aesDecrypt(cipher)'],
+    gate: ['hentaihand', 'addInterceptor(GatekeeperInterceptor())'],
+    sucuri: ['madara', 'sucuriInterceptor()'],
+    script: ['mangaverse', 'QuickJs.create().use { it.evaluate(script) }'],
+    bitmap: ['guya', 'Bitmap.createBitmap()'], drm: ['guya', 'MediaDrm()'], webview: ['guya', 'WebView()'],
+  });
+  assert.equal(report.stats.passed, 0);
+  assert.equal(report.stats.blocked.blocked_image_crypto, 2);
+  assert.equal(report.stats.blocked.blocked_antibot_pow, 2);
+  assert.equal(report.stats.blocked.blocked_dynamic_js, 1);
+  assert.equal(report.rows.filter(row => row.status === 'blocked').length, 8);
+});
+
+test('known header interceptors are applied only to matching origins', async t => {
+  const code = fixture('parsed') + `
+    addInterceptor { chain ->
+      chain.proceed(chain.request().newBuilder().header("Cookie", "isAdult=1").removeHeader("X-Requested-With").build())
+    }
+    addInterceptor(acceptHeaderInterceptor())
+  `;
+  const { script } = convert(t, { headers: ['', code] });
+  const { calls, pages } = await runParsed(script('kei.en.headers'));
+  assert.equal(calls[0].options.headers.Cookie, 'isAdult=1');
+  assert.equal(pages[0].httpHeaders.Cookie, undefined);
+  assert.equal(pages[0].httpHeaders.Referer, base + '/read/');
+});
+
+test('white-listed theme overrides alter search, chapters and image attributes', async t => {
+  const code = `
+    override val searchQueryParameter = "term"
+    override fun getSearchMangaList() = super.getSearchMangaList(page, query, filters)
+    override fun parseChapterList() = super.parseChapterList(document, url.replace("/reader/", "/read/"))
+    override fun pageListParse(response: Response) = response.asJsoup().select("img.custom").mapIndexed { i, node ->
+      Page(i, imageUrl = node.absUrl("data-image"))
+    }
+  `;
+  const { script } = convert(t, { css: ['mangathemesia', code] });
+  const docs = snapshots(base, { ...scenarios.mangathemesia, pages: 'img.custom', attr: 'data-image' });
+  const { calls } = await exercise(script('kei.en.css'), url => url.pathname.startsWith('/read/') ? 'reader' : documentsFor(url), docs);
+  assert.equal(new URL(calls[1].url).searchParams.get('term'), '龙 & sky');
+  assert.equal(calls.at(-1).url, base + '/read/2?p=1');
+});
+
+test('packed literals, LZ Base64 and Nuxt IIFEs decode without executing input', () => {
+  assert.equal(unpackPackedJs("function(p,a,c,k,e,d){}('0 1',2,2,'one|two'.split('|'),0,{})"), 'one two');
+  assert.equal(lzDecompressBase64('BIUwNmD2AEDukCcwBMg='), 'Hello world');
+  const data = parseNuxtIife(`window.__NUXT__=(function(a,b,c){return {title:a,items:[b,{item:'ok',flag:c}],__proto__:{bad:true}}}("龙\\u0026",2,!0));`);
+  assert.equal(data.title, '龙&');
+  assert.equal(data.items[1].flag, true);
+  assert.equal(data.bad, undefined);
+  assert.throws(() => unpackPackedJs('arbitrary()'));
+  assert.throws(() => lzDecompressBase64('Z'));
+  assert.throws(() => parseNuxtIife('window.__NUXT__=(function(a){return {x:a()}}(1))'));
+  assert.throws(() => parseNuxtIife('window.__NUXT__=(function(a){return {x:a}}(run()))'));
+});
+
+test('render inlines only declared codecs and passes VM and digest verification', t => {
+  const { script } = convert(t, { plain: ['madara', ''] });
+  assert.doesNotMatch(script('kei.en.plain'), /unpackPackedJs|lzDecompressBase64|parseNuxtIife/);
+  const { sha256, ...manifest } = verifyPlugin(script('kei.en.plain'));
+  const code = render(manifest, { config: {}, codecs: ['unpackPackedJs', 'lzDecompressBase64', 'parseNuxtIife'] });
+  assert.doesNotMatch(code, /\beval\b|\bFunction\b/);
+  assert.notEqual(verifyPlugin(code).sha256, sha256);
+  assert.throws(() => render(manifest, { config: {}, codecs: ['constructor'] }));
+});
+
+test('v2.1 crypto host covers codecs, authentication, limits and binary IVs', async () => {
+  assert.equal(await crypto.hexDecode(await crypto.hexEncode('中文')), '中文');
+  assert.equal(await crypto.sha1('abc'), 'a9993e364706816aba3e25717850c26c9cd0d89d');
+  assert.equal(await crypto.hmacSha1('key', 'abc'), '4fd0b215276ef12f2b3e4c8ecac2811498b656fc');
+  assert.equal(await crypto.gunzip({ data: gzipSync('龙').toString('base64') }), '龙');
+  assert.equal(await crypto.pbkdf2({ password: 'password', salt: 'salt', hash: 'sha1', keyLength: 20, iterations: 1 }),
+    '0c60c80f961f0e71f3a9b524af6012062fe037a6');
+  await assert.rejects(crypto.hexDecode('abc'));
+  await assert.rejects(crypto.xorBytes({ key: '', data: '' }));
+  await assert.rejects(crypto.pbkdf2({ password: '', salt: '', keyLength: 32, iterations: 200001 }));
+  await assert.rejects(crypto.gunzip({ data: gzipSync(Buffer.alloc(4194305)).toString('base64') }));
+  for (const cipher of ['CBC', 'CTR', 'ECB', 'GCM']) {
+    const opts = { cipher, key: '0123456789abcdef', iv: cipher === 'GCM' ? 'abcdefghijkl' : 'abcdefghijklmnop' };
+    const ciphertext = await crypto.aesEncrypt({ ...opts, plaintext: '龙' });
+    assert.equal(await crypto.aesDecrypt({ ...opts, ciphertext }), '龙');
+    if (cipher === 'GCM') await assert.rejects(crypto.aesDecrypt({ ...opts, ciphertext, tag: Buffer.alloc(16).toString('base64') }));
+  }
+});
+
+test('hentaihand anonymous REST uses language IDs and rejects unsafe display text', async t => {
+  const { script } = convert(t, { catalog: ['hentaihand', 'override val chapters = false\nval hhLangId = when (lang) { "en" -> listOf(2, 27) }'] });
+  let title = 'Story';
+  const respond = url => {
+    const item = { title, slug: 'book', image_url: '/cover.jpg' };
+    if (url.pathname === '/api/comics') return { data: [item] };
+    if (url.pathname === '/api/comics/book') return item;
+    assert.equal(url.pathname, '/api/comics/book/images');
+    return { images: [1, 2].map(n => ({ source_url: '/' + n + '.jpg' })) };
+  };
+  const { calls, host } = await exercise(script('kei.en.catalog'), respond);
+  assert.equal(new URL(calls[1].url).searchParams.get('languages[-2]'), '27');
+  assert.equal(new URL(calls[1].url).searchParams.get('q'), '龙 & sky');
+  for (title of ['https://evil.example', 'token=abc', 'Cookie: test', 'image.png']) await assert.rejects(host.search('test'), /Missing title/);
+});
+
+test('mangaverse reads localized HTML and subsequent AJAX fragments', async t => {
+  const { script } = convert(t, { wp: ['mangaverse', ''] });
+  const selectors = { items: '.series-card a.series-card-link', link: 'a[href]', search: '.search-series-results .series-card a.series-card-link',
+    title: 'h1.series-title', chapters: 'article.chapter-item a.chapter-link', pages: '.entry-content figure > img', attr: 'data-src' };
+  const docs = snapshots(base, selectors);
+  const selectFirst = docs.list.selectFirst;
+  docs.list.selectFirst = async css => css === 'script#mangaverse-load-more-js-extra' ? node('<script>var ajax={"nonce":"demo"};</script>', base) : selectFirst(css);
+  const { host } = await exercise(script('kei.en.wp'), (url, body) => {
+    if (url.pathname === '/wp-admin/admin-ajax.php') {
+      assert.equal(body.lang, 'en');
+      assert.equal(body.page, '2');
+      assert.equal(body.nonce, 'demo');
+      return { data: { html: 'list', has_more: true } };
+    }
+    return documentsFor(url);
+  }, docs);
+  assert.equal((await host.getPopular(2)).hasNextPage, true);
+});
+
+test('MCCMS reads CBC page JSON prefixed by a 16-byte IV', async t => {
+  const key = '0123456789abcdef';
+  const { script, out } = convert(t, { enc: ['mccms', 'val encryptedPageList = true\nconst val PARAMS_KEY = "' + key + '"'] });
+  const iv = 'ffeeddccbbaa99887766554433221100';
+  const data = await crypto.aesEncrypt({ cipher: 'CBC', key, iv, ivEncoding: 'hex', outputEncoding: 'hex',
+    plaintext: JSON.stringify({ images: ['/1.jpg', '/2.jpg'] }) });
+  const params = Buffer.from(iv + data, 'hex').toString('base64');
+  const docs = snapshots(base, scenarios.mccms);
+  docs.reader = node('<main>', base, { script: [node("<script>params = '" + params + "'</script>", base)] });
+  await exercise(script('kei.en.enc'), documentsFor, docs);
+  assert.equal(verifyRepo(out).verified, 1);
+});
+
+test('mmlook unpacks a static table and decodes Base64 / XOR / Base64 pages', async t => {
+  const code = 'fun decrypt() { val key = when (index) { 0 -> "test" } }';
+  const { script } = convert(t, { packed: ['mmlook', code] });
+  const data = await crypto.base64Encode(JSON.stringify(['/1.jpg', '/2.jpg']));
+  const cipher = await crypto.xorBytes({ data, dataEncoding: 'utf8', key: 'test', outputEncoding: 'base64' });
+  const docs = snapshots(base, { items: '.likedata', search: '.item-data > div', link: 'a[href]', title: '.comicInfo .detinfo h1',
+    chapters: '.chapterlistload > :first-child a[href]' });
+  docs.reader = node('<main>', base, {
+    '.readerContainer': [node('<div data-id="0">', base)],
+    script: [node(`<script>function(p,a,c,k,e,d){}('0 1="${cipher}"',2,2,'var|data'.split('|'),0,{})</script>`, base)],
+  });
+  const generated = script('kei.en.packed');
+  assert.doesNotMatch(generated, /\beval\b|\bFunction\b/);
+  await exercise(generated, documentsFor, docs);
+});
+
+test('koi PBKDF2 and CBC yield an HTML image fragment', async t => {
+  const { script } = convert(t, { koi: ['koi', ''] });
+  const salt = '01020304';
+  const iv = '00'.repeat(16);
+  const key = await crypto.pbkdf2({ password: 'abc', salt, saltEncoding: 'hex', iterations: 999, keyLength: 32 });
+  const ciphertext = await crypto.aesEncrypt({ cipher: 'CBC', iv, ivEncoding: 'hex', key, keyEncoding: 'hex', plaintext: 'fragment' });
+  const docs = snapshots(base, { items: 'ul.most-views.single-list-comic li.position-relative', link: 'a[href]',
+    title: 'h2.info-title', chapters: '.chapter-table table tbody tr a.text-capitalize[href]', pages: 'img', attr: 'src' });
+  docs.fragment = docs.reader;
+  const html = JSON.stringify(JSON.stringify({ salt, iv, ciphertext }));
+  docs.reader = node('<main>', base, { script: [node('<script>secretOne="a";secretTwo="b";secretThree="c";htmlContent=' + html + ';</script>', base)] });
+  await exercise(script('kei.en.koi'), url => url.pathname.endsWith('admin-ajax.php') ?
+    { data: [{ title: 'Story', link: '/book/1' }] } : documentsFor(url), docs);
+});
+
+test('mangahub escapes GraphQL variables and checks GCM before reading page paths', async t => {
+  const { script } = convert(t, { hub: ['mangahub', 'override val mangaSource = "example"'] });
+  const key = Buffer.alloc(16, 7).toString('base64');
+  const iv = Buffer.alloc(12, 9).toString('base64');
+  const bytes = Buffer.from(await crypto.aesEncrypt({ cipher: 'GCM', key, keyEncoding: 'base64', iv, ivEncoding: 'base64',
+    plaintext: JSON.stringify({ p: '/', i: ['1.jpg', '2.jpg'] }) }), 'base64');
+  const pages = ['enc', 'v1', 'demo', iv, bytes.subarray(-16).toString('base64'), bytes.subarray(0, -16).toString('base64')].join(':');
+  const { calls, host } = await exercise(script('kei.en.hub'), (url, body) => {
+    if (url.pathname === '/api/chapter-crypto') return { keys: { demo: key } };
+    const query = JSON.parse(body).query;
+    const book = { title: 'Story', slug: 'slug', chapters: [{ number: 2 }] };
+    if (query.startsWith('{search')) return { data: { search: { rows: [book] } } };
+    if (query.startsWith('{manga')) return { data: { manga: book } };
+    return { data: { chapter: { pages } } };
+  });
+  await host.search('x")');
+  assert.ok(JSON.parse(calls.at(-1).body).query.includes(JSON.stringify('x")')));
+});
+
+test('declarative JSON page lists support explicit text codecs and reject unresolved keys', async t => {
+  const plain = JSON.stringify(['/1.jpg', '/2.jpg']);
+  const key = '0123456789abcdef';
+  const iv = 'fedcba9876543210';
+  for (const xor of [true, false]) {
+    const operation = xor ? 'xorBytes(KEY.encodeToByteArray())' : 'aesDecrypt(aesCbc(KEY.encodeToByteArray(), IV.encodeToByteArray()))';
+    const code = fixture('rest').replace('data.images.mapIndexed', 'data.payload.decodeBase64().' + operation +
+      '.decodeToString().parseAs<List<String>>().mapIndexed').replace('imageUrl = img.file', 'imageUrl = img') +
+      '\nconst val KEY = "' + key + '"\nconst val IV = "' + iv + '"';
+    const { script, report } = convert(t, { text: ['', code], missing: ['', code.replace('val KEY =', 'val OTHER =')] });
+    assert.equal(report.stats.manual.unsupported_crypto_flow, 1);
+    const payload = xor ? await crypto.xorBytes({ data: plain, dataEncoding: 'utf8', key, outputEncoding: 'base64' }) :
+      await crypto.aesEncrypt({ cipher: 'CBC', plaintext: plain, key, iv });
+    await exercise(script('kei.en.text'), url => {
+      if (url.pathname === '/book') return { name: 'Story', parts: [{ link: '/chapter', caption: 'Chapter' }] };
+      if (url.pathname === '/chapter') return { payload };
+      return { books: [{ name: 'Story', link: '/book' }] };
+    });
+  }
+});
+
+test('mangotheme decodes JSON responses, sorts pages and excludes locked chapters', async t => {
+  const { script } = convert(t, { title: ['mangotheme', 'override val encryptionKey = "demo"'] });
+  const key = await crypto.sha256('demosalt');
+  const iv = '11'.repeat(16);
+  const book = { id: 1, nome: 'Story', capitulos: [{ numero: 1 }, { numero: 2, paywall: true }] };
+  await exercise(script('kei.en.title'), async url => {
+    const data = url.pathname.endsWith('/capitulos/1') ? { paginas: [{ numero: 2, imagem: '/2.jpg' }, { numero: 1, imagem: '/1.jpg' }] } :
+      url.pathname.endsWith('/obras/1') ? book : [book];
+    const ciphertext = await crypto.aesEncrypt({ cipher: 'CBC', plaintext: JSON.stringify({ dados: data }),
+      key, keyEncoding: 'hex', iv, ivEncoding: 'hex', outputEncoding: 'hex' });
+    return iv + ':' + ciphertext;
+  });
+});
+
+test('Aurora JSON page data decodes URL-safe Base64 and XOR', async t => {
+  const { script } = convert(t, { aurora: ['aurora', ''] });
+  const book = { title: 'Story', type: 'book', slug: '1', chapters: [{ id: '2', number: 2 }] };
+  const pages = await Promise.all(['/1.jpg', '/2.jpg'].map(async data => ({
+    url: crypto.base64UrlEncode(await crypto.xorBytes({ key: 'demo', data, dataEncoding: 'utf8', outputEncoding: 'base64' })),
+  })));
+  await exercise(script('kei.en.aurora'), url => {
+    if (url.pathname === '/book/1') return book;
+    if (url.pathname === '/book/1/2') return { key: 'demo', pages };
+    return { series: [book] };
+  }, {}, 'Story');
+});
+
+const pageUrls = ['/1.jpg', '/2.jpg'];
+const rawBook = { manga_id: 1, manga_name: 'Story' };
+const rawPages = { fragment: node('<main>', base, {
+  'img[data-src]': pageUrls.map(path => node('<img data-src="' + path + '">', base)),
+}) };
+const themeCases = {
+  bakkin: {
+    '/main.php': { book: { name: 'Story', dir: 'book', volumes: [{ dir: 'v1', chapters: [{ dir: 'c1', pages: pageUrls }] }] } },
+  },
+  guya: {
+    '/api/get_all_series/': { 'Story': { slug: 'book' } },
+    '/api/series/book/': { title: 'Story', chapters: { 2: { folder: 'chapter', groups: { a: ['1.jpg', '2.jpg'] } } } },
+  },
+  rawspa: {
+    '/spa/genre/all': { manga_list: [rawBook], pagi: { button: { next: 0 } } },
+    '/spa/search': { manga_list: [rawBook], pagi: { button: { next: 0 } } },
+    '/spa/manga/1': { detail: rawBook, chapters: [{ chapter_number: 2 }] },
+    '/spa/manga/1/2': { chapter_detail: { chapter_content: 'fragment' } },
+  },
+  fansubscat: {
+    '/manga/popular/1': { result: [{ slug: 'book', name: 'Story' }] },
+    '/manga/search/2': { result: [{ slug: 'book', name: 'Story' }] },
+    '/manga/details/book': { result: { slug: 'book', name: 'Story' } },
+    '/manga/chapters/book': { result: [{ id: '2', title: 'Chapter' }] },
+    '/manga/pages/2': { result: pageUrls.map(url => ({ url })) },
+  },
+  mangadventure: {
+    '/api/v2/series': { results: [{ slug: 'book', title: 'Story' }], last: true },
+    '/api/v2/series/book': { slug: 'book', title: 'Story' },
+    '/api/v2/series/book/chapters': { results: [{ id: 2, full_title: 'Chapter' }] },
+    '/api/v2/chapters/2/pages': { results: pageUrls.map(image => ({ image })) },
+  },
+};
+for (const [theme, data] of Object.entries(themeCases)) {
+  test(theme + ' list, chapter and page mappings exercise the complete VM contract', async t => {
+    const { script } = convert(t, { fixture: [theme, ''] });
+    await exercise(script('kei.en.fixture'), url => {
+      assert.ok(Object.hasOwn(data, url.pathname), url.pathname);
+      return data[url.pathname];
+    }, rawPages, 'Story');
+  });
+}
+
+test('new theme registrations compile and verify offline with no hidden dynamic execution', t => {
+  const themes = ['hentaihand', 'mangaverse', 'guya', 'solomanga', 'zmanga', 'mangareader', 'vercomics',
+    'rawspa', 'gattsu', 'multichan', 'fansubscat', 'mangadventure', 'monochrome', 'bakkin'];
+  const { out, script, report } = convert(t, Object.fromEntries(themes.map(theme => [theme, [theme, '']])));
+  assert.equal(report.stats.tier1, themes.length);
+  assert.equal(verifyRepo(out).verified, themes.length);
+  for (const theme of themes) assert.doesNotMatch(script('kei.en.' + theme), /\beval\b|\bFunction\b/);
+});
+
+test('paged paths and optional leading parameters keep a valid first-page URL', async t => {
+  const code = requestFixture(`
+    val url = baseUrl.toHttpUrl().newBuilder().apply {
+      if (page > 1) addPathSegment("page").addPathSegment(page.toString())
+      if (page > 1) addQueryParameter("p", page.toString())
+      addQueryParameter("q", query)
+    }.build()
+    return GET(url)
+  `);
+  const { script } = convert(t, { paged: ['', code] });
+  const { calls, host } = await runParsed(script('kei.en.paged'));
+  assert.equal(calls[1].url, base + '/page/2?q=' + encodeURIComponent('龙 & sky') + '&p=2');
+  await host.search('A/B', 1);
+  assert.equal(calls.at(-1).url, base + '/?q=A%2FB');
+});
+
+test('chapter ranges replay the original form on the same origin only', async t => {
+  const code = hybrid.replace('return SMangaUpdate', `
+    val targets = doc.select("a.range").map { REGEX.find(it.attr("href"))!!.groupValues[1] }
+    targets.map { postBack(doc, it) }
+    return SMangaUpdate`) + `
+    private fun postBack(doc: Document, target: String) {
+      val form = doc.selectFirst("form#reader")!!
+      val body = FormBody.Builder().add("__EVENTTARGET", target)
+    }
+    val REGEX = "__doPostBack"
+  `;
+  const { script } = convert(t, { ranged: ['', code] });
+  const docs = hybridDocs();
+  docs.range = docs.detail;
+  const form = action => node('<main></main>', base, {
+    h1: [node('<h1>Story</h1>', base)],
+    'a.range': [node(`<a href="javascript:__doPostBack('group2','')"></a>`, base)],
+    'form#reader': [node('<form action="' + action + '"></form>', base, {
+      'input[name]': [node('<input name="state" value="a&amp;">', base), node('<input name="btn" type="submit">', base)],
+    })],
+  });
+  docs.detail = form('/book/1');
+  const { calls, host } = await exercise(script('kei.en.ranged'), (url, body) => {
+    if (url.pathname === '/search') return { data: { hit: [{ slug: '1', name: 'Story' }] } };
+    return body ? 'range' : documentsFor(url);
+  }, docs);
+  assert.deepEqual({ ...calls[3].body }, { state: 'a&amp;', __EVENTTARGET: 'group2' });
+  docs.detail = form('https://other.example/submit');
+  await assert.rejects(host.getDetail('k1:' + crypto.base64UrlEncode('/book/1')), /Foreign logical path/);
+  assert.equal(calls.at(-1).url, base + '/book/1');
+});
+
+test('language suffix filtering is applied to the theme results', async t => {
+  const code = `
+    override fun getSearchMangaList() = super.getSearchMangaList(page, query, filters).filterByLanguage()
+    fun MangasPage.filterByLanguage() = MangasPage(mangas.filter { it.matchesLanguage() }, hasNextPage)
+    fun SManga.matchesLanguage() = when (lang) {
+      "en" -> !title.endsWith(" Raw")
+      else -> true
+    }
+  `;
+  const { script } = convert(t, { suffix: ['mangathemesia', code] });
+  const theme = scenarios.mangathemesia;
+  const docs = snapshots(base, theme);
+  const cards = await docs.list.select(theme.items);
+  cards.unshift(node('<a href="/raw">Story Raw</a>', base));
+  const { host } = await exercise(script('kei.en.suffix'), documentsFor, docs);
+  assert.equal((await host.search('Story')).items.length, 1);
+});
+
+test('unresolved builder mutations and mixed dynamic scripts cannot generate plugins', t => {
+  const { report } = convert(t, {
+    port: ['', requestFixture('return GET(baseUrl.toHttpUrl().newBuilder().port(dynamic()).addQueryParameter("q", query).build())')],
+    auth: ['', fixture('parsed') + '\nval headers = headersBuilder().add("Authorization", provider())'],
+    token: ['', requestFixture('POST("$baseUrl/find", headers, FormBody.Builder().add("q", query).add("token", "constant").build())')],
+    unknown: ['madara', 'addInterceptor(unknown())\nval x = Interceptor { chain -> request().header("Accept", "text/html") }'],
+    dynamic: ['guya', 'val nuxtDefinition = selectFirst("script:containsData(__NUXT__)")!!.data()\nQuickJs.create().use { it.evaluate(otherScript) }'],
+  });
+  assert.equal(report.stats.passed, 0);
+  assert.equal(report.stats.blocked.blocked_dynamic_js, 1);
+  assert.equal(report.stats.manual.unresolved_search_request, 1);
+  assert.equal(report.stats.manual.custom_post_body, 1);
+  assert.equal(report.stats.manual.custom_interceptor_or_protocol, 1);
+  assert.equal(report.stats.manual.custom_kotlin_override, 1);
+});
+
+test('monochrome retains the media version and starts pages at one', async t => {
+  const { script } = convert(t, { mono: ['monochrome', ''] });
+  const book = { title: 'Story', id: 'abc', version: 5 };
+  await exercise(script('kei.en.mono'), url => {
+    assert.equal(url.host, 'api.library.example');
+    if (url.pathname === '/manga') return { results: [book], total: 1, offset: 0 };
+    if (url.pathname === '/manga/abc') return book;
+    assert.equal(url.pathname, '/manga/abc/chapters');
+    return [{ id: 'def', version: 3, name: 'Chapter', length: 2 }];
+  }, {}, 'Story', [1, 2].map(i => 'https://api.library.example/media/def/' + i + '.jpg?version=3'));
+});
+
+test('mangareader uses the chapter data ID for its AJAX image request', async t => {
+  const { script } = convert(t, { reader: ['mangareader', ''] });
+  const docs = snapshots(base, { items: '.manga_list-sbs .manga-poster', link: 'a[href]',
+    pages: '.container-reader-chapter > div > img', attr: 'src' });
+  docs.detail = node('<main>', base, {
+    '.manga-name': [node('<h1>Story</h1>', base)],
+    '#en-chapters > li.chapter-item': [node('<li data-id="91">', base, { a: [node('<a>Chapter</a>', base)] })],
+  });
+  const { calls } = await exercise(script('kei.en.reader'), url =>
+    url.pathname === '/ajax/image/list/91' ? { html: 'reader' } : documentsFor(url), docs);
+  assert.equal(calls.at(-1).options.headers['X-Requested-With'], 'XMLHttpRequest');
+});
+
+test('solomanga matches its configured single title and loads widget chapters', async t => {
+  const { script } = convert(t, { solo: ['solomanga', 'override val mangaTitle = "Story"'] });
+  const docs = snapshots(base, { chapters: '#ceo_latest_comics_widget-3 a', pages: '.entry-content img, .post-single-content img', attr: 'src' });
+  const { host } = await exercise(script('kei.en.solo'), url => url.pathname === '/' ? 'detail' : documentsFor(url), docs, 'story');
+  assert.equal((await host.search('unknown')).items.length, 0);
+});
+
+test('multichan parses image array literals with a trailing comma', async t => {
+  const { script } = convert(t, { multihtml: ['multichan', ''] });
+  const docs = snapshots(base, { items: 'div.content_row', link: 'h2 > a', title: 'title', chapters: 'table.table_cha tr:nth-child(n+3) a[href]' });
+  await exercise(script('kei.en.multihtml'), url => url.pathname === '/reader/2' ?
+    '"fullimg": ["/1.jpg","/2.jpg",]' : documentsFor(url), docs);
+});
+
+test('zmanga extracts lazy images and a custom search directory', async t => {
+  const { script } = convert(t, { zm: ['zmanga', 'override val searchPath = "lookup"'] });
+  const docs = snapshots(base, { items: 'div.flexbox2-item', link: 'div.flexbox2-content a', title: scenarios.parsed.title,
+    chapters: 'ul.series-chapterlist div.flexch-infoz a', pages: 'div.reader-area img', attr: 'data-lazy-src' });
+  const { calls } = await exercise(script('kei.en.zm'), documentsFor, docs);
+  assert.equal(new URL(calls[1].url).pathname, '/lookup/page/2/');
+});
+
+for (const [theme, items, link, title, pages] of [
+  ['vercomics', 'header:has(h1) ~ * .entry', 'a.popimg', scenarios.parsed.title, 'div.wp-content img'],
+  ['gattsu', 'div.meio div.lista ul li a[href]', 'a[href]', 'h1.post-titulo',
+    'div.meio div.post-box ul.post-fotos li a > img, div.meio div.post-box.listaImagens div.galeriaHtml img'],
+]) {
+  test(theme + ' opens the single chapter on the book URL', async t => {
+    const { script } = convert(t, { single: [theme, ''] });
+    const docs = snapshots(base, { items, link });
+    const suffix = theme === 'gattsu' ? '-100x200' : '';
+    docs.detail = node('<main>', base, {
+      [title]: [node('<h1>Story</h1>', base)],
+      [pages]: [1, 2].map(i => node('<img src="/' + i + suffix + '.jpg">', base)),
+    });
+    const { calls } = await exercise(script('kei.en.single'), documentsFor, docs);
+    assert.equal(calls.at(-1).url, base + '/book/1');
+  });
+}
