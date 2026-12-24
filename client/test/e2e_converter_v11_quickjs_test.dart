@@ -27,6 +27,11 @@ const _referers = {
   'localhelper': '/',
   'realoverride': '/preview/',
   'refdirect': '/read/',
+  'refchinese': '/read/',
+  'refjapanese': '/read/',
+  'refescaped': '/read/',
+  'reffactoryouter': '/read/',
+  'reffactory': '/read/',
   'refchain': '/read/',
   'refapply': '/read/',
 };
@@ -412,7 +417,9 @@ void main() {
       'complexhelper',
       'modifier',
       'backticks',
-      'refconditional'
+      'refconditional',
+      'refchineseconditional',
+      'refconflict',
     ];
     for (final slug in rejected) {
       final row = (report['rows'] as List)
@@ -420,13 +427,13 @@ void main() {
       expect(row['status'], 'manual', reason: slug);
       expect(
           row['reason'],
-          slug == 'refconditional'
+          slug.startsWith('ref')
               ? 'custom_interceptor_or_protocol'
               : 'custom_kotlin_override');
       expect(await File('$out/plugins/kei.en.$slug.js').exists(), isFalse);
     }
     expect(report['stats']['tier1'], 8);
-    expect(report['stats']['tier2'], 11);
+    expect(report['stats']['tier2'], 16);
     expect(report['stats']['tierZh'], 7);
     expect(report['rows'], hasLength(slugs.length + rejected.length));
   });

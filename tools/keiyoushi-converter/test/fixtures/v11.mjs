@@ -9,7 +9,7 @@ const post = body => fixture('parsed').replace(/fun searchMangaRequest[^\n]+/, (
   'val body = ' + body + '\nreturn POST("$baseUrl/find", headers, body)\n}');
 const key = 'fixture-key-1234';
 const paramsKey = 'const val PARAMS_KEY = "' + key + '"';
-const cookie = 'override fun headersBuilder() = super.headersBuilder().addHeader("Cookie", "lang=zh")';
+const cookie = 'class Site : KeiSource() { override fun headersBuilder() = super.headersBuilder().addHeader("Cookie", "lang=zh") }';
 const conditional = 'super.headersBuilder().apply { if (showR18Default) add("Cookie", "isAdult=1") }';
 export const sites = [
   ...Object.entries(overrideSites).map(([slug, site]) => ['en', slug, ...site]),
@@ -18,7 +18,7 @@ export const sites = [
   ['en', 'form', '', post('FormBody.Builder().apply { add("q", query)\nadd("p", "$page") }.build()')],
   ['en', 'json', '', post('buildJsonObject { put("query", query); put("page", page) }.toJsonRequestBody()')],
   ['en', 'catalog', 'hentaihand', 'override val chapters = false\nval hhLangId = when (lang) { "en" -> listOf(2, 27) }'],
-  ['en', 'themesia', 'mangathemesia', 'override val searchQueryParameter = "term"\noverride fun headersBuilder() = ' + conditional],
+  ['en', 'themesia', 'mangathemesia', 'class Site : MangaThemesia() {\noverride val searchQueryParameter = "term"\noverride fun headersBuilder() = ' + conditional + '\n}'],
   ['en', 'hubstandard', 'mangahub', 'override val mangaSource = "example"'],
   ['en', 'huburl', 'mangahub', 'override val mangaSource = "example"'],
   ['zh', 'wnacg', '', 'class Wnacg : KeiSource()'],

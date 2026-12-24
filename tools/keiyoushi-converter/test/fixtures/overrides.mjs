@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs';
 
 const parsed = readFileSync(new URL('parsed.kt', import.meta.url), 'utf8');
 const referer = 'add("Referer", "$baseUrl/read/")';
+const chinese = parsed.replace('class Library', 'class 图书馆');
+const factory = 'class LibraryFactory : SourceFactory {\n    override fun createSources() = listOf(Library())\n';
+const library = parsed.replace('abstract class', 'private class');
 const preview = 'super.headersBuilder().apply { add("Referer", "$baseUrl/preview/") }';
 const withBuilder = declaration => ['', parsed.replace('override fun headersBuilder() = super.headersBuilder().' + referer, declaration)];
 const direct = 'doc.select("img.page").mapIndexed { i, node -> Page(i, imageUrl = node.absUrl("data-file")) }';
@@ -28,6 +31,13 @@ export const overrideSites = {
     direct.replace('node.absUrl("data-file")', 'node.attr("abs:data-file")')),
   directabs: theme('override open fun pageListParse(doc: Document): List<Page> { return ' + direct + ' }'),
   refdirect: ['', parsed],
+  refchinese: ['', chinese],
+  refjapanese: ['', parsed.replace('class Library', 'class ライブラリ')],
+  refescaped: ['', parsed.replace('class Library', 'class `图书 馆`')],
+  reffactoryouter: ['', factory + '}\n' + library],
+  reffactory: ['', factory + library + '\n}'],
+  refchineseconditional: ['', chinese.replace(referer, referer + '.apply { if (mobile) add("User-Agent", "mobile") }')],
+  refconflict: ['', parsed + '\nclass Other : ParsedHttpSource() { override fun headersBuilder() = super.headersBuilder() }'],
   refchain: ['', parsed.replace(referer, referer + '.add("Accept", "text/html")')],
   refapply: ['', parsed.replace(referer, 'apply {\n' + referer + '\nset("Accept", "text/html")\n}')],
   refconditional: ['', parsed.replace(referer, referer + '.apply { if (mobile) set("User-Agent", "Mobile") }')],

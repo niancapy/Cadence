@@ -21,9 +21,10 @@ export function extractHeaders(code, baseUrl) {
   const result = { headers: {} };
   // Consume complete builder chains. A literal inside another expression is not a default.
   const builders = declarations.filter(method => method.name === 'headersBuilder' &&
-    method.override && method.member && !method.receiver && !method.parameters);
+    method.override && !method.local && !method.receiver && !method.parameters);
+  if (builders.length > 1 || (builders.length && !builders[0].member)) return null;
   const builder = builders[0]?.body?.match(/^(?:return\s+)?super\.headersBuilder\(\)([\s\S]*)$/)?.[1];
-  if (builders.length > 1 || (builders.length && builder === undefined)) return null;
+  if (builders.length && builder === undefined) return null;
   const chain = (builder ?? '').replace(adultPreference, '');
   const operations = chain.replace(headerCall, '#').replace(/\s+/g, '');
   if (!/^(?:\.(?:#|apply\{(?:#;?)+\}))*$/.test(operations)) return null;
@@ -75,28 +76,35 @@ export function functions(code) {
   const methods = Object.create(null);
   const declarations = [];
   const clean = mask(code);
-  // Bare method fragments represent a class body. In full sources only direct members qualify.
-  const memberDepth = /\b(?:class|object|interface)\s+[`\w]/.test(clean) ? 1 : 0;
-  let nesting = 0;
+  const scopes = [];
+  const scopeToken = /\b(class|object)\s+(?:`[^`\r\n]+`|[\p{L}_][\p{L}\p{N}_]*)|\bobject(?=\s*:)|[{}]/gu;
   let cursor = 0;
-  let enclosingEnd = 0;
+  let expressionEnd = 0;
   // Keep helpers and unsupported signatures so they cannot hide ambiguous overrides.
-  const signature = /\b(?:override\s+(?:\w+\s+)*?)?fun\s+(?:<[^(){}]*>\s*)?((?:\w+\.)*)(`\w+`|\w+)\s*(?=\()(?:\(([^(){}]*)\)\s*(?::\s*[\w<>?,. ]+)?\s*([={]))?/g;
+  const signature = /\b(?:override\s+(?:\w+\s+)*?)?fun\s+(?:<[^(){}]*>\s*)?((?:\w+\.)*)(`[^`\r\n]+`|[\p{L}\p{N}_]+)\s*(?=\()(?:\(([^(){}]*)\)\s*(?::\s*[\p{L}\p{N}_<>?,. ]+)?\s*([={]))?/gu;
   for (const match of clean.matchAll(signature)) {
-    for (; cursor < match.index; cursor++) {
-      if (clean[cursor] === '{') nesting++;
-      if (clean[cursor] === '}') nesting--;
+    let pending = 'other';
+    for (const [token, kind] of clean.slice(cursor, match.index).matchAll(scopeToken)) {
+      if (token === '{') scopes.push(pending);
+      else if (token === '}') scopes.pop();
+      pending = kind ?? (token === 'object' ? 'anonymous' : 'other');
     }
+    cursor = match.index + match[0].length;
     const [, receiver, identifier, parameters, delimiter] = match;
     const name = identifier.replaceAll('`', '');
+    // Expression-bodied functions can also contain local classes and anonymous objects.
+    const inFunction = scopes.includes('fun') || match.index < expressionEnd;
+    const owner = scopes.at(-1);
+    const namedType = owner === 'class' || owner === 'object';
     const declaration = {
       name, receiver, parameters: parameters?.trim(), override: match[0].startsWith('override'),
-      member: nesting === memberDepth && match.index >= enclosingEnd,
+      local: inFunction && (namedType || owner === 'anonymous'),
+      member: !inFunction && namedType && !scopes.includes('other'),
     };
     declarations.push(declaration);
     if (!delimiter) continue;
     const block = delimiter === '{';
-    const start = match.index + match[0].length;
+    const start = cursor;
     let end = start;
     let depth = 0;
     for (; end < clean.length; end++) {
@@ -106,7 +114,8 @@ export function functions(code) {
           (clean[end] === '\n' && code.slice(start, end).trim() && !/^\s*\./.test(code.slice(end)))))) break;
     }
     if (block && end === clean.length) throw Error('Unclosed Kotlin block');
-    enclosingEnd = Math.max(enclosingEnd, end);
+    if (block) scopes.push('fun');
+    else expressionEnd = Math.max(expressionEnd, end);
     declaration.body = code.slice(start, end).trim();
     methods[name] = declaration.body;
   }

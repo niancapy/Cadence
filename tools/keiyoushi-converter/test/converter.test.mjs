@@ -391,10 +391,12 @@ test('hard blockers take precedence over supported themes and text codecs', t =>
   assert.equal(report.rows.filter(row => row.status === 'blocked').length, 8);
 });
 
+const themeHeaders = body => 'class Site : MangaThemesia() { override fun headersBuilder() = ' + body + ' }';
+
 for (const theme of ['', 'mangathemesia']) {
   test((theme || 'parsed') + ' keeps the adult cookie off until explicit opt-in', async t => {
     const builder = 'super.headersBuilder().apply { if (showR18Default) add("Cookie", "isAdult=1") }';
-    const code = theme ? 'override fun headersBuilder() = ' + builder : fixture('parsed').replace('super.headersBuilder()', builder);
+    const code = theme ? themeHeaders(builder) : fixture('parsed').replace('super.headersBuilder()', builder);
     const { script } = convert(t, { safe: [theme, code] });
     const { calls, pages, host } = await exercise(script('kei.en.safe'), documentsFor, snapshots(base, scenarios[theme || 'parsed']));
     assert.equal(host.manifest.nsfw, false);
@@ -409,12 +411,12 @@ for (const theme of ['', 'mangathemesia']) {
 
 test('unmodelled cookie preferences require manual conversion', t => {
   const { report } = convert(t, {
-    age: ['mangathemesia', 'override fun headersBuilder() = super.headersBuilder().add("Cookie", "age_verified=1")'],
+    age: ['mangathemesia', themeHeaders('super.headersBuilder().add("Cookie", "age_verified=1")')],
     when: ['', fixture('parsed').replace('super.headersBuilder()', 'super.headersBuilder().apply { when (lang) { "en" -> add("Cookie", "lang=en") } }')],
     other: ['mangathemesia', 'if (optIn) addHeader("cookie", "locale=en")'],
     ternary: ['', fixture('parsed') + '\nval h = enabled ? builder.set("Cookie", "lang=en") : builder'],
-    dynamic: ['mangathemesia', 'override fun headersBuilder() = super.headersBuilder().add("Cookie", preference)'],
-    nested: ['mangathemesia', 'override fun headersBuilder() = if (enabled) super.headersBuilder().add("Cookie", "lang=en") else super.headersBuilder()'],
+    dynamic: ['mangathemesia', themeHeaders('super.headersBuilder().add("Cookie", preference)')],
+    nested: ['mangathemesia', themeHeaders('if (enabled) super.headersBuilder().add("Cookie", "lang=en") else super.headersBuilder()')],
   });
   assert.equal(report.stats.manual.custom_interceptor_or_protocol, 6);
 });
@@ -449,10 +451,10 @@ test('known header interceptors are applied only to matching origins', async t =
 for (const [slug, site] of Object.entries(overrideSites)) {
   test('Kotlin override binding and headers: ' + slug, async t => {
     const { report, script, out } = convert(t, { [slug]: site });
-    if (['overload', 'complexhelper', 'modifier', 'backticks', 'refconditional'].includes(slug)) {
+    if (['overload', 'complexhelper', 'modifier', 'backticks', 'refconditional', 'refchineseconditional', 'refconflict'].includes(slug)) {
       const [row] = report.rows;
       assert.equal(row.status, 'manual');
-      assert.equal(row.reason, slug === 'refconditional' ? 'custom_interceptor_or_protocol' : 'custom_kotlin_override');
+      assert.equal(row.reason, slug.startsWith('ref') ? 'custom_interceptor_or_protocol' : 'custom_kotlin_override');
       assert.deepEqual(readdirSync(join(out, 'plugins')), []);
     } else if (!site[0]) {
       const { calls, pages } = await runParsed(script('kei.en.' + slug));
@@ -474,11 +476,14 @@ test('only the source member override can change the inherited Referer', async t
   const { script } = convert(t, {
     parameter: member('override fun headersBuilder(page: Page) = ' + preview),
     nested: member('fun preview() = object : Source() { override fun headersBuilder() = ' + preview + ' }'),
+    localclass: member('fun preview() { class Preview : Source() { override fun headersBuilder() = ' + preview + ' } }'),
     overload: member('private fun headersBuilder(debug: Boolean) = ' + preview, fixture('parsed')),
+    singleton: ['', fixture('parsed').replace('abstract class Library', 'object 图书馆 /* } */').replace(
+      'override fun headersBuilder', 'val marker = "} }"\n    override fun headersBuilder')],
   });
-  for (const slug of ['parameter', 'nested', 'overload']) {
+  for (const [slug, path] of Object.entries({ parameter: '/', nested: '/', localclass: '/', overload: '/read/', singleton: '/read/' })) {
     const { calls, pages } = await runParsed(script('kei.en.' + slug));
-    const expected = base + (slug === 'overload' ? '/read/' : '/');
+    const expected = base + path;
     assert.equal(calls.at(-1).options.headers.Referer, expected);
     assert.equal(pages[0].httpHeaders.Referer, expected);
   }
@@ -491,11 +496,14 @@ test('ambiguous methods and unresolved header values require manual conversion',
     unsupported: [theme, direct + '\nprivate fun pageListParse(doc: Document = cached()) = doc'],
     helperonly: [theme, direct.replace('override open', 'private')],
     continued: [theme, overrideSites.directattr[1] + '\n// Skip the preview\n.drop(1)'],
-    duplicatebuilder: ['', fixture('parsed') + '\nclass Other : ParsedHttpSource() { override fun headersBuilder() = super.headersBuilder() }'],
+    unbound: ['', overrideSites.inherited[1] + '\noverride fun headersBuilder() = super.headersBuilder()'],
+    unknown: ['', overrideSites.inherited[1].replace('class Library : ParsedHttpSource() {',
+      'class Library : ParsedHttpSource() { init { override fun headersBuilder() = super.headersBuilder() }')],
+    invalidlocal: ['', overrideSites.localhelper[1].replace('fun headersBuilder()', 'override fun headersBuilder()')],
     dynamicreferer: ['', fixture('parsed').replace('$baseUrl/read/', '$baseUrl/$mode/')],
   });
   assert.equal(report.stats.manual.custom_kotlin_override, 4);
-  assert.equal(report.stats.manual.custom_interceptor_or_protocol, 2);
+  assert.equal(report.stats.manual.custom_interceptor_or_protocol, 4);
 });
 
 test('theme page overrides require the selected node attribute as the entire image URL', t => {
