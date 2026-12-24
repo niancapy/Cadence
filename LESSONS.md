@@ -112,11 +112,12 @@
 - **退出确认**：`423bc4f` 把负响应和反代 401 当作退出成功，删除唯一重连凭证。[接口](client/test/core/sync/space_api_client_test.dart)要求 HTTP 200、`ok: true` 和布尔型 `removed`，后者仅表示席位是否移除。[房间页](client/test/features/rooms/rooms_and_split_settings_test.dart)遇到 401、500 或 `ok: false` 保留凭证，除非用户点「仅从本机移除」。
 - **计数**：三项各 Seen 1× (2026-12-23) | 状态：已固化（`29e19b0`）
 
-### 入站按字段严格校验，读旧档只净化失效的展示文本
+### 入站按字段校验，读旧档只净化失效文本，章节排版留在展示层
 - **证据**：`423bc4f` 放行请求头和签名参数，`29e19b0` 又因旧标题阻断整库读写。`09af611` 把 `Metadata:` 尾部识别为 URI，改写另一房间时清空合法片名。`dd4fce8` 把章节键 `book:ws:1` 中的命名空间当作链接。
 - **做法**：用[共享正反例](shared/protocol/media-examples.json)对齐 Go、Dart 和 Schema。视频标题按 `DisplayText` 保留原值，房间与漫画展示字段按 `PlainText` 检查 URI 起始边界、请求头和签名，`ComicKey` 按完整键判断 URI。读旧档仅净化展示字段，逻辑标识仍严格校验。
 - **回归**：[旧书架](client/test/core/comic/local_comic_test.dart)与[多房凭证](client/test/core/space_credentials_store_test.dart)读取旧标题后再保存新房。[Go 读盘](server/internal/hub/offline_test.go)、[跨房写回](server/internal/hub/store_test.go)与[章节重连](server/internal/hub/comic_test.go)核对标题、45678 ms 进度和原章节锚点。
-- **计数**：Seen 1× (2026-12-23) | 状态：已固化（`29e19b0`、`09af611`、`dd4fce8`、`29013ff`）
+- **章节展示**：`9f361b3` 逐条补序号会让 `1` 和 `第 1 话` 显示成同名，`da4cb8d` 仍会给合并话重复加前缀。仅在 UI 用 `displayTitle` 补齐裸数字或空标题，保留全角编号、带单位的区间与列举（`第１话`、`第1至3话`、`第1、2话`）以及番外、序章等前缀。`resolveDisplayTitles` 在筛选前按完整目录检查碰撞，冲突时显示各自可区分的原文。点击按章节 ID 定位，持久化和共读协议始终使用原始 `title` 与 `id`。[章节回归](client/test/features/comic/comic_ui_test.dart)覆盖格式化、同名消歧、筛选和独立点击。
+- **计数**：入站与旧档 Seen 1× (2026-12-23)，章节展示 Seen 1× (2026-12-24) | 状态：已固化（`29e19b0`、`09af611`、`dd4fce8`、`29013ff`、`82507a9`）
 
 ### 按仓库隔离插件授权，房间发包与本机解析采用同一来源
 - **证据**：`933ac57` 撤权后仍能带请求头取图。`d3b8d8b` 同版本重订后，在途下载可覆盖新脚本，退订清理失败也会留下可执行缓存。
