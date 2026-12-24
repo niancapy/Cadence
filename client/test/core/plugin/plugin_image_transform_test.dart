@@ -14,6 +14,7 @@ import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'image_fixture.dart';
 import 'test_runtime.dart';
 
 const _key = '0123456789abcdef';
@@ -47,37 +48,6 @@ Uint8List _encrypt(List<int> data, Map<String, dynamic> params) =>
       'inputEncoding': 'base64'
     }));
 
-Future<Uint8List> _rgba(ui.Image image) async =>
-    (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!
-        .buffer
-        .asUint8List();
-
-Future<({Uint8List png, Uint8List pixels})> _fixture(int w, int h,
-    {List<int>? xs, List<int>? ys}) async {
-  final recorder = ui.PictureRecorder();
-  final canvas = ui.Canvas(recorder);
-  final paint = ui.Paint()..isAntiAlias = false;
-  for (var y = 0; y < h; y++) {
-    for (var x = 0; x < w; x++) {
-      paint.color = ui.Color.fromARGB(255, xs?[x] ?? x, ys?[y] ?? y, 123);
-      canvas.drawRect(
-          ui.Rect.fromLTWH(x.toDouble(), y.toDouble(), 1, 1), paint);
-    }
-  }
-  final picture = recorder.endRecording();
-  try {
-    final image = await picture.toImage(w, h);
-    try {
-      final png = await image.toByteData(format: ui.ImageByteFormat.png);
-      return (png: png!.buffer.asUint8List(), pixels: await _rgba(image));
-    } finally {
-      image.dispose();
-    }
-  } finally {
-    picture.dispose();
-  }
-}
-
 Future<void> _expectPage(
     Uint8List bytes, Map<String, dynamic> params, Uint8List pixels) async {
   final first = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -107,7 +77,7 @@ Future<void> _expectPage(
     expect(seen, ['local', null]);
     expect(loader.error(page), isNull, reason: params['type']);
     final image = loader.image(page)!;
-    expect(await _rgba(image), orderedEquals(pixels));
+    expect(await imageRgba(image), orderedEquals(pixels));
     loader.invalidate();
     expect(image.debugDisposed, isTrue);
   } finally {
@@ -147,7 +117,7 @@ void main() {
 
   test('real AES images through both HTTP origins and the preload window',
       () async {
-    final original = await _fixture(6, 5);
+    final original = await imageFixture(6, 5);
     final png = original.png;
     final aligned = Uint8List((png.length + 15) ~/ 16 * 16)..setAll(0, png);
     const none = {..._cbc, 'padding': 'none'};
@@ -194,7 +164,7 @@ void main() {
 
   test('prefix and full XOR use a cyclic key without mutating the input',
       () async {
-    final original = await _fixture(3, 4);
+    final original = await imageFixture(3, 4);
     for (final length in [7, original.png.length]) {
       final bytes = Uint8List.fromList(original.png);
       for (var i = 0; i < length; i++) {
@@ -220,16 +190,18 @@ void main() {
         for (var j = 0; j < 10; j++) start + j,
       for (var j = 0; j < 13; j++) j
     ];
-    final input = await _fixture(3, 103, ys: rows);
-    await _expectPage(input.png, _vertical, (await _fixture(3, 103)).pixels);
+    final input = await imageFixture(3, 103, ys: rows);
+    await _expectPage(
+        input.png, _vertical, (await imageFixture(3, 103)).pixels);
   });
 
   test(
       'horizontal remainder at right, maxHeight inclusive and tiny images unchanged',
       () async {
-    final input = await _fixture(8, 3, xs: [4, 5, 6, 7, 2, 3, 0, 1]);
-    await _expectPage(input.png, _horizontal, (await _fixture(8, 3)).pixels);
-    final tall = await _fixture(3, 4000);
+    final input = await imageFixture(8, 3, xs: [4, 5, 6, 7, 2, 3, 0, 1]);
+    await _expectPage(
+        input.png, _horizontal, (await imageFixture(8, 3)).pixels);
+    final tall = await imageFixture(3, 4000);
     await _expectPage(tall.png, _horizontal, tall.pixels);
     await _expectPage(input.png, _vertical, input.pixels);
   });
@@ -237,9 +209,9 @@ void main() {
   test(
       'non-divisible 4x4 grid uses destination-to-source indices and clips to smaller tile',
       () async {
-    final input = await _fixture(9, 9, xs: [4, 5, 0, 1, 2, 3, 6, 7, 8]);
-    await _expectPage(input.png, _grid, (await _fixture(9, 9)).pixels);
-    final mixed = await _fixture(3, 1, xs: [1, 0, 2]);
+    final input = await imageFixture(9, 9, xs: [4, 5, 0, 1, 2, 3, 6, 7, 8]);
+    await _expectPage(input.png, _grid, (await imageFixture(9, 9)).pixels);
+    final mixed = await imageFixture(3, 1, xs: [1, 0, 2]);
     await _expectPage(
         mixed.png,
         {
@@ -252,10 +224,11 @@ void main() {
   });
 
   test('unequal stripMap restores both axes', () async {
-    final expected = (await _fixture(5, 5)).pixels;
+    final expected = (await imageFixture(5, 5)).pixels;
     const order = [3, 4, 0, 1, 2];
-    await _expectPage((await _fixture(5, 5, ys: order)).png, _strip, expected);
-    await _expectPage((await _fixture(5, 5, xs: order)).png,
+    await _expectPage(
+        (await imageFixture(5, 5, ys: order)).png, _strip, expected);
+    await _expectPage((await imageFixture(5, 5, xs: order)).png,
         {..._strip, 'axis': 'horizontal'}, expected);
   });
 
@@ -336,7 +309,7 @@ void main() {
   test(
       'wrong keys, damaged padding, authentication and unsafe data URIs are rejected',
       () async {
-    final png = (await _fixture(4, 3)).png;
+    final png = (await imageFixture(4, 3)).png;
     final padded = _encrypt(png, _cbc);
     final broken = padded.sublist(0);
     broken[broken.length - 17] ^= 0xff;
@@ -405,7 +378,7 @@ void main() {
     final image = await decodeAndTransformPluginImage(gif,
         transform: PluginImageTransform.fromJson(_strip));
     try {
-      expect(await _rgba(image), [255, 255, 255, 255]);
+      expect(await imageRgba(image), [255, 255, 255, 255]);
     } finally {
       image.dispose();
     }
@@ -427,7 +400,7 @@ void main() {
 
   test('out-of-range strips and late results release native resources',
       () async {
-    final png = (await _fixture(4, 5)).png;
+    final png = (await imageFixture(4, 5)).png;
     final images = <ui.Image>[], pictures = <ui.Picture>[];
     final oldImage = ui.Image.onCreate, oldPicture = ui.Picture.onCreate;
     ui.Image.onCreate = images.add;
