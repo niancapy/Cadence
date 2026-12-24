@@ -59,8 +59,8 @@
     - **锁屏防误触与 3.5s 智能 HUD**：左侧 `SafeArea` 内提供 `watch_lock_btn` / `watch_unlock_btn` 一键锁手势与控件；播放中无操作 **3.5s** 自动淡出 HUD（暂停、抽屉/心意栏/切换内容弹窗打开、文本聚焦或手势/长按期间自动暂停隐藏），桌面端 `MouseRegion.onHover` 移动鼠标平滑唤出。
   - **全端统一跨媒体内容切换器（视频 ↔ 漫画）与无断线路由互切**：[RoomMediaSwitcherSheet](../../../client/lib/features/rooms/widgets/room_media_switcher_sheet.dart) 以 `影视 | 漫画` 分段提供房内换剧/换漫画/跨媒体互切（`RoomMediaKind` 预留 `audio / novel` 扩展槽位），遵循房型与控场权限（无控权成员只读提示主持人，旧服不支持漫画时温和提示且绝不退房）；三处入口全贯通（`WatchPage` 顶栏 `watch_switch_content_btn`、`ComicReaderPage` 顶栏 `comic_switch_content_btn` 与空间抽屉、空房引导 `WatchEmptyMediaGuide` 的「选择影片 / 选择漫画」双按钮）；`HomeHubPage._pushWatchPage` 路由级懒持有并复注同一 `VideoController` 监听 `session.activeMediaKind`，实现 `video ↔ comic` 自动退全屏、静音挂起与音量恢复及轻提示，同类型 `video → video` 与 `comic → comic` 严格保持底层节点挂载不变（红线 1）。
   - 房间路由托管切换器和提交，视频与漫画子页互换时仍可提交。路由暂存选中线路，房间确认的仓库、插件、媒体 ID 三者匹配后交给 `WatchPage` 选集和自动连播。同片切集复用线路，切换作品时清除旧线路。弹窗随控场权更新，扩展目录变更即清空命中与详情，书架缓存按启用清单展示。横屏键盘占用高度从面板扣除，净高不足时收起标题与分段栏。双击确认后执行分区播控，取消时丢弃候选，抽屉关闭后重启 HUD 计时。
-  - `WatchPage` 真实接入 `VideoPreferencesController`（默认倍速、快进/快退步长 `5/10/15/30s`、按每次成功加载的播放周期去重并自动连播下一集、自动隐藏 HUD 开关）；`HotPromotePanel` 同步支持情侣房/多人房、房间名/描述与操作模式选择；`Stack` 中抽屉最外层 `Positioned` 保持稳定 `ValueKey('watch_active_drawer_slot_<kind>')` 不丢预填表单；
-  - `ComicReaderPage` 与 `ConnectedComicReader` 全部阅读偏好（阅读模式 / 翻页方向 / 画面适配 / 封面单页 / 纸色 / 角落页码微标）统一经 `LocalComicController.setPreferences` 与设置页实时双向同步。
+  - `WatchPage` 真实接入 `VideoPreferencesController`（默认倍速、快进/快退步长 `5/10/15/30s`、按每次成功加载的播放周期去重并自动连播下一集、自动隐藏 HUD 开关、视频缓冲策略 `省流/均衡/流畅` 实时热更新与 `自动预解析下一集`）；进度条通过 `Slider.secondaryTrackValue` 展示真实已缓冲区间（`bufferedPosition`）；播放缓冲态在字幕安全区上方展示与 `PartyBarrierHud` 互斥的克制胶囊 `VideoBufferingIndicator`（显示缓冲进度 `%`，卡顿 `>= 5s` 展示原位一键「重试」调用 `retryCurrentStream` 且绝不重建 `Video`）；时长 `>= 60s` 且剩余 `<= 60s` 或进度 `>= 85%` 时自动调用同线路 `prefetchNextEpisode`，预解析就绪后呈现轻量可关闭连播胶囊 `WatchNextEpisodeReadyPill`，换集、跨媒体切换与 `dispose` 全路径清理 `clearPrefetch()`；`HotPromotePanel` 同步支持情侣房/多人房、房间名/描述与操作模式选择；`Stack` 中抽屉最外层 `Positioned` 保持稳定 `ValueKey('watch_active_drawer_slot_<kind>')` 不丢预填表单；`< 260×120` 预热视口下保持 `Video` 挂载不重建且延后渲染浮层；
+  - `ComicReaderPage` 与 `ConnectedComicReader` 全部阅读偏好（阅读模式 / 翻页方向 / 画面适配 / 封面单页 / 纸色 / 角落页码微标 / 向后预加载页数 `2/4/6` / 自动预取下一话）统一经 `LocalComicController.setPreferences` 与设置页实时双向同步，并同步驱动 `reader.images.configure` 与 `reader.setNextChapterHint`（切话、关闭开关、跨媒体切换或退出阅读器即时清理）；每页消费 `reader.pageState(index)` 展示 Mihon 风格排队/确定字节进度环（`%`）/解码占位、150ms 柔显无闪烁过渡及脱敏错误一键 `retryPage` 卡片；条漫 `ListView.builder` 设 `cacheExtent = 1.2 × viewportHeight`；末页附近且 `nextChapterPrefetchState == ready` 时在安全区内展示受控场权门控的轻量「下一话已就绪」切换入口；`< 260×120` 预热视口下保持阅读画布挂载且零溢出。
 
 ### 5.「扩展」与 5 分类拆分「设置」
 - **扩展页（Mihon 级 Spec v2 扩展商店与浏览）**（[plugin_hub_sheet.dart](../../../client/lib/features/home/widgets/plugin_hub_sheet.dart)、[plugin_hub_controller.dart](../../../client/lib/features/plugins/plugin_hub_controller.dart)、[extension_store_widgets.dart](../../../client/lib/features/plugins/widgets/extension_store_widgets.dart)、[extension_browse_page.dart](../../../client/lib/features/plugins/widgets/extension_browse_page.dart)）：
@@ -72,8 +72,8 @@
   - 浏览页按已安装版本和脚本摘要识别更新，作废旧卡片回调并重新加载第一页。宽度小于 260dp 或高度小于 120dp 时延后构建整个 `Scaffold`，含顶部导航栏。
 - **5 分类拆分设置页**（[settings_hub_page.dart](../../../client/lib/features/settings/settings_hub_page.dart)）：彻底废弃旧混排「阅读与播放」区块，拆分为 5 个独立专注分组（桌面 `>= 900dp` 左 `248dp` 分类列表 + 右专注详情区；移动 `< 900dp` 清爽 5 项入口列表推入二级子页，底部严格避让 48dp 三键导航栏）：
   1. **外观与显示**：主题模式（跟随系统 / 明亮 / 暗黑）、发现页网格密度（紧凑 / 舒适 / 宽松，与发现页实时双向同步）；
-  2. **视频播放设置**（`VideoPreferencesController` 独立持久化）：默认播放倍速（`0.5x–2.0x`）、快进/快退步长（`5s/10s/15s/30s`）、自动连播下一集开关、独看自动续播开关、播放中自动隐藏控制栏开关、恢复默认；
-  3. **漫画阅读设置**（`LocalComicController.settings` 独立持久化并双向实时同步）：默认阅读模式（条漫 / 单页 / 双页）、翻页方向（从左到右 / 从右到左）、画面适配（适宽 / 适高 / 完整 / 原图）、阅读背景纸色（跟随主题 / 纯白 / 护眼米黄 / 纯黑）、双页封面单页偏移开关、显示角落页码微标开关、恢复默认；
+  2. **视频播放设置**（`VideoPreferencesController` 独立持久化）：默认播放倍速（`0.5x–2.0x`）、快进/快退步长（`5s/10s/15s/30s`）、自动连播下一集开关、独看自动续播开关、播放中自动隐藏控制栏开关、视频缓冲策略（`省流 / 均衡 / 流畅`，热更新 `LocalPlayerController` 内存缓冲参数）、自动预解析下一集开关、恢复默认；
+  3. **漫画阅读设置**（`LocalComicController.settings` 独立持久化并双向实时同步）：默认阅读模式（条漫 / 单页 / 双页）、翻页方向（从左到右 / 从右到左）、画面适配（适宽 / 适高 / 完整 / 原图）、阅读背景纸色（跟随主题 / 纯白 / 护眼米黄 / 纯黑）、双页封面单页偏移开关、显示角落页码微标开关、向后预加载页数（`2 页 / 4 页 / 6 页`）、自动预取下一话开关、恢复默认；
   4. **房间与连接**（`RoomPreferencesController` 独立持久化）：中转服务器地址（HTTP(S) + `/cadence` 校验）、默认昵称、情侣房亲密互动动效开关；
   5. **关于与数据**：应用版本与设备标识、本地记录概览、二次确认清空本地已保存房间列表、开源致谢。
 

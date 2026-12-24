@@ -900,6 +900,205 @@ class ReconnectStatusPill extends StatelessWidget {
   }
 }
 
+/// Restrained cinema buffering capsule positioned above the subtitle safe zone.
+/// Non-interactive during normal buffering; exposes an in-place retry action
+/// when stalled (`>= 5s`) without ever tearing down the underlying Video node.
+class VideoBufferingIndicator extends StatelessWidget {
+  final double bufferingPercentage;
+  final bool isStalled;
+  final bool retrying;
+  final VoidCallback? onRetry;
+
+  const VideoBufferingIndicator({
+    super.key,
+    required this.bufferingPercentage,
+    required this.isStalled,
+    this.retrying = false,
+    this.onRetry,
+  });
+
+  static const Color _stalledAccent = Color(0xFFFFC145);
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.cadence;
+    final pct = bufferingPercentage.isFinite
+        ? bufferingPercentage.clamp(0.0, 100.0).round()
+        : 0;
+    final showPercent = pct > 0 && pct < 100;
+    final label = retrying
+        ? '正在重试播放…'
+        : isStalled
+            ? (showPercent ? '缓冲较慢 $pct%' : '缓冲较慢…')
+            : (showPercent ? '缓冲中 $pct%' : '缓冲中…');
+    final interactive = isStalled && onRetry != null;
+
+    final pill = Container(
+      key: const ValueKey('watch_buffering_indicator'),
+      padding: EdgeInsets.fromLTRB(
+        14,
+        interactive ? 6 : 8,
+        interactive ? 8 : 14,
+        interactive ? 6 : 8,
+      ),
+      decoration: BoxDecoration(
+        color: tokens.overlayHudStrong,
+        borderRadius: BorderRadius.circular(tokens.radiusPill),
+        border: Border.all(
+          color: isStalled
+              ? _stalledAccent.withValues(alpha: 0.55)
+              : tokens.videoHudBorder,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.28),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              valueColor: AlwaysStoppedAnimation<Color>(
+                isStalled ? _stalledAccent : tokens.videoHudForeground,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: CadenceTypography.tabular(
+                CadenceTypography.labelCaption(
+                  tokens,
+                  color: tokens.videoHudForeground,
+                ).copyWith(fontWeight: FontWeight.w500),
+              ),
+            ),
+          ),
+          if (interactive) ...[
+            const SizedBox(width: 10),
+            FilledButton.tonalIcon(
+              key: const ValueKey('watch_buffering_retry_btn'),
+              onPressed: retrying ? null : onRetry,
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.white.withValues(alpha: 0.16),
+                foregroundColor: Colors.white,
+                disabledBackgroundColor: Colors.white.withValues(alpha: 0.08),
+                disabledForegroundColor: Colors.white54,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                minimumSize: const Size(0, 30),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: const Icon(Icons.refresh_rounded, size: 15),
+              label: const Text('重试'),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    if (!interactive) {
+      return IgnorePointer(child: pill);
+    }
+    return pill;
+  }
+}
+
+/// Subtle bottom-right pill surfaced once the next episode on the same line
+/// has been prefetched in memory, offering one-tap instant handoff.
+class WatchNextEpisodeReadyPill extends StatelessWidget {
+  final String episodeTitle;
+  final VoidCallback onPlayNext;
+  final VoidCallback onDismiss;
+
+  const WatchNextEpisodeReadyPill({
+    super.key,
+    required this.episodeTitle,
+    required this.onPlayNext,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.cadence;
+    final label =
+        episodeTitle.trim().isEmpty ? '下一集已就绪' : '下一集已就绪 · ${episodeTitle.trim()}';
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 300),
+      child: Material(
+        key: const ValueKey('watch_next_episode_ready_pill'),
+        color: tokens.overlayHudStrong,
+        shape: StadiumBorder(
+          side: BorderSide(color: tokens.videoHudBorder),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: InkWell(
+                key: const ValueKey('watch_next_episode_play_btn'),
+                onTap: onPlayNext,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.skip_next_rounded,
+                        size: 16,
+                        color: Colors.white,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: CadenceTypography.labelCaption(
+                            tokens,
+                            color: tokens.videoHudForeground,
+                          ).copyWith(fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            IconButton(
+              key: const ValueKey('watch_next_episode_dismiss_btn'),
+              tooltip: '关闭提示',
+              constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+              padding: const EdgeInsets.only(right: 4),
+              visualDensity: VisualDensity.compact,
+              onPressed: onDismiss,
+              icon: Icon(
+                Icons.close_rounded,
+                size: 15,
+                color: tokens.videoHudSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// Z6 3-step loading card for missing plugin alignment & stream resolve.
 class PluginAlignLoadingOverlay extends StatelessWidget {
   final MediaResolveState state;

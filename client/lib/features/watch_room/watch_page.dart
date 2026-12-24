@@ -240,6 +240,9 @@ class _WatchPageState extends State<WatchPage>
   _ActiveDrawer _activeDrawer = _ActiveDrawer.none;
   PartyManageTab _roomManageInitialTab = PartyManageTab.members;
   int? _lastAutoPlayedCycle;
+  bool _retryingStream = false;
+  String? _dismissedNextEpisodeKey;
+  ({int cycle, String epId, String nextEpId})? _lastPrefetchAttempt;
   bool _promoteBusy = false;
   String? _promoteError;
   String? _localToast;
@@ -352,10 +355,14 @@ class _WatchPageState extends State<WatchPage>
     _isMuted = playerState.volume == 0;
 
     _posSub = widget.localPlayer.player.stream.position.listen((p) {
-      if (mounted) setState(() => _position = p);
+      if (!mounted) return;
+      setState(() => _position = p);
+      _maybePrefetchNextEpisode();
     });
     _durSub = widget.localPlayer.player.stream.duration.listen((d) {
-      if (mounted) setState(() => _duration = d);
+      if (!mounted) return;
+      setState(() => _duration = d);
+      _maybePrefetchNextEpisode();
     });
     _playingSub = widget.localPlayer.player.stream.playing.listen((playing) {
       if (!mounted) return;
@@ -377,6 +384,7 @@ class _WatchPageState extends State<WatchPage>
     _duoReactionSub =
         widget.syncSession.incomingDuoReactions.listen(_onIncomingDuoReaction);
     widget.syncSession.addListener(_onSessionChanged);
+    _videoPrefsController?.addListener(_onVideoPreferencesChanged);
     _bubbleFocusNode.addListener(_onBubbleFocusChanged);
     _whisperFocusNode.addListener(_onBubbleFocusChanged);
     final requestedMode = widget.initialControlMode;
@@ -405,16 +413,28 @@ class _WatchPageState extends State<WatchPage>
           unawaited(_loadMedia(pending));
         }
       });
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _maybePrefetchNextEpisode();
+      });
     }
   }
 
   @override
   void didUpdateWidget(WatchPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final oldPrefs =
+        oldWidget.videoPreferences ?? oldWidget.localPlayer.videoPreferences;
+    final newPrefs = _videoPrefsController;
+    if (oldPrefs != newPrefs) {
+      oldPrefs?.removeListener(_onVideoPreferencesChanged);
+      newPrefs?.addListener(_onVideoPreferencesChanged);
+    }
     if (widget.availableLines != null &&
         (widget.availableLines != oldWidget.availableLines ||
             _episodeMedia?.sameTitle(_activeMedia) != true)) {
       _rememberLines(_activeMedia, widget.availableLines!);
+      _maybePrefetchNextEpisode();
     }
   }
 
@@ -480,14 +500,21 @@ class _WatchPageState extends State<WatchPage>
     if (mounted) setState(() {});
   }
 
-  void _onPlaybackCompleted(bool completed) {
-    if (!completed || !mounted) return;
-    if (!_videoPrefs.autoPlayNextEpisode) return;
-    final session = widget.syncSession;
-    if (!session.isSolo && !session.canControlRoom) return;
-    final current = _activeMedia;
-    final cycle = widget.localPlayer.playbackCycle;
-    if (current == null || _lastAutoPlayedCycle == cycle) return;
+  void _onVideoPreferencesChanged() {
+    if (!_videoPrefs.preloadNextEpisode) {
+      _lastPrefetchAttempt = null;
+      widget.localPlayer.clearPrefetch();
+    } else {
+      _maybePrefetchNextEpisode();
+    }
+  }
+
+  ({
+    int lineIndex,
+    EpisodeItem episode,
+    SharedMediaDescriptor descriptor,
+  })? _nextEpisodeCandidate(SharedMediaDescriptor? current) {
+    if (current == null || !current.hasLogicalIds) return null;
     final lines = _hasLinesFor(current)
         ? _episodeLines
         : current.repoUrl.isEmpty
@@ -496,13 +523,91 @@ class _WatchPageState extends State<WatchPage>
     if (lines.isEmpty ||
         current.lineIndex < 0 ||
         current.lineIndex >= lines.length) {
-      return;
+      return null;
     }
     final episodes = lines[current.lineIndex].episodes;
     final idx = episodes.indexWhere((e) => e.epId == current.epId);
-    if (idx < 0 || idx >= episodes.length - 1) return;
+    if (idx < 0 || idx >= episodes.length - 1) return null;
+    final nextEp = episodes[idx + 1];
+    final nextDescriptor = SharedMediaDescriptor(
+      pluginId: current.pluginId,
+      repoUrl: current.repoUrl,
+      mediaId: current.mediaId,
+      lineIndex: current.lineIndex,
+      epId: nextEp.epId,
+      title: current.title,
+      episodeTitle: nextEp.title,
+      startPositionMs: 0,
+    );
+    return (
+      lineIndex: current.lineIndex,
+      episode: nextEp,
+      descriptor: nextDescriptor,
+    );
+  }
+
+  void _maybePrefetchNextEpisode() {
+    if (!mounted || _emptyRoom || !_videoPrefs.preloadNextEpisode) return;
+    final current = _activeMedia;
+    if (current == null) return;
+    final durationMs = _duration.inMilliseconds;
+    final positionMs = _position.inMilliseconds;
+    if (durationMs < 60000) return;
+    final remainingMs = durationMs - positionMs;
+    if (remainingMs > 60000 && positionMs * 100 < durationMs * 85) return;
+    final candidate = _nextEpisodeCandidate(current);
+    if (candidate == null) return;
+    final attemptKey = (
+      cycle: widget.localPlayer.playbackCycle,
+      epId: current.epId,
+      nextEpId: candidate.episode.epId,
+    );
+    if (_lastPrefetchAttempt == attemptKey &&
+        widget.localPlayer.hasPrefetchedNextEpisode) {
+      return;
+    }
+    if (_lastPrefetchAttempt == attemptKey) return;
+    _lastPrefetchAttempt = attemptKey;
+    unawaited(
+      widget.localPlayer.prefetchNextEpisode(
+        candidate.descriptor,
+        repository: widget.pluginHub?.repositoryService,
+      ),
+    );
+  }
+
+  Future<void> _retryCurrentStream() async {
+    if (_retryingStream || _emptyRoom) return;
+    setState(() => _retryingStream = true);
+    try {
+      await widget.localPlayer.retryCurrentStream(
+        repository: widget.pluginHub?.repositoryService,
+      );
+    } on Exception catch (error) {
+      if (mounted) {
+        _showLocalToast(PluginHubController.formatPluginError(error));
+      }
+    } on StateError catch (error) {
+      if (mounted) {
+        _showLocalToast(PluginHubController.formatPluginError(error));
+      }
+    } finally {
+      if (mounted) setState(() => _retryingStream = false);
+    }
+  }
+
+  void _onPlaybackCompleted(bool completed) {
+    if (!completed || !mounted) return;
+    if (!_videoPrefs.autoPlayNextEpisode) return;
+    final session = widget.syncSession;
+    if (!session.isSolo && !session.canControlRoom) return;
+    final current = _activeMedia;
+    final cycle = widget.localPlayer.playbackCycle;
+    if (current == null || _lastAutoPlayedCycle == cycle) return;
+    final candidate = _nextEpisodeCandidate(current);
+    if (candidate == null) return;
     _lastAutoPlayedCycle = cycle;
-    unawaited(_selectEpisode(current.lineIndex, episodes[idx + 1]));
+    unawaited(_selectEpisode(candidate.lineIndex, candidate.episode));
   }
 
   void _onIncomingDuoReaction(DuoReactionEvent event) {
@@ -521,6 +626,9 @@ class _WatchPageState extends State<WatchPage>
     if (widget.syncSession.hasRoomSnapshot &&
         _episodeMedia?.sameTitle(_activeMedia) == false) {
       _rememberLines(null, const []);
+      _lastPrefetchAttempt = null;
+      _dismissedNextEpisodeKey = null;
+      widget.localPlayer.clearPrefetch();
     }
     if (_awaitingHotPromoteSnapshot &&
         (widget.syncSession.hasRoomSnapshot || widget.syncSession.isSolo)) {
@@ -530,9 +638,13 @@ class _WatchPageState extends State<WatchPage>
         _activeDrawer == _ActiveDrawer.episodes) {
       _closeDrawer();
     }
-    if (widget.syncSession.activeMediaKind == ActiveRoomMediaKind.comic &&
-        (_fullscreenActiveOrPending || _fullscreenAdapter.isFullscreen)) {
-      unawaited(_exitFullscreenIfActive());
+    if (widget.syncSession.activeMediaKind == ActiveRoomMediaKind.comic) {
+      _lastPrefetchAttempt = null;
+      _dismissedNextEpisodeKey = null;
+      widget.localPlayer.clearPrefetch();
+      if (_fullscreenActiveOrPending || _fullscreenAdapter.isFullscreen) {
+        unawaited(_exitFullscreenIfActive());
+      }
     }
     if (_isLongPressBoosting &&
         !widget.syncSession.isSolo &&
@@ -1111,8 +1223,17 @@ class _WatchPageState extends State<WatchPage>
       episodeTitle: ep.title,
       startPositionMs: 0,
     );
+    final candidate = _nextEpisodeCandidate(current);
+    final matchesPrefetchedNext = candidate != null &&
+        _sameLogicalMediaAndLine(candidate.descriptor, next);
+    _lastPrefetchAttempt = null;
+    _dismissedNextEpisodeKey = null;
+    if (!matchesPrefetchedNext) {
+      widget.localPlayer.clearPrefetch();
+    }
     _closeDrawer();
     await _loadMedia(next);
+    widget.localPlayer.clearPrefetch();
     if (mounted && widget.localPlayer.currentMedia?.sameEpisode(next) == true) {
       _showLocalToast('已切换至 ${ep.title}');
     }
@@ -1122,6 +1243,9 @@ class _WatchPageState extends State<WatchPage>
     SharedMediaDescriptor descriptor,
     List<PlayLine> lines,
   ) async {
+    _lastPrefetchAttempt = null;
+    _dismissedNextEpisodeKey = null;
+    widget.localPlayer.clearPrefetch();
     _rememberLines(descriptor, lines);
     _closeDrawer();
     await _loadMedia(descriptor);
@@ -1542,8 +1666,10 @@ class _WatchPageState extends State<WatchPage>
     if (_localResolve.isLoading && widget.syncSession.isSolo) {
       widget.localPlayer.cancelPendingOpen();
     }
+    widget.localPlayer.clearPrefetch();
     WidgetsBinding.instance.removeObserver(this);
     widget.syncSession.removeListener(_onSessionChanged);
+    _videoPrefsController?.removeListener(_onVideoPreferencesChanged);
     _bubbleFocusNode.removeListener(_onBubbleFocusChanged);
     _whisperFocusNode.removeListener(_onBubbleFocusChanged);
     _hudAutoHideTimer?.cancel();
@@ -1640,6 +1766,9 @@ class _WatchPageState extends State<WatchPage>
                               : SystemMouseCursors.none,
                           child: LayoutBuilder(
                             builder: (context, constraints) {
+                              final tinyViewport =
+                                  constraints.maxWidth < 260 ||
+                                  constraints.maxHeight < 120;
                               final isShortLandscape =
                                   constraints.maxHeight < 480;
                               final isCompactBottom =
@@ -1690,16 +1819,46 @@ class _WatchPageState extends State<WatchPage>
                                   (widget.comicHub != null ||
                                       session.localComic != null ||
                                       widget.onOpenContentSwitcher != null);
+                              final showBufferingIndicator = !tinyViewport &&
+                                  (lp.isBuffering || _retryingStream) &&
+                                  !_emptyRoom &&
+                                  failure == null &&
+                                  !resolveState.isLoading &&
+                                  errorMessage == null &&
+                                  !session.isWaitingRoomReady &&
+                                  !compactEditor &&
+                                  _dragPreviewPosition == null &&
+                                  _gestureIcon == null;
+                              final nextEpCandidate =
+                                  _nextEpisodeCandidate(activeMedia);
+                              final nextEpKey = activeMedia != null &&
+                                      nextEpCandidate != null
+                                  ? '${activeMedia.mediaId}:${activeMedia.lineIndex}:${nextEpCandidate.episode.epId}'
+                                  : null;
+                              final showNextEpisodeReady = !tinyViewport &&
+                                  lp.hasPrefetchedNextEpisode &&
+                                  nextEpCandidate != null &&
+                                  nextEpKey != _dismissedNextEpisodeKey &&
+                                  !_emptyRoom &&
+                                  !_screenLocked &&
+                                  !editingWhisper &&
+                                  !session.isDetached &&
+                                  (session.isSolo || session.canControlRoom) &&
+                                  failure == null &&
+                                  !resolveState.isLoading &&
+                                  errorMessage == null &&
+                                  !session.isWaitingRoomReady &&
+                                  _activeDrawer == _ActiveDrawer.none;
 
                               return Stack(
                                 children: [
                                   // Z0: Persistent Video Surface in fixed Center -> SizedBox tree
-                                  // (NEVER recreated on mode/HUD/aspect/fullscreen switches!)
+                                  // (NEVER recreated on mode/HUD/aspect/fullscreen/viewport switches!)
                                   Positioned.fill(
                                     key: const ValueKey(
                                         'cadence_video_surface_slot'),
                                     child: Offstage(
-                                      offstage: _emptyRoom,
+                                      offstage: _emptyRoom || tinyViewport,
                                       child: Center(
                                         child: SizedBox(
                                           key: const ValueKey(
@@ -1711,6 +1870,8 @@ class _WatchPageState extends State<WatchPage>
                                       ),
                                     ),
                                   ),
+
+                                  if (!tinyViewport) ...[
 
                                   // Z0.5: Zero-dependency software cinema brightness dimmer
                                   if (brightnessOverlayAlpha > 0.005)
@@ -2416,6 +2577,75 @@ class _WatchPageState extends State<WatchPage>
                                     ),
                                   ),
 
+                                // Z4: Prefetched next-episode instant handoff pill
+                                if (showNextEpisodeReady)
+                                  Positioned(
+                                    key: const ValueKey(
+                                      'watch_next_episode_ready_slot',
+                                    ),
+                                    bottom: isCompactBottom
+                                        ? 136
+                                        : (isShortLandscape ? 86 : 102),
+                                    left: sideHudMargin,
+                                    right: hudRightInset,
+                                    child: SafeArea(
+                                      top: false,
+                                      child: Padding(
+                                        padding: EdgeInsets.only(
+                                          bottom: cadenceExtraBottomClearance(
+                                            context,
+                                            includeKeyboard: false,
+                                          ),
+                                        ),
+                                        child: Align(
+                                          alignment: Alignment.centerRight,
+                                          child: WatchNextEpisodeReadyPill(
+                                            episodeTitle: nextEpCandidate
+                                                .episode.title,
+                                            onPlayNext: () => unawaited(
+                                              _selectEpisode(
+                                                nextEpCandidate.lineIndex,
+                                                nextEpCandidate.episode,
+                                              ),
+                                            ),
+                                            onDismiss: () => setState(
+                                              () => _dismissedNextEpisodeKey =
+                                                  nextEpKey,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+
+                                // Z4: Restrained buffering & stalled in-place retry indicator
+                                if (showBufferingIndicator)
+                                  Positioned(
+                                    key: const ValueKey(
+                                      'watch_buffering_indicator_slot',
+                                    ),
+                                    top: 0,
+                                    left: sideHudMargin,
+                                    right: hudRightInset,
+                                    bottom: subtitleSafeBottom,
+                                    child: SafeArea(
+                                      bottom: false,
+                                      child: Center(
+                                        child: VideoBufferingIndicator(
+                                          bufferingPercentage:
+                                              lp.bufferingPercentage,
+                                          isStalled: lp.isStalled,
+                                          retrying: _retryingStream,
+                                          onRetry: lp.isStalled
+                                              ? () => unawaited(
+                                                    _retryCurrentStream(),
+                                                  )
+                                              : null,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+
                                 // Long-press 2.0x boost pill (top center)
                                 if (_isLongPressBoosting)
                                   Positioned(
@@ -2518,6 +2748,8 @@ class _WatchPageState extends State<WatchPage>
                                               isPlaying: _isPlaying,
                                               position: _position,
                                               duration: _duration,
+                                              bufferedPosition:
+                                                  lp.bufferedPosition,
                                               playbackSpeed: lp.baseSpeed,
                                               seekStepSeconds:
                                                   _videoPrefs.seekStepSeconds,
@@ -2753,6 +2985,7 @@ class _WatchPageState extends State<WatchPage>
                                       },
                                     ),
                                   ),
+                                ],
                               ],
                             );
                           },

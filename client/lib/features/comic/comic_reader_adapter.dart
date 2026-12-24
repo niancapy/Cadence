@@ -1,6 +1,12 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import '../../core/comic/comic_models.dart'
+    show
+        ComicNextChapterPrefetchState,
+        ComicPageLoadPhase,
+        ComicPageLoadState,
+        ComicPreferences;
 import '../../core/protocol/ws_models.dart';
 import '../../theme/cadence_theme.dart';
 import '../../theme/material_compat.dart';
@@ -96,6 +102,8 @@ class ComicReaderAdapter extends ChangeNotifier {
   final VoidCallback? onOpenContentSwitcher;
   final ValueChanged<bool>? onShowCornerPageBadgeChanged;
   final ValueChanged<ComicPaperTheme>? onPaperThemeChanged;
+  final ValueChanged<int>? onPreloadAheadPagesChanged;
+  final ValueChanged<bool>? onPrefetchNextChapterChanged;
   final SendComicDuoReactionCallback? onSendDuoReaction;
   final UpdateComicRoomSettingsCallback? onUpdateRoomSettings;
   final VoidCallback? onToggleRoomLock;
@@ -112,6 +120,10 @@ class ComicReaderAdapter extends ChangeNotifier {
   bool _coverSinglePage;
   double _canvasWidthScale;
   bool _showCornerPageBadge;
+  int _preloadAheadPages;
+  bool _prefetchNextChapter;
+  ComicNextChapterPrefetchState _nextChapterPrefetchState;
+  String? _prefetchedNextChapterId;
   ComicBubbleFilter _bubbleFilter;
   ComicReaderOverlayError? _overlayError;
   bool _loadingChapter = false;
@@ -144,6 +156,11 @@ class ComicReaderAdapter extends ChangeNotifier {
     bool coverSinglePage = true,
     double canvasWidthScale = 1.0,
     bool showCornerPageBadge = true,
+    int preloadAheadPages = 4,
+    bool prefetchNextChapter = true,
+    ComicNextChapterPrefetchState initialNextChapterPrefetchState =
+        ComicNextChapterPrefetchState.idle,
+    String? initialPrefetchedNextChapterId,
     bool duoIntimateEffectsEnabled = true,
     ComicSyncSnapshot initialSyncState = const ComicSyncSnapshot(),
     List<ComicPageImage>? initialPages,
@@ -170,6 +187,8 @@ class ComicReaderAdapter extends ChangeNotifier {
     this.onOpenContentSwitcher,
     this.onShowCornerPageBadgeChanged,
     this.onPaperThemeChanged,
+    this.onPreloadAheadPagesChanged,
+    this.onPrefetchNextChapterChanged,
     this.onSendDuoReaction,
     this.onUpdateRoomSettings,
     this.onToggleRoomLock,
@@ -191,6 +210,14 @@ class ComicReaderAdapter extends ChangeNotifier {
         _coverSinglePage = coverSinglePage,
         _canvasWidthScale = canvasWidthScale.clamp(0.7, 1.25),
         _showCornerPageBadge = showCornerPageBadge,
+        _preloadAheadPages =
+            ComicPreferences.supportedPreloadAheadPages
+                    .contains(preloadAheadPages)
+                ? preloadAheadPages
+                : 4,
+        _prefetchNextChapter = prefetchNextChapter,
+        _nextChapterPrefetchState = initialNextChapterPrefetchState,
+        _prefetchedNextChapterId = initialPrefetchedNextChapterId,
         _duoIntimateEffectsEnabled = duoIntimateEffectsEnabled,
         _bubbleFilter = ComicBubbleFilter.all,
         _syncState = initialSyncState,
@@ -215,6 +242,16 @@ class ComicReaderAdapter extends ChangeNotifier {
   bool get coverSinglePage => _coverSinglePage;
   double get canvasWidthScale => _canvasWidthScale;
   bool get showCornerPageBadge => _showCornerPageBadge;
+  int get preloadAheadPages => _preloadAheadPages;
+  bool get prefetchNextChapter => _prefetchNextChapter;
+  ComicNextChapterPrefetchState get nextChapterPrefetchState =>
+      _nextChapterPrefetchState;
+  String? get prefetchedNextChapterId => _prefetchedNextChapterId;
+  bool get isNextChapterPrefetched =>
+      _nextChapterPrefetchState == ComicNextChapterPrefetchState.ready &&
+      nextChapter != null &&
+      (_prefetchedNextChapterId == null ||
+          _prefetchedNextChapterId == nextChapter!.chapterId);
   ComicBubbleFilter get bubbleFilter => _bubbleFilter;
   ComicReaderOverlayError? get overlayError => _overlayError;
   bool get isLoadingChapter => _loadingChapter;
@@ -299,6 +336,8 @@ class ComicReaderAdapter extends ChangeNotifier {
     bool? coverSinglePage,
     bool? showCornerPageBadge,
     ComicPaperTheme? paperTheme,
+    int? preloadAheadPages,
+    bool? prefetchNextChapter,
   }) {
     var changed = false;
     if (readingMode != null && _readingMode != readingMode) {
@@ -322,7 +361,59 @@ class ComicReaderAdapter extends ChangeNotifier {
       _paperTheme = paperTheme;
       changed = true;
     }
+    if (preloadAheadPages != null &&
+        ComicPreferences.supportedPreloadAheadPages
+            .contains(preloadAheadPages) &&
+        _preloadAheadPages != preloadAheadPages) {
+      _preloadAheadPages = preloadAheadPages;
+      changed = true;
+    }
+    if (prefetchNextChapter != null &&
+        _prefetchNextChapter != prefetchNextChapter) {
+      _prefetchNextChapter = prefetchNextChapter;
+      if (!prefetchNextChapter) {
+        _nextChapterPrefetchState = ComicNextChapterPrefetchState.idle;
+        _prefetchedNextChapterId = null;
+      }
+      changed = true;
+    }
     if (changed) notifyListeners();
+  }
+
+  void setPreloadAheadPages(int pages) {
+    if (!ComicPreferences.supportedPreloadAheadPages.contains(pages) ||
+        _preloadAheadPages == pages) {
+      return;
+    }
+    _preloadAheadPages = pages;
+    onPreloadAheadPagesChanged?.call(pages);
+    notifyListeners();
+  }
+
+  void setPrefetchNextChapter(bool enabled) {
+    if (_prefetchNextChapter == enabled) return;
+    _prefetchNextChapter = enabled;
+    if (!enabled) {
+      _nextChapterPrefetchState = ComicNextChapterPrefetchState.idle;
+      _prefetchedNextChapterId = null;
+    }
+    onPrefetchNextChapterChanged?.call(enabled);
+    notifyListeners();
+  }
+
+  void updateNextChapterPrefetch(
+    ComicNextChapterPrefetchState state, {
+    String? chapterId,
+  }) {
+    final nextId =
+        state == ComicNextChapterPrefetchState.ready ? chapterId : null;
+    if (_nextChapterPrefetchState == state &&
+        _prefetchedNextChapterId == nextId) {
+      return;
+    }
+    _nextChapterPrefetchState = state;
+    _prefetchedNextChapterId = nextId;
+    notifyListeners();
   }
 
   void sendDuoReaction(DuoReactionKind kind, {String text = ''}) {
@@ -441,6 +532,8 @@ class ComicReaderAdapter extends ChangeNotifier {
     required bool loading,
     required String? error,
     required int? generation,
+    ComicNextChapterPrefetchState? nextChapterPrefetchState,
+    String? prefetchedNextChapterId,
   }) {
     if (_comic.bookKey != comic.bookKey ||
         chapter.chapterId != _currentChapter.chapterId) {
@@ -453,6 +546,13 @@ class ComicReaderAdapter extends ChangeNotifier {
     _viewportRatio = ratio;
     _loadingChapter = loading;
     viewportGeneration = generation;
+    if (nextChapterPrefetchState != null) {
+      _nextChapterPrefetchState = nextChapterPrefetchState;
+      _prefetchedNextChapterId =
+          nextChapterPrefetchState == ComicNextChapterPrefetchState.ready
+              ? prefetchedNextChapterId
+              : null;
+    }
     _overlayError = error == null
         ? null
         : ComicReaderOverlayError(
@@ -604,8 +704,12 @@ class ComicReaderAdapter extends ChangeNotifier {
     if (pageIndex < 0 || pageIndex >= _pages.length) return;
     final current = _pages[pageIndex];
     final nextPages = List<ComicPageImage>.from(_pages);
-    nextPages[pageIndex] =
-        current.copyWith(isLoading: true, isFailed: false, clearError: true);
+    nextPages[pageIndex] = current.copyWith(
+      isLoading: true,
+      isFailed: false,
+      clearError: true,
+      loadState: const ComicPageLoadState(phase: ComicPageLoadPhase.queued),
+    );
     _pages = List<ComicPageImage>.unmodifiable(nextPages);
     notifyListeners();
 
@@ -616,6 +720,9 @@ class ComicReaderAdapter extends ChangeNotifier {
               isLoading: false,
               isFailed: false,
               clearError: true,
+              loadState: const ComicPageLoadState(
+                phase: ComicPageLoadPhase.ready,
+              ),
             );
       final after = List<ComicPageImage>.from(_pages);
       if (pageIndex < after.length) {
@@ -629,6 +736,10 @@ class ComicReaderAdapter extends ChangeNotifier {
           isLoading: false,
           isFailed: true,
           errorMessage: '该页图源暂时受限，可尝试重试或切换线路',
+          loadState: const ComicPageLoadState(
+            phase: ComicPageLoadPhase.error,
+            errorMessage: '该页图源暂时受限，可尝试重试或切换线路',
+          ),
         );
         _pages = List<ComicPageImage>.unmodifiable(after);
       }

@@ -11,6 +11,7 @@ class WatchBottomControls extends StatefulWidget {
   final bool isPlaying;
   final Duration position;
   final Duration duration;
+  final Duration bufferedPosition;
   final double playbackSpeed;
   final int seekStepSeconds;
   final bool isMuted;
@@ -33,6 +34,7 @@ class WatchBottomControls extends StatefulWidget {
     required this.isPlaying,
     required this.position,
     required this.duration,
+    this.bufferedPosition = Duration.zero,
     required this.playbackSpeed,
     this.seekStepSeconds = 10,
     required this.isMuted,
@@ -66,6 +68,9 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
     final totalMs = widget.duration.inMilliseconds;
     final maxMs = totalMs > 0 ? totalMs.toDouble() : 1000.0;
     final currentMs = (_draggingMs ?? widget.position.inMilliseconds.toDouble())
+        .clamp(0.0, maxMs);
+    final bufferedMs = widget.bufferedPosition.inMilliseconds
+        .toDouble()
         .clamp(0.0, maxMs);
     final displayPos = Duration(milliseconds: currentMs.round());
     final activeSlider = _sliderHovered || _draggingMs != null;
@@ -106,7 +111,9 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
                   data: SliderTheme.of(context).copyWith(
                     trackHeight: activeSlider ? 4.8 : 3.0,
                     activeTrackColor: Colors.white,
-                    inactiveTrackColor: Colors.white.withValues(alpha: 0.26),
+                    secondaryActiveTrackColor:
+                        Colors.white.withValues(alpha: 0.50),
+                    inactiveTrackColor: Colors.white.withValues(alpha: 0.24),
                     thumbColor: Colors.white,
                     overlayColor: Colors.white.withValues(alpha: 0.16),
                     thumbShape: RoundSliderThumbShape(
@@ -120,6 +127,7 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
                     height: 36,
                     child: Slider(
                       value: currentMs,
+                      secondaryTrackValue: totalMs > 0 ? bufferedMs : null,
                       min: 0,
                       max: maxMs,
                       onChangeStart: (v) {

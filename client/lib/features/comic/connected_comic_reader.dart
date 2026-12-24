@@ -66,6 +66,7 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
   late final StreamSubscription<FloatingBubbleItem> bubbles;
   late final StreamSubscription<DuoReactionEvent> duoReactions;
   bool promoting = false;
+  bool _syncingHint = false;
   ComicBookKey? requestedBook;
   late ComicMedia selection = widget.media;
   ComicMedia? previousChapter;
@@ -75,6 +76,7 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     final settings = reader.settings;
+    reader.images.configure(preloadAheadPages: settings.preloadAheadPages);
     final comic = comicFromMedia(widget.media, reader.store[widget.media.book]);
     adapter = ComicReaderAdapter(
       comic: widget.hub.findBook(comic) ?? comic,
@@ -94,11 +96,15 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
       coverSinglePage: settings.singleCover,
       showCornerPageBadge:
           widget.showCornerPageBadge ?? settings.showCornerPageBadge,
+      preloadAheadPages: settings.preloadAheadPages,
+      prefetchNextChapter: settings.prefetchNextChapter,
       duoIntimateEffectsEnabled: widget.duoIntimateEffectsEnabled ??
           widget.roomPreferences?.value.duoIntimateEffectsEnabled ??
           true,
       onShowCornerPageBadgeChanged: _saveCornerBadge,
       onPaperThemeChanged: _savePaperTheme,
+      onPreloadAheadPagesChanged: _savePreloadAheadPages,
+      onPrefetchNextChapterChanged: _savePrefetchNextChapter,
       onLayoutChanged: _saveLayout,
       onSendDuoReaction: session.sendDuoReaction,
       onUpdateRoomSettings: session.updateRoomSettings,
@@ -301,6 +307,34 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
     );
   }
 
+  void _savePreloadAheadPages(int pages) {
+    reader.images.configure(preloadAheadPages: pages);
+    unawaited(
+      reader
+          .setPreferences(
+            reader.settings.copyWith(preloadAheadPages: pages),
+          )
+          .catchError((Object error) {
+        _notice('阅读偏好保存失败（${error.runtimeType}）');
+      }),
+    );
+  }
+
+  void _savePrefetchNextChapter(bool enabled) {
+    if (!enabled) {
+      reader.setNextChapterHint(null);
+    }
+    unawaited(
+      reader
+          .setPreferences(
+            reader.settings.copyWith(prefetchNextChapter: enabled),
+          )
+          .catchError((Object error) {
+        _notice('阅读偏好保存失败（${error.runtimeType}）');
+      }),
+    );
+  }
+
   Future<void> _promote(
       {required SessionMode targetMode,
       required String serverUrl,
@@ -381,20 +415,25 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
 
   ComicPageImage _page(ComicPageSource source) {
     final image = reader.images.image(source);
-    final failed = reader.images.error(source) != null;
+    final state = reader.pageState(source.index);
+    final failed = state.isError || reader.images.error(source) != null;
     return ComicPageImage(
-        index: source.index,
-        url: source.url,
-        headers: source.httpHeaders,
-        imageTransform: source.imageTransform,
-        width: source.width ?? image?.width,
-        height: source.height ?? image?.height,
-        isFailed: failed,
-        isLoading: !failed && image == null);
+      index: source.index,
+      url: source.url,
+      headers: source.httpHeaders,
+      imageTransform: source.imageTransform,
+      width: source.width ?? image?.width,
+      height: source.height ?? image?.height,
+      isFailed: failed,
+      isLoading: !failed && image == null,
+      errorMessage: state.errorMessage,
+      loadState: state,
+    );
   }
 
   void _render() {
     final prefs = reader.settings;
+    reader.images.configure(preloadAheadPages: prefs.preloadAheadPages);
     adapter.syncExternalPreferences(
       readingMode: switch (prefs.layout) {
         ComicLayout.strip => ComicReadingMode.webtoon,
@@ -407,6 +446,8 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
       coverSinglePage: prefs.singleCover,
       showCornerPageBadge: prefs.showCornerPageBadge,
       paperTheme: ComicPaperThemePresetMapper.fromPreset(prefs.paperTheme),
+      preloadAheadPages: prefs.preloadAheadPages,
+      prefetchNextChapter: prefs.prefetchNextChapter,
     );
     final current = reader.current;
     final media = session.comic.media ?? selection;
@@ -421,14 +462,36 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
             .firstWhere((c) => c.chapterId == media.position.chapterId);
     final pos = visible ? current!.position : media.position;
     adapter.present(
-        comic: book,
-        chapter: chapter,
-        pages: visible ? reader.pages.map(_page).toList() : const [],
-        page: pos.pageIndex,
-        ratio: pos.viewportRatio,
-        loading: reader.loading && !visible,
-        error: reader.error,
-        generation: visible ? reader.viewportRequest?.generation : null);
+      comic: book,
+      chapter: chapter,
+      pages: visible ? reader.pages.map(_page).toList() : const [],
+      page: pos.pageIndex,
+      ratio: pos.viewportRatio,
+      loading: reader.loading && !visible,
+      error: reader.error,
+      generation: visible ? reader.viewportRequest?.generation : null,
+      nextChapterPrefetchState: reader.nextChapterPrefetchState,
+      prefetchedNextChapterId: reader.prefetchedNextChapterId,
+    );
+    if (!_syncingHint) {
+      final isComicActive = session.isSolo ||
+          session.activeMediaKind == ActiveRoomMediaKind.comic;
+      if (!reader.loading || !prefs.prefetchNextChapter || !isComicActive) {
+        _syncingHint = true;
+        try {
+          final nextChapter = adapter.nextChapter;
+          final hint = visible &&
+                  isComicActive &&
+                  prefs.prefetchNextChapter &&
+                  nextChapter != null
+              ? book.mediaFor(nextChapter, 0)
+              : null;
+          reader.setNextChapterHint(hint);
+        } finally {
+          _syncingHint = false;
+        }
+      }
+    }
     if (visible && requestedBook != media.book) {
       requestedBook = media.book;
       if (entry == null || entry.chapters.isEmpty) unawaited(_loadDetail(book));
@@ -445,6 +508,10 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
   }
 
   void _sync() {
+    if (!session.isSolo &&
+        session.activeMediaKind != ActiveRoomMediaKind.comic) {
+      reader.setNextChapterHint(null);
+    }
     final comic = session.comic;
     final next = comic.media;
     if (next == null) {
@@ -541,6 +608,7 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
     reader.removeListener(_render);
     reader.images.removeListener(_render);
     reader.onViewportRequested = null;
+    reader.setNextChapterHint(null);
     reader.cancelPending();
     unawaited(reader.flush());
     adapter.dispose();

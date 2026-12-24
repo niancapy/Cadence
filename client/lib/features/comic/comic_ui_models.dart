@@ -1,4 +1,5 @@
-import '../../core/comic/comic_models.dart' show ComicPaperPreset;
+import '../../core/comic/comic_models.dart'
+    show ComicPageLoadPhase, ComicPageLoadState, ComicPaperPreset;
 import '../../core/plugin/plugin_image_transform.dart';
 import '../../core/plugin/plugin_models.dart'
     show ComicChapter, inheritedCoverTransform;
@@ -360,6 +361,7 @@ class ComicPageImage {
   final bool isLoading;
   final bool isFailed;
   final String? errorMessage;
+  final ComicPageLoadState? loadState;
 
   const ComicPageImage({
     required this.index,
@@ -373,7 +375,22 @@ class ComicPageImage {
     this.isLoading = false,
     this.isFailed = false,
     this.errorMessage,
+    this.loadState,
   });
+
+  ComicPageLoadPhase get effectiveLoadPhase =>
+      loadState?.phase ??
+      (isFailed
+          ? ComicPageLoadPhase.error
+          : (isLoading
+              ? ComicPageLoadPhase.downloading
+              : ComicPageLoadPhase.ready));
+
+  double? get loadProgress => loadState?.progress;
+
+  int get loadAttempt => loadState?.attempt ?? 0;
+
+  String? get effectiveErrorMessage => errorMessage ?? loadState?.errorMessage;
 
   double get aspectRatio {
     final w = width;
@@ -395,6 +412,8 @@ class ComicPageImage {
     bool? isFailed,
     String? errorMessage,
     bool clearError = false,
+    ComicPageLoadState? loadState,
+    bool clearLoadState = false,
   }) {
     return ComicPageImage(
       index: index,
@@ -408,6 +427,7 @@ class ComicPageImage {
       isLoading: isLoading ?? this.isLoading,
       isFailed: isFailed ?? this.isFailed,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      loadState: clearLoadState ? null : (loadState ?? this.loadState),
     );
   }
 }

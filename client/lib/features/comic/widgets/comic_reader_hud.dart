@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import '../../../core/comic/comic_models.dart' show ComicPreferences;
 import '../../../core/protocol/ws_models.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
@@ -830,6 +833,88 @@ class ComicReaderBottomBar extends StatelessWidget {
           )
         : null;
 
+    final nextChapter = adapter.nextChapter;
+    final nearChapterEnd = total > 0 && current >= math.max(0, total - 2);
+    final showNextChapterReady =
+        nextChapter != null &&
+        adapter.isNextChapterPrefetched &&
+        nearChapterEnd;
+    final canAdvanceNextChapter = sync.isSolo || sync.canControlRoom;
+    final nextChapterLabel = nextChapter != null
+        ? adapter.comic.chapterDisplayTitle(nextChapter)
+        : '';
+
+    final nextChapterReadyBanner = showNextChapterReady
+        ? ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 340),
+            child: canAdvanceNextChapter
+                ? FilledButton.tonalIcon(
+                    key: const ValueKey('comic_next_chapter_ready_banner'),
+                    onPressed: onNextChapter,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: hudBg,
+                      foregroundColor: colorScheme.onSurface,
+                      minimumSize: isCompactHeight ? const Size(0, 34) : null,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: isCompactHeight ? 6 : 9,
+                      ),
+                      tapTargetSize: isCompactHeight
+                          ? MaterialTapTargetSize.shrinkWrap
+                          : null,
+                      side: BorderSide(
+                        color: colorScheme.primary.withValues(alpha: 0.42),
+                      ),
+                    ),
+                    icon: Icon(
+                      Icons.bolt_rounded,
+                      size: 16,
+                      color: colorScheme.primary,
+                    ),
+                    label: Text(
+                      '下一话已就绪 · $nextChapterLabel',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  )
+                : Container(
+                    key: const ValueKey('comic_next_chapter_ready_banner'),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: isCompactHeight ? 5 : 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: hudBg,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: CadenceHudSurface.subtleBorder(colorScheme),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.bolt_rounded,
+                          size: 15,
+                          color: colorScheme.primary,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            '下一话已预热 · $nextChapterLabel',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+          )
+        : null;
+
     return SafeArea(
       top: false,
       child: Padding(
@@ -843,7 +928,9 @@ class ComicReaderBottomBar extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (isCompactHeight) ...[
-              if (returnLeaderBtn != null || returnOriginBtn != null)
+              if (returnLeaderBtn != null ||
+                  returnOriginBtn != null ||
+                  nextChapterReadyBanner != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),
                   child: Wrap(
@@ -853,6 +940,8 @@ class ComicReaderBottomBar extends StatelessWidget {
                     children: [
                       if (returnLeaderBtn != null) returnLeaderBtn,
                       if (returnOriginBtn != null) returnOriginBtn,
+                      if (nextChapterReadyBanner != null)
+                        nextChapterReadyBanner,
                     ],
                   ),
                 ),
@@ -866,6 +955,11 @@ class ComicReaderBottomBar extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: returnOriginBtn,
+                ),
+              if (nextChapterReadyBanner != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: nextChapterReadyBanner,
                 ),
             ],
             AnimatedSlide(
@@ -1822,6 +1916,34 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
             ),
           ],
         ],
+        const SizedBox(height: 20),
+        Text('预加载与缓存', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<int>(
+            key: const ValueKey('comic_drawer_preload_ahead_segmented'),
+            showSelectedIcon: false,
+            segments: [
+              for (final count in ComicPreferences.supportedPreloadAheadPages)
+                ButtonSegment<int>(
+                  value: count,
+                  label: Text('$count 页'),
+                ),
+            ],
+            selected: {adapter.preloadAheadPages},
+            onSelectionChanged: (sel) => adapter.setPreloadAheadPages(sel.first),
+          ),
+        ),
+        const SizedBox(height: 8),
+        SwitchListTile(
+          key: const ValueKey('comic_drawer_prefetch_next_switch'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('自动预取下一话'),
+          subtitle: const Text('接近末页时后台预热下一话前几页'),
+          value: adapter.prefetchNextChapter,
+          onChanged: adapter.setPrefetchNextChapter,
+        ),
       ],
     );
   }

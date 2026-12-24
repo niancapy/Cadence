@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 
+import '../../core/comic/comic_models.dart' show ComicPageLoadPhase;
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../plugins/widgets/plugin_network_image.dart';
@@ -401,20 +403,29 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                 child: Scaffold(
                   key: const ValueKey('comic_reader_page'),
                   backgroundColor: paperBg,
-                  body: Stack(
-                    children: [
-                      // RED LINE 1: Persistent reader canvas stays in this exact
-                      // tree position across mode/theme/drawer/layout transitions.
-                      Positioned.fill(
-                        child: AnimatedPadding(
-                          duration: CadenceTokens.modeTransitionDuration,
-                          curve: CadenceTokens.modeTransitionCurve,
-                          padding: EdgeInsets.only(
-                            right: showDesktopDrawer ? 340 : 0,
+                  body: LayoutBuilder(
+                    builder: (context, viewportConstraints) {
+                      final tinyViewport =
+                          viewportConstraints.maxWidth < 260 ||
+                          viewportConstraints.maxHeight < 120;
+                      return Stack(
+                        children: [
+                          // RED LINE 1: Persistent reader canvas stays in this exact
+                          // tree position across mode/theme/drawer/layout transitions.
+                          Positioned.fill(
+                            child: AnimatedPadding(
+                              duration: CadenceTokens.modeTransitionDuration,
+                              curve: CadenceTokens.modeTransitionCurve,
+                              padding: EdgeInsets.only(
+                                right: !tinyViewport && showDesktopDrawer
+                                    ? 340
+                                    : 0,
+                              ),
+                              child: _persistentCanvas,
+                            ),
                           ),
-                          child: _persistentCanvas,
-                        ),
-                      ),
+
+                          if (!tinyViewport) ...[
 
                       // Minimal corner page micro badge when HUD is hidden
                       if (!_hudVisible &&
@@ -588,7 +599,10 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                             },
                           ),
                         ),
-                    ],
+                          ],
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),
@@ -805,6 +819,9 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
+        if (constraints.maxWidth < 260 || constraints.maxHeight < 120) {
+          return const SizedBox.shrink();
+        }
         final isWide = constraints.maxWidth >= 900;
         final effectiveMode =
             adapter.readingMode == ComicReadingMode.doublePage && !isWide
@@ -870,6 +887,7 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
         },
         child: ListView.builder(
           controller: _webtoonScrollCtrl,
+          scrollCacheExtent: const ScrollCacheExtent.viewport(1.2),
           padding: EdgeInsets.only(
               top: 72, bottom: math.max(72, constraints.maxHeight - 72)),
           itemCount: adapter.pages.length,
@@ -995,9 +1013,9 @@ class _PersistentComicCanvasState extends State<_PersistentComicCanvas> {
   }
 }
 
-/// Renders one comic page with independent loading/error states, pin placement
-/// hit-testing, and [ComicPinBubbleLayer].
-class _ComicPageTile extends StatelessWidget {
+/// Renders one comic page with independent loading/error states, 150ms fade-in
+/// on first ready frame, pin placement hit-testing, and [ComicPinBubbleLayer].
+class _ComicPageTile extends StatefulWidget {
   final ComicPageImage page;
   final ComicReaderAdapter adapter;
   final bool fitHeight;
@@ -1013,56 +1031,178 @@ class _ComicPageTile extends StatelessWidget {
     this.fitHeight = false,
   });
 
+  @override
+  State<_ComicPageTile> createState() => _ComicPageTileState();
+}
+
+class _ComicPageTileState extends State<_ComicPageTile> {
+  ui.Image? _lastImage;
+  bool _animateFirstReady = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastImage = widget.adapter.imageForPage?.call(widget.page.index);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ComicPageTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final currentImage = widget.adapter.imageForPage?.call(widget.page.index);
+    if (oldWidget.page.index != widget.page.index) {
+      _lastImage = currentImage;
+      _animateFirstReady = false;
+      return;
+    }
+    if (_lastImage == null && currentImage != null) {
+      _animateFirstReady = true;
+    } else if (currentImage == null) {
+      _animateFirstReady = false;
+    }
+    _lastImage = currentImage;
+  }
+
   void _emitPinAtLocalPosition(Offset localPosition, Size boxSize) {
     if (boxSize.width <= 0 || boxSize.height <= 0) return;
     final normX = (localPosition.dx / boxSize.width).clamp(0.0, 1.0);
     final normY = (localPosition.dy / boxSize.height).clamp(0.0, 1.0);
-    onRequestPinComposer(page.index, normX, normY);
+    widget.onRequestPinComposer(widget.page.index, normX, normY);
+  }
+
+  Widget _buildLoadingPlaceholder(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final page = widget.page;
+    final phase = page.effectiveLoadPhase;
+    final progress = page.loadProgress;
+    final attempt = page.loadAttempt;
+    final hasDeterminateProgress = phase == ComicPageLoadPhase.downloading &&
+        progress != null &&
+        progress.isFinite &&
+        progress > 0 &&
+        progress <= 1.0;
+    final percent = hasDeterminateProgress
+        ? (progress.clamp(0.0, 1.0) * 100).round()
+        : null;
+    final statusLabel = switch (phase) {
+      ComicPageLoadPhase.idle || ComicPageLoadPhase.queued => '排队加载中…',
+      ComicPageLoadPhase.decoding => '解码渲染中…',
+      ComicPageLoadPhase.downloading =>
+        attempt > 0 ? '重连下载中（第 ${attempt + 1} 次）…' : '下载中…',
+      _ => '加载中…',
+    };
+
+    return DecoratedBox(
+      key: ValueKey('comic_page_loading_${page.index}'),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (hasDeterminateProgress)
+                SizedBox(
+                  width: 46,
+                  height: 46,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      CircularProgressIndicator(
+                        key: ValueKey('comic_page_progress_${page.index}'),
+                        value: progress.clamp(0.0, 1.0),
+                        strokeWidth: 2.8,
+                        backgroundColor: colorScheme.surfaceContainerHighest,
+                      ),
+                      Text(
+                        '$percent%',
+                        style: CadenceTypography.tabular(
+                          (theme.textTheme.labelSmall ?? const TextStyle())
+                              .copyWith(
+                            color: colorScheme.onSurface,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 10.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(
+                    key: ValueKey('comic_page_progress_${page.index}'),
+                    strokeWidth: 2.2,
+                  ),
+                ),
+              const SizedBox(height: 10),
+              Text(
+                '第 ${page.index + 1} 页',
+                style: CadenceTypography.tabular(
+                  (theme.textTheme.labelMedium ?? const TextStyle()).copyWith(
+                    color: colorScheme.onSurface,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                statusLabel,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final page = widget.page;
+    final adapter = widget.adapter;
     final bubbles = adapter.bubblesForPage(page.index);
 
     final Widget pageContent;
     final image = adapter.imageForPage?.call(page.index);
     if (image != null) {
-      pageContent = RawImage(image: image, fit: BoxFit.contain);
-    } else if (page.isLoading) {
-      pageContent = DecoratedBox(
-        decoration: BoxDecoration(
-          color: colorScheme.surfaceContainer,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(
-                width: 22,
-                height: 22,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                '第 ${page.index + 1} 页',
-                style: CadenceTypography.tabular(
-                  theme.textTheme.labelSmall ?? const TextStyle(),
+      final rawImage = RawImage(image: image, fit: BoxFit.contain);
+      pageContent = _animateFirstReady
+          ? Stack(
+              fit: StackFit.expand,
+              children: [
+                ColoredBox(color: colorScheme.surfaceContainerLow),
+                TweenAnimationBuilder<double>(
+                  key: ValueKey(
+                    'comic_page_fade_${page.index}_${identityHashCode(image)}',
+                  ),
+                  tween: Tween<double>(begin: 0.0, end: 1.0),
+                  duration: const Duration(milliseconds: 150),
+                  curve: Curves.easeOut,
+                  builder: (_, opacity, child) =>
+                      Opacity(opacity: opacity, child: child),
+                  child: rawImage,
                 ),
-              ),
-            ],
-          ),
-        ),
-      );
+              ],
+            )
+          : rawImage;
+    } else if (page.isLoading) {
+      pageContent = _buildLoadingPlaceholder(context);
     } else if (page.isFailed) {
       pageContent = DecoratedBox(
         key: ValueKey('comic_page_failed_${page.index}'),
         decoration: BoxDecoration(
           color: colorScheme.surfaceContainerLow,
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: colorScheme.outlineVariant),
         ),
         child: Center(
           child: Padding(
@@ -1082,15 +1222,20 @@ class _ComicPageTile extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  page.errorMessage ?? '该页图源暂时受限，可尝试重试或切换线路',
+                  page.effectiveErrorMessage ?? '该页图源暂时受限，可尝试重试或切换线路',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
                 ),
                 const SizedBox(height: 12),
-                FilledButton.tonal(
+                FilledButton.tonalIcon(
                   key: ValueKey('comic_page_retry_btn_${page.index}'),
                   onPressed: () => adapter.retrySinglePage(page.index),
-                  child: const Text('重新加载此页'),
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: const Text('重试'),
                 ),
               ],
             ),
@@ -1101,7 +1246,7 @@ class _ComicPageTile extends StatelessWidget {
       pageContent = _buildDemoOrNetworkArtwork(context);
     }
 
-    if (!fitHeight &&
+    if (!widget.fitHeight &&
         (page.isFailed || (adapter.imageForPage == null && page.isLoading))) {
       return SizedBox(
         width: double.infinity,
@@ -1125,7 +1270,7 @@ class _ComicPageTile extends StatelessWidget {
                 ? null
                 : (details) =>
                     _emitPinAtLocalPosition(details.localPosition, boxSize),
-            onTapUp: !adapter.syncState.isSolo && isPinPlacementActive()
+            onTapUp: !adapter.syncState.isSolo && widget.isPinPlacementActive()
                 ? (details) =>
                     _emitPinAtLocalPosition(details.localPosition, boxSize)
                 : null,
@@ -1148,6 +1293,8 @@ class _ComicPageTile extends StatelessWidget {
   Widget _buildDemoOrNetworkArtwork(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final page = widget.page;
+    final adapter = widget.adapter;
     final isDarkPaper = adapter.paperTheme.isDarkSurface(colorScheme);
     final cardBg =
         isDarkPaper ? const Color(0xFF1A1D24) : const Color(0xFFFFFFFF);

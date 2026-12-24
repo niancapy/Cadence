@@ -111,13 +111,13 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
         return '$themeLabel · 网格${widget.gridDensity.label}';
       case SettingsCategory.videoPlayback:
         final v = widget.videoPreferences.value;
-        return '${v.defaultSpeed}x 倍速 · 快进 ${v.seekStepSeconds}s';
+        return '${v.defaultSpeed}x · 快进 ${v.seekStepSeconds}s · ${v.bufferProfile.label}缓冲';
       case SettingsCategory.comicReading:
         final c = widget.comicPreferences;
         final modeLabel = _readingModeFromLayout(c.layout).label;
         final paperLabel =
             ComicPaperThemePresetMapper.fromPreset(c.paperTheme).label;
-        return '$modeLabel · $paperLabel';
+        return '$modeLabel · $paperLabel · 预载 ${c.preloadAheadPages} 页';
       case SettingsCategory.roomsConnection:
         final server = widget.effectiveServerUrl.trim().isEmpty
             ? '未配置服务器'
@@ -151,13 +151,20 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _mergedListenable,
-      builder: (context, _) {
-        if (widget.isDesktop) {
-          return _buildDesktopSplit(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 260 || constraints.maxHeight < 120) {
+          return const SizedBox.shrink();
         }
-        return _buildMobileCategoryList(context);
+        return AnimatedBuilder(
+          animation: _mergedListenable,
+          builder: (context, _) {
+            if (widget.isDesktop) {
+              return _buildDesktopSplit(context);
+            }
+            return _buildMobileCategoryList(context);
+          },
+        );
       },
     );
   }
@@ -528,6 +535,62 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
               value: prefs.autoHideHud,
               onChanged: (v) => update(prefs.copyWith(autoHideHud: v)),
             ),
+            const Divider(height: 1, indent: 16, endIndent: 16),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('视频缓冲策略', style: theme.textTheme.titleSmall),
+                  const SizedBox(height: 4),
+                  Text(
+                    '按内存预算调节前向预读（省流 / 均衡默认 / 流畅大缓存），切换即时生效',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<VideoBufferProfile>(
+                      key: const ValueKey(
+                        'settings_video_buffer_profile_segmented',
+                      ),
+                      showSelectedIcon: false,
+                      segments: [
+                        for (final profile in VideoBufferProfile.values)
+                          ButtonSegment<VideoBufferProfile>(
+                            value: profile,
+                            label: Text(
+                              profile.label,
+                              key: ValueKey(
+                                'settings_video_buffer_${profile.name}',
+                              ),
+                            ),
+                          ),
+                      ],
+                      selected: {prefs.bufferProfile},
+                      onSelectionChanged: (sel) =>
+                          update(prefs.copyWith(bufferProfile: sel.first)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1, indent: 16, endIndent: 16),
+            SwitchListTile(
+              key: const ValueKey('settings_video_preload_next_switch'),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 2,
+              ),
+              secondary: const Icon(Icons.bolt_rounded),
+              title: const Text('自动预解析下一集'),
+              subtitle: const Text('临近尾声时静默预解同线路下一集流地址，切集更快'),
+              value: prefs.preloadNextEpisode,
+              onChanged: (v) =>
+                  update(prefs.copyWith(preloadNextEpisode: v)),
+            ),
           ],
         ),
         const SizedBox(height: 14),
@@ -743,6 +806,64 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
               value: prefs.showCornerPageBadge,
               onChanged: (v) => widget.onComicPreferencesChanged(
                 prefs.copyWith(showCornerPageBadge: v),
+              ),
+            ),
+            const Divider(height: 1, indent: 16, endIndent: 16),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('向后预加载页数', style: theme.textTheme.titleSmall),
+                  const SizedBox(height: 4),
+                  Text(
+                    '翻页时提前在后台下载后续页图，与阅读器内设置双向实时同步',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<int>(
+                      key: const ValueKey(
+                        'settings_comic_preload_ahead_segmented',
+                      ),
+                      showSelectedIcon: false,
+                      segments: [
+                        for (final count
+                            in ComicPreferences.supportedPreloadAheadPages)
+                          ButtonSegment<int>(
+                            value: count,
+                            label: Text(
+                              '$count 页',
+                              key: ValueKey('settings_comic_preload_$count'),
+                            ),
+                          ),
+                      ],
+                      selected: {prefs.preloadAheadPages},
+                      onSelectionChanged: (sel) =>
+                          widget.onComicPreferencesChanged(
+                        prefs.copyWith(preloadAheadPages: sel.first),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1, indent: 16, endIndent: 16),
+            SwitchListTile(
+              key: const ValueKey('settings_comic_prefetch_next_switch'),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 2,
+              ),
+              secondary: const Icon(Icons.fast_forward_rounded),
+              title: const Text('自动预取下一话'),
+              subtitle: const Text('读至当前话末页附近时后台预热下一话前几页'),
+              value: prefs.prefetchNextChapter,
+              onChanged: (v) => widget.onComicPreferencesChanged(
+                prefs.copyWith(prefetchNextChapter: v),
               ),
             ),
           ],
@@ -1064,25 +1185,32 @@ class _MobileSettingsSubPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(category.title)),
-      body: AnimatedBuilder(
-        animation: refreshListenable,
-        builder: (context, _) {
-          final extraBottom = cadenceExtraBottomClearance(
-            context,
-            includeKeyboard: false,
-          );
-          return SafeArea(
-            top: false,
-            child: SingleChildScrollView(
-              key: ValueKey('settings_subpage_${category.keyName}'),
-              padding: EdgeInsets.fromLTRB(16, 12, 16, 28 + extraBottom),
-              child: bodyBuilder(context),
-            ),
-          );
-        },
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 260 || constraints.maxHeight < 120) {
+          return const SizedBox.shrink();
+        }
+        return Scaffold(
+          appBar: AppBar(title: Text(category.title)),
+          body: AnimatedBuilder(
+            animation: refreshListenable,
+            builder: (context, _) {
+              final extraBottom = cadenceExtraBottomClearance(
+                context,
+                includeKeyboard: false,
+              );
+              return SafeArea(
+                top: false,
+                child: SingleChildScrollView(
+                  key: ValueKey('settings_subpage_${category.keyName}'),
+                  padding: EdgeInsets.fromLTRB(16, 12, 16, 28 + extraBottom),
+                  child: bodyBuilder(context),
+                ),
+              );
+            },
+          ),
+        );
+      },
     );
   }
 }

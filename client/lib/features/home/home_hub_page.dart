@@ -270,7 +270,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
       a.fit == b.fit &&
       a.singleCover == b.singleCover &&
       a.showCornerPageBadge == b.showCornerPageBadge &&
-      a.paperTheme == b.paperTheme;
+      a.paperTheme == b.paperTheme &&
+      a.preloadAheadPages == b.preloadAheadPages &&
+      a.prefetchNextChapter == b.prefetchNextChapter;
 
   void _onLocalComicChanged() {
     if (!mounted) return;
@@ -1453,6 +1455,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
           ComicPaperThemePresetMapper.fromPreset(comicPrefs.paperTheme),
       coverSinglePage: comicPrefs.singleCover,
       showCornerPageBadge: comicPrefs.showCornerPageBadge,
+      preloadAheadPages: comicPrefs.preloadAheadPages,
+      prefetchNextChapter: comicPrefs.prefetchNextChapter,
       duoIntimateEffectsEnabled:
           _roomPreferences.value.duoIntimateEffectsEnabled,
       onShowCornerPageBadgeChanged: (v) => unawaited(
@@ -1463,6 +1467,16 @@ class _HomeHubPageState extends State<HomeHubPage> {
       onPaperThemeChanged: (theme) => unawaited(
         _updateComicPreferences(
           _effectiveComicPreferences.copyWith(paperTheme: theme.toPreset()),
+        ),
+      ),
+      onPreloadAheadPagesChanged: (pages) => unawaited(
+        _updateComicPreferences(
+          _effectiveComicPreferences.copyWith(preloadAheadPages: pages),
+        ),
+      ),
+      onPrefetchNextChapterChanged: (enabled) => unawaited(
+        _updateComicPreferences(
+          _effectiveComicPreferences.copyWith(prefetchNextChapter: enabled),
         ),
       ),
       onUserViewportChanged: (chId, pageIdx, ratio) {
