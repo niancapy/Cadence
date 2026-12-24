@@ -936,8 +936,8 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
                 ),
                 leading: const Icon(Icons.menu_book_outlined),
                 title: Text(
-                  chapter.title,
-                  maxLines: 1,
+                  chapter.displayTitle,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: chapter.pageCount != null

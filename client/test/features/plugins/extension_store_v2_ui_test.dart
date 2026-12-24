@@ -1285,5 +1285,102 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+        'ExtensionBrowsePage renders non-empty comic titles inside card bounds in light/dark themes with and without cover across 4 viewports + 10x10 warm-up recovery',
+        (tester) async {
+      const plugin = PluginManifest(
+        id: 'kei.zh.zerobyw',
+        name: 'zero搬运网',
+        version: '1.6.2',
+        type: 'comic',
+        repoUrl: _v2RepoUrl,
+        schemaVersion: 2,
+        lang: 'zh',
+        capabilities: ['popular', 'latest', 'search', 'detail', 'pages'],
+      );
+      const items = [
+        MediaSearchItem(
+          mediaId: 'k1:cover1',
+          title: '离去者日渐疏远',
+          cover: 'https://img.example/cover1.jpg',
+        ),
+        MediaSearchItem(
+          mediaId: 'k1:nocover2',
+          title: '描绘直至生命尽头',
+          cover: '',
+        ),
+      ];
+      final hub = PluginHubController(
+        onListCatalogPlugins: () async => [plugin],
+        onListInstalledPlugins: () async => [plugin],
+        onBrowsePopular: (_, {int page = 1}) async =>
+            const MediaPageResult(items: items, hasNextPage: false),
+        onBrowseLatest: (_, {int page = 1}) async =>
+            const MediaPageResult(items: items, hasNextPage: false),
+      );
+      addTearDown(() {
+        hub.dispose();
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      await hub.loadSavedRepositories();
+
+      final errors = <FlutterErrorDetails>[];
+      final oldHandler = FlutterError.onError;
+      FlutterError.onError = errors.add;
+      addTearDown(() => FlutterError.onError = oldHandler);
+
+      for (final isDark in [false, true]) {
+        for (final size in const [
+          Size(10, 10),
+          Size(390, 844),
+          Size(844, 390),
+          Size(768, 1024),
+          Size(1280, 800),
+        ]) {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: isDark
+                  ? buildCadenceDarkTheme(SessionMode.solo)
+                  : buildCadenceLightTheme(SessionMode.solo),
+              home: ExtensionBrowsePage(
+                plugin: plugin,
+                pluginHub: hub,
+                onPlayEpisode: (_, __) {},
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          if (size.width >= 260 && size.height >= 120) {
+            for (final item in items) {
+              final cardFinder = find.byKey(
+                ValueKey(
+                  'extension_browse_item_${plugin.repoUrl}::${plugin.id}::${item.mediaId}',
+                ),
+              );
+              final titleFinder = find.descendant(
+                of: cardFinder,
+                matching: find.text(item.title),
+              );
+              expect(cardFinder, findsOneWidget);
+              expect(titleFinder, findsOneWidget);
+              final cardRect = tester.getRect(cardFinder);
+              final titleRect = tester.getRect(titleFinder);
+              expect(titleRect.width, greaterThan(0));
+              expect(titleRect.height, greaterThan(0));
+              expect(titleRect.left, greaterThanOrEqualTo(cardRect.left));
+              expect(titleRect.right, lessThanOrEqualTo(cardRect.right + 0.5));
+              expect(titleRect.top, greaterThanOrEqualTo(cardRect.top));
+              expect(titleRect.bottom, lessThanOrEqualTo(cardRect.bottom + 0.5));
+            }
+          }
+        }
+      }
+      expect(errors, isEmpty, reason: 'Unexpected layout errors: $errors');
+    });
   });
 }

@@ -103,6 +103,34 @@ class ComicChapterItem {
     this.updatedAtMs,
   });
 
+  static final RegExp _bareNumberPattern = RegExp(
+    r'^\d+(?:\.\d+)?(?:\s*[-~～]\s*\d+(?:\.\d+)?)?$',
+  );
+  static final RegExp _hasChapterNumberPattern = RegExp(
+    r'(?:第\s*[\d一二三四五六七八九十百千万零〇两兩]|^\d+(?:\.\d+)?\s*(?:话|話|卷|回|章|集|册|冊|部|篇|折|期|季|番外|[.、:：\-\s])|^(?:ch(?:apter)?|ep(?:isode)?|vol(?:ume)?|part|page|no|prolog(?:ue)?|oneshot)\b|^#\s*\d)',
+    caseSensitive: false,
+  );
+
+  /// User-facing chapter label formatted for clear, consistent readability:
+  /// - Blank titles fall back to `第 N 话`
+  /// - Bare numeric/range titles (e.g. `1`, `8-12` from zerobyw) render as `第 1 话` / `第 8-12 话`
+  /// - Titles already carrying chapter/volume numbering render verbatim without duplication
+  /// - Title-only labels without numbering render as `第 N 话 · <title>`
+  String get displayTitle {
+    final trimmed = title.trim();
+    final ordinal = index >= 0 ? index + 1 : 1;
+    if (trimmed.isEmpty) {
+      return '第 $ordinal 话';
+    }
+    if (_bareNumberPattern.hasMatch(trimmed)) {
+      return '第 $trimmed 话';
+    }
+    if (_hasChapterNumberPattern.hasMatch(trimmed)) {
+      return trimmed;
+    }
+    return '第 $ordinal 话 · $trimmed';
+  }
+
   /// Formats [updatedAtMs] as `YYYY-MM-DD`, returning null when omitted.
   String? get formattedUpdatedAt {
     final ms = updatedAtMs;

@@ -2806,7 +2806,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     ComicShelfEntry comic, {
     bool showTypeBadge = false,
   }) {
-    final chapterTitle = comic.resumeChapter?.title ?? '继续阅读';
+    final chapterTitle = comic.resumeChapter?.displayTitle ?? '继续阅读';
     final pageText = comic.lastPageTotal > 0
         ? '${comic.lastPageIndex + 1}/${comic.lastPageTotal} 页'
         : '第 ${comic.lastPageIndex + 1} 页';

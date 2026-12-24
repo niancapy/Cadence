@@ -14,6 +14,7 @@ import 'package:cadence_client/features/comic/comic_reader_adapter.dart';
 import 'package:cadence_client/features/comic/comic_reader_page.dart';
 import 'package:cadence_client/features/comic/comic_ui_models.dart';
 import 'package:cadence_client/features/comic/widgets/comic_pin_bubble_layer.dart';
+import 'package:cadence_client/features/comic/widgets/comic_shelf_section.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
@@ -1384,6 +1385,258 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('comic_promote_duo_btn')), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    test('ComicChapterItem.displayTitle formats bare numbers, blank titles, numbered titles, and title-only labels', () {
+      expect(
+        const ComicChapterItem(chapterId: 'z1', title: '1', index: 0).displayTitle,
+        '第 1 话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'z2', title: '12.5', index: 11).displayTitle,
+        '第 12.5 话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'z3', title: '8-12', index: 7).displayTitle,
+        '第 8-12 话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'empty', title: '   ', index: 2).displayTitle,
+        '第 3 话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'full1', title: '第1话 启程', index: 0).displayTitle,
+        '第1话 启程',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'full2', title: '第 05 话 · 写给明天的明信片', index: 4).displayTitle,
+        '第 05 话 · 写给明天的明信片',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'vol1', title: '第23卷', index: 0).displayTitle,
+        '第23卷',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'vol2', title: '22卷增页', index: 1).displayTitle,
+        '22卷增页',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'cn_num', title: '第二话 归途', index: 1).displayTitle,
+        '第二话 归途',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'en1', title: 'Chapter 12 - Storm', index: 11).displayTitle,
+        'Chapter 12 - Storm',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'plain1', title: '启航', index: 0).displayTitle,
+        '第 1 话 · 启航',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'plain2', title: '神秘的开始', index: 3).displayTitle,
+        '第 4 话 · 神秘的开始',
+      );
+    });
+
+    testWidgets(
+        'ComicDetailPage renders complete readable chapter titles across bare-number, blank, title-only, and numbered chapters in light/dark themes and 4 viewports + 10x10 warm-up recovery',
+        (tester) async {
+      final comic = ComicShelfEntry(
+        pluginId: 'kei.zh.zerobyw',
+        repoUrl: 'https://repo.example/index.v2.json',
+        mediaId: 'k1:demo',
+        title: '从异世界归来的大叔在末世开无双',
+        author: '示例作者',
+        sourceLabel: 'zero搬运网',
+        lastChapterId: 'ch_2',
+        lastPageIndex: 3,
+        lastPageTotal: 12,
+        readChapterIds: const {'ch_1'},
+        chapters: const [
+          ComicChapterItem(chapterId: 'ch_1', title: '1', index: 0),
+          ComicChapterItem(chapterId: 'ch_2', title: '8-12', index: 1),
+          ComicChapterItem(chapterId: 'ch_3', title: '', index: 2),
+          ComicChapterItem(chapterId: 'ch_4', title: '神秘的开始', index: 3),
+          ComicChapterItem(chapterId: 'ch_5', title: '第5话 终点回响', index: 4),
+          ComicChapterItem(chapterId: 'ch_6', title: '第23卷 终章', index: 5),
+        ],
+      );
+
+      final expectedLabels = <String, String>{
+        'ch_1': '第 1 话',
+        'ch_2': '第 8-12 话',
+        'ch_3': '第 3 话',
+        'ch_4': '第 4 话 · 神秘的开始',
+        'ch_5': '第5话 终点回响',
+        'ch_6': '第23卷 终章',
+      };
+
+      for (final isDark in [false, true]) {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        final hub = ComicHubController(initialComics: [comic]);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: isDark
+                ? buildCadenceDarkTheme(SessionMode.solo)
+                : buildCadenceLightTheme(SessionMode.solo),
+            home: ComicDetailPage(
+              key: ValueKey('detail_$isDark'),
+              comic: comic,
+              hubController: hub,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        for (final entry in expectedLabels.entries) {
+          final rowFinder = find.byKey(ValueKey('comic_chapter_row_${entry.key}'));
+          final titleFinder = find.byKey(ValueKey('comic_chapter_title_${entry.key}'));
+          expect(rowFinder, findsOneWidget);
+          expect(titleFinder, findsOneWidget);
+          final textWidget = tester.widget<Text>(titleFinder);
+          expect(textWidget.data, entry.value);
+          final rowRect = tester.getRect(rowFinder);
+          final titleRect = tester.getRect(titleFinder);
+          expect(titleRect.width, greaterThan(0));
+          expect(titleRect.height, greaterThan(0));
+          expect(titleRect.left, greaterThanOrEqualTo(rowRect.left));
+          expect(titleRect.right, lessThanOrEqualTo(rowRect.right + 0.5));
+          expect(titleRect.top, greaterThanOrEqualTo(rowRect.top));
+          expect(titleRect.bottom, lessThanOrEqualTo(rowRect.bottom + 0.5));
+        }
+
+        // Read/unread dimming + resume highlight preserved
+        final readColor = tester
+            .widget<Text>(find.byKey(const ValueKey('comic_chapter_title_ch_1')))
+            .style
+            ?.color;
+        final unreadColor = tester
+            .widget<Text>(find.byKey(const ValueKey('comic_chapter_title_ch_5')))
+            .style
+            ?.color;
+        expect(readColor, isNot(unreadColor));
+        expect(find.text('继续阅读 第 8-12 话'), findsOneWidget);
+
+        // Chapter filter matches formatted displayTitle
+        await tester.enterText(
+          find.byKey(const ValueKey('comic_detail_chapter_filter')),
+          '神秘的开始',
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('comic_chapter_row_ch_4')), findsOneWidget);
+        expect(find.byKey(const ValueKey('comic_chapter_row_ch_1')), findsNothing);
+
+        hub.dispose();
+      }
+
+      // 4 viewports + 0x0 / 10x10 warm-up recovery with zero RenderFlex overflow
+      final errors = <FlutterErrorDetails>[];
+      final oldHandler = FlutterError.onError;
+      FlutterError.onError = errors.add;
+      addTearDown(() {
+        FlutterError.onError = oldHandler;
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      for (final size in const [
+        Size(0, 0),
+        Size(10, 10),
+        Size(390, 844),
+        Size(844, 390),
+        Size(768, 1024),
+        Size(1280, 800),
+      ]) {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildCadenceLightTheme(SessionMode.solo),
+            home: ComicDetailPage(comic: comic),
+          ),
+        );
+        await tester.pumpAndSettle();
+        if (size.width >= 260 && size.height >= 120) {
+          expect(find.text('第23卷 终章'), findsOneWidget);
+        }
+      }
+      expect(errors, isEmpty, reason: 'Unexpected layout errors: $errors');
+    });
+
+    testWidgets(
+        'ComicShelfSection renders visible comic card titles inside card bounds in light/dark themes with and without cover',
+        (tester) async {
+      final comics = [
+        const ComicShelfEntry(
+          pluginId: 'kei.zh.zerobyw',
+          repoUrl: 'https://repo.example/index.v2.json',
+          mediaId: 'with_cover',
+          title: '离去者日渐疏远',
+          coverUrl: 'https://img.example/cover1.jpg',
+          isFavorited: true,
+        ),
+        const ComicShelfEntry(
+          pluginId: 'kei.zh.zerobyw',
+          repoUrl: 'https://repo.example/index.v2.json',
+          mediaId: 'no_cover',
+          title: '描绘直至生命尽头',
+          coverUrl: '',
+          isFavorited: true,
+        ),
+      ];
+
+      for (final isDark in [false, true]) {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        final hub = ComicHubController(initialComics: comics);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: isDark
+                ? buildCadenceDarkTheme(SessionMode.solo)
+                : buildCadenceLightTheme(SessionMode.solo),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: ComicShelfSection(
+                  controller: hub,
+                  searchQuery: '',
+                  onOpenDetail: (_) {},
+                  onQuickResume: (_) {},
+                  onClearSearch: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        for (final comic in comics) {
+          final cardFinder = find.byKey(ValueKey('comic_shelf_card_${comic.mediaId}'));
+          final titleFinder = find.descendant(
+            of: cardFinder,
+            matching: find.text(comic.title),
+          );
+          expect(cardFinder, findsOneWidget);
+          expect(titleFinder, findsOneWidget);
+          final cardRect = tester.getRect(cardFinder);
+          final titleRect = tester.getRect(titleFinder);
+          expect(titleRect.width, greaterThan(0));
+          expect(titleRect.height, greaterThan(0));
+          expect(titleRect.left, greaterThanOrEqualTo(cardRect.left));
+          expect(titleRect.right, lessThanOrEqualTo(cardRect.right + 0.5));
+          expect(titleRect.top, greaterThanOrEqualTo(cardRect.top));
+          expect(titleRect.bottom, lessThanOrEqualTo(cardRect.bottom + 0.5));
+        }
+
+        hub.dispose();
+      }
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
     });
   });
 }

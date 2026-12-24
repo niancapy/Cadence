@@ -83,6 +83,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
       if (_unreadOnly && _comic.isChapterRead(c.chapterId)) return false;
       if (q.isEmpty) return true;
       return c.title.toLowerCase().contains(q) ||
+          c.displayTitle.toLowerCase().contains(q) ||
           c.chapterId.toLowerCase().contains(q);
     }).toList();
     list.sort(
@@ -237,7 +238,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                 Text('发起同看', style: theme.textTheme.titleLarge),
                 const SizedBox(height: 6),
                 Text(
-                  '从「${_comic.title} · ${chapter.title}」开启共读',
+                  '从「${_comic.title} · ${chapter.displayTitle}」开启共读',
                   style: theme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: 18),
@@ -369,6 +370,9 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
+        if (constraints.maxWidth < 260 || constraints.maxHeight < 120) {
+          return const SizedBox.shrink();
+        }
         if (constraints.maxWidth >= 900) {
           return _buildDesktopSplitLayout(context);
         }
@@ -404,15 +408,17 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                     ),
                     const Spacer(),
                     if (primaryChapter != null)
-                      FilledButton.icon(
-                        onPressed: () => _launchReader(primaryChapter),
-                        icon: const Icon(Icons.play_arrow_rounded, size: 19),
-                        label: Text(
-                          _comic.hasProgress
-                              ? '继续阅读 ${primaryChapter.title}'
-                              : '开始阅读',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                      Flexible(
+                        child: FilledButton.icon(
+                          onPressed: () => _launchReader(primaryChapter),
+                          icon: const Icon(Icons.play_arrow_rounded, size: 19),
+                          label: Text(
+                            _comic.hasProgress
+                                ? '继续阅读 ${primaryChapter.displayTitle}'
+                                : '开始阅读',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
                   ],
@@ -873,7 +879,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
       rowKey: ValueKey('comic_chapter_row_${chapter.chapterId}'),
       titleKey: ValueKey('comic_chapter_title_${chapter.chapterId}'),
       metaKey: ValueKey('comic_chapter_meta_${chapter.chapterId}'),
-      title: chapter.title,
+      title: chapter.displayTitle,
       subtitle: metaParts.isNotEmpty ? metaParts.join(' · ') : null,
       isCompleted: isRead,
       isCurrent: isCurrentResume,

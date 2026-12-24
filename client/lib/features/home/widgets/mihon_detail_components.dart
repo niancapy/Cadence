@@ -351,7 +351,7 @@ class _MihonListRowState extends State<MihonListRow> {
                         Text(
                           widget.title,
                           key: widget.titleKey,
-                          maxLines: 1,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodyMedium?.copyWith(
                             color: titleColor,

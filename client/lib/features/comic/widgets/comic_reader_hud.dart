@@ -334,7 +334,7 @@ class ComicReaderTopHudColumn extends StatelessWidget {
                                       style: theme.textTheme.titleSmall,
                                     ),
                                     Text(
-                                      adapter.currentChapter.title,
+                                      adapter.currentChapter.displayTitle,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: theme.textTheme.labelSmall,
@@ -1700,8 +1700,8 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          chapter.title,
-                          maxLines: 1,
+                          chapter.displayTitle,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodyMedium?.copyWith(
                             color: isCurrent
@@ -2045,7 +2045,7 @@ class _ComicPromoteFormState extends State<_ComicPromoteForm> {
             borderRadius: BorderRadius.circular(14),
           ),
           child: Text(
-            '当前进度：${adapter.comic.title} · ${adapter.currentChapter.title} · 第 ${adapter.currentPageIndex + 1} 页',
+            '当前进度：${adapter.comic.title} · ${adapter.currentChapter.displayTitle} · 第 ${adapter.currentPageIndex + 1} 页',
             style: CadenceTypography.tabular(
               theme.textTheme.bodySmall ?? const TextStyle(),
             ),
