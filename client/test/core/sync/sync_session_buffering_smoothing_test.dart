@@ -101,6 +101,62 @@ void main() {
     await finish();
   });
 
+  testWidgets('repeat readiness only until PLAY_AT arrives in background',
+      (tester) async {
+    start();
+    socket.receive('LOAD_MEDIA', episode.toJson(), seq: 8);
+    await tester.pump();
+    final ready = socket.sent.single.$2;
+    expect(ready['media_seq'], 8);
+    for (var i = 0; i < 3; i++) {
+      socket.sent.clear();
+      session.notifyAppLifecycle(inBackground: true);
+      session.notifyAppLifecycle(inBackground: false);
+      expect(socket.sent.map((m) => m.$2['state'] ?? m.$1),
+          ['BACKGROUND', 'ONLINE', 'CLIENT_READY']);
+      expect(socket.sent.last.$2, ready);
+      expect(session.isWaitingRoomReady, isTrue);
+    }
+    socket.sent.clear();
+    session.notifyAppLifecycle(inBackground: true);
+    socket.receive('PLAY_AT',
+        {'ep_id': episode.epId, 'position_ms': 5000, 'target_server_ts': 10350},
+        seq: 9);
+    await tester.pump();
+    session.notifyAppLifecycle(inBackground: false);
+    expect(local.isPlaying, isFalse);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(local.isPlaying, isTrue);
+    expect(session.isWaitingRoomReady, isFalse);
+    session.notifyAppLifecycle(inBackground: true);
+    session.notifyAppLifecycle(inBackground: false);
+    expect(socket.sent.where((m) => m.$1 == 'CLIENT_READY'), isEmpty);
+    await finish();
+  });
+
+  testWidgets('a stale PLAY_AT cannot consume the newer pending start',
+      (tester) async {
+    start();
+    socket.receive('LOAD_MEDIA', episode.toJson(), seq: 4);
+    await tester.pump();
+    socket.receive(
+        'LOAD_MEDIA', episode.copyWith(startPositionMs: 8000).toJson(),
+        seq: 8);
+    await tester.pump();
+    socket.sent.clear();
+    session.notifyAppLifecycle(inBackground: true);
+    const play = {'position_ms': 0, 'target_server_ts': 10000};
+    socket.receive('PLAY_AT', {...play, 'ep_id': episode.epId}, seq: 5);
+    socket.receive('PLAY_AT', {...play, 'ep_id': 'other'}, seq: 9);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(local.isPlaying, isFalse);
+    session.notifyAppLifecycle(inBackground: false);
+    expect(socket.sent.last.$2,
+        {'media_seq': 8, 'ep_id': 'ep1', 'position_ms': 8000});
+    await finish();
+  });
+
   testWidgets(
       'three-second cap is cancelled on replacement and cannot ready a stale sequence',
       (tester) async {

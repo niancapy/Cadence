@@ -727,9 +727,8 @@ class _WatchPageState extends State<WatchPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final inBg =
-        state == AppLifecycleState.paused || state == AppLifecycleState.inactive;
-    widget.syncSession.notifyAppLifecycle(inBackground: inBg);
+    widget.syncSession
+        .notifyAppLifecycle(inBackground: state != AppLifecycleState.resumed);
   }
 
   void _revealHud({bool autoHide = true}) {

@@ -194,6 +194,30 @@ void main() {
       await local.player.dispose();
     }
 
+    testWidgets('hidden lifecycle transitions only rejoin on resumed',
+        (tester) async {
+      await mount(tester, mode: 'CO_CONTROL');
+      socket.receive('LOAD_MEDIA', {...ep1.toJson(), 'ep_id': 'ep2'}, seq: 4);
+      await tester.pump();
+      expect(socket.sent.single.$1, 'CLIENT_READY');
+      socket.sent.clear();
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pump();
+      expect(socket.sent.map((m) => m.$2['state'] ?? m.$1),
+          ['BACKGROUND', 'ONLINE', 'CLIENT_READY']);
+      expect(socket.sent.last.$2['media_seq'], 4);
+      await finish(tester);
+    });
+
     for (final mode in ['CO_CONTROL', 'HOST_ONLY']) {
       testWidgets('explicit pause during buffering in $mode', (tester) async {
         await mount(tester, mode: mode);

@@ -82,6 +82,9 @@ enum _HostReturn {
   late,
   duringBarrier,
   afterBarrier,
+  backgroundTwice,
+  revokedBeforeReturn,
+  afterPlayAt,
   disabled,
 }
 
@@ -213,10 +216,14 @@ void main() {
 
   for (final scenario in _HostReturn.values) {
     final revoke = scenario != _HostReturn.uninterrupted;
-    final background = scenario == _HostReturn.duringBarrier ||
-        scenario == _HostReturn.afterBarrier;
-    final holdOther = scenario == _HostReturn.duringBarrier ||
-        scenario == _HostReturn.foreground;
+    final interrupted = scenario == _HostReturn.backgroundTwice ||
+        scenario == _HostReturn.revokedBeforeReturn;
+    final background = interrupted ||
+        scenario == _HostReturn.duringBarrier ||
+        scenario == _HostReturn.afterBarrier ||
+        scenario == _HostReturn.afterPlayAt;
+    final holdOther = scenario == _HostReturn.foreground ||
+        (background && scenario != _HostReturn.afterBarrier);
     test(
         'Go party follows guest episode switch with host ${scenario.name}',
         () => HttpOverrides.runWithHttpOverrides(() async {
@@ -380,12 +387,54 @@ void main() {
                     'host back in active barrier',
                     () =>
                         sockets[1].ready.contains('ep2') &&
-                        sessions.last.members.any((m) =>
-                            m.deviceId == 'host' &&
-                            (m.state == 'READY' || m.state == 'ONLINE')));
+                        sessions.last.members.any(
+                            (m) => m.deviceId == 'host' && m.state == 'READY'));
                 expect(sockets.last.ready, ['ep']);
+                if (interrupted) {
+                  expect(hostSocket.ready, ['ep', 'ep2']);
+                  expect(owner.isWaitingRoomReady, isTrue);
+                  owner.notifyAppLifecycle(inBackground: true);
+                  await until(
+                      'host excluded before barrier release',
+                      () => sessions.last.members.any((m) =>
+                          m.deviceId == 'host' && m.state == 'BACKGROUND'));
+                }
                 startDelay.start();
                 releaseOther.complete();
+              }
+              if (interrupted) {
+                await until('both guests started without host',
+                    () => guests.every(playingNext));
+                expect(hostSocket.starts, ['ep']);
+                if (scenario == _HostReturn.revokedBeforeReturn) {
+                  await service.setPluginEnabled(id, false, repoUrl: repo);
+                  owner.notifyAppLifecycle(inBackground: false);
+                  await until(
+                      'revoked host remains detached',
+                      () => sessions.last.members.any((m) =>
+                          m.deviceId == 'host' && m.state == 'DETACHED'));
+                  expect(hostPlayer.stops, 2);
+                  expect(owner.localPlayer.isPlaying, isFalse);
+                  expect(owner.isDetached, isTrue);
+                  expect(owner.isWaitingRoomReady, isFalse);
+                  expect(hostSocket.statuses, [
+                    'DETACHED',
+                    'BACKGROUND',
+                    'ONLINE',
+                    'BACKGROUND',
+                    'DETACHED'
+                  ]);
+                  expect(hostSocket.ready, ['ep', 'ep2']);
+                  expect(hostSocket.starts, ['ep']);
+                  return;
+                }
+                owner.notifyAppLifecycle(inBackground: false);
+              }
+              if (scenario == _HostReturn.afterPlayAt) {
+                await until('host received scheduled ep2 start',
+                    () => hostSocket.starts.contains('ep2'));
+                owner.notifyAppLifecycle(inBackground: true);
+                owner.notifyAppLifecycle(inBackground: false);
               }
               await until(
                   'all three playing ep2 and ONLINE',
@@ -395,13 +444,14 @@ void main() {
                       !s.isWaitingRoomReady &&
                       s.members.length == 3 &&
                       s.members.every((m) => m.state == 'ONLINE')));
-              if (holdOther) {
+              if (holdOther && !interrupted) {
                 expect(
                     startDelay.elapsed, lessThan(const Duration(seconds: 3)));
                 expect(
                     sockets.map((s) => s.targetServerTs).toSet(), hasLength(1));
               }
-              final rounds = scenario == _HostReturn.duringBarrier ? 2 : 1;
+              final rounds =
+                  scenario == _HostReturn.duringBarrier || interrupted ? 2 : 1;
               for (var i = 0; i < rounds; i++) {
                 ticks.clear();
                 await until('ep2 host ticks reach both guests',
@@ -411,7 +461,11 @@ void main() {
               for (final socket in sockets) {
                 expect(socket.snapshots, 1);
                 expect(socket.starts, ['ep', 'ep2']);
-                expect(socket.ready, ['ep', 'ep2']);
+                expect(socket.ready, [
+                  'ep',
+                  'ep2',
+                  if (interrupted && socket == hostSocket) 'ep2'
+                ]);
               }
               expect(hostSocket.statuses.where((s) => s == 'DETACHED'),
                   hasLength(revoke ? 1 : 0));

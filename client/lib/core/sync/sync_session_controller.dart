@@ -76,7 +76,7 @@ class SyncSessionController extends ChangeNotifier {
   int _generation = 0;
   bool _preparing = false;
   bool _rejoiningVideo = false;
-  ({SharedMediaDescriptor media, int? seq})? _deferredReady;
+  ({SharedMediaDescriptor media, int? seq})? _pendingVideoStart;
   SharedMediaDescriptor? _roomMedia;
   SharedMediaDescriptor? get roomMedia => _roomMedia;
   ActiveRoomMediaKind get activeMediaKind {
@@ -488,20 +488,8 @@ class SyncSessionController extends ChangeNotifier {
       return;
     }
     if (comic._background || isWaitingRoomReady) return;
-    if (_deferredReady case final ready?) {
-      _deferredReady = null;
-      if (ready.seq != _videoSeq ||
-          localPlayer.currentMedia?.sameEpisode(ready.media) != true ||
-          !localPlayer.currentStreamAuthorized) {
-        _reportMediaFailure(ready.media, StateError('Video source changed'));
-        return;
-      }
-      // CLIENT_READY joins an active barrier or requests one late PLAY_AT.
-      isDetached = false;
-      isWaitingRoomReady = true;
-      _rejoiningVideo = true;
-      _sendVideoReady(ready.media);
-      notifyListeners();
+    if (_pendingVideoStart != null) {
+      _rejoinPreparedVideo();
       return;
     }
     // RESYNC_ME only sends the clock. A failed load needs a fresh media snapshot.
@@ -512,6 +500,22 @@ class SyncSessionController extends ChangeNotifier {
     isDetached = false;
     notifyListeners();
     _wsClient?.send('RESYNC_ME', {});
+  }
+
+  void _rejoinPreparedVideo() {
+    final ready = _pendingVideoStart!;
+    if (ready.seq != _videoSeq ||
+        localPlayer.currentMedia?.sameEpisode(ready.media) != true ||
+        !localPlayer.currentStreamAuthorized) {
+      _reportMediaFailure(ready.media, StateError('Video source changed'));
+      return;
+    }
+    // CLIENT_READY joins an active barrier or requests one late PLAY_AT.
+    isDetached = false;
+    isWaitingRoomReady = true;
+    _rejoiningVideo = true;
+    _sendVideoReady(ready.media);
+    notifyListeners();
   }
 
   void sendChatBubble(String text, {String kind = 'TEXT'}) {
@@ -536,11 +540,15 @@ class SyncSessionController extends ChangeNotifier {
 
   void notifyAppLifecycle({required bool inBackground}) {
     if (inBackground) unawaited(localComic?.flush());
-    if (isSolo) return;
+    if (isSolo || comic._background == inBackground) return;
     comic._background = inBackground;
     if (inBackground) _resetStall();
     if (inBackground) comic._cancelGesture();
     if (!inBackground && (isDetached || (_preparing && _rejoiningVideo))) {
+      return;
+    }
+    if (!inBackground && _pendingVideoStart != null) {
+      _rejoinPreparedVideo();
       return;
     }
     _wsClient?.send('PEER_STATUS', {
@@ -703,6 +711,11 @@ class SyncSessionController extends ChangeNotifier {
         notifyListeners();
         break;
       case 'PLAY_AT':
+        final episode = env.payload['ep_id'];
+        if ((episode != null && episode != _roomMedia?.epId) ||
+            (env.seq > 0 && env.seq < (_videoSeq ?? 0))) {
+          return;
+        }
         _clearOfflinePause();
         if (!_preparing && !isDetached) _handlePlayAt(env.payload);
         break;
@@ -902,8 +915,9 @@ class SyncSessionController extends ChangeNotifier {
       }
       return;
     }
+    // The server can exclude a background peer even after CLIENT_READY.
+    _pendingVideoStart = (media: desc, seq: _videoSeq);
     if (comic._background) {
-      _deferredReady = (media: desc, seq: _videoSeq);
       isWaitingRoomReady = false;
       isDetached = true;
       notifyListeners();
@@ -925,6 +939,7 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void _reportMediaFailure(SharedMediaDescriptor media, Object error) {
+    _pendingVideoStart = null;
     _scheduledPlayTimer?.cancel();
     _resetStall();
     final code = switch (error) {
@@ -955,6 +970,7 @@ class SyncSessionController extends ChangeNotifier {
     if (clock == null) return;
     final targetServerTs = (payload['target_server_ts'] as num).toInt();
     final posMs = (payload['position_ms'] as num).toInt();
+    _pendingVideoStart = null;
     _saveRoomPosition(posMs);
     _applyRoomSpeed(payload, (payload['speed'] as num?)?.toDouble() ?? 1.0);
 
@@ -1118,7 +1134,7 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void _resetPlaybackSync({String? videoSenderId}) {
-    _deferredReady = null;
+    _pendingVideoStart = null;
     // Only someone else's video-to-video switch preserves DETACHED on Go.
     _rejoiningVideo = videoSenderId != null &&
         videoSenderId != myDeviceId &&
