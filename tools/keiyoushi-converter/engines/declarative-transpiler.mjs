@@ -20,7 +20,8 @@ export function extractHeaders(code, baseUrl) {
   const { methods, declarations } = functions(clean);
   const result = { headers: {} };
   // Consume complete builder chains. A literal inside another expression is not a default.
-  const builders = declarations.filter(method => method.name === 'headersBuilder');
+  const builders = declarations.filter(method => method.name === 'headersBuilder' &&
+    method.override && method.member && !method.receiver && !method.parameters);
   const builder = builders[0]?.body?.match(/^(?:return\s+)?super\.headersBuilder\(\)([\s\S]*)$/)?.[1];
   if (builders.length > 1 || (builders.length && builder === undefined)) return null;
   const chain = (builder ?? '').replace(adultPreference, '');
@@ -74,14 +75,27 @@ export function functions(code) {
   const methods = Object.create(null);
   const declarations = [];
   const clean = mask(code);
+  // Bare method fragments represent a class body. In full sources only direct members qualify.
+  const memberDepth = /\b(?:class|object|interface)\s+[`\w]/.test(clean) ? 1 : 0;
+  let nesting = 0;
+  let cursor = 0;
+  let enclosingEnd = 0;
   // Keep helpers and unsupported signatures so they cannot hide ambiguous overrides.
-  const signature = /\b(?:override\s+(?:\w+\s+)*?)?fun\s+(?:<[^(){}]*>\s*)?(?:\w+\.)*(`\w+`|\w+)\s*(?=\()(?:\([^(){}]*\)\s*(?::\s*[\w<>?,. ]+)?\s*([={]))?/g;
+  const signature = /\b(?:override\s+(?:\w+\s+)*?)?fun\s+(?:<[^(){}]*>\s*)?((?:\w+\.)*)(`\w+`|\w+)\s*(?=\()(?:\(([^(){}]*)\)\s*(?::\s*[\w<>?,. ]+)?\s*([={]))?/g;
   for (const match of clean.matchAll(signature)) {
-    const name = match[1].replaceAll('`', '');
-    const declaration = { name, override: match[0].startsWith('override') };
+    for (; cursor < match.index; cursor++) {
+      if (clean[cursor] === '{') nesting++;
+      if (clean[cursor] === '}') nesting--;
+    }
+    const [, receiver, identifier, parameters, delimiter] = match;
+    const name = identifier.replaceAll('`', '');
+    const declaration = {
+      name, receiver, parameters: parameters?.trim(), override: match[0].startsWith('override'),
+      member: nesting === memberDepth && match.index >= enclosingEnd,
+    };
     declarations.push(declaration);
-    if (!match[2]) continue;
-    const block = match[2] === '{';
+    if (!delimiter) continue;
+    const block = delimiter === '{';
     const start = match.index + match[0].length;
     let end = start;
     let depth = 0;
@@ -92,6 +106,7 @@ export function functions(code) {
           (clean[end] === '\n' && code.slice(start, end).trim() && !/^\s*\./.test(code.slice(end)))))) break;
     }
     if (block && end === clean.length) throw Error('Unclosed Kotlin block');
+    enclosingEnd = Math.max(enclosingEnd, end);
     declaration.body = code.slice(start, end).trim();
     methods[name] = declaration.body;
   }

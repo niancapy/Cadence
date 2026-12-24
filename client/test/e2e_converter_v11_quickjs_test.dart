@@ -21,6 +21,16 @@ const _book = {'id': '1', 'title': _title, 'authors': [], 'imageUrl': _page};
 String _nuxt(Object data) =>
     '<script>window.__NUXT__=(function(a){return {data:[a]}}(${jsonEncode(data)}));</script>';
 
+const _referers = {
+  'inherited': '/',
+  'privatehelper': '/',
+  'localhelper': '/',
+  'realoverride': '/preview/',
+  'refdirect': '/read/',
+  'refchain': '/read/',
+  'refapply': '/read/',
+};
+
 Future<Object> _reply(HttpRequest request, String slug, Map readers) async {
   final uri = request.uri;
   final query = uri.queryParameters;
@@ -110,7 +120,7 @@ Future<Object> _reply(HttpRequest request, String slug, Map readers) async {
         }
       };
     case '/find':
-      if (slug == 'parsed' || slug.startsWith('ref')) {
+      if (slug == 'parsed' || _referers.containsKey(slug)) {
         expect(request.method, 'GET');
         expect(query['q'], _keyword);
         return '<article class="hit">$link</article>';
@@ -311,12 +321,10 @@ Future<Object> _reply(HttpRequest request, String slug, Map readers) async {
 }
 
 void main() {
-  const slugs = [
+  final slugs = [
     'directattr',
     'directabs',
-    'refdirect',
-    'refchain',
-    'refapply',
+    ..._referers.keys,
     'parsed',
     'hubstandard',
     'huburl',
@@ -418,7 +426,7 @@ void main() {
       expect(await File('$out/plugins/kei.en.$slug.js').exists(), isFalse);
     }
     expect(report['stats']['tier1'], 8);
-    expect(report['stats']['tier2'], 7);
+    expect(report['stats']['tier2'], 11);
     expect(report['stats']['tierZh'], 7);
     expect(report['rows'], hasLength(slugs.length + rejected.length));
   });
@@ -506,9 +514,10 @@ void main() {
         expect(plugin.nsfw, isFalse);
         expect(cookies, [null, null, null]);
       }
-      if (slug.startsWith('ref')) {
-        expect(chapterReferer, '$base/read/');
-        expect(images.single.httpHeaders['Referer'], '$base/read/');
+      final referer = _referers[slug];
+      if (referer != null) {
+        expect([chapterReferer, images.single.httpHeaders['Referer']],
+            ['$base$referer', '$base$referer']);
       }
       if (slug == 'hubstandard' ||
           slug == 'huburl' ||

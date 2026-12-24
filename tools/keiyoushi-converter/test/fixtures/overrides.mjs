@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 
 const parsed = readFileSync(new URL('parsed.kt', import.meta.url), 'utf8');
 const referer = 'add("Referer", "$baseUrl/read/")';
+const preview = 'super.headersBuilder().apply { add("Referer", "$baseUrl/preview/") }';
+const withBuilder = declaration => ['', parsed.replace('override fun headersBuilder() = super.headersBuilder().' + referer, declaration)];
 const direct = 'doc.select("img.page").mapIndexed { i, node -> Page(i, imageUrl = node.absUrl("data-file")) }';
 const joined = direct.replace('node.absUrl("data-file")', '"https://cdn.example/" + node.attr("data-id") + ".jpg"');
 const helper = 'private fun pageListParse(doc: Document) = ' + direct;
@@ -9,6 +11,14 @@ const theme = code => ['mangathemesia', 'override val searchQueryParameter = "te
 
 // Both the Node host and Flutter's loopback repository convert these Kotlin declarations.
 export const overrideSites = {
+  inherited: withBuilder(''),
+  privatehelper: withBuilder('private fun headersBuilder(page: Page) = ' + preview +
+    '\n    fun preview(page: Page) = GET(page.url, headersBuilder(page).build())'),
+  localhelper: withBuilder(`fun preview(page: Page): Request {
+        fun headersBuilder() = ${preview}
+        return GET(page.url, headersBuilder().build())
+    }`),
+  realoverride: withBuilder('override fun headersBuilder() = ' + preview),
   overload: theme('override fun pageListParse(response: Response) = pageListParse(response.asJsoup()).drop(1)\n' + helper),
   complexhelper: theme('override fun pageListParse(response: Response) = ' + joined.replace('doc.', 'response.asJsoup().') + '\n' + helper),
   modifier: theme('override final fun pageListParse(doc: Document) = ' +

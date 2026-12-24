@@ -454,17 +454,35 @@ for (const [slug, site] of Object.entries(overrideSites)) {
       assert.equal(row.status, 'manual');
       assert.equal(row.reason, slug === 'refconditional' ? 'custom_interceptor_or_protocol' : 'custom_kotlin_override');
       assert.deepEqual(readdirSync(join(out, 'plugins')), []);
-    } else if (slug.startsWith('ref')) {
+    } else if (!site[0]) {
       const { calls, pages } = await runParsed(script('kei.en.' + slug));
-      assert.equal(calls.at(-1).options.headers.Referer, base + '/read/');
-      for (const page of pages) assert.equal(page.httpHeaders.Referer, base + '/read/');
-      if (slug !== 'refdirect') assert.equal(pages[0].httpHeaders.Accept, 'text/html');
+      const path = slug === 'realoverride' ? '/preview/' : slug.startsWith('ref') ? '/read/' : '/';
+      assert.deepEqual([calls.at(-1).options.headers.Referer, ...pages.map(page => page.httpHeaders.Referer)],
+        [base + path, base + path, base + path]);
+      if (slug === 'refchain' || slug === 'refapply') assert.equal(pages[0].httpHeaders.Accept, 'text/html');
     } else {
       const docs = snapshots(base, { ...scenarios.mangathemesia, pages: 'img.page', attr: 'data-file' });
       await exercise(script('kei.en.' + slug), documentsFor, docs);
     }
   });
 }
+
+test('only the source member override can change the inherited Referer', async t => {
+  const preview = 'super.headersBuilder().add("Referer", "$baseUrl/preview/")';
+  const member = (declaration, source = overrideSites.inherited[1]) =>
+    ['', source.replace('class Library : ParsedHttpSource() {', '$&\n    ' + declaration)];
+  const { script } = convert(t, {
+    parameter: member('override fun headersBuilder(page: Page) = ' + preview),
+    nested: member('fun preview() = object : Source() { override fun headersBuilder() = ' + preview + ' }'),
+    overload: member('private fun headersBuilder(debug: Boolean) = ' + preview, fixture('parsed')),
+  });
+  for (const slug of ['parameter', 'nested', 'overload']) {
+    const { calls, pages } = await runParsed(script('kei.en.' + slug));
+    const expected = base + (slug === 'overload' ? '/read/' : '/');
+    assert.equal(calls.at(-1).options.headers.Referer, expected);
+    assert.equal(pages[0].httpHeaders.Referer, expected);
+  }
+});
 
 test('ambiguous methods and unresolved header values require manual conversion', t => {
   const [theme, direct] = overrideSites.directabs;
@@ -473,7 +491,7 @@ test('ambiguous methods and unresolved header values require manual conversion',
     unsupported: [theme, direct + '\nprivate fun pageListParse(doc: Document = cached()) = doc'],
     helperonly: [theme, direct.replace('override open', 'private')],
     continued: [theme, overrideSites.directattr[1] + '\n// Skip the preview\n.drop(1)'],
-    duplicatebuilder: ['', fixture('parsed') + '\nprivate fun headersBuilder(debug: Boolean) = super.headersBuilder()'],
+    duplicatebuilder: ['', fixture('parsed') + '\nclass Other : ParsedHttpSource() { override fun headersBuilder() = super.headersBuilder() }'],
     dynamicreferer: ['', fixture('parsed').replace('$baseUrl/read/', '$baseUrl/$mode/')],
   });
   assert.equal(report.stats.manual.custom_kotlin_override, 4);
