@@ -91,6 +91,8 @@ enum _HostReturn {
   disabled,
 }
 
+enum _GuestResync { immediate, after600ms }
+
 class _RoomSocket extends WsClient {
   _RoomSocket(SpaceCredentials creds)
       : super(
@@ -112,6 +114,7 @@ class _RoomSocket extends WsClient {
   bool receivedPause = false;
   late int targetServerTs;
   int snapshots = 0;
+  int resyncs = 0;
 
   // Start each frame's latency on arrival, then deliver in wire order.
   @override
@@ -128,6 +131,7 @@ class _RoomSocket extends WsClient {
 
   @override
   void send(String type, Map<String, dynamic> payload, {int seq = 0}) {
+    if (type == 'RESYNC_ME') resyncs++;
     if (type == 'PEER_STATUS') statuses.add(payload['state'] as String);
     if (type == 'CLIENT_READY') {
       ready.add(payload['ep_id'] as String);
@@ -251,7 +255,8 @@ void main() {
   Iterable<String> scripts() =>
       storage.values.keys.where((key) => key.startsWith('plugin.script:'));
 
-  for (final scenario in _HostReturn.values) {
+  for (final scenario in [..._HostReturn.values, ..._GuestResync.values]) {
+    final hostOnly = scenario is _GuestResync;
     final changeSpeed = scenario == _HostReturn.delayedPlayAtAfterSpeed;
     final lockRoom = scenario == _HostReturn.delayedPlayAtAfterLock;
     final delayed =
@@ -267,7 +272,9 @@ void main() {
     final holdOther = scenario == _HostReturn.foreground ||
         (background && scenario != _HostReturn.afterBarrier);
     test(
-        'Go party follows guest episode switch with host ${scenario.name}',
+        hostOnly
+            ? 'Go party HOST_ONLY resync with SPEED in flight ${scenario.name}'
+            : 'Go party follows guest episode switch with host ${scenario.name}',
         () => HttpOverrides.runWithHttpOverrides(() async {
               SharedPreferences.setMockInitialValues({});
               final base = await startServer();
@@ -275,7 +282,7 @@ void main() {
               final host = await api.createSpace(
                   serverBaseUrl: base,
                   mode: SessionMode.partyRoom,
-                  controlMode: 'CO_CONTROL',
+                  controlMode: hostOnly ? 'HOST_ONLY' : 'CO_CONTROL',
                   deviceId: 'host',
                   nickname: 'Host');
               await service.subscribe(repo);
@@ -343,6 +350,54 @@ void main() {
                   sessions.every((s) =>
                       s.localPlayer.isPlaying && s.timekeeperId == 'host'),
                   isTrue);
+              if (hostOnly) {
+                final guest = sessions[1];
+                final wire = sockets[1];
+                final platform = players[1];
+                final frames = <WsEnvelope>[];
+                wire.messages.listen(frames.add);
+                wire.delayed = true;
+                expect(guest.canControlRoom, isFalse);
+                await owner.localPlayer.setSpeedByUser(1.25);
+                await until('other guest applied SPEED',
+                    () => players.last.state.rate == 1.25);
+                await guest.localPlayer.pauseByUser();
+                expect(guest.isDetached, isTrue);
+                await until(
+                    'guest detached on server',
+                    () => sessions.last.members.any(
+                        (m) => m.deviceId == 'guest' && m.state == 'DETACHED'));
+                if (scenario == _GuestResync.after600ms) {
+                  await Future<void>.delayed(const Duration(milliseconds: 600));
+                }
+                expect(guest.localPlayer.baseSpeed, 1.0);
+                final plays = platform.plays;
+                final seeks = platform.seeks;
+                guest.resyncToRoom();
+                await until('directed PLAY_AT', () => wire.starts.length == 2);
+                for (var i = 0; i < 2; i++) {
+                  ticks.remove('guest');
+                  await until('guest received host tick',
+                      () => ticks['guest'] == 'host');
+                }
+                expect(wire.resyncs, 1);
+                expect(wire.startSeqs, [2, 3]);
+                expect(
+                    frames
+                        .where((e) =>
+                            e.type == 'PLAY_STATE' || e.type == 'PLAY_AT')
+                        .map((e) => (e.payload['action'] ?? e.type, e.seq)),
+                    [('SPEED', 3), ('PLAY_AT', 3)]);
+                expect(guest.localPlayer.baseSpeed, 1.25);
+                expect(guest.isDetached, isFalse);
+                expect(sessions.last.members.map((m) => m.state),
+                    ['ONLINE', 'ONLINE', 'ONLINE']);
+                expect(sessions.map((s) => s.localPlayer.isPlaying),
+                    [true, true, true]);
+                expect(platform.plays - plays, 1);
+                expect(platform.seeks - seeks, 1);
+                return;
+              }
               final hostPlayer = players.first;
               final hostSocket = sockets.first;
               final guests = sessions.skip(1);

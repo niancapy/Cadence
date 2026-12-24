@@ -1043,8 +1043,8 @@ class SyncSessionController extends ChangeNotifier {
       } else if (isWaitingRoomReady) {
         return;
       }
+      _awaitingVideoResync = false;
     }
-    _awaitingVideoResync = false;
     final actor = payload['actor_nickname'] == null
         ? ''
         : comicDisplayName(payload['actor_nickname']);
