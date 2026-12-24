@@ -324,10 +324,12 @@ class JsPluginRuntime {
     });
   }
 
-  Future<PlayStreamSource> getStream(String mediaId, String epId) =>
-      getPlayUrl(epId, mediaId: mediaId);
+  Future<PlayStreamSource> getStream(String mediaId, String epId,
+          {CancelToken? cancelToken}) =>
+      getPlayUrl(epId, mediaId: mediaId, cancelToken: cancelToken);
 
-  Future<PlayStreamSource> getPlayUrl(String epId, {String? mediaId}) async {
+  Future<PlayStreamSource> getPlayUrl(String epId,
+      {String? mediaId, CancelToken? cancelToken}) async {
     if (_manifest?.type == 'comic') throw StateError('Expected video plugin');
     if (_v2) {
       comic.comicId(epId);
@@ -336,10 +338,12 @@ class JsPluginRuntime {
     if (_manifest != null &&
         _evaluate("typeof globalThis.getStream").stringResult == 'function') {
       return _call('getStream', [comic.comicId(mediaId), epId],
-          (data) => PlayStreamSource.fromJson(data));
+          (data) => PlayStreamSource.fromJson(data),
+          cancelToken: cancelToken);
     }
     return _call('getPlayUrl', [logicalEpisodeId(epId)],
-        (data) => PlayStreamSource.fromJson(data));
+        (data) => PlayStreamSource.fromJson(data),
+        cancelToken: cancelToken);
   }
 
   Future<T> _call<T>(

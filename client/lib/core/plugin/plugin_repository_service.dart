@@ -100,7 +100,7 @@ class PluginRepositoryService extends ChangeNotifier {
       _enablementChanges.stream;
 
   bool _showNsfw = false;
-  final _adultComics = <(String, String)>{};
+  final _adultSources = <(String, String)>{};
   int _visibilityRevision = 0;
   bool get showNsfw => _showNsfw;
   int get visibilityRevision => _visibilityRevision;
@@ -110,10 +110,10 @@ class PluginRepositoryService extends ChangeNotifier {
     _showNsfw = value;
     _visibilityRevision++;
     if (!value) {
-      for (final source in _adultComics) {
+      for (final source in _adultSources) {
         _revisions[source] = ++_nextGeneration;
       }
-      _adultComics.clear();
+      _adultSources.clear();
     }
     notifyListeners();
   }
@@ -692,10 +692,18 @@ class PluginRepositoryService extends ChangeNotifier {
           .manifest;
     }
     if (plugin.type != type) throw StateError('Expected $type plugin');
-    if (type == 'comic' && plugin.nsfw && !showNsfw) {
-      throw PluginDisabledError(pluginId);
-    }
+    _checkVisibility(plugin);
     return plugin;
+  }
+
+  void _checkVisibility(PluginManifest plugin) {
+    final source = (_repoKey(plugin.repoUrl), plugin.id);
+    if (plugin.nsfw) {
+      if (!showNsfw) throw PluginDisabledError(plugin.id);
+      _adultSources.add(source);
+    } else {
+      _adultSources.remove(source);
+    }
   }
 
   Future<bool> isPluginInstalled(String repoUrl, String pluginId) async {
@@ -776,15 +784,7 @@ class PluginRepositoryService extends ChangeNotifier {
       if (type != null && plugin.type != type) {
         throw StateError('Expected $type plugin');
       }
-      if (type == 'comic') {
-        final source = (_repoKey(repoUrl), pluginId);
-        if (plugin.nsfw) {
-          if (!showNsfw) throw PluginDisabledError(pluginId);
-          _adultComics.add(source);
-        } else {
-          _adultComics.remove(source);
-        }
-      }
+      if (type != null) _checkVisibility(plugin);
     }
 
     if (repoUrl == PluginManifest.localRepoUrl) {

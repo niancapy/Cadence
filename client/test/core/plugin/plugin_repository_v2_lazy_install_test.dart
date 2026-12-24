@@ -1,17 +1,27 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:cadence_client/core/player/local_player_controller.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart'
     show PluginHubException;
+import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/main.dart' show createPluginHub;
+import 'package:cadence_client/theme/cadence_theme.dart';
+import 'package:cadence_client/theme/material_compat.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../player/test_player.dart';
+import '../sync/sync_session_controller_test.dart' show credentials;
+import '../sync/test_socket.dart';
 import 'test_runtime.dart';
 
 const repo = 'https://repo.test/index.v2.json';
@@ -140,6 +150,155 @@ void main() {
       service.uninstallPlugin(repoUrl: repo, pluginId: id);
   Iterable<String> scripts() =>
       storage.values.keys.where((key) => key.startsWith('plugin.script:'));
+
+  group('video playback authorization', () {
+    late TestPlayer platform;
+    late LocalPlayerController local;
+    late SyncSessionController session;
+    late TestSocket socket;
+    final next =
+        SharedMediaDescriptor.fromJson({...media.toJson(), 'ep_id': 'ep2'});
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      platform = TestPlayer();
+      local = LocalPlayerController(
+          player: Player(platformPlayer: platform),
+          resolveStream: service.resolve);
+      socket = TestSocket();
+      session = SyncSessionController(
+          localPlayer: local,
+          pluginRepository: service,
+          createClient: (_) => socket);
+    });
+    tearDown(() async {
+      session.dispose();
+      local.dispose();
+      await local.player.dispose();
+    });
+
+    for (final change in [
+      'disable',
+      'uninstall',
+      'unsubscribe',
+      'hide NSFW',
+      'reinstall',
+      'control'
+    ]) {
+      testWidgets('consumed ep2 button, space and double tap after $change',
+          (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        await tester.runAsync(() async {
+          release(nsfw: change == 'hide NSFW');
+          service.showNsfw = true;
+          await service.subscribe(repo);
+          await install();
+          await session.loadMedia(media);
+          await platform.seek(const Duration(minutes: 59));
+          await local.prefetchNextEpisode(next);
+          expect(local.hasPrefetchedNextEpisode, isTrue);
+          await session.loadMedia(next);
+          await local.player.pause();
+        });
+        expect(tester.takeException(), isNull);
+        expect(local.currentMedia?.epId, 'ep2');
+        await tester.pumpWidget(MaterialApp(
+            theme: buildCadenceDarkTheme(SessionMode.solo),
+            home: WatchPage(
+                localPlayer: local,
+                syncSession: session,
+                deviceId: 'local',
+                videoSurfaceBuilder: (_) => const SizedBox.expand())));
+        await tester.pumpAndSettle();
+        await tester.runAsync(() async {
+          switch (change) {
+            case 'disable':
+              await service.setPluginEnabled(id, false, repoUrl: repo);
+            case 'uninstall':
+              await uninstall();
+            case 'unsubscribe':
+              await service.unsubscribe(repo);
+            case 'hide NSFW':
+              service.showNsfw = false;
+            case 'reinstall':
+              await uninstall();
+              await install();
+          }
+        });
+        expect(tester.takeException(), isNull);
+        final allowed = change == 'control';
+        expect(local.currentStreamAuthorized, allowed);
+        expect(local.isPlaying, isFalse);
+        await tester.tap(find.byKey(const ValueKey('watch_play_pause_btn')));
+        await tester.pump();
+        final buttonPlayed = local.isPlaying;
+        await local.player.pause();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pump(const Duration(milliseconds: 350));
+        final spacePlayed = local.isPlaying;
+        await local.player.pause();
+        await tester.pump();
+        const center = Offset(640, 400);
+        await tester.tapAt(center);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tapAt(center);
+        await tester.pump(const Duration(milliseconds: 350));
+        expect([buttonPlayed, spacePlayed, local.isPlaying],
+            [allowed, allowed, allowed]);
+        expect(platform.opened, hasLength(2));
+        if (!allowed) expect(find.textContaining('视频源不可用'), findsOneWidget);
+        if (change == 'reinstall') {
+          await tester.runAsync(() => session.loadMedia(next));
+          expect(tester.takeException(), isNull);
+          expect(platform.opened, hasLength(3));
+          expect(local.currentStreamAuthorized, isTrue);
+          expect(local.isPlaying, isTrue);
+        }
+        await tester.pumpWidget(const SizedBox());
+      });
+    }
+
+    test(
+        'hiding an adult source invalidates its cached ep2 even after re-enabling visibility',
+        () async {
+      release(nsfw: true);
+      service.showNsfw = true;
+      await service.subscribe(repo);
+      await install();
+      await session.loadMedia(media);
+      await platform.seek(const Duration(minutes: 59));
+      await local.prefetchNextEpisode(next);
+      expect(local.hasPrefetchedNextEpisode, isTrue);
+      service.showNsfw = false;
+      expect(local.hasPrefetchedNextEpisode, isFalse);
+      service.showNsfw = true;
+      expect(local.hasPrefetchedNextEpisode, isFalse);
+      expect(local.currentStreamAuthorized, isFalse);
+    });
+
+    for (final adult in [false, true]) {
+      test('visibility change after CLIENT_READY, adult=$adult', () async {
+        release(nsfw: adult);
+        service.showNsfw = adult;
+        await service.subscribe(repo);
+        await install();
+        session.attachSpace(credentials(SessionMode.partyRoom));
+        expect(await socket.exchange('LOAD_MEDIA', media.toJson()),
+            'CLIENT_READY');
+        service.showNsfw = !adult;
+        socket.receive('PLAY_AT', {'position_ms': 0, 'target_server_ts': 10000},
+            seq: 2);
+        await pumpEventQueue();
+        expect([local.isPlaying, session.isDetached], [!adult, adult]);
+        service.showNsfw = adult;
+        expect(local.currentStreamAuthorized, !adult);
+      });
+    }
+  });
 
   for (final legacy in [false, true]) {
     test(

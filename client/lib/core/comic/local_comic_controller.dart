@@ -91,12 +91,20 @@ class LocalComicController extends ChangeNotifier {
   ComicViewportRequest? _request;
   ComicViewportRequest? get viewportRequest => _request;
   bool _moved = false;
+  bool _reading = false;
   bool _closed = false;
   Timer? _saveTimer;
   int _saveGeneration = 0;
   bool _reachedEnd = false;
 
-  ValueChanged<ComicViewportRequest>? onViewportRequested;
+  ValueChanged<ComicViewportRequest>? _onViewportRequested;
+  ValueChanged<ComicViewportRequest>? get onViewportRequested =>
+      _onViewportRequested;
+  set onViewportRequested(ValueChanged<ComicViewportRequest>? callback) {
+    _onViewportRequested = callback;
+    _reading = callback != null;
+  }
+
   ValueChanged<ComicPosition>? onGesture;
   ValueChanged<ComicPositioning>? onPositioning;
 
@@ -158,7 +166,8 @@ class LocalComicController extends ChangeNotifier {
 
   void _checkPrefetch() {
     final next = _hint;
-    if (_closed ||
+    if (!_reading ||
+        _closed ||
         _loading ||
         next == null ||
         _disablingPrefetch ||
@@ -301,6 +310,7 @@ class LocalComicController extends ChangeNotifier {
       _pages = pages;
       _current = media;
       _loading = false;
+      _reading = true;
       positionAt(media.position);
       return true;
     } on Exception catch (error) {
@@ -322,6 +332,7 @@ class LocalComicController extends ChangeNotifier {
   }
 
   void cancelPending() {
+    if (onViewportRequested == null) _reading = false;
     final generation = ++_loadGeneration;
     _resolving?.token.cancel();
     _resolving = null;
@@ -354,7 +365,7 @@ class LocalComicController extends ChangeNotifier {
       _requestViewport(position, ComicPositioning.target);
 
   void relayout() {
-    if (_current == null) {
+    if (!_reading || _current == null) {
       notifyListeners();
       return;
     }

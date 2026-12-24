@@ -220,6 +220,19 @@ class LocalPlayerController extends ChangeNotifier {
   int get currentPositionMs => player.state.position.inMilliseconds;
   bool get isPlaying => player.state.playing;
 
+  Future<bool> play({bool byUser = false}) async {
+    if (!currentStreamAuthorized) return false;
+    await _runGuarded(player.play);
+    if (byUser) onUserPlayPause?.call(true);
+    return true;
+  }
+
+  Future<void> pauseByUser() async {
+    cancelPendingRetry();
+    await _runGuarded(player.pause);
+    onUserPlayPause?.call(false);
+  }
+
   /// Executes an operation driven by remote WebSocket signaling without firing local user callbacks.
   Future<void> runRemoteAction(Future<void> Function() action) async {
     final previous = _outputSeek;
@@ -314,9 +327,10 @@ class LocalPlayerController extends ChangeNotifier {
     if (_prefetch == next && next.source != null) notifyListeners();
   }
 
-  void clearPrefetch() {
+  void clearPrefetch({SharedMediaDescriptor? keep}) {
     final next = _prefetch;
     if (next == null) return;
+    if (keep != null && next.media.sameEpisode(keep) && next.current) return;
     _prefetch = null;
     next.cancel();
     scheduleMicrotask(() {
@@ -422,7 +436,6 @@ class LocalPlayerController extends ChangeNotifier {
       // Only the hub can resolve legacy coordinates with no repository URL.
       final sourceRepository = descriptor.repoUrl.isEmpty ? null : repository;
       final resolve = sourceRepository?.resolve ?? resolveStream;
-      if (!hasPrefetchedNextEpisode) await authorization.checkVisibility();
       await _configuration;
       if (id != _openId) return;
       if (!authorization.current) throw StateError('Video source changed');

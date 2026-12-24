@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
+
 import '../plugin/js_plugin_runtime.dart';
 import '../plugin/plugin_models.dart';
 import '../plugin/plugin_repository_service.dart';
@@ -11,14 +13,12 @@ class VideoSourceAuthorization {
   final PluginRepositoryService? repository;
   final LegacyVideoCatalog? catalog;
   final String repoUrl;
-  final int? _visibility;
   final int? _generation;
   bool Function()? _authorized;
 
   VideoSourceAuthorization._(
       this.media, this.repository, this.catalog, this.repoUrl)
-      : _visibility = repository?.visibilityRevision,
-        _generation =
+      : _generation =
             repository?.registrationGeneration(repoUrl, media.pluginId);
 
   factory VideoSourceAuthorization(SharedMediaDescriptor media,
@@ -35,7 +35,6 @@ class VideoSourceAuthorization {
   }
 
   bool get current =>
-      _visibility == repository?.visibilityRevision &&
       _generation ==
           repository?.registrationGeneration(repoUrl, media.pluginId) &&
       (_authorized?.call() ?? true);
@@ -43,17 +42,6 @@ class VideoSourceAuthorization {
   Future<void> check() async {
     _authorized = await repository!
         .checkPlaybackAuthorization(media, videoCatalog: catalog);
-  }
-
-  Future<void> checkVisibility() async {
-    final service = repository;
-    if (service == null || service.showNsfw || repoUrl.isEmpty) return;
-    bool matches(PluginManifest p) =>
-        p.repoUrl == repoUrl && p.id == media.pluginId;
-    final plugin =
-        (await service.listInstalledPlugins()).where(matches).firstOrNull ??
-            (await service.listCatalogPlugins()).where(matches).firstOrNull;
-    if (plugin?.nsfw == true) throw PluginDisabledError(media.pluginId);
   }
 }
 
@@ -63,6 +51,7 @@ class VideoStreamPrefetcher {
   SharedMediaDescriptor get media => authorization.media;
   PluginRepositoryService? get repository => authorization.repository;
   final void Function() invalidate;
+  final _cancel = CancelToken();
   final _cancelled = Completer<void>();
   Timer? _expiry;
   JsPluginRuntime? _runtime;
@@ -73,7 +62,7 @@ class VideoStreamPrefetcher {
   bool matches(SharedMediaDescriptor next, PluginRepositoryService? service) =>
       media.sameEpisode(next) && identical(repository, service) && current;
 
-  bool get current => !_cancelled.isCompleted && authorization.current;
+  bool get current => !_cancel.isCancelled && authorization.current;
 
   PlayStreamSource? get source => current ? _source : null;
 
@@ -94,8 +83,6 @@ class VideoStreamPrefetcher {
       if (service != null) {
         await authorization.check();
         if (!current) return;
-        await authorization.checkVisibility();
-        if (!current) return;
       }
       final PlayStreamSource result;
       if (service == null || authorization.repoUrl.isEmpty) {
@@ -105,7 +92,8 @@ class VideoStreamPrefetcher {
         final runtime = _runtime = await service.ensureInstalled(
             repoUrl: authorization.repoUrl, pluginId: media.pluginId);
         if (!current || (runtime.manifest!.nsfw && !service.showNsfw)) return;
-        result = await runtime.getPlayUrl(media.epId, mediaId: media.mediaId);
+        result = await runtime.getPlayUrl(media.epId,
+            mediaId: media.mediaId, cancelToken: _cancel);
       }
       if (current) _source = result;
     } on Exception {
@@ -117,7 +105,7 @@ class VideoStreamPrefetcher {
       _runtime?.dispose();
       _runtime = null;
       // Also bound retries after a miss when position events keep arriving.
-      if (!_cancelled.isCompleted) {
+      if (!_cancel.isCancelled) {
         _expiry = Timer(const Duration(seconds: 90), invalidate);
       }
     }
@@ -126,6 +114,8 @@ class VideoStreamPrefetcher {
   void cancel() {
     repository?.removeListener(_changed);
     _expiry?.cancel();
+    // Dispatch HTTP cancellation before releasing the prefetch waiter.
+    _cancel.cancel();
     _cancelled.complete();
     _runtime?.dispose();
     _runtime = null;

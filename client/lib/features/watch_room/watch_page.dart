@@ -577,7 +577,7 @@ class _WatchPageState extends State<WatchPage>
   }
 
   Future<void> _retryCurrentStream() async {
-    if (_retryingStream || _emptyRoom) return;
+    if (_screenLocked || _retryingStream || _emptyRoom) return;
     setState(() => _retryingStream = true);
     try {
       await widget.localPlayer.retryCurrentStream(
@@ -978,16 +978,19 @@ class _WatchPageState extends State<WatchPage>
 
   Future<void> _togglePlayPause() async {
     if (_emptyRoom) return;
-    final player = widget.localPlayer.player;
+    final player = widget.localPlayer;
     HapticFeedback.selectionClick();
     if (_isPlaying) {
-      await player.pause();
+      await player.pauseByUser();
       _showGestureIndicator(
         icon: Icons.pause_rounded,
         label: '已暂停',
       );
     } else {
-      await player.play();
+      if (!await player.play(byUser: true)) {
+        _showLocalToast('视频源不可用，请检查授权后重新选集');
+        return;
+      }
       _showGestureIndicator(
         icon: Icons.play_arrow_rounded,
         label: '播放中',
@@ -1223,17 +1226,9 @@ class _WatchPageState extends State<WatchPage>
       episodeTitle: ep.title,
       startPositionMs: 0,
     );
-    final candidate = _nextEpisodeCandidate(current);
-    final matchesPrefetchedNext = candidate != null &&
-        _sameLogicalMediaAndLine(candidate.descriptor, next);
-    _lastPrefetchAttempt = null;
     _dismissedNextEpisodeKey = null;
-    if (!matchesPrefetchedNext) {
-      widget.localPlayer.clearPrefetch();
-    }
     _closeDrawer();
     await _loadMedia(next);
-    widget.localPlayer.clearPrefetch();
     if (mounted && widget.localPlayer.currentMedia?.sameEpisode(next) == true) {
       _showLocalToast('已切换至 ${ep.title}');
     }
@@ -1243,9 +1238,7 @@ class _WatchPageState extends State<WatchPage>
     SharedMediaDescriptor descriptor,
     List<PlayLine> lines,
   ) async {
-    _lastPrefetchAttempt = null;
     _dismissedNextEpisodeKey = null;
-    widget.localPlayer.clearPrefetch();
     _rememberLines(descriptor, lines);
     _closeDrawer();
     await _loadMedia(descriptor);
@@ -1666,6 +1659,7 @@ class _WatchPageState extends State<WatchPage>
     if (_localResolve.isLoading && widget.syncSession.isSolo) {
       widget.localPlayer.cancelPendingOpen();
     }
+    if (_retryingStream) widget.localPlayer.cancelPendingRetry();
     widget.localPlayer.clearPrefetch();
     WidgetsBinding.instance.removeObserver(this);
     widget.syncSession.removeListener(_onSessionChanged);
@@ -2636,7 +2630,7 @@ class _WatchPageState extends State<WatchPage>
                                               lp.bufferingPercentage,
                                           isStalled: lp.isStalled,
                                           retrying: _retryingStream,
-                                          onRetry: lp.isStalled
+                                          onRetry: lp.isStalled && !_screenLocked
                                               ? () => unawaited(
                                                     _retryCurrentStream(),
                                                   )

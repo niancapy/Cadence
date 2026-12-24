@@ -12,8 +12,10 @@
 ## 内存缓冲和下一集
 
 - [VideoBufferConfig](../../../client/lib/core/player/video_buffer_config.dart) 按移动端与桌面端配置 mpv。省流、均衡、流畅三档的前向与后向总预算依次为移动 24、48、88 MiB，桌面 36、96、176 MiB。启动按均衡档创建唯一播放器，偏好恢复、切档和 Android 后台切换串行写入原生属性。禁用磁盘缓存，网络超时 15 秒，lavf 对断流和连接失败重连，单次重连延迟上限 5 秒。Android 暂停时两个预读时长置零，恢复时取最新档位。
-- [视频偏好](../../../client/lib/core/storage/video_preferences_store.dart) 沿用 `cadence_video_preferences_v1`。缺失 `buffer_profile` 时用 `standard`，缺失 `preload_next_episode` 时开启。播放页监听 `bufferedPosition`、`isBuffering`、`bufferingPercentage` 和连续播中缓冲 5 秒后的 `isStalled`。`retryCurrentStream` 在原播放器重新解析、定位并保持实际倍速，显式定位与远端播控优先。
-- 播放页从同一影片和线路提供下一集逻辑坐标，调用 `prefetchNextEpisode`。时长至少 60 秒且进入最后 60 秒或达到 85% 时，[单槽预解析](../../../client/lib/core/player/video_stream_prefetcher.dart) 保留直链与请求头 90 秒。消费前复核仓库、插件、影片、线路、集、登记代次、可见性与 `checkPlaybackAuthorization`。失败按未命中处理，直链和请求头只在本机内存中传递。换片、切漫画、退房、停用预解析、撤权与释放时清槽并释放预解析运行时，已发出的共享 HTTP 请求即使迟到也无法写回。离开播放页调用 `clearPrefetch()`。
+- [视频偏好](../../../client/lib/core/storage/video_preferences_store.dart) 沿用 `cadence_video_preferences_v1`。缺失 `buffer_profile` 时用 `standard`，缺失 `preload_next_episode` 时开启。播放页监听 `bufferedPosition`、`isBuffering`、`bufferingPercentage` 和连续播中缓冲 5 秒后的 `isStalled`。锁屏时仅显示只读提示。解锁后可用 `retryCurrentStream` 在原播放器重新解析、定位并保持实际倍速。重试复用开流代次，退出页面、显式定位、换片和远端播控会作废待完成的重试。
+- 播放页从同一影片和线路提供下一集逻辑坐标，调用 `prefetchNextEpisode`。时长至少 60 秒且进入最后 60 秒或达到 85% 时，[单槽预解析](../../../client/lib/core/player/video_stream_prefetcher.dart) 保留直链与请求头 90 秒。共看发起方保留匹配的槽，收到服务端 `LOAD_MEDIA` 后消费。消费前复核仓库、插件、影片、线路、集、登记代次、可见性与 `checkPlaybackAuthorization`。失败按未命中处理，直链和请求头只在本机内存中传递。
+- 换片、切漫画、退房、退出播放页、停用预解析、撤权与到期时清槽，取消该槽专属的 `CancelToken` 并释放运行时。`getPlayUrl` 和 `getStream` 将令牌传至脚本发起的 HTTP 请求，共享 Dio 的其他请求继续执行。
+- 播放按钮、双击、空格键与房间起播统一通过 `LocalPlayerController.play` 复核当前流。停用、卸载、退订与隐藏成人源使对应登记代次失效，普通源在切换 NSFW 可见性时仍可播放。失权后本地提示重新选集，房间上报暂离。同 ID 重装后须重新解析。
 
 ## Android 视频输出
 
@@ -53,5 +55,5 @@
 - 所有远端播放、暂停、跳转和调速经过 `runRemoteAction`。执行期间和最后一个重叠操作结束后 350 ms 内，`inRemoteGuard` 抑制播放事件回发和定时进度上报。
 - [ClockSync](../../../client/lib/core/sync/clock_sync.dart) 以发送、接收时刻的中点估算偏移，丢弃负往返时间及超过 30 秒的样本。保留最近 5 次有效采样，满 3 次起排除往返时间最长的一次，取余下偏移的中位数，偶数个取中间两项的均值。
 - 原生播放器在屏障定位后等待已缓冲位置达到起点后 1500 ms，再发 `CLIENT_READY`。额外等待最多 3 秒，准备累计达到 9 秒时结束额外等待，按服务端 `PLAY_AT` 定时起播。暂停快照直接恢复位置。
-- 仅时间基准端发送 `PROGRESS_TICK`，缓冲期间停发。播中连续卡顿 1200 ms 上报一次 `PEER_STATUS(BUFFERING)`，恢复后回报 `ONLINE`。短暂卡顿不发状态，卡顿本身不触发全房暂停。
+- 仅时间基准端发送 `PROGRESS_TICK`，缓冲期间停发。播中连续卡顿 1200 ms 上报一次 `PEER_STATUS(BUFFERING)`，恢复后回报 `ONLINE`。缓冲期间忽略平台被动播放状态变化，用户显式播控经 `onUserPlayPause` 单次传递。有控场权时手动暂停发送 `PAUSE`，普通跟随者手动暂停转为 `DETACHED`。
 - 跟随端按 `SYNC_TICK` 的锚点和实际倍速估算目标。偏差达到 300 ms 时落后用 1.05 倍、超前用 0.95 倍，同向偏差回到 200 ms 内恢复实际倍速。落后达到 2000 ms 用 1.08 倍，持续 3 秒、落后超过 4500 ms 或超前超过 2000 ms 时硬跳。缓冲中及恢复后 1500 ms 暂缓硬跳，已上报的连续卡顿落后超过 6000 ms 时允许一次紧急追平。显式播控与定时起播优先。

@@ -7,6 +7,7 @@ import 'package:cadence_client/core/player/video_preferences.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
@@ -231,10 +232,56 @@ void main() {
     await finish();
   });
 
+  setUpAll(() => buildQuickJs(directory: 'quickjs_video_buffer'));
+  test('disable cancels only the QuickJS getPlayUrl HTTP request', () async {
+    final dio = Dio();
+    addTearDown(() => dio.close(force: true));
+    final started = Completer<RequestOptions>();
+    final release = Completer<void>();
+    dio.interceptors
+        .add(InterceptorsWrapper(onRequest: (request, handler) async {
+      if (request.uri.path == '/hold') {
+        started.complete(request);
+        await release.future;
+      }
+      handler.resolve(Response<String>(
+          requestOptions: request, statusCode: 200, data: 'ok'));
+    }));
+    final repo = PluginRepositoryService(storage: MemoryStorage(), dio: dio);
+    addTearDown(repo.dispose);
+    start();
+    addTearDown(finish);
+    const origin = PluginManifest.localRepoUrl;
+    await repo.importLocalPlugin(
+        id: 'demo', name: 'Demo', version: '1', sourceCode: '''
+      globalThis.search = async () => [];
+      globalThis.getDetail = async () => ({});
+      globalThis.getPlayUrl = async id => {
+        if (id === 'ep2') await cadence.http.get('https://example.org/hold');
+        return {url:'https://cdn.test/'+id+'.mp4',format:'mp4'};
+      };
+    ''');
+    await local.playResolvedMedia(
+        SharedMediaDescriptor.fromJson(
+            {...episode.toJson(), 'repo_url': origin}),
+        repository: repo);
+    await platform.seek(const Duration(minutes: 59));
+    final pending = local.prefetchNextEpisode(SharedMediaDescriptor.fromJson(
+        {...second.toJson(), 'repo_url': origin}));
+    final request = await started.future.timeout(const Duration(seconds: 5));
+    await repo.setPluginEnabled('demo', false, repoUrl: origin);
+    await pending;
+    final cancelled = request.cancelToken?.isCancelled;
+    release.complete();
+    await pumpEventQueue();
+    expect(local.hasPrefetchedNextEpisode, isFalse);
+    expect(cancelled, isTrue);
+    expect((await dio.get<String>('https://example.org/other')).data, 'ok');
+  });
+
   test(
-      'QuickJS prefetched headers survive consumption, disable, removal and visibility changes revoke the slot',
+      'QuickJS prefetched headers survive consumption, disable and removal revoke the slot',
       () async {
-    await buildQuickJs(directory: 'quickjs_video_buffer');
     final storage = _DelayedStorage();
     final repo = PluginRepositoryService(storage: storage);
     addTearDown(repo.dispose);
@@ -268,7 +315,8 @@ void main() {
     expect(local.hasPrefetchedNextEpisode, isTrue);
     repo.showNsfw = false;
     repo.showNsfw = true;
-    expect(local.hasPrefetchedNextEpisode, isFalse);
+    expect(local.hasPrefetchedNextEpisode, isTrue);
+    expect(local.currentStreamAuthorized, isTrue);
     await local.prefetchNextEpisode(first);
     expect(local.hasPrefetchedNextEpisode, isTrue);
     await repo.setPluginEnabled('demo', false, repoUrl: origin);

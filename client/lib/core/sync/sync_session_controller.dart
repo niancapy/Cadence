@@ -399,6 +399,9 @@ class SyncSessionController extends ChangeNotifier {
       _setNotice('视频源不可用，请检查订阅或启用该扩展');
       return;
     }
+    localPlayer.cancelPendingRetry();
+    // The matching slot is consumed only when the server echoes LOAD_MEDIA.
+    localPlayer.clearPrefetch(keep: descriptor);
     _wsClient?.send('LOAD_MEDIA', descriptor.toJson(), seq: ++_clientSeq);
   }
 
@@ -923,11 +926,9 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   Future<void> _playAuthorized() async {
-    if (!localPlayer.currentStreamAuthorized) {
+    if (!await localPlayer.play()) {
       _reportMediaFailure(_roomMedia!, StateError('Video source changed'));
-      return;
     }
-    await localPlayer.player.play();
   }
 
   void _finishScheduledStart() {

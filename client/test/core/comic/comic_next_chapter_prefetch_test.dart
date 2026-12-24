@@ -155,6 +155,7 @@ void main() {
       'uninstall',
       'unsubscribe',
       'hide NSFW',
+      'closed reader',
       'preference'
     ]) {
       test('$change cancels speculation and blocks stale cache hits', () async {
@@ -242,6 +243,29 @@ void main() {
         expect(await disk.read(key), fixture.png);
         final root = disk.directory!;
         final image = reader.images.image(first)!;
+        if (change == 'closed reader') {
+          reader.onViewportRequested = null;
+          reader.setNextChapterHint(null);
+          reader.cancelPending();
+          await reader.flush();
+          await until('image released', () => image.debugDisposed);
+          expect(await disk.read(key), isNull);
+          final before = List.of(requests);
+          await reader
+              .setPreferences(reader.settings.copyWith(preloadAheadPages: 6));
+          await reader.setPreferences(
+              reader.settings.copyWith(prefetchNextChapter: false));
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          expect(requests, before);
+          expect(await disk.read(key), isNull);
+          expect(root.existsSync(), isFalse);
+          expect(await reader.openChapter(_chapter('one', 1)), isTrue);
+          await until('reopened', () => reader.pageState(1).isReady);
+          expect(reader.settings.preloadAheadPages, 6);
+          expect(reader.settings.prefetchNextChapter, isFalse);
+          expect(requests.length, greaterThan(before.length));
+          return;
+        }
         reader.setNextChapterHint(_chapter('two'));
         await until(
             'in-flight',
