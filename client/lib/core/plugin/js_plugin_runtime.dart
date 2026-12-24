@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -10,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xpath_selector_html_parser/xpath_selector_html_parser.dart';
 
 import '../comic/comic_models.dart' as comic;
+import 'plugin_crypto.dart';
 import 'plugin_html.dart';
 import 'plugin_http.dart';
 import 'plugin_models.dart';
@@ -155,6 +157,17 @@ class JsPluginRuntime {
         final doc = html_parser.parse(params['html'] as String);
         final result = HtmlXPath.node(doc).query(params['expr'] as String);
         return result.attrs.map((e) => e ?? '').toList();
+      case 'crypto.sha1':
+      case 'crypto.hmacSha1':
+      case 'crypto.hexEncode':
+      case 'crypto.hexDecode':
+      case 'crypto.xorBytes':
+      case 'crypto.gunzip':
+        return pluginCrypto(method, params);
+      case 'crypto.aesEncrypt':
+      case 'crypto.aesDecrypt':
+      case 'crypto.pbkdf2':
+        return Isolate.run(() => pluginCrypto(method, params));
       case 'crypto.md5':
         return md5.convert(utf8.encode(params['text'] as String)).toString();
       case 'crypto.sha256':
@@ -346,8 +359,9 @@ class JsPluginRuntime {
 const _sdk = r'''
   ((send) => {
     delete globalThis.sendMessage;
-    delete globalThis.console;
-    delete globalThis.setTimeout;
+    // QuickJS declares these as non-configurable globals.
+    globalThis.console = undefined;
+    globalThis.setTimeout = undefined;
     let id = 0;
     const pending = new Map();
     const stringify = JSON.stringify;
@@ -363,6 +377,19 @@ const _sdk = r'''
         pending.set(++id, {resolve, reject});
         send('cadence_host', stringify({id, method, params}));
       });
+    }
+    // Keep queued data inside the QuickJS heap limit. Only one request crosses at a time.
+    let cryptoReady;
+    async function cryptoCall(method, params) {
+      const previous = cryptoReady;
+      let release;
+      cryptoReady = new Promise(resolve => { release = resolve; });
+      await previous;
+      try {
+        return await call(method, params);
+      } finally {
+        release();
+      }
     }
     function selectors(doc, node) {
       const query = (css, options) => call('html.query', {doc, node, css, ...options});
@@ -397,6 +424,15 @@ const _sdk = r'''
         parse: async (html, baseUrl) => selectors(await call('html.parse',{html,baseUrl}))
       },
       crypto: {
+        sha1: text => cryptoCall('crypto.sha1', {text}),
+        hmacSha1: (key,text) => cryptoCall('crypto.hmacSha1', {key,text}),
+        hexEncode: text => cryptoCall('crypto.hexEncode', {text}),
+        hexDecode: hex => cryptoCall('crypto.hexDecode', {hex}),
+        aesEncrypt: opts => cryptoCall('crypto.aesEncrypt', {...opts}),
+        aesDecrypt: opts => cryptoCall('crypto.aesDecrypt', {...opts}),
+        pbkdf2: opts => cryptoCall('crypto.pbkdf2', {...opts}),
+        xorBytes: opts => cryptoCall('crypto.xorBytes', {...opts}),
+        gunzip: opts => cryptoCall('crypto.gunzip', {...opts}),
         sha256: text => call('crypto.sha256', {text}),
         hmacSha256: (key,text) => call('crypto.hmacSha256', {key,text}),
         base64UrlEncode: text => call('crypto.base64UrlEncode', {text}),

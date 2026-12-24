@@ -179,6 +179,29 @@ const vals = await cadence.html.xpath(html: string, expr: string);
 | `cadence.crypto` | `md5(text)`、`sha256(text)`、`hmacSha256(key, text)`、`base64Encode(text)`、`base64Decode(text)`、`base64UrlEncode(text)`、`base64UrlDecode(text)` | 全部复用既有 `package:crypto` 与 `dart:convert`（零新增依赖）；`base64Url*` 直接服务 `k1:` 逻辑键编码。 |
 | `cadence.storage` | `get(key)`、`set(key, value)`、`remove(key)` | 严格按宿主登记身份 `[registration.repoUrl, registration.id]`（独立脚本为 `['standalone', repoUrl, declared.id]`）隔离；严守 Wave 4 P0 安全红线，插件无法越权读写其他扩展存储，数据仅驻本机。 |
 
+#### Spec v2.1 新增的本机加密、编码与解压方法
+
+清单与索引仍用 `schemaVersion: 2`。以下方法均返回 `Promise<string>`。文本按 UTF-8 编码，Hex 输入接受大小写且长度必须为偶数，输出统一小写。除表中更小的限制外，每个输入字段按解码后的字节数计，最多 2 MiB。二进制数据可选标准 Base64 或 Hex。下列签名中 `Encoding` 为 `"utf8" | "hex" | "base64"`，`Binary` 为 `"base64" | "hex"`。
+
+| 方法 | 输入、默认值与返回格式 |
+| --- | --- |
+| `sha1(text: string)`、`hmacSha1(key: string, text: string)` | 文本与密钥均为 UTF-8，返回 40 位 Hex。 |
+| `hexEncode(text: string)`、`hexDecode(hex: string)` | UTF-8 文本与 Hex 互转。解码接受最多 4 MiB 十六进制字符，拒绝非法 UTF-8。 |
+| `aesEncrypt({cipher, key, keyEncoding?, iv?, ivEncoding?, padding?, aad?, plaintext, inputEncoding?, outputEncoding?})` | `plaintext: string` 按 `inputEncoding: Encoding`（默认 `utf8`）读入，按 `outputEncoding: Binary`（默认 `base64`）返回密文。 |
+| `aesDecrypt({cipher, key, keyEncoding?, iv?, ivEncoding?, padding?, aad?, tag?, ciphertext, inputEncoding?, outputEncoding?})` | `ciphertext: string` 按 `inputEncoding: Binary`（默认 `base64`）读入，按 `outputEncoding: Encoding`（默认 `utf8`）返回明文。 |
+| `pbkdf2({password, salt, saltEncoding?, iterations, keyLength, hash?})` | `password` 为 UTF-8 字符串，`salt` 为字符串，`saltEncoding: Encoding` 默认 `utf8`，盐最多 1 KiB。`iterations` 为 1–200000 的整数，`keyLength` 为 1–64 的整数字节数。`hash` 默认 `sha256`，也可选 `sha1`。返回 PBKDF2-HMAC 派生的 Hex 密钥。 |
+| `xorBytes({data, dataEncoding?, key, keyEncoding?, outputEncoding?})` | `data` 与 `key` 均为字符串，按非空循环密钥逐字节异或。三种编码参数均取 `Encoding`，依次默认 `base64`、`utf8`、`utf8`。 |
+| `gunzip({data, inputEncoding?, rawDeflate?, outputEncoding?})` | `data: string` 按 `inputEncoding: Binary`（默认 `base64`）读入。默认 gzip，布尔值 `rawDeflate: true` 选择原始 DEFLATE。按块累计解压字节，超过 4 MiB 立即中止。输出默认 `utf8`，也可选 `base64`。 |
+
+**AES 参数**
+
+- `key`、`iv` 为字符串，`keyEncoding`、`ivEncoding` 独立取 `Encoding`，均默认 `utf8`。密钥长度为 16、24 或 32 字节。明文与密文各自的输入上限均为 2 MiB，CBC/ECB 密文包含填充，GCM 标签单独计长。
+- `cipher: "CBC"` 要求显式传 16 字节 IV。`"ECB"` 省略 `iv` 和 `ivEncoding`。两者默认 `padding: "pkcs7"`，也可指定 `"none"`。密文与无填充明文均须 16 字节对齐，解密逐字节检查 PKCS#7。
+- `"CTR"` 要求 16 字节初始计数器，按大端递增。`"GCM"` 要求 12 字节 IV。两者都须显式传入 `iv`，同一密钥下每次加密使用唯一 IV，填充仅允许 `"none"`（默认）。
+- GCM 的可选 `aad` 为与该次 `inputEncoding` 同编码的字符串，默认空。加密先将 16 字节标签追加到密文，再整体编码。解密可传入该整体，或将纯密文与同编码的 `tag` 分开传入。宿主验证完整标签后才解密。其他模式仅提供加解密，无法认证密钥或内容。
+
+**失败语义**　参数类型、范围、编码、块长度、填充、认证或解压校验失败时，宿主抛出脱敏的 `FormatException`。脚本收到拒绝的 Promise，错误消息为 `crypto.<方法名> failed (FormatException)`，仅含方法和异常类型。实现与回归见 [宿主原语](../../../client/lib/core/plugin/plugin_crypto.dart)、[标准向量](../../../client/test/core/plugin/plugin_crypto_test.dart) 和 [QuickJS 联调](../../../client/test/core/plugin/extension_spec_v2_runtime_test.dart)。
+
 ---
 
 ## 五、统一扩展仓库索引格式（`index.v2.json`）与按需懒安装

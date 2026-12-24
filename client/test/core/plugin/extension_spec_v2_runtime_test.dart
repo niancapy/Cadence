@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:cadence_client/core/plugin/js_plugin_runtime.dart';
 import 'package:cadence_client/core/plugin/plugin_http.dart';
@@ -174,6 +175,124 @@ void main() {
     await load(extra, manifest, repo);
     expect((await runtime.search('')).single.title, 'abc');
     expect((await runtime.search('')).single.title, '');
+  });
+
+  test('QuickJS crypto v2.1 works with legacy codecs and the sandbox',
+      () async {
+    await load(r'''
+      globalThis.search = async () => {
+        const c = cadence.crypto;
+        const key = await c.pbkdf2({password:'fixture',salt:'salt',iterations:1000,keyLength:32});
+        const opts = {cipher:'CBC',key,keyEncoding:'hex',iv:'0123456789abcdef'};
+        const text = await c.aesDecrypt({...opts,ciphertext:'cu32vdqFa0pMAcQAOc4gAQ=='});
+        const doc = await cadence.html.parse(text);
+        await cadence.storage.set('value',(await doc.selectFirst('p')).text());
+        const result = [
+          await c.aesEncrypt({...opts,plaintext:text}), await sdk.storage.get('value'),
+          await c.md5('abc'),await c.sha1('abc'),await c.hmacSha1('Jefe','what do ya want for nothing?'),
+          await c.hexEncode('中'),await c.hexDecode('E4B8AD'),
+          await c.base64Decode(await c.xorBytes({data:'CCI/BT8hJlg=',key:'key'})),
+          await c.gunzip({data:'H4sIAAAAAAAACitITE8tBgB15XQgBQAAAA=='}),
+          await c.gunzip({data:'2b484c4f2d0600',inputEncoding:'hex',rawDeflate:true,outputEncoding:'base64'}),
+          await c.base64UrlDecode(await c.base64UrlEncode('中文')),
+          await c.base64Encode('pages'),typeof sendMessage,typeof XMLHttpRequest,typeof console,typeof setTimeout
+        ];
+        return {items:[{mediaId:'ok',title:JSON.stringify(result)}],hasNextPage:false};
+      };
+    ''');
+    expect(jsonDecode((await runtime.search('probe')).single.title), [
+      'cu32vdqFa0pMAcQAOc4gAQ==',
+      'ok',
+      '900150983cd24fb0d6963f7d28e17f72',
+      'a9993e364706816aba3e25717850c26c9cd0d89d',
+      'effcdf6ae5eb2fa2d27416d5f184df9c259a7c79',
+      'e4b8ad',
+      '中',
+      'pages',
+      'pages',
+      'cGFnZXM=',
+      '中文',
+      'cGFnZXM=',
+      'undefined',
+      'undefined',
+      'undefined',
+      'undefined'
+    ]);
+  });
+
+  test('QuickJS AES vectors cover ECB, CTR and authenticated GCM', () async {
+    await load(r'''
+      globalThis.search = async () => {
+        const c = cadence.crypto;
+        const opts = {keyEncoding:'hex',inputEncoding:'hex',outputEncoding:'hex'};
+        const ecb = {...opts,cipher:'ECB',padding:'none',key:'000102030405060708090a0b0c0d0e0f'};
+        const ctr = {...opts,cipher:'CTR',key:'2b7e151628aed2a6abf7158809cf4f3c',
+          ivEncoding:'hex',iv:'f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff'};
+        const gcm = {...opts,cipher:'GCM',key:'feffe9928665731c6d6a8f9467308308',
+          ivEncoding:'hex',iv:'cafebabefacedbaddecaf888'};
+        const result = await Promise.all([
+          c.aesEncrypt({...ecb,plaintext:'00112233445566778899aabbccddeeff'}),
+          c.aesDecrypt({...ecb,ciphertext:'69c4e0d86a7b0430d8cdb78070b4c55a'}),
+          c.aesEncrypt({...ctr,plaintext:'6bc1bee2'}), c.aesDecrypt({...ctr,ciphertext:'874d6191'}),
+          c.aesEncrypt({...gcm,plaintext:''}),
+          c.aesDecrypt({...gcm,ciphertext:'',tag:'3247184b3c4f69a44dbcd22887bbb418'})
+        ]);
+        return {items:[{mediaId:'ok',title:JSON.stringify(result)}],hasNextPage:false};
+      };
+    ''');
+    expect(jsonDecode((await runtime.search('probe')).single.title), [
+      '69c4e0d86a7b0430d8cdb78070b4c55a',
+      '00112233445566778899aabbccddeeff',
+      '874d6191',
+      '6bc1bee2',
+      '3247184b3c4f69a44dbcd22887bbb418',
+      ''
+    ]);
+  });
+
+  test('QuickJS crypto rejects malformed and oversized inputs without secrets',
+      () async {
+    final bomb = base64Encode(gzip.encode(Uint8List(4 * 1024 * 1024 + 1)));
+    await load(r'''
+      globalThis.search = async bomb => {
+        const c = cadence.crypto;
+        const key = 'example-key-1234';
+        const errors = [];
+        const calls = [
+          () => c.sha1('a'.repeat(2097153)), () => c.hmacSha1(key,null),
+          () => c.hexEncode(1), () => c.hexDecode('0g'),
+          () => c.aesEncrypt({cipher:'CBC',plaintext:'secret',key,iv:'bad'}),
+          () => c.aesDecrypt({cipher:'ECB',key:'bad',ciphertext:'HumSTA4QehPCtbNl7tr/kw=='}),
+          () => c.aesDecrypt({cipher:'CBC',key,iv:'0123456789abcdff',ciphertext:'HumSTA4QehPCtbNl7tr/kw=='}),
+          () => c.aesDecrypt({cipher:'GCM',key,iv:'0123456789ab',ciphertext:'',tag:'AAAAAAAAAAAAAAAAAAAAAA=='}),
+          () => c.pbkdf2({password:key,salt:'salt',iterations:200001,keyLength:32}),
+          () => c.xorBytes({data:'YQ==',key:''}), () => c.gunzip({data:bomb}),
+          () => c.gunzip({rawDeflate:true,data:bomb}), () => c.aesDecrypt(null)
+        ];
+        for (const run of calls) {
+          try { await run(); } catch (error) { errors.push(error.message); }
+        }
+        return {items:[{mediaId:'ok',title:JSON.stringify(errors)}],hasNextPage:false};
+      };
+    ''');
+    expect(jsonDecode((await runtime.search(bomb)).single.title), [
+      for (final method in [
+        'sha1',
+        'hmacSha1',
+        'hexEncode',
+        'hexDecode',
+        'aesEncrypt',
+        'aesDecrypt',
+        'aesDecrypt',
+        'aesDecrypt',
+        'pbkdf2',
+        'xorBytes',
+        'gunzip',
+        'gunzip',
+        'aesDecrypt'
+      ])
+        'crypto.$method failed (FormatException)'
+    ]);
   });
 
   test('review P1-6 POST keeps business query and page in the JSON body',
