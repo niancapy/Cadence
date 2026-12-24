@@ -390,18 +390,77 @@ test('hard blockers take precedence over supported themes and text codecs', t =>
   assert.equal(report.rows.filter(row => row.status === 'blocked').length, 8);
 });
 
+for (const theme of ['', 'mangathemesia']) {
+  test((theme || 'parsed') + ' keeps the adult cookie off until explicit opt-in', async t => {
+    const builder = 'super.headersBuilder().apply { if (showR18Default) add("Cookie", "isAdult=1") }';
+    const code = theme ? 'override fun headersBuilder() = ' + builder : fixture('parsed').replace('super.headersBuilder()', builder);
+    const { script } = convert(t, { safe: [theme, code] });
+    const { calls, pages, host } = await exercise(script('kei.en.safe'), documentsFor, snapshots(base, scenarios[theme || 'parsed']));
+    assert.equal(host.manifest.nsfw, false);
+    assert.deepEqual(calls.map(call => call.options.headers.Cookie), [undefined, undefined, undefined, undefined]);
+    assert.equal(pages[0].httpHeaders.Cookie, undefined);
+    host.cadence.storage.get = async key => key === 'showR18Default';
+    const result = await host.search('book');
+    assert.equal(calls.at(-1).options.headers.Cookie, 'isAdult=1');
+    assert.equal(result.items[0].coverHeaders.Cookie, undefined);
+  });
+}
+
+test('unmodelled cookie preferences require manual conversion', t => {
+  const { report } = convert(t, {
+    age: ['mangathemesia', 'override fun headersBuilder() = super.headersBuilder().add("Cookie", "age_verified=1")'],
+    when: ['', fixture('parsed').replace('super.headersBuilder()', 'super.headersBuilder().apply { when (lang) { "en" -> add("Cookie", "lang=en") } }')],
+    other: ['mangathemesia', 'if (optIn) addHeader("cookie", "locale=en")'],
+    ternary: ['', fixture('parsed') + '\nval h = enabled ? builder.set("Cookie", "lang=en") : builder'],
+    dynamic: ['mangathemesia', 'override fun headersBuilder() = super.headersBuilder().add("Cookie", preference)'],
+    nested: ['mangathemesia', 'override fun headersBuilder() = if (enabled) super.headersBuilder().add("Cookie", "lang=en") else super.headersBuilder()'],
+  });
+  assert.equal(report.stats.manual.custom_interceptor_or_protocol, 6);
+});
+
+test('conditional and request-specific constants do not become default headers', async t => {
+  const code = fixture('parsed').replace('super.headersBuilder()', 'super.headersBuilder().add("Accept", "text/html")') + `
+    override fun Headers.Builder.configureHeaders() = apply { if (flag) set("User-Agent", "conditional") }
+    fun xhr() = request.newBuilder().header("X-Requested-With", "XMLHttpRequest").build()
+    override fun getImageRequest(page: Page) = super.getImageRequest(page).newBuilder().removeHeader("Referer").build()
+  `;
+  const { script } = convert(t, { headers: ['', code] });
+  const { calls, pages } = await runParsed(script('kei.en.headers'));
+  assert.deepEqual(Object.keys(calls[0].options.headers), ['Referer', 'Accept']);
+  assert.equal(pages[0].httpHeaders.Accept, 'text/html');
+  assert.equal(pages[0].httpHeaders.Referer, undefined);
+});
+
 test('known header interceptors are applied only to matching origins', async t => {
   const code = fixture('parsed') + `
-    addInterceptor { chain ->
-      chain.proceed(chain.request().newBuilder().header("Cookie", "isAdult=1").removeHeader("X-Requested-With").build())
+    override fun OkHttpClient.Builder.configureClient() = addInterceptor { chain ->
+      chain.proceed(chain.request().newBuilder().header("Cookie", "lang=en").removeHeader("X-Requested-With").build())
     }
     addInterceptor(acceptHeaderInterceptor())
   `;
   const { script } = convert(t, { headers: ['', code] });
   const { calls, pages } = await runParsed(script('kei.en.headers'));
-  assert.equal(calls[0].options.headers.Cookie, 'isAdult=1');
+  assert.equal(calls[0].options.headers.Cookie, 'lang=en');
   assert.equal(pages[0].httpHeaders.Cookie, undefined);
   assert.equal(pages[0].httpHeaders.Referer, base + '/read/');
+});
+
+test('theme page overrides require the selected node attribute as the entire image URL', t => {
+  const override = expression => ['mangathemesia', 'override fun pageListParse(document: Document) = ' +
+    'document.select("img.page").mapIndexed { i, node -> Page(i, imageUrl = ' + expression + ') }'];
+  const { report, out } = convert(t, {
+    direct: override('node.attr("abs:src")'),
+    joined: override('"https://cdn.example/" + node.attr("data-id") + ".jpg"'),
+    suffix: override('node.absUrl("data-id") + ".jpg"'),
+    interpolated: override('"https://cdn.example/${node.attr("data-id")}"'),
+    fallback: override('node.absUrl("data-src").ifEmpty { node.absUrl("src") }'),
+    different: override('other.attr("src")'),
+    mccms: ['mccms', 'class Site : MCCMS() { val paths = "/api/data/pic?cid=/api/data/comicinfo?cid="\n' +
+      override('node.attr("data-id") + ".jpg"')[1] + '\n}'],
+    duplicate: ['mangathemesia', override('node.attr("data-id") + ".jpg"')[1] + '\n' + override('node.attr("src")')[1]],
+  });
+  assert.deepEqual(readdirSync(join(out, 'plugins')), ['kei.en.direct.js']);
+  assert.equal(report.stats.manual.custom_kotlin_override, 7);
 });
 
 test('white-listed theme overrides alter search, chapters and image attributes', async t => {
@@ -415,6 +474,7 @@ test('white-listed theme overrides alter search, chapters and image attributes',
   `;
   const { script } = convert(t, { css: ['mangathemesia', code] });
   const docs = snapshots(base, { ...scenarios.mangathemesia, pages: 'img.custom', attr: 'data-image' });
+  (await docs.reader.select('img.custom')).push(node('<img src="/unrelated.jpg">', base));
   const { calls } = await exercise(script('kei.en.css'), url => url.pathname.startsWith('/read/') ? 'reader' : documentsFor(url), docs);
   assert.equal(new URL(calls[1].url).searchParams.get('term'), '龙 & sky');
   assert.equal(calls.at(-1).url, base + '/read/2?p=1');
@@ -501,13 +561,30 @@ test('mangaverse reads localized HTML and subsequent AJAX fragments', async t =>
   const { host } = await exercise(script('kei.en.wp'), (url, body) => {
     if (url.pathname === '/wp-admin/admin-ajax.php') {
       assert.equal(body.lang, 'en');
-      assert.equal(body.page, '2');
       assert.equal(body.nonce, 'demo');
+      if (body.type === 'series') {
+        assert.equal(body.category_id, '7');
+        const key = 'group' + body.page;
+        docs[key] = node('<main>', base, {
+          [selectors.chapters]: [node('<a href="/chapter/' + body.page + '">Chapter ' + body.page + '</a>', base)],
+        });
+        return { data: { html: key, has_more: Number(body.page) < 10 } };
+      }
+      assert.equal(body.page, '2');
       return { data: { html: 'list', has_more: true } };
     }
     return documentsFor(url);
   }, docs);
   assert.equal((await host.getPopular(2)).hasNextPage, true);
+  docs.detail = node('<main>', base, {
+    [selectors.title]: [node('<h1>Story</h1>', base)],
+    [selectors.chapters]: [node('<a href="/chapter/1">Chapter 1</a>', base)],
+    '#load-more-series': [node('<button data-category="7">', base)],
+    'script#mangaverse-load-more-js-extra': [node('<script>var ajax={"nonce":"demo"};</script>', base)],
+  });
+  const detail = await host.getDetail('k1:' + await crypto.base64UrlEncode('/book/1'));
+  assert.equal(detail.chapters.length, 10);
+  assert.equal(detail.chapters.at(-1).title, 'Chapter 10');
 });
 
 test('MCCMS reads CBC page JSON prefixed by a 16-byte IV', async t => {
@@ -554,24 +631,35 @@ test('koi PBKDF2 and CBC yield an HTML image fragment', async t => {
     { data: [{ title: 'Story', link: '/book/1' }] } : documentsFor(url), docs);
 });
 
-test('mangahub escapes GraphQL variables and checks GCM before reading page paths', async t => {
-  const { script } = convert(t, { hub: ['mangahub', 'override val mangaSource = "example"'] });
-  const key = Buffer.alloc(16, 7).toString('base64');
-  const iv = Buffer.alloc(12, 9).toString('base64');
-  const bytes = Buffer.from(await crypto.aesEncrypt({ cipher: 'GCM', key, keyEncoding: 'base64', iv, ivEncoding: 'base64',
-    plaintext: JSON.stringify({ p: '/', i: ['1.jpg', '2.jpg'] }) }), 'base64');
-  const pages = ['enc', 'v1', 'demo', iv, bytes.subarray(-16).toString('base64'), bytes.subarray(0, -16).toString('base64')].join(':');
-  const { calls, host } = await exercise(script('kei.en.hub'), (url, body) => {
-    if (url.pathname === '/api/chapter-crypto') return { keys: { demo: key } };
-    const query = JSON.parse(body).query;
-    const book = { title: 'Story', slug: 'slug', chapters: [{ number: 2 }] };
-    if (query.startsWith('{search')) return { data: { search: { rows: [book] } } };
-    if (query.startsWith('{manga')) return { data: { manga: book } };
-    return { data: { chapter: { pages } } };
-  });
-  await host.search('x")');
-  assert.ok(JSON.parse(calls.at(-1).body).query.includes(JSON.stringify('x")')));
+test('standard base64 requires padding while base64url permits its omission', async () => {
+  assert.equal(await crypto.base64UrlDecode('YQ'), 'a');
+  assert.equal(await crypto.base64Decode('YQ=='), 'a');
+  await assert.rejects(crypto.base64Decode('YQ'), { message: 'crypto.base64Decode failed (FormatException)' });
+  await assert.rejects(crypto.xorBytes({ data: 'YQ', key: 'A', outputEncoding: 'hex' }),
+    { message: 'crypto.xorBytes failed (FormatException)' });
 });
+
+for (const encoding of ['base64', 'base64url']) {
+  test('mangahub checks GCM and escapes GraphQL variables using ' + encoding, async t => {
+    const { script } = convert(t, { hub: ['mangahub', 'override val mangaSource = "example"'] });
+    const key = Buffer.alloc(16, 255).toString('base64');
+    const iv = Buffer.alloc(12, 251).toString('base64');
+    const bytes = Buffer.from(await crypto.aesEncrypt({ cipher: 'GCM', key, keyEncoding: 'base64', iv, ivEncoding: 'base64',
+      plaintext: JSON.stringify({ p: '/', i: ['1.jpg', '2.jpg'] }) }), 'base64');
+    const pages = ['enc', 'v1', 'demo', Buffer.from(iv, 'base64').toString(encoding),
+      bytes.subarray(-16).toString(encoding), bytes.subarray(0, -16).toString(encoding)].join(':');
+    const { calls, host } = await exercise(script('kei.en.hub'), (url, body) => {
+      if (url.pathname === '/api/chapter-crypto') return { keys: { demo: Buffer.from(key, 'base64').toString(encoding) } };
+      const query = JSON.parse(body).query;
+      const book = { title: 'Story', slug: 'slug', chapters: [{ number: 2 }] };
+      if (query.startsWith('{search')) return { data: { search: { rows: [book] } } };
+      if (query.startsWith('{manga')) return { data: { manga: book } };
+      return { data: { chapter: { pages } } };
+    });
+    await host.search('x")');
+    assert.ok(JSON.parse(calls.at(-1).body).query.includes(JSON.stringify('x")')));
+  });
+}
 
 test('declarative JSON page lists support explicit text codecs and reject unresolved keys', async t => {
   const plain = JSON.stringify(['/1.jpg', '/2.jpg']);

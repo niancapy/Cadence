@@ -55,7 +55,7 @@ export const zhTemplates = Object.freeze({
 
 // render() serializes the adapter alone. Bundle the shared schema checks with just the selected site.
 function install(host, create) {
-  // The generic header scanner also sees headers from individual XHR calls.
+  // Only individual XHR requests should carry this header.
   delete host.headers['X-Requested-With'];
   const invalid = host.config.unsafeText.map(pattern => new RegExp(pattern, 'u'));
   function plain(value) {

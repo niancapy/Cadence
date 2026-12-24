@@ -267,10 +267,12 @@ export function manga18({ request }) {
 
 export function mangaverse({ config, origin, base, html, json, cards, chapters, details }) {
   const home = base + '/' + config.locale + '/';
-  async function more(doc, from, params) {
+  async function readNonce(doc) {
     const script = await doc.selectFirst('script#mangaverse-load-more-js-extra');
     const data = script.data();
-    const { nonce } = JSON.parse(data.slice(data.indexOf('=') + 1).trim().replace(/;$/, ''));
+    return JSON.parse(data.slice(data.indexOf('=') + 1).trim().replace(/;$/, '')).nonce;
+  }
+  async function more(nonce, from, params) {
     const response = await json(origin + '/wp-admin/admin-ajax.php', {
       action: 'mangaverse_load_more', nonce, lang: config.locale, ...params,
     }, { Referer: from, 'X-Requested-With': 'XMLHttpRequest' });
@@ -281,7 +283,7 @@ export function mangaverse({ config, origin, base, html, json, cards, chapters, 
       if (mode === 'search') return cards(await html(home + '?s=' + encodeURIComponent(query.trim()) + '&lang=' + config.locale), mode);
       const doc = await html(home);
       if (page === 1) return cards(doc, mode);
-      const result = await more(doc, home, { type: 'series_grid', page: String(page) });
+      const result = await more(await readNonce(doc), home, { type: 'series_grid', page: String(page) });
       return { ...await cards(result.doc, mode), hasNextPage: result.next };
     },
     async detail(path) {
@@ -289,9 +291,11 @@ export function mangaverse({ config, origin, base, html, json, cards, chapters, 
       const result = await details(doc, path);
       const button = await doc.selectFirst('#load-more-series');
       if (button) {
+        const nonce = await readNonce(doc);
+        const category = button.attr('data-category');
         for (let page = 2; ; page++) {
-          const extra = await more(doc, origin + path, {
-            type: 'series', page: String(page), category_id: button.attr('data-category'), order: 'desc',
+          const extra = await more(nonce, origin + path, {
+            type: 'series', page: String(page), category_id: category, order: 'desc',
           });
           const rows = await chapters(extra.doc);
           if (!rows.length || rows.at(-1).url === result.chapters.at(-1)?.url) throw Error('Invalid chapter pagination');

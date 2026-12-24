@@ -46,6 +46,9 @@ function install(manifest, config, keyCodec, adapter, invalidText, codecs) {
   }
 
   async function request(url, body, extra = {}) {
+    if (config.optInCookie && await cadence.storage.get('showR18Default') === true) {
+      extra = { ...extra, Cookie: config.optInCookie };
+    }
     const options = { headers: headersFor(absolute(url), { ...headers, ...extra }) };
     if (body !== undefined) options.headers['Content-Type'] ??= 'application/x-www-form-urlencoded';
     for (const name of config.removeHeaders || []) delete options.headers[name];
@@ -190,16 +193,16 @@ function install(manifest, config, keyCodec, adapter, invalidText, codecs) {
     const urls = [];
     for (const element of await doc.select(config.pages)) {
       const img = element.tag === 'img' || config.pageAttr ? element : await element.selectFirst('img');
-      const url = image(img, config.pageAttr);
+      const url = config.pageOverride ? attr(img, config.pageAttr) : image(img, config.pageAttr);
       if (url) urls.push(config.imageReplace ? url.replace(...config.imageReplace) : url);
     }
     return urls;
   }
 
   async function images(doc, chapter) {
+    const links = config.pageNumbers && await doc.select(config.pageNumbers);
     const urls = await paginated(doc, config.pageNext, imageList);
-    if (config.pageNumbers) {
-      const links = await doc.select(config.pageNumbers);
+    if (links) {
       const last = links.reduce((max, node) => Math.max(max, Number(node.text()) || 0), 1);
       if (!Number.isInteger(last) || last > 10000) throw Error('Invalid page count');
       for (let page = 2; page <= last; page++) {
@@ -258,6 +261,7 @@ function install(manifest, config, keyCodec, adapter, invalidText, codecs) {
     if (!list.length || !plain(manga.title)) throw Error('Missing details or chapters');
     const cover = absolute(manga.cover);
     return { title: plain(manga.title), cover, coverHeaders: headersFor(cover),
+      tags: manga.tags && [...new Set(manga.tags.map(plain).filter(Boolean))],
       desc: plain(manga.desc), author: plain(manga.author), chapters: list };
   };
   globalThis.getChapterPages = async (comicId, chapterId) => {

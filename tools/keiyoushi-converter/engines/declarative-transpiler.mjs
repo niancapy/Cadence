@@ -4,21 +4,45 @@ import { restProfile, mixed } from './rest.mjs';
 const publicHeader = /^(?:Referer|Origin|User-Agent|Accept-Language|X-Requested-With|Accept|Cookie)$/i;
 const requiresAuth = /\b(?:authenticator|refreshToken|accessToken|signRequest|signedHeaders|Authorization|api[_-]?key)\b/i;
 const privateField = /^(?:token|sig|signature|access_token|password|secret|api[_-]?key|x-amz-[\w-]+)$/i;
-const headerCall = /\b(add|set|header|addHeader|removeHeader)\(\s*"([\w-]+)"\s*(?:,\s*"([^"]*)"\s*)?\)/g;
+const headerCall = /\b(add|set|header|addHeader|removeHeader)\s*\(\s*"([\w-]+)"\s*(?:,\s*"([^"]*)"\s*)?\)/g;
+const adultPreference = /\.apply\s*\{\s*if\s*\(\s*showR18Default\s*\)\s*add\s*\(\s*"Cookie"\s*,\s*"isAdult=1"\s*\)\s*\}/;
+
+function headerValue(key, raw, baseUrl) {
+  if (!publicHeader.test(key) || !raw) return;
+  if (/^cookie$/i.test(key) && !/^(?:lang|locale)=[\w-]+$/i.test(raw)) return;
+  const value = raw.replace(/\$(?:baseUrl\b|\{baseUrl\})/g, baseUrl);
+  if (!/[$\\\r\n]/.test(value)) return value;
+}
 
 export function extractHeaders(code, baseUrl) {
-  const headers = {};
-  for (const [, action, key, raw] of code.matchAll(headerCall)) {
-    if (!publicHeader.test(key)) continue;
+  const clean = mask(code, false);
+  if (!/\b(?:headersBuilder|configureHeaders|removeHeader|cookie|configureClient)\b/i.test(clean)) return {};
+  const methods = functions(clean);
+  const result = { headers: {} };
+  // Consume complete builder chains. A literal inside another expression is not a default.
+  const builder = methods.headersBuilder?.trim().match(/^(?:return\s+)?super\.headersBuilder\(\)([\s\S]*)$/)?.[1] || '';
+  const chain = builder.replace(adultPreference, '');
+  const configured = methods.configureHeaders?.trim().replace(/^return\s+/, '');
+  const interceptor = methods.configureClient?.trim().match(/^add(?:Network)?Interceptor\s*\{\s*(\w+)\s*->\s*\1\.proceed\(\s*\1\.request\(\)\.newBuilder\(\)([\s\S]*)\.build\(\)\s*\)\s*\}$/);
+  const isChain = body => /^(?:\s*\.\s*#)*\s*$/.test(body.replace(headerCall, '#'));
+  if (builder !== chain && isChain(chain)) result.optInCookie = 'isAdult=1';
+  const calls = [chain, configured && '.' + configured, interceptor?.[2]]
+    .filter(body => body && isChain(body)).flatMap(body => [...body.matchAll(headerCall)]);
+  for (const [, action, key, raw] of calls) {
     if (action === 'removeHeader') {
-      delete headers[key];
+      (result.removeHeaders ??= []).push(key);
       continue;
     }
-    if (raw === undefined || (/^cookie$/i.test(key) && !/^(?:isAdult|adult|age_verified|over18|lang|locale)=[\w-]+$/i.test(raw))) continue;
-    const value = raw.replace(/\$(?:baseUrl|\{baseUrl\})/g, baseUrl);
-    if (!/[$\\\r\n]/.test(value)) headers[key] = value;
+    const value = headerValue(key, raw, baseUrl);
+    if (value) result.headers[/^cookie$/i.test(key) ? 'Cookie' : key] = value;
   }
-  return headers;
+  const cookies = clean.match(/\b(?:add|set|header|addHeader)\s*\(\s*"Cookie"\s*,/gi) || [];
+  if (cookies.length > 1 || (cookies.length && !result.optInCookie && !result.headers.Cookie)) return null;
+  if (/^super\.getImageRequest\(page\)\.newBuilder\(\)\s*\.removeHeader\("Referer"\)\s*\.build\(\)$/.test(methods.getImageRequest)) {
+    result.imageHeaders = { ...result.headers };
+    delete result.imageHeaders.Referer;
+  }
+  return result;
 }
 
 export function classifyInterceptors(code) {
@@ -34,8 +58,8 @@ export function classifyInterceptors(code) {
   if (!bodies.length && code === rest) return false;
   return bodies.every(({ body }) => {
     const calls = [...body.matchAll(headerCall)];
-    if (!calls.length || calls.some(([raw, op, key]) => !publicHeader.test(key) ||
-        (op !== 'removeHeader' && !extractHeaders(raw, '/')[key]))) return false;
+    if (!calls.length || calls.some(([, op, key, raw]) => !publicHeader.test(key) ||
+        (op !== 'removeHeader' && !headerValue(key, raw, '/')))) return false;
     const residue = body.replace(headerCall, '');
     return !/\b(?!(?:request|proceed|newBuilder|build|headers|rateLimit)\b)\w+\s*\(|[{}]/.test(residue);
   });
@@ -43,11 +67,11 @@ export function classifyInterceptors(code) {
 
 export function functions(code) {
   const methods = Object.create(null);
-  for (const block of blocks(code, /\bfun\s+(?:\w+\.)?(\w+)\s*\([^(){}]*\)\s*(?::\s*[\w<>?,. ]+)?\s*\{/g)) {
+  for (const block of blocks(code, /\bfun\s+(?:\w+\.)*(\w+)\s*\([^(){}]*\)\s*(?::\s*[\w<>?,. ]+)?\s*\{/g)) {
     methods[block.name] = block.body;
   }
   const clean = mask(code);
-  for (const match of clean.matchAll(/\bfun\s+(?:\w+\.)?(\w+)\s*\([^(){}]*\)\s*(?::\s*[\w<>?,. ]+)?\s*=/g)) {
+  for (const match of clean.matchAll(/\bfun\s+(?:\w+\.)*(\w+)\s*\([^(){}]*\)\s*(?::\s*[\w<>?,. ]+)?\s*=/g)) {
     const start = match.index + match[0].length;
     let end = start;
     let depth = 0;

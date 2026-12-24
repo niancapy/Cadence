@@ -346,7 +346,7 @@ export function mangahub({ base, config, json }) {
         const params = await json(base + '/api/chapter-crypto');
         const key = params.keys?.[id] || (!params.keyId || params.keyId === id ? params.key : null);
         if (!key) throw Error('Unsupported page encoding');
-        const normalize = value => value.replace(/-/g, '+').replace(/_/g, '/');
+        const normalize = value => value.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(value.length / 4) * 4, '=');
         data = await cadence.crypto.aesDecrypt({ cipher: 'GCM', key: normalize(key), keyEncoding: 'base64',
           iv: normalize(iv), ivEncoding: 'base64', tag: normalize(tag), ciphertext: normalize(ciphertext) });
       }

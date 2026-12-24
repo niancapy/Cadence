@@ -35,13 +35,64 @@ Future<Object> _reply(HttpRequest request, String slug, Map readers) async {
   if (slug == 'kaobeimanhua' && uri.path == '/comic/story/chapter/2' ||
       slug == 'kuaikanmanhua' && uri.path.startsWith('/web')) {
     expect(cookie, 'lang=zh');
-  } else {
+  } else if (slug != 'parsed' && slug != 'themesia') {
     expect(cookie, isNull);
   }
   const link = '<a class="title" href="/book/1">$_title</a>';
   const chapter = '<a href="/chapter/2" title="第二话" class="status0">第二话</a>';
   const comic = {'name': _title, 'path_word': 'story', 'cover': _page};
+  final album = RegExp(r'^/photos-index-aid-1(?:-page-(\d+))?\.html$')
+      .firstMatch(uri.path);
+  if (album != null) {
+    final page = album[1] ?? '1';
+    const metadata =
+        '''<h2>$_title</h2><div class="uwthumb"><img src="$_page"></div>
+      <div class="uwuinfo"><p>作者</p></div><div class="uwconn"><p>簡介：故事</p><label>分類：奇幻</label></div>
+      <div class="addtags"><a class="tagshow">冒险</a></div>
+      <div class="f_left paginator"><a href="/photos-index-aid-1-page-9.html">9</a></div>''';
+    return '''${page == '1' ? metadata : ''}
+      <div class="sr_compact"><a class="tagshow" data-chid="$page">第$page话</a></div>''';
+  }
   switch (uri.path) {
+    case '/search/index.php':
+      expect(query['q'], _keyword);
+      return '<div class="gallary_item"><div class="title"><a href="/photos-index-aid-1.html">$_title</a></div></div>';
+    case '/photos-gallery-aid-9.html':
+      return '["//img.example/1.jpg"]';
+    case '/graphql':
+      expect(type, 'application/json');
+      final operation = jsonDecode(body)['query'] as String;
+      const book = {
+        'title': _title,
+        'slug': 'story',
+        'chapters': [
+          {'number': 2}
+        ]
+      };
+      if (operation.startsWith('{search')) {
+        return {
+          'data': {
+            'search': {
+              'rows': [book]
+            }
+          }
+        };
+      }
+      if (operation.startsWith('{manga')) {
+        return {
+          'data': {'manga': book}
+        };
+      }
+      expect(operation, startsWith('{chapter'));
+      return {
+        'data': {
+          'chapter': {'pages': readers[slug]['pages']}
+        }
+      };
+    case '/api/chapter-crypto':
+      return {
+        'keys': {'demo': readers[slug]['key']}
+      };
     case '/search':
       expect(query['q'], _keyword);
       if (slug == 'manwame') {
@@ -59,6 +110,11 @@ Future<Object> _reply(HttpRequest request, String slug, Map readers) async {
         }
       };
     case '/find':
+      if (slug == 'parsed') {
+        expect(request.method, 'GET');
+        expect(query['q'], _keyword);
+        return '<article class="hit">$link</article>';
+      }
       expect(request.method, 'POST');
       if (slug == 'form') {
         expect(type, 'application/x-www-form-urlencoded');
@@ -253,6 +309,10 @@ Future<Object> _reply(HttpRequest request, String slug, Map readers) async {
 
 void main() {
   const slugs = [
+    'parsed',
+    'hubstandard',
+    'huburl',
+    'wnacg',
     'hybrid',
     'form',
     'json',
@@ -273,6 +333,7 @@ void main() {
   late HttpServer server;
   late Directory root;
   final scripts = <String>[];
+  final cookies = <String?>[];
   var active = '';
   var tamper = false;
 
@@ -293,9 +354,9 @@ void main() {
         jsonDecode(await File('${root.path}/readers.json').readAsString());
     final report =
         jsonDecode(await File('$out/conversion-report.json').readAsString());
-    expect(report['stats']['tier1'], 4);
-    expect(report['stats']['tier2'], 3);
-    expect(report['stats']['tierZh'], 6);
+    expect(report['stats']['tier1'], 6);
+    expect(report['stats']['tier2'], 4);
+    expect(report['stats']['tierZh'], 7);
     server.listen((request) async {
       final path = request.uri.path;
       final response = request.response;
@@ -311,6 +372,7 @@ void main() {
           response.add(bytes);
           if (tamper && path.endsWith('.js')) response.add([32]);
         } else {
+          cookies.add(request.headers.value('cookie'));
           final data = await _reply(request, active, readers);
           response.add(utf8.encode(data is String ? data : jsonEncode(data)));
         }
@@ -329,6 +391,7 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       active = slug;
       scripts.clear();
+      cookies.clear();
       final dio = Dio();
       addTearDown(() => dio.close(force: true));
       dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
@@ -383,14 +446,35 @@ void main() {
       final detail = await repository.getComicDetail(
           repoUrl: _repo, pluginId: id, comicId: hit.mediaId);
       expect(detail.title, _title);
-      final chapter = detail.chapters.single.chapterId;
+      if (slug == 'wnacg') {
+        expect(detail.chapters.map((c) => c.title),
+            [for (var i = 9; i > 0; i--) '第$i话']);
+        expect(detail.cover, _page);
+        expect(detail.author, '作者');
+        expect(detail.desc, '故事');
+        expect(detail.tags, ['奇幻', '冒险']);
+      } else {
+        expect(detail.chapters, hasLength(1));
+      }
+      final chapter = detail.chapters.first.chapterId;
       expect(chapter, startsWith('k1:'));
       Future<List<ComicPage>> pages() => repository.resolveComicChapterPages(
           repoUrl: _repo,
           pluginId: id,
           comicId: hit.mediaId,
           chapterId: chapter);
-      final page = (await pages()).single;
+      final images = await pages();
+      if (slug == 'parsed' || slug == 'themesia') {
+        expect(plugin.nsfw, isFalse);
+        expect(cookies, [null, null, null]);
+      }
+      if (slug == 'hubstandard' || slug == 'huburl') {
+        expect(images.map((image) => image.url),
+            [_page, 'https://img.example/2.jpg']);
+      } else {
+        expect(images, hasLength(1));
+      }
+      final page = images.first;
       expect(
           page.url,
           switch (slug) {
@@ -401,7 +485,7 @@ void main() {
       for (final headers in [
         hit.coverHeaders,
         detail.coverHeaders,
-        page.httpHeaders
+        for (final image in images) image.httpHeaders
       ]) {
         expect(
             headers.keys,

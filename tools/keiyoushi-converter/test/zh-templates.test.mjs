@@ -7,7 +7,7 @@ import { fixtureMatcher } from '../../../scripts/schema-fixture.mjs';
 import { render } from '../engines/runtime.mjs';
 import { zhTemplate, zhTemplates, tryConvertZhTemplate } from '../engines/zh-templates/index.mjs';
 import { verifyPlugin } from '../lib/verifier.mjs';
-import { crypto } from './fixtures/host.mjs';
+import { crypto, htmlPool } from './fixtures/host.mjs';
 
 const schema = name => JSON.parse(readFileSync(new URL('../../../shared/protocol/' + name + '.json', import.meta.url)));
 const manifestSchema = schema('extension-manifest.v2.schema');
@@ -306,10 +306,12 @@ function load(slug, fixture, adult = false) {
   const host = { cadence: {
     crypto, storage: { get: async () => adult },
     http: { get: request, post: (url, body, options) => request(url, options, body) },
-    html: { parse: async id => {
+    html: htmlPool(id => {
       assert.ok(documents.has(id), 'Missing document ' + id);
-      return documents.get(id);
-    } },
+      const document = documents.get(id);
+      documents.delete(id);
+      return document;
+    }),
   } };
   new Script(source).runInNewContext(host, { timeout: 500, contextCodeGeneration: { strings: false, wasm: false } });
   const actual = JSON.parse(JSON.stringify(host.manifest));
@@ -382,6 +384,40 @@ for (const [slug, fixture] of Object.entries(fixtures)) {
     assert.equal(calls.length, before);
   });
 }
+
+test('HTML queries expire on the ninth parse, including queries on child nodes', async () => {
+  const html = htmlPool(() => doc({ a: node('first') }));
+  const first = await html.parse();
+  const child = await first.selectFirst('a');
+  for (let page = 2; page <= 8; page++) await html.parse();
+  assert.equal((await first.selectFirst('a')).text(), 'first');
+  await html.parse();
+  await assert.rejects(first.select('a'), /Expired document/);
+  await assert.rejects(child.selectFirst('img'), /Expired document/);
+  assert.equal(child.text(), 'first');
+});
+
+test('wnacg preserves first-page metadata and all nine chapter groups', async () => {
+  const routes = {};
+  for (let page = 1; page <= 9; page++) {
+    const path = '/photos-index-aid-1' + (page === 1 ? '' : '-page-' + page) + '.html';
+    routes[path] = doc({
+      ...(page === 1 && {
+        h2: node(title), 'div.uwthumb img': img, 'div.uwuinfo p': node('作者'),
+        'div.uwconn p:contains(簡介：)': node('簡介：故事'), 'div.uwconn label:contains(分類：)': node('分類：奇幻'),
+        'div.addtags a.tagshow': [node('冒险'), node('奇幻')],
+        'div.f_left.paginator a[href]': link('/photos-index-aid-1-page-9.html'),
+      }),
+      'div.sr_compact a.tagshow[data-chid]': node('第' + page + '话', { 'data-chid': String(page) }),
+    });
+  }
+  const { host, calls } = load('wnacg', { ...fixtures.wnacg, routes });
+  const detail = await host.getDetail('k1:' + await crypto.base64UrlEncode('/photos-index-aid-1.html'));
+  assert.equal(calls.length, 9);
+  assert.deepEqual([detail.title, detail.cover, detail.author, detail.desc], [title, cover, '作者', '故事']);
+  assert.deepEqual([...detail.tags], ['奇幻', '冒险']);
+  assert.deepEqual(Array.from(detail.chapters, ch => ch.title), Array.from({ length: 9 }, (_, i) => '第' + (9 - i) + '话'));
+});
 
 test('manhuagui restricts opt-in cookie to site requests', async () => {
   const { host } = load('manhuagui', fixtures.manhuagui, true);

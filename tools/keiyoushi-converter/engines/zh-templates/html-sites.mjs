@@ -1,8 +1,4 @@
-export function manhuagui({ base, html, cards, text, image, headers: defaults }) {
-  // Static extraction also sees the conditional adult cookie. Only storage can opt in.
-  for (const name of Object.keys(defaults)) {
-    if (name.toLowerCase() === 'cookie') delete defaults[name];
-  }
+export function manhuagui({ base, html, cards, text, image }) {
   async function options() {
     return await cadence.storage.get('showR18Default') === true ? { Cookie: 'isAdult=1' } : {};
   }
@@ -130,22 +126,28 @@ export function wnacg({ html, request, text }) {
     async detail(path) {
       const doc = await html(path);
       const aid = path.match(/photos-index-aid-(\d+)/)[1];
+      const title = await text(doc, 'h2');
+      const cover = imageUrl((await doc.selectFirst('div.uwthumb img'))?.attr('src'));
+      const author = await text(doc, 'div.uwuinfo p');
+      const desc = (await text(doc, 'div.uwconn p:contains(簡介：)')).replace(/^簡介：/, '');
+      const category = (await text(doc, 'div.uwconn label:contains(分類：)')).replace(/^分類：/, '');
+      const tags = [category, ...(await doc.select('div.addtags a.tagshow')).map(link => link.text())];
       let last = 1;
       for (const link of await doc.select('div.f_left.paginator a[href]')) {
         const page = link.attr('href').match(/photos-index-aid-\d+-page-(\d+)\.html/);
         if (page) last = Math.max(last, Number(page[1]));
       }
-      const chapters = [];
-      for (let page = 1; page <= last; page++) {
-        const group = page === 1 ? doc : await html('/photos-index-aid-' + aid + '-page-' + page + '.html');
-        for (const link of await group.select('div.sr_compact a.tagshow[data-chid]')) {
-          chapters.push({ title: link.text(), url: '/photos-index-aid-' + link.attr('data-chid') + '.html' });
-        }
+      const chaptersOf = async group => (await group.select('div.sr_compact a.tagshow[data-chid]')).map(link => ({
+        title: link.text(), url: '/photos-index-aid-' + link.attr('data-chid') + '.html',
+      }));
+      const chapters = await chaptersOf(doc);
+      for (let page = 2; page <= last; page++) {
+        const group = await html('/photos-index-aid-' + aid + '-page-' + page + '.html');
+        chapters.push(...await chaptersOf(group));
       }
       if (!chapters.length) chapters.push({ title: 'Ch. 1', url: path });
       chapters.reverse();
-      return { title: await text(doc, 'h2'), cover: imageUrl((await doc.selectFirst('div.uwthumb img'))?.attr('src')),
-        author: await text(doc, 'div.uwuinfo p'), desc: (await text(doc, 'div.uwconn p:contains(簡介：)')).replace(/^簡介：/, ''), chapters };
+      return { title, cover, author, desc, tags, chapters };
     },
     async pages(path) {
       const { body } = await request(path.replace('-index-', '-gallery-'));

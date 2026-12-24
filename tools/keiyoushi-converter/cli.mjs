@@ -86,9 +86,12 @@ function convertSite(site, ext, source, commit) {
     ...(mirrors?.length && { mirrors }), ...(ext.iconUrl && { iconUrl: ext.iconUrl }),
     origin: { provider: 'keiyoushi', pkg: ext.pkg, sourceId: source.id, theme, commit, convertedBy: 'keiyoushi-converter@' + version },
   };
-  config.headers = { ...config.headers, ...extractHeaders(code, baseUrl) };
-  const removed = [...code.matchAll(/\bremoveHeader\("([\w-]+)"\)/g)].map(m => m[1]);
-  if (removed.length) config.removeHeaders = removed;
+  // Manhuagui models its own conditional cookie interceptor in the adapter.
+  if (profile.tier !== 'zh-template' || slug !== 'manhuagui') {
+    const defaults = extractHeaders(code, baseUrl);
+    if (!defaults) return { reason: 'custom_interceptor_or_protocol', symbol: 'Cookie' };
+    Object.assign(config, defaults, { headers: { ...config.headers, ...defaults.headers } });
+  }
   const script = render(manifest, profile);
   return { script, entry: verifyPlugin(script), tier: profile.tier || (theme ? 'multisrc' : 'transpiled') };
 }

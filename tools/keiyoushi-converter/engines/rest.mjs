@@ -214,10 +214,8 @@ export function mixed({ config, base, html, json, format, form, cards, details, 
     async detail(path) {
       if (config.detailMode !== 'json') {
         const doc = await html(path);
-        const result = await details(doc, path);
-        if (!config.postback) return result;
-        const targets = await doc.select(config.postback.targets);
-        if (!targets.length) return result;
+        const targets = config.postback && await doc.select(config.postback.targets);
+        if (!targets?.length) return details(doc, path);
         const formNode = await doc.selectFirst(config.postback.form);
         const action = pathOf(formNode.absUrl('action') || path);
         const fields = Object.create(null);
@@ -231,6 +229,7 @@ export function mixed({ config, base, html, json, format, form, cards, details, 
           const option = await select.selectFirst('option[selected]') || await select.selectFirst('option');
           fields[select.attr('name')] = option?.attr('value') || '';
         }
+        const result = await details(doc, path);
         for (const link of targets) {
           const target = link.attr('href').match(/__doPostBack\('([^']+)'/);
           if (!target) throw Error('Invalid chapter range');

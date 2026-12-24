@@ -1,4 +1,4 @@
-import { literal } from '../../lib/source-scanner.mjs';
+import { literal, mask } from '../../lib/source-scanner.mjs';
 import { classifyInterceptors, functions, extractRoute } from '../declarative-transpiler.mjs';
 import * as html from './html.mjs';
 import * as api from './api.mjs';
@@ -217,14 +217,6 @@ function isSafeThemeOverride(theme, methods, name, config) {
     config.title = methods.mangaDetailsParse?.match(/title\s*=\s*document\.selectFirst\("([^"]+)"/)?.[1] || config.title;
     return true;
   }
-  if (['parsePageList', 'pageListParse', 'parsePages'].includes(name)) {
-    const selector = body.match(/\bselect\(\s*"([^"$]+)"\s*\)\s*\.mapIndexed\s*\{/);
-    const attr = body.match(/\b(?:attr|absUrl)\("(?:abs:)?([\w-]+)"\)/)?.[1];
-    if (!selector || !attr || !/\bPage\(/.test(body) || (body.match(/\bselect\(/g) || []).length !== 1 ||
-        /(?:\.replace|\.split|if\s*\(|when\s*\(|client\.|\.let\s*\{)/.test(body)) return false;
-    Object.assign(config, { pages: selector[1], pageAttr: attr, pageOverride: true });
-    return true;
-  }
   if (name === 'getSearchMangaList') {
     if (/^(?:return\s+)?super\.getSearchMangaList\(\s*page,\s*query,\s*filters\s*\)(?:\.filterByLanguage\(\))?$/.test(body)) {
       return !body.endsWith('.filterByLanguage()') || !!config.languageFilter;
@@ -296,9 +288,26 @@ function configureTheme(theme, config, code, source, methods) {
   return true;
 }
 
-export function multisrc({ theme, code, crypto, themeCode = '' }, source) {
-  if (crypto && !['mmlook', 'mccms', 'koi', 'mangahub', 'mangotheme', 'aurora'].includes(theme)) return { reason: 'unsupported_crypto_flow' };
-  if (!Object.hasOwn(templates, theme)) return { reason: 'unsupported_theme' };
+export function multisrc(site, source) {
+  if (site.crypto && !['mmlook', 'mccms', 'koi', 'mangahub', 'mangotheme', 'aurora'].includes(site.theme)) return { reason: 'unsupported_crypto_flow' };
+  if (!Object.hasOwn(templates, site.theme)) return { reason: 'unsupported_theme' };
+  const methods = functions(site.code);
+  const profile = themeProfile(site, source, methods);
+  if (profile.reason) return profile;
+  const pageMethods = [...mask(site.code).matchAll(/\boverride\s+(?:suspend\s+)?fun\s+(pageListParse|parsePageList|parsePages)\b/g)];
+  if (!pageMethods.length) return profile;
+  const [, name] = pageMethods[0];
+  const unsupported = { reason: 'custom_kotlin_override', symbol: name };
+  if (pageMethods.length !== 1) return unsupported;
+  const map = methods[name]?.trim().match(/^(?:return\s+)?\w+(?:\.asJsoup\(\))?\s*\.select\(\s*"([^"$\\]+)"\s*\)\s*\.mapIndexed\s*\{\s*(\w+)\s*,\s*(\w+)\s*->\s*([\s\S]+?)\s*\}$/);
+  if (!map) return unsupported;
+  const page = map[4].match(/^Page\(\s*(\w+)\s*,\s*imageUrl\s*=\s*(\w+)\.(?:attr|absUrl)\(\s*"(?:abs:)?([\w-]+)"\s*\)\s*,?\s*\)$/);
+  if (!page || page[1] !== map[2] || page[2] !== map[3]) return unsupported;
+  Object.assign(profile.config, { pages: map[1], pageAttr: page[3], pageOverride: true });
+  return profile;
+}
+
+function themeProfile({ theme, code, themeCode = '' }, source, methods) {
   if (theme === 'mccms' && /:\s*MCCMS\(/.test(code)) {
     const pictureApi = code.includes('/api/data/pic?cid=') && code.includes('/api/data/comicinfo?cid=');
     if (!pictureApi && !(code.includes('.episode-list .desc_item > a') && code.includes('.cate-rows .item > a.main'))) {
@@ -312,9 +321,8 @@ export function multisrc({ theme, code, crypto, themeCode = '' }, source) {
     return { adapter: api.mccms, config };
   }
   const config = { ...templates[theme] };
-  const methods = functions(code);
   if (!classifyInterceptors(code) || !configureTheme(theme, config, code, source, methods)) return { reason: 'custom_kotlin_override' };
-  const overridesPattern = /override\s+(?:suspend\s+)?fun\s+(getPageList|pageListParse|parsePageList|parsePages|fetchChapterDocument|fetchChapters|getSearchMangaList|getMangaUpdate|getImageUrl|parseChapterList|intercept|fetchChapterList)\b/g;
+  const overridesPattern = /override\s+(?:suspend\s+)?fun\s+(getPageList|fetchChapterDocument|fetchChapters|getSearchMangaList|getMangaUpdate|getImageUrl|parseChapterList|intercept|fetchChapterList)\b/g;
   for (const match of code.matchAll(overridesPattern)) {
     if (!isSafeThemeOverride(theme, methods, match[1], config)) return { reason: 'custom_kotlin_override', symbol: match[0] };
   }

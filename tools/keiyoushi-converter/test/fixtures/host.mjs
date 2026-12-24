@@ -9,10 +9,7 @@ function bytes(value, encoding = 'utf8', max = 2097152) {
       (encoding === 'hex' && (value.length % 2 || /[^a-f0-9]/i.test(value))) ||
       (encoding === 'base64' && !/^[A-Za-z0-9+/]*={0,2}$/.test(value))) throw Error('Invalid encoding');
   const result = Buffer.from(value, encoding);
-  if (encoding === 'base64') {
-    const canonical = result.toString('base64');
-    if (value !== canonical && value !== canonical.replace(/=+$/, '')) throw Error('Invalid base64');
-  }
+  if (encoding === 'base64' && value !== result.toString('base64')) throw Error('Invalid base64');
   if (result.length > max) throw Error('Input too large');
   return result;
 }
@@ -55,8 +52,10 @@ function aes(opts, encrypt) {
   return output(Buffer.concat(chunks), outputEncoding);
 }
 
-function decodeBase64(value) {
-  return output(bytes(decodeURIComponent(value).replaceAll('-', '+').replaceAll('_', '/'), 'base64', Infinity));
+function decodeBase64(value, url = false) {
+  const data = decodeURIComponent(value).replaceAll('-', '+').replaceAll('_', '/');
+  const padded = url && !data.includes('=') ? data.padEnd(Math.ceil(data.length / 4) * 4, '=') : data;
+  return output(bytes(padded, 'base64', Infinity));
 }
 
 const primitives = {
@@ -88,8 +87,8 @@ const primitives = {
     return output(unzip(bytes(data, inputEncoding), { maxOutputLength: 4194304 }), outputEncoding);
   },
   base64UrlEncode: value => bytes(value, 'utf8', Infinity).toString('base64url'),
-  base64UrlDecode: decodeBase64,
-  base64Decode: decodeBase64,
+  base64UrlDecode: value => decodeBase64(value, true),
+  base64Decode: value => decodeBase64(value),
 };
 
 export const crypto = Object.fromEntries(Object.entries(primitives).map(([name, run]) => [
@@ -131,6 +130,32 @@ export function snapshots(base, selectors) {
   };
 }
 
+// PluginHtml expires queries on a document and its descendants after eight newer parses.
+export function htmlPool(resolve) {
+  let serial = 0;
+  return {
+    async parse(key) {
+      const document = resolve(key);
+      const id = ++serial;
+      function snapshot(element) {
+        return {
+          ...element,
+          async select(css) {
+            if (serial - id >= 8) throw Error('Expired document');
+            return (await element.select(css)).map(snapshot);
+          },
+          async selectFirst(css) {
+            if (serial - id >= 8) throw Error('Expired document');
+            const child = await element.selectFirst(css);
+            return child && snapshot(child);
+          },
+        };
+      }
+      return snapshot(document);
+    },
+  };
+}
+
 export async function exercise(script, respond, documents = {}, keyword = '龙 & sky', expectedPages) {
   const calls = [];
   async function request(url, options, body) {
@@ -139,7 +164,7 @@ export async function exercise(script, respond, documents = {}, keyword = '龙 &
     return { status: 200, url, body: typeof data === 'string' ? data : JSON.stringify(data) };
   }
   const host = { cadence: {
-    crypto, html: { parse: async key => documents[key] },
+    crypto, html: htmlPool(key => documents[key]), storage: { get: async () => false },
     http: { get: request, post: (url, body, options) => request(url, options, body) },
   } };
   runInNewContext(script, host, { timeout: 500, contextCodeGeneration: { strings: false, wasm: false } });

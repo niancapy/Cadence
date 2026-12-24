@@ -8,13 +8,18 @@ const post = body => fixture('parsed').replace(/fun searchMangaRequest[^\n]+/, (
   'val body = ' + body + '\nreturn POST("$baseUrl/find", headers, body)\n}');
 const key = 'fixture-key-1234';
 const paramsKey = 'const val PARAMS_KEY = "' + key + '"';
-const cookie = 'addHeader("Cookie", "lang=zh")';
+const cookie = 'override fun headersBuilder() = super.headersBuilder().addHeader("Cookie", "lang=zh")';
+const conditional = 'super.headersBuilder().apply { if (showR18Default) add("Cookie", "isAdult=1") }';
 export const sites = [
   ['en', 'hybrid', '', fixture('hybrid')],
+  ['en', 'parsed', '', fixture('parsed').replace('super.headersBuilder()', conditional)],
   ['en', 'form', '', post('FormBody.Builder().apply { add("q", query)\nadd("p", "$page") }.build()')],
   ['en', 'json', '', post('buildJsonObject { put("query", query); put("page", page) }.toJsonRequestBody()')],
   ['en', 'catalog', 'hentaihand', 'override val chapters = false\nval hhLangId = when (lang) { "en" -> listOf(2, 27) }'],
-  ['en', 'themesia', 'mangathemesia', 'override val searchQueryParameter = "term"'],
+  ['en', 'themesia', 'mangathemesia', 'override val searchQueryParameter = "term"\noverride fun headersBuilder() = ' + conditional],
+  ['en', 'hubstandard', 'mangahub', 'override val mangaSource = "example"'],
+  ['en', 'huburl', 'mangahub', 'override val mangaSource = "example"'],
+  ['zh', 'wnacg', '', 'class Wnacg : KeiSource()'],
   ['zh', 'mccms', 'mccms', 'val encryptedPageList = true\n' + paramsKey],
   ['zh', 'mmlook', 'mmlook', 'fun decrypt() { val key = when (index) { 0 -> "test" } }'],
   ['zh', 'kaobeimanhua', '', cookie],
@@ -38,7 +43,17 @@ function params(data) {
 const textIv = 'example-iv-12345';
 const encoded = Buffer.from(JSON.stringify([page])).toString('base64');
 const packed = Buffer.from(encoded).map((v, i) => v ^ 'test'.charCodeAt(i % 4)).toString('base64');
+const hubKey = Buffer.alloc(16, 255);
+const nonce = Buffer.alloc(12, 251);
+const gcm = createCipheriv('aes-128-gcm', hubKey, nonce);
+const payload = Buffer.concat([gcm.update(JSON.stringify({ p: 'https://img.example/', i: ['1.jpg', '2.jpg'] })), gcm.final()]);
+function hub(encoding) {
+  const data = [nonce, gcm.getAuthTag(), payload].map(bytes => bytes.toString(encoding));
+  return { key: hubKey.toString(encoding), pages: 'enc:v1:demo:' + data.join(':') };
+}
 writeFileSync(join(process.argv[2], 'readers.json'), JSON.stringify({
+  hubstandard: hub('base64'),
+  huburl: hub('base64url'),
   kaobeimanhua: "var cct = '" + key + "';var contentKey = '" + textIv + encrypt([{ url: page }], textIv).toString('hex') + "'",
   manwame: params({ chapter_images: [page] }),
   mccms: params({ images: [page] }),
