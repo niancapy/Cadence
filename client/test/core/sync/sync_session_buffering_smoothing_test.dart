@@ -288,6 +288,68 @@ void main() {
     await finish();
   });
 
+  testWidgets('explicit resync accepts a same-sequence start only once',
+      (tester) async {
+    await playing(tester);
+    socket.receive('ROOM_MODE', {'control_mode': 'HOST_ONLY'});
+    await tester.pump();
+    await local.pauseByUser();
+    expect(session.isDetached, isTrue);
+    session.resyncToRoom();
+    expect(socket.sent.last.$1, 'RESYNC_ME');
+    socket.receive('PLAY_AT', {'position_ms': 5000, 'target_server_ts': 10250},
+        seq: 3);
+    socket.receive('PLAY_AT', {'position_ms': 8000, 'target_server_ts': 10250},
+        seq: 4);
+    socket.receive('PLAY_AT', {'position_ms': 8500, 'target_server_ts': 10350},
+        seq: 4);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(local.isPlaying, isTrue);
+    expect(local.currentPositionMs, 8000);
+    socket.receive('PLAY_AT', {'position_ms': 9000, 'target_server_ts': 10250},
+        seq: 4);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(local.currentPositionMs, 8000);
+    await finish();
+  });
+
+  for (final action in [
+    'local pause',
+    'local seek',
+    'remote pause',
+    'scheduled pause'
+  ]) {
+    testWidgets('$action supersedes explicit resync', (tester) async {
+      await playing(tester);
+      session.resyncToRoom();
+      void reply() => socket.receive(
+          'PLAY_AT', {'position_ms': 9000, 'target_server_ts': 10250},
+          seq: 4);
+      if (action == 'scheduled pause') {
+        reply();
+        await tester.pump();
+      }
+      if (action == 'remote pause') {
+        socket.receive('PLAY_STATE',
+            {'action': 'PAUSE', 'position_ms': 0, 'is_playing': false},
+            seq: 5);
+        await tester.pump();
+      } else if (action == 'local seek') {
+        await local.seekByUser(const Duration(seconds: 2));
+      } else {
+        await local.pauseByUser();
+      }
+      if (action != 'scheduled pause') reply();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(local.isPlaying, action == 'local seek');
+      expect(local.currentPositionMs, action == 'local seek' ? 2000 : 0);
+      await finish();
+    });
+  }
+
   testWidgets('a background follower stays out of a new video barrier',
       (tester) async {
     await playing(tester);

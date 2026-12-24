@@ -85,6 +85,7 @@ enum _HostReturn {
   backgroundTwice,
   revokedBeforeReturn,
   afterPlayAt,
+  delayedPlayAt,
   disabled,
 }
 
@@ -102,20 +103,54 @@ class _RoomSocket extends WsClient {
 
   final statuses = <String>[];
   final ready = <String>[];
+  final readySeqs = <int>[];
   final starts = <String>[];
+  final startSeqs = <int>[];
+  bool delayed = false;
+  bool receivedPause = false;
   late int targetServerTs;
   int snapshots = 0;
+
+  // Start each frame's latency on arrival, then deliver in wire order.
+  @override
+  late final Stream<WsEnvelope> messages = () {
+    final pending = StreamController<Future<WsEnvelope>>.broadcast();
+    final sub = super.messages.listen((frame) {
+      pending.add(Future.delayed(
+          delayed ? const Duration(milliseconds: 1500) : Duration.zero,
+          () => frame));
+    }, onDone: pending.close);
+    pending.onCancel = sub.cancel;
+    return pending.stream.asyncMap((frame) => frame);
+  }();
 
   @override
   void send(String type, Map<String, dynamic> payload, {int seq = 0}) {
     if (type == 'PEER_STATUS') statuses.add(payload['state'] as String);
-    if (type == 'CLIENT_READY') ready.add(payload['ep_id'] as String);
+    if (type == 'CLIENT_READY') {
+      ready.add(payload['ep_id'] as String);
+      readySeqs.add(payload['media_seq'] as int);
+    }
     super.send(type, payload, seq: seq);
   }
 }
 
 class _OpeningPlayer extends TestPlayer {
   Future<void> Function()? whileOpening;
+  int plays = 0;
+  int seeks = 0;
+
+  @override
+  Future<void> play() {
+    plays++;
+    return super.play();
+  }
+
+  @override
+  Future<void> seek(Duration duration) {
+    seeks++;
+    return super.seek(duration);
+  }
 
   void startBuffering() => bufferingController.add(true);
 
@@ -215,10 +250,12 @@ void main() {
       storage.values.keys.where((key) => key.startsWith('plugin.script:'));
 
   for (final scenario in _HostReturn.values) {
+    final delayed = scenario == _HostReturn.delayedPlayAt;
     final revoke = scenario != _HostReturn.uninterrupted;
     final interrupted = scenario == _HostReturn.backgroundTwice ||
         scenario == _HostReturn.revokedBeforeReturn;
     final background = interrupted ||
+        delayed ||
         scenario == _HostReturn.duringBarrier ||
         scenario == _HostReturn.afterBarrier ||
         scenario == _HostReturn.afterPlayAt;
@@ -267,8 +304,13 @@ void main() {
                         if (event.type == 'ROOM_SNAPSHOT') socket.snapshots++;
                         if (event.type == 'PLAY_AT') {
                           socket.starts.add(event.payload['ep_id'] as String);
+                          socket.startSeqs.add(event.seq);
                           socket.targetServerTs =
                               event.payload['target_server_ts'] as int;
+                        }
+                        if (event.type == 'PLAY_STATE' &&
+                            event.payload['action'] == 'PAUSE') {
+                          socket.receivedPause = true;
                         }
                         if (event.type == 'SYNC_TICK') {
                           ticks[device] = event.senderId;
@@ -400,7 +442,42 @@ void main() {
                           m.deviceId == 'host' && m.state == 'BACKGROUND'));
                 }
                 startDelay.start();
+                hostSocket.delayed = delayed;
                 releaseOther.complete();
+              }
+              if (delayed) {
+                final plays = hostPlayer.plays;
+                final seeks = hostPlayer.seeks;
+                await until(
+                    'barrier PLAY_AT in flight to host',
+                    () =>
+                        sockets.skip(1).every((s) => s.starts.contains('ep2')));
+                owner.notifyAppLifecycle(inBackground: true);
+                await until('guests playing', () => guests.every(playingNext));
+                await Future<void>.delayed(const Duration(milliseconds: 500));
+                expect(hostSocket.starts, ['ep']);
+                owner.notifyAppLifecycle(inBackground: false);
+                expect(hostSocket.ready, ['ep', 'ep2', 'ep2']);
+                expect(hostSocket.readySeqs.skip(1), [3, 3]);
+                await until('first start', () => sessions.every(playingNext));
+                await Future<void>.delayed(const Duration(milliseconds: 430));
+                await owner.localPlayer.pauseByUser();
+                await until(
+                    'both guests applied PAUSE',
+                    () =>
+                        sockets.skip(1).every((s) => s.receivedPause) &&
+                        sessions.every((s) => !s.localPlayer.isPlaying));
+                expect(hostSocket.starts, ['ep', 'ep2']);
+                await until('late directed PLAY_AT',
+                    () => hostSocket.starts.length == 3);
+                await Future<void>.delayed(const Duration(milliseconds: 100));
+                expect(hostSocket.starts, ['ep', 'ep2', 'ep2']);
+                expect(hostSocket.startSeqs.skip(1), [4, 4]);
+                expect(sessions.map((s) => s.localPlayer.isPlaying),
+                    [false, false, false]);
+                expect(hostPlayer.plays - plays, 1);
+                expect(hostPlayer.seeks - seeks, 1);
+                return;
               }
               if (interrupted) {
                 await until('both guests started without host',

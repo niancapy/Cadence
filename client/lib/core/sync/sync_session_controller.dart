@@ -77,6 +77,8 @@ class SyncSessionController extends ChangeNotifier {
   bool _preparing = false;
   bool _rejoiningVideo = false;
   ({SharedMediaDescriptor media, int? seq})? _pendingVideoStart;
+  int? _lastPlayAtSeq;
+  bool _awaitingVideoResync = false;
   SharedMediaDescriptor? _roomMedia;
   SharedMediaDescriptor? get roomMedia => _roomMedia;
   ActiveRoomMediaKind get activeMediaKind {
@@ -201,6 +203,7 @@ class SyncSessionController extends ChangeNotifier {
       if (_roomMedia == null || comic._blocksVideo || isWaitingRoomReady) {
         return;
       }
+      _cancelVideoResync();
       if (!canControlRoom) {
         if (!playing && !isDetached) {
           _resetStall();
@@ -217,6 +220,7 @@ class SyncSessionController extends ChangeNotifier {
       if (_roomMedia == null || comic._blocksVideo || isWaitingRoomReady) {
         return;
       }
+      _cancelVideoResync();
       if (!canControlRoom) {
         _resetStall();
         isDetached = true;
@@ -235,6 +239,7 @@ class SyncSessionController extends ChangeNotifier {
           !canControlRoom) {
         return;
       }
+      _awaitingVideoResync = false;
       _resetCorrection();
       _broadcastPlayState('SPEED', isPlaying: localPlayer.isPlaying);
     };
@@ -498,8 +503,14 @@ class SyncSessionController extends ChangeNotifier {
       return;
     }
     isDetached = false;
+    _awaitingVideoResync = true;
     notifyListeners();
     _wsClient?.send('RESYNC_ME', {});
+  }
+
+  void _cancelVideoResync() {
+    _awaitingVideoResync = false;
+    _scheduledPlayTimer?.cancel();
   }
 
   void _rejoinPreparedVideo() {
@@ -712,12 +723,17 @@ class SyncSessionController extends ChangeNotifier {
         break;
       case 'PLAY_AT':
         final episode = env.payload['ep_id'];
+        final last = _lastPlayAtSeq;
+        // A repeated CLIENT_READY can race the barrier. Only an explicit
+        // RESYNC_ME needs another start at the same server sequence.
         if ((episode != null && episode != _roomMedia?.epId) ||
-            (env.seq > 0 && env.seq < (_videoSeq ?? 0))) {
+            (env.seq > 0 && env.seq < (_videoSeq ?? 0)) ||
+            (last != null && env.seq < last) ||
+            (env.seq == last && !_awaitingVideoResync)) {
           return;
         }
         _clearOfflinePause();
-        if (!_preparing && !isDetached) _handlePlayAt(env.payload);
+        if (!_preparing && !isDetached) _handlePlayAt(env);
         break;
       case 'PLAY_STATE':
         if (env.payload['is_playing'] == true) _clearOfflinePause();
@@ -940,7 +956,7 @@ class SyncSessionController extends ChangeNotifier {
 
   void _reportMediaFailure(SharedMediaDescriptor media, Object error) {
     _pendingVideoStart = null;
-    _scheduledPlayTimer?.cancel();
+    _cancelVideoResync();
     _resetStall();
     final code = switch (error) {
       RepositoryNotSubscribedError() => MediaFailure.repositoryNotSubscribed,
@@ -964,19 +980,21 @@ class SyncSessionController extends ChangeNotifier {
     localPlayer.temporarySpeed = base == null ? null : speed;
   }
 
-  void _handlePlayAt(Map<String, dynamic> payload) {
+  void _handlePlayAt(WsEnvelope env) {
     localPlayer.cancelPendingRetry(takeOver: true);
     final clock = _wsClient?.clockSync;
     if (clock == null) return;
+    final payload = env.payload;
     final targetServerTs = (payload['target_server_ts'] as num).toInt();
     final posMs = (payload['position_ms'] as num).toInt();
     _pendingVideoStart = null;
+    _lastPlayAtSeq = env.seq;
+    _cancelVideoResync();
     _saveRoomPosition(posMs);
     _applyRoomSpeed(payload, (payload['speed'] as num?)?.toDouble() ?? 1.0);
 
     final generation = _generation;
     final waitMs = (targetServerTs - clock.estimatedServerNowMs).clamp(0, 3000);
-    _scheduledPlayTimer?.cancel();
     _scheduledPlayTimer = Timer(Duration(milliseconds: waitMs), () async {
       if (generation != _generation || isDetached) return;
       if (!localPlayer.currentStreamAuthorized) {
@@ -1027,6 +1045,7 @@ class SyncSessionController extends ChangeNotifier {
         return;
       }
     }
+    _awaitingVideoResync = false;
     final actor = payload['actor_nickname'] == null
         ? ''
         : comicDisplayName(payload['actor_nickname']);
@@ -1135,6 +1154,7 @@ class SyncSessionController extends ChangeNotifier {
 
   void _resetPlaybackSync({String? videoSenderId}) {
     _pendingVideoStart = null;
+    _lastPlayAtSeq = null;
     // Only someone else's video-to-video switch preserves DETACHED on Go.
     _rejoiningVideo = videoSenderId != null &&
         videoSenderId != myDeviceId &&
@@ -1152,7 +1172,7 @@ class SyncSessionController extends ChangeNotifier {
     final wasBoosting = localPlayer.temporarySpeed != null;
     localPlayer.temporarySpeed = null;
     mediaError = null;
-    _scheduledPlayTimer?.cancel();
+    _cancelVideoResync();
     if (_preparing) localPlayer.cancelPendingOpen();
     _generation++;
     _preparing = false;
