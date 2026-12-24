@@ -29,11 +29,17 @@ Cadence 是本地优先的视频播放器和漫画阅读器。你可以独自看
 | [plugins-repo/](plugins-repo/) · [plugins/](plugins/) | [影视索引](plugins-repo/index.json)、[漫画索引](plugins/repo/comic-index.json)、示例与模板 |
 | [docs/](docs/) · [scripts/](scripts/) | 架构、设计、计划、工程规则与索引生成脚本 |
 
-## Extension Spec v2.1 与 Keiyoushi 转换器 v1.1
+## 订阅扩展与转换插件
 
-[Extension Spec v2.1](docs/architecture/subsystems/extension-spec-v2.md) 沿用 `schemaVersion: 2`，兼容 v1 影视与漫画插件。订阅时只拉取索引，按需安装脚本并校验 SHA-256。不同仓库的同 ID 插件可独立启停。QuickJS 插件可通过 `cadence.crypto` 在本机使用 AES、PBKDF2、编码转换和 gzip 解压等能力，客户端零新增依赖。
+在「扩展」中选择「添加订阅」，粘贴[独立扩展仓](https://github.com/niancapy/cadence-extensions)的索引地址。已订阅的用户可点「刷新订阅」。订阅时只下载索引，安装时校验脚本 SHA-256。不同仓库的同 ID 插件可独立启停。
 
-[通用转换器 v1.1](tools/keiyoushi-converter/README.md) 支持按主题转换、静态提取 Kotlin 请求和混合解析 HTML 与 JSON。通用规则未命中时，再匹配漫画柜、快看漫画、Komiic 等 [18 个高频中文源模板](tools/keiyoushi-converter/engines/zh-templates/index.mjs)。
+```text
+https://raw.githubusercontent.com/niancapy/cadence-extensions/main/index.v2.json
+```
+
+[Extension Spec v2.2](docs/architecture/subsystems/extension-spec-v2.md) 沿用 `schemaVersion: 2`，兼容 v1 插件。QuickJS 插件可用 `cadence.crypto` 处理文本和二进制数据，通过 `imageTransform` 和 `coverTransform` 声明漫画页与封面的解密、分块重排等本机操作。
+
+[Keiyoushi 通用转换器 v1.2](tools/keiyoushi-converter/README.md) 支持主题转换、静态提取 Kotlin 请求和混合解析 HTML 与 JSON。本批 1,243 个源中，[38 个中文站点模板](tools/keiyoushi-converter/engines/zh-templates/index.mjs)生成 39 个源，其中咕咚漫画（`kutoon`）分别提供简体和繁体入口。
 
 在仓库根目录用 Node.js 26 和 Git 运行。第一条命令下载上游索引和源码，在工作树外的新目录生成仓库。已有产物可直接运行第二条命令复核。
 
