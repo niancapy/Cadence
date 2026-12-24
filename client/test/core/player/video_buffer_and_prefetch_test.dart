@@ -325,6 +325,9 @@ void main() {
         throwsA(isA<PluginDisabledError>()));
     expect(platform.opened, hasLength(2));
     await repo.setPluginEnabled('demo', true, repoUrl: origin);
+    expect(platform.stops, 1);
+    await local.playResolvedMedia(next, repository: repo, forSync: true);
+    await platform.seek(const Duration(minutes: 59));
     storage.hold.complete();
     final pending = local.prefetchNextEpisode(first);
     await storage.started.future;
@@ -334,11 +337,15 @@ void main() {
     await pumpEventQueue();
     expect(local.hasPrefetchedNextEpisode, isFalse);
     await repo.setPluginEnabled('demo', true, repoUrl: origin);
+    expect(platform.stops, 2);
+    await local.playResolvedMedia(next, repository: repo, forSync: true);
+    await platform.seek(const Duration(minutes: 59));
     await local.prefetchNextEpisode(first);
     expect(local.hasPrefetchedNextEpisode, isTrue);
     await repo.removeLocalPlugin('demo');
     expect(local.hasPrefetchedNextEpisode, isFalse);
     await expectLater(local.retryCurrentStream(), throwsStateError);
-    expect(platform.opened, hasLength(2));
+    expect(platform.opened, hasLength(4));
+    expect(platform.stops, 3);
   });
 }

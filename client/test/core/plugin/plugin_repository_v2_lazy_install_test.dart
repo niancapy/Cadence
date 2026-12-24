@@ -19,6 +19,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../loopback_server.dart' show until;
 import '../player/test_player.dart';
 import '../sync/sync_session_controller_test.dart' show credentials;
 import '../sync/test_socket.dart';
@@ -65,6 +66,16 @@ class _Storage extends MemoryStorage {
       throw StateError('index busy');
     }
     await super.setString(key, value);
+  }
+}
+
+class _OpeningPlayer extends TestPlayer {
+  Future<void> Function()? whileOpening;
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {
+    await super.open(playable, play: play);
+    await whileOpening?.call();
   }
 }
 
@@ -151,8 +162,83 @@ void main() {
   Iterable<String> scripts() =>
       storage.values.keys.where((key) => key.startsWith('plugin.script:'));
 
+  for (final legacy in [false, true]) {
+    for (final reuse in [false, true]) {
+      test('ordinary V2 after CLIENT_READY, legacy=$legacy reuse=$reuse',
+          () async {
+        SharedPreferences.setMockInitialValues({});
+        final hub = createPluginHub(service);
+        addTearDown(hub.dispose);
+        await hub.installPlugin((await hub.subscribeRepository(repo)).single);
+        final first = SharedMediaDescriptor.fromJson(
+            {...media.toJson(), if (legacy) 'repo_url': ''});
+        final next = reuse
+            ? first
+            : SharedMediaDescriptor.fromJson(
+                {...first.toJson(), 'ep_id': 'ep2'});
+        final platform = TestPlayer();
+        final local = LocalPlayerController(
+            player: Player(platformPlayer: platform),
+            resolveStream: hub.resolveStream,
+            videoCatalog: hub);
+        final socket = TestSocket();
+        final session = SyncSessionController(
+            localPlayer: local,
+            pluginRepository: service,
+            videoCatalog: hub,
+            createClient: (_) => socket);
+        addTearDown(() async {
+          session.dispose();
+          local.dispose();
+          await local.player.dispose();
+        });
+        session.attachSpace(credentials(SessionMode.partyRoom));
+        expect(await socket.exchange('LOAD_MEDIA', first.toJson()),
+            'CLIENT_READY');
+        const start = {'position_ms': 0, 'target_server_ts': 10000};
+        socket.receive('PLAY_AT', start, seq: 2);
+        await pumpEventQueue();
+        expect(local.isPlaying, isTrue);
+        await platform.seek(const Duration(minutes: 59));
+        if (!reuse) await local.prefetchNextEpisode(next, repository: service);
+        expect(local.hasPrefetchedNextEpisode, !reuse);
+        final before = socket.sent.length;
+        socket.receive('LOAD_MEDIA', next.toJson(), seq: 3);
+        await until('second CLIENT_READY', () => socket.sent.length > before);
+        expect(socket.sent.last.$1, 'CLIENT_READY');
+        expect(platform.opened, hasLength(reuse ? 1 : 2));
+        expect(local.hasPrefetchedNextEpisode, isFalse);
+        expect(local.currentMedia?.epId, next.epId);
+        expect(local.currentStreamAuthorized, isTrue);
+        final source = hub.legacyVideoSource(id);
+        hub.showNsfw = true;
+        expect(hub.legacyVideoSource(id), source);
+        socket.receive('PLAY_AT', start, seq: 4);
+        await pumpEventQueue();
+        expect([local.isPlaying, session.isDetached], [true, false]);
+        hub.showNsfw = false;
+        expect(local.currentStreamAuthorized, isTrue);
+        expect(platform.stops, 0);
+        if (legacy) {
+          await service.importLocalPlugin(
+              id: id, name: 'Local', version: '1', sourceCode: '''
+            globalThis.search = async () => [];
+            globalThis.getDetail = async () => ({});
+            globalThis.getPlayUrl = async () => ({url:"https://cdn.test/local.mp4",format:"mp4"});
+          ''');
+          await hub.loadSavedRepositories();
+          expect(
+              hub.legacyVideoSource(id)?.repoUrl, PluginManifest.localRepoUrl);
+          expect(local.currentStreamAuthorized, isFalse);
+          expect(platform.stops, 1);
+          expect(await local.play(), isFalse);
+        }
+      });
+    }
+  }
+
   group('video playback authorization', () {
-    late TestPlayer platform;
+    late _OpeningPlayer platform;
     late LocalPlayerController local;
     late SyncSessionController session;
     late TestSocket socket;
@@ -161,7 +247,7 @@ void main() {
 
     setUp(() {
       SharedPreferences.setMockInitialValues({});
-      platform = TestPlayer();
+      platform = _OpeningPlayer();
       local = LocalPlayerController(
           player: Player(platformPlayer: platform),
           resolveStream: service.resolve);
@@ -175,6 +261,96 @@ void main() {
       session.dispose();
       local.dispose();
       await local.player.dispose();
+    });
+
+    Future<void> mountWatch(WidgetTester tester) async {
+      await tester.pumpWidget(MaterialApp(
+          theme: buildCadenceDarkTheme(SessionMode.solo),
+          home: WatchPage(
+              localPlayer: local,
+              syncSession: session,
+              deviceId: 'local',
+              videoSurfaceBuilder: (_) => const SizedBox.expand())));
+      await tester.pumpAndSettle();
+    }
+
+    for (final room in [false, true]) {
+      testWidgets('revoked during first platform open, room=$room',
+          (tester) async {
+        await tester.runAsync(() async {
+          await service.subscribe(repo);
+          await install();
+          platform.whileOpening =
+              () => service.setPluginEnabled(id, false, repoUrl: repo);
+          if (room) session.attachSpace(credentials(SessionMode.partyRoom));
+        });
+        expect(tester.takeException(), isNull);
+        await mountWatch(tester);
+        await tester.runAsync(() async {
+          if (room) {
+            expect(await socket.exchange('LOAD_MEDIA', media.toJson()),
+                'PEER_STATUS');
+            expect(socket.sent.single.$2['state'], 'DETACHED');
+            expect(session.mediaError, isNotNull);
+          } else {
+            await expectLater(session.loadMedia(media), throwsStateError);
+          }
+          await expectLater(
+              service.resolve(media), throwsA(isA<PluginDisabledError>()));
+        });
+        expect(tester.takeException(), isNull);
+        expect(local.currentMedia, isNull);
+        expect(local.isPlaying, isFalse);
+        final stops = platform.stops;
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pump();
+        final space = local.isPlaying;
+        await local.player.pause();
+        final controller = await local.play();
+        await local.player.pause();
+        await local.player.play();
+        expect(
+            [local.currentStreamAuthorized, space, controller, local.isPlaying],
+            [false, false, false, false]);
+        expect(stops, 1);
+        expect(platform.opened, hasLength(1));
+        expect(platform.state.playing, isFalse);
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpWidget(const SizedBox());
+      });
+    }
+
+    test('platform failure before commit unloads the accepted stream',
+        () async {
+      await service.subscribe(repo);
+      await install();
+      platform.whileOpening = () async => throw StateError('open failed');
+      await expectLater(session.loadMedia(media), throwsStateError);
+      expect(platform.stops, 1);
+      expect(await local.play(), isFalse);
+      await local.player.play();
+      expect(platform.state.playing, isFalse);
+    });
+
+    test('late failed open leaves the newer platform stream alone', () async {
+      await service.subscribe(repo);
+      await install();
+      final accepted = Completer<void>();
+      final release = Completer<void>();
+      platform.whileOpening = () {
+        accepted.complete();
+        return release.future;
+      };
+      final first = session.loadMedia(media);
+      await accepted.future;
+      platform.whileOpening = null;
+      await session.loadMedia(next);
+      release.completeError(StateError('late failure'));
+      await expectLater(first, throwsStateError);
+      expect(local.currentMedia?.epId, next.epId);
+      expect(local.isPlaying, isTrue);
+      expect(platform.stops, 0);
     });
 
     for (final change in [
@@ -205,14 +381,7 @@ void main() {
         });
         expect(tester.takeException(), isNull);
         expect(local.currentMedia?.epId, 'ep2');
-        await tester.pumpWidget(MaterialApp(
-            theme: buildCadenceDarkTheme(SessionMode.solo),
-            home: WatchPage(
-                localPlayer: local,
-                syncSession: session,
-                deviceId: 'local',
-                videoSurfaceBuilder: (_) => const SizedBox.expand())));
-        await tester.pumpAndSettle();
+        await mountWatch(tester);
         await tester.runAsync(() async {
           switch (change) {
             case 'disable':
@@ -230,6 +399,7 @@ void main() {
         });
         expect(tester.takeException(), isNull);
         final allowed = change == 'control';
+        final stops = platform.stops;
         expect(local.currentStreamAuthorized, allowed);
         expect(local.isPlaying, isFalse);
         await tester.tap(find.byKey(const ValueKey('watch_play_pause_btn')));
@@ -249,6 +419,14 @@ void main() {
         await tester.pump(const Duration(milliseconds: 350));
         expect([buttonPlayed, spacePlayed, local.isPlaying],
             [allowed, allowed, allowed]);
+        await local.player.pause();
+        expect(await local.play(), allowed);
+        await local.player.pause();
+        await local.player.play();
+        expect(platform.state.playing, allowed);
+        expect(local.isPlaying, allowed);
+        expect(stops, allowed ? 0 : 1);
+        await tester.pump(const Duration(milliseconds: 350));
         expect(platform.opened, hasLength(2));
         if (!allowed) expect(find.textContaining('视频源不可用'), findsOneWidget);
         if (change == 'reinstall') {

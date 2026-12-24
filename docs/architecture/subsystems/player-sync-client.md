@@ -15,7 +15,8 @@
 - [视频偏好](../../../client/lib/core/storage/video_preferences_store.dart) 沿用 `cadence_video_preferences_v1`。缺失 `buffer_profile` 时用 `standard`，缺失 `preload_next_episode` 时开启。播放页监听 `bufferedPosition`、`isBuffering`、`bufferingPercentage` 和连续播中缓冲 5 秒后的 `isStalled`。锁屏时仅显示只读提示。解锁后可用 `retryCurrentStream` 在原播放器重新解析、定位并保持实际倍速。重试复用开流代次，退出页面、显式定位、换片和远端播控会作废待完成的重试。
 - 播放页从同一影片和线路提供下一集逻辑坐标，调用 `prefetchNextEpisode`。时长至少 60 秒且进入最后 60 秒或达到 85% 时，[单槽预解析](../../../client/lib/core/player/video_stream_prefetcher.dart) 保留直链与请求头 90 秒。共看发起方保留匹配的槽，收到服务端 `LOAD_MEDIA` 后消费。消费前复核仓库、插件、影片、线路、集、登记代次、可见性与 `checkPlaybackAuthorization`。失败按未命中处理，直链和请求头只在本机内存中传递。
 - 换片、切漫画、退房、退出播放页、停用预解析、撤权与到期时清槽，取消该槽专属的 `CancelToken` 并释放运行时。`getPlayUrl` 和 `getStream` 将令牌传至脚本发起的 HTTP 请求，共享 Dio 的其他请求继续执行。
-- 播放按钮、双击、空格键与房间起播统一通过 `LocalPlayerController.play` 复核当前流。停用、卸载、退订与隐藏成人源使对应登记代次失效，普通源在切换 NSFW 可见性时仍可播放。失权后本地提示重新选集，房间上报暂离。同 ID 重装后须重新解析。
+- 在平台 `open(play: false)` 前绑定流授权并监听仓库和来源变化。旧版空 `repo_url` 绑定实际选中的仓库、插件 ID、启停状态与登记代次。更换首选来源、停用、卸载、退订或隐藏成人源立即撤权，普通源切换 NSFW 可见性时仍可播放。
+- 撤权或装载未能提交时，控制器拒播并用 `player.stop()` 清空平台播放列表。迟到的失败只清理本次装载。播放按钮、双击、空格键与房间起播统一通过 `LocalPlayerController.play` 复核当前流。失权后本地提示重新选集，房间上报暂离。同 ID 重装后须重新解析。
 
 ## Android 视频输出
 

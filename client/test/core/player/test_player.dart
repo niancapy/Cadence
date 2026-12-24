@@ -22,6 +22,7 @@ class TestPlayer extends PlatformPlayer {
   TestPlayer() : super(configuration: const PlayerConfiguration());
 
   final opened = <Media>[];
+  int stops = 0;
   bool hasDuration = true;
 
   @override
@@ -33,6 +34,13 @@ class TestPlayer extends PlatformPlayer {
       duration: hasDuration ? const Duration(hours: 1) : Duration.zero,
     );
     playingController.add(play);
+  }
+
+  @override
+  Future<void> stop() async {
+    stops++;
+    state = PlayerState(volume: state.volume, rate: state.rate);
+    playingController.add(false);
   }
 
   @override

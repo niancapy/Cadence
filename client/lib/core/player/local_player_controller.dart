@@ -44,7 +44,12 @@ class LocalPlayerController extends ChangeNotifier {
   bool get hasPrefetchedNextEpisode => _prefetch?.source != null;
   PluginRepositoryService? _currentRepository;
   VideoSourceAuthorization? _currentAuthorization;
-  bool get currentStreamAuthorized => _currentAuthorization?.current ?? true;
+  bool _unloaded = false;
+  // An externally supplied player can already hold media before our first open.
+  bool get currentStreamAuthorized =>
+      !_disposed &&
+      !_unloaded &&
+      (_currentAuthorization?.current ?? currentMedia != null);
   bool _opening = false;
   bool _retrying = false;
   bool syncActive = false;
@@ -122,6 +127,15 @@ class LocalPlayerController extends ChangeNotifier {
     }
 
     _playingSub = player.stream.playing.listen((playing) {
+      // Native play() can emit true even with an empty playlist after stop().
+      if (_unloaded) {
+        if (playing) unawaited(_runGuarded(player.pause));
+        return;
+      }
+      if (playing && _currentAuthorization?.current == false) {
+        unawaited(_unload());
+        return;
+      }
       _updateStall();
       if (!inRemoteGuard && !isBuffering) onUserPlayPause?.call(playing);
       if (isBuffering) notifyListeners();
@@ -218,11 +232,18 @@ class LocalPlayerController extends ChangeNotifier {
   bool get inRemoteGuard => _remoteActions > 0 || _cooldown != null;
 
   int get currentPositionMs => player.state.position.inMilliseconds;
-  bool get isPlaying => player.state.playing;
+  bool get isPlaying => !_unloaded && player.state.playing;
 
   Future<bool> play({bool byUser = false}) async {
-    if (!currentStreamAuthorized) return false;
+    final authorization = _currentAuthorization;
+    if (!currentStreamAuthorized) {
+      if (authorization != null) await _unload();
+      return false;
+    }
     await _runGuarded(player.play);
+    if (_currentAuthorization != authorization || !currentStreamAuthorized) {
+      return false;
+    }
     if (byUser) onUserPlayPause?.call(true);
     return true;
   }
@@ -365,8 +386,25 @@ class LocalPlayerController extends ChangeNotifier {
   void _cancelOpen() {
     _openId++;
     _opening = _retrying = false;
+    _finishWaiting();
+  }
+
+  void _finishWaiting() {
     final pending = _waiting;
     if (pending != null && !pending.isCompleted) pending.complete();
+  }
+
+  void _authorizationChanged() {
+    if (!currentStreamAuthorized) unawaited(_unload());
+  }
+
+  Future<void> _unload() {
+    _currentAuthorization?.changes.removeListener(_authorizationChanged);
+    _currentAuthorization = null;
+    _unloaded = true;
+    _updateStall();
+    _finishWaiting();
+    return _runGuarded(player.stop);
   }
 
   Future<void> suspendForCrossMedia() async {
@@ -453,6 +491,18 @@ class LocalPlayerController extends ChangeNotifier {
       if (!authorization.current) throw StateError('Video source changed');
       final play = retry ? isPlaying : solo;
       await runRemoteAction(() async {
+        _currentAuthorization?.changes.removeListener(_authorizationChanged);
+        _currentAuthorization = authorization;
+        authorization.changes.addListener(_authorizationChanged);
+        _unloaded = false;
+        bool stillOpening() {
+          if (id != _openId) return false;
+          if (!currentStreamAuthorized) {
+            throw StateError('Video source changed');
+          }
+          return true;
+        }
+
         if (source != null) {
           // Never attribute an old position to a new or failed stream.
           if (!retry) currentMedia = null;
@@ -462,32 +512,30 @@ class LocalPlayerController extends ChangeNotifier {
           _updateStall();
           await player.open(Media(source.url, httpHeaders: source.headers),
               play: false);
-          if (id != _openId) return;
+          if (!stillOpening()) return;
         }
         if ((!solo || descriptor.startPositionMs > 0) &&
             player.state.duration <= Duration.zero) {
           await _waitForDuration();
-          if (id != _openId) return;
+          if (!stillOpening()) return;
         }
         if (reuse || descriptor.startPositionMs > 0) {
           await player.seek(Duration(milliseconds: descriptor.startPositionMs));
-          if (id != _openId) return;
+          if (!stillOpening()) return;
         }
         if (solo && !retry && videoPreferences != null) {
           baseSpeed = _defaultSpeed;
         }
         await player.setRate(effectiveSpeed);
-        if (id != _openId) return;
-        if (!authorization.current) throw StateError('Video source changed');
+        if (!stillOpening()) return;
         if (play) {
           await player.play();
         } else {
           await player.pause();
         }
-        if (id != _openId) return;
+        if (!stillOpening()) return;
         currentMedia = descriptor;
         _currentRepository = repository;
-        _currentAuthorization = authorization;
         _playbackCycle = id;
         notifyListeners();
       });
@@ -497,6 +545,9 @@ class LocalPlayerController extends ChangeNotifier {
       }
     } finally {
       if (id == _openId) _opening = _retrying = false;
+      if (_currentAuthorization == authorization && _playbackCycle != id) {
+        await _unload();
+      }
     }
   }
 
@@ -585,6 +636,8 @@ class LocalPlayerController extends ChangeNotifier {
   @override
   void dispose() {
     videoPreferences?.removeListener(_preferencesChanged);
+    _currentAuthorization?.changes.removeListener(_authorizationChanged);
+    _currentAuthorization = null;
     _disposed = true;
     cancelPendingOpen();
     unawaited(_persistLocalProgress());

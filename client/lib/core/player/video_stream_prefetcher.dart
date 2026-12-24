@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 
 import '../plugin/js_plugin_runtime.dart';
 import '../plugin/plugin_models.dart';
@@ -14,7 +15,10 @@ class VideoSourceAuthorization {
   final LegacyVideoCatalog? catalog;
   final String repoUrl;
   final int? _generation;
-  bool Function()? _authorized;
+  late final changes = Listenable.merge([
+    repository,
+    if (catalog case final Listenable listenable) listenable,
+  ]);
 
   VideoSourceAuthorization._(
       this.media, this.repository, this.catalog, this.repoUrl)
@@ -31,17 +35,20 @@ class VideoSourceAuthorization {
             repo == PluginManifest.localRepoUrl
         ? repo
         : pluginHttpUri(repo).toString();
-    return VideoSourceAuthorization._(media, repository, catalog, canonical);
+    return VideoSourceAuthorization._(
+        media, repository, media.repoUrl.isEmpty ? catalog : null, canonical);
   }
 
-  bool get current =>
-      _generation ==
-          repository?.registrationGeneration(repoUrl, media.pluginId) &&
-      (_authorized?.call() ?? true);
+  bool get current {
+    final source = catalog?.legacyVideoSource(media.pluginId);
+    return (catalog == null || source == (repoUrl: repoUrl, enabled: true)) &&
+        _generation ==
+            repository?.registrationGeneration(repoUrl, media.pluginId);
+  }
 
   Future<void> check() async {
-    _authorized = await repository!
-        .checkPlaybackAuthorization(media, videoCatalog: catalog);
+    // The send-time catalog revision only guards the asynchronous lookup.
+    await repository!.checkPlaybackAuthorization(media, videoCatalog: catalog);
   }
 }
 
@@ -72,7 +79,7 @@ class VideoStreamPrefetcher {
 
   Future<void> start(
       Future<PlayStreamSource> Function(SharedMediaDescriptor) resolve) {
-    repository?.addListener(_changed);
+    authorization.changes.addListener(_changed);
     return Future.any([_resolve(resolve), _cancelled.future]);
   }
 
@@ -112,7 +119,7 @@ class VideoStreamPrefetcher {
   }
 
   void cancel() {
-    repository?.removeListener(_changed);
+    authorization.changes.removeListener(_changed);
     _expiry?.cancel();
     // Dispatch HTTP cancellation before releasing the prefetch waiter.
     _cancel.cancel();
