@@ -12,6 +12,9 @@ import { multisrc } from './engines/multisrc/index.mjs';
 import { transpile, extractHeaders } from './engines/declarative-transpiler.mjs';
 import { render } from './engines/runtime.mjs';
 
+const zhModule = new URL('./engines/zh-templates/index.mjs', import.meta.url);
+const zh = existsSync(zhModule) ? await import(zhModule) : null;
+
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url)));
 const indexUrl = 'https://github.com/keiyoushi/extensions/raw/repo/index.pb';
 const sourceUrl = 'https://github.com/keiyoushi/extensions-source.git';
@@ -27,7 +30,8 @@ function summary(rows) {
   const zh = rows.filter(row => row.dir.startsWith('src/zh/'));
   return {
     scannedPackages: packages(rows), scannedSources: rows.length, passed: passed.length, passedPackages: packages(passed),
-    tier1: passed.filter(row => row.theme).length, tier2: passed.filter(row => !row.theme).length,
+    tier1: passed.filter(row => row.tier === 'multisrc').length, tier2: passed.filter(row => row.tier === 'declarative').length,
+    tierZh: passed.filter(row => row.tier === 'zh-template').length,
     zh: coverage(row => row.lang === 'zh'), chinese: coverage(row => /^zh(?:-|$)/.test(row.lang)),
     zhPackages: { passed: packages(zh.filter(row => row.status === 'passed')), total: packages(zh) },
     themes: counts(passed.filter(row => row.theme), row => row.theme),
@@ -42,7 +46,7 @@ function markdown({ commit, stats, rows }) {
   return [
     '# Keiyoushi → Cadence Spec v2', '', 'Upstream ' + commit, '',
     'Scanned ' + stats.scannedPackages + ' packages and ' + stats.scannedSources + ' sources.',
-    'Passed ' + stats.passed + ' plugins across ' + stats.passedPackages + ' packages. Tier 1 ' + stats.tier1 + ', Tier 2 ' + stats.tier2 + '.',
+    'Passed ' + stats.passed + ' plugins across ' + stats.passedPackages + ' packages. Tier 1 ' + stats.tier1 + ', Tier 2 ' + stats.tier2 + ', zh-template ' + stats.tierZh + '.',
     'zh ' + fraction(stats.zh) + ', zh including variants ' + fraction(stats.chinese) + ', src/zh packages ' + fraction(stats.zhPackages) + '.',
     '', 'Pass means syntax, VM load, manifest, exports and digest checks. Website compatibility requires per-site testing.', '',
     ...['themes', 'blockedPackages', 'blocked', 'manual'].flatMap(key => ['| ' + key + ' | Count |', '| --- | ---: |', table(stats[key]), '']),
@@ -67,12 +71,14 @@ function location(site, result) {
 }
 
 function convertSite(site, ext, source, commit) {
-  const profile = site.theme ? multisrc(site, source) : transpile(site, source);
-  if (profile.reason) return profile;
-  const { config } = profile;
   const { gradle, code, theme, slug } = site;
   const definition = gradle.sources.find(item => item.id === source.id) ?? gradle.sources.find(item => item.lang === source.lang);
   const baseUrl = (source.baseUrl || definition?.baseUrl || gradle.baseUrl || '').replace(/\/$/, '');
+  const resolved = { ...source, baseUrl };
+  let profile = site.theme ? multisrc(site, resolved) : transpile(site, resolved);
+  if (profile.reason && zh) profile = zh.zhTemplate(site, resolved) ?? profile;
+  if (profile.reason) return profile;
+  const { config } = profile;
   const mirrors = definition?.mirrors.filter(url => url !== baseUrl);
   const suffix = ext.sources.length > 1 ? '.' + source.id : '';
   const manifest = {
@@ -83,8 +89,10 @@ function convertSite(site, ext, source, commit) {
     origin: { provider: 'keiyoushi', pkg: ext.pkg, sourceId: source.id, theme, commit, convertedBy: 'keiyoushi-converter@' + version },
   };
   config.headers = { ...config.headers, ...extractHeaders(code, baseUrl) };
+  const removed = [...code.matchAll(/\bremoveHeader\("([\w-]+)"\)/g)].map(m => m[1]);
+  if (removed.length) config.removeHeaders = removed;
   const script = render(manifest, profile);
-  return { script, entry: verifyPlugin(script) };
+  return { script, entry: verifyPlugin(script), tier: profile.tier || (theme ? 'multisrc' : 'declarative') };
 }
 
 export function buildRepo({ root, index, out, commit, langs }) {
@@ -127,7 +135,7 @@ export function buildRepo({ root, index, out, commit, langs }) {
       const scriptUrl = './plugins/' + id + '.js';
       writeFileSync(join(out, scriptUrl), script, { flag: 'wx' });
       plugins.push({ ...entry, scriptUrl });
-      rows.push({ ...row, status: 'passed', id });
+      rows.push({ ...row, status: 'passed', id, tier: result.tier });
     }
   }
   const repo = {

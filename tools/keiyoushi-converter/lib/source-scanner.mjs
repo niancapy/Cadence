@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 const tokens = /"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
 
-function mask(text, strings = true) {
+export function mask(text, strings = true) {
   return text.replace(tokens, token => strings || token.startsWith('/') ? token.replace(/[^\n]/g, ' ') : token);
 }
 
@@ -65,6 +65,10 @@ const blockers = [
   ['blocked_bitmap_drm', /\b(?:speedbinb|publus|clipstudioreader|imagedecoder|ImageDecoder|MediaDrm)\b/i],
   ['native_bitmap_descramble', /\b(?:android\.graphics\.(?:Bitmap(?:Factory)?|Canvas)|BitmapFactory|Bitmap\.createBitmap|Canvas\s*\()/],
   ['blocked_webview', /\b(?:runWebView(?:Blocking)?|renderChapterDocument|WebView|WebViewClient|Cloudflare(?:WebView)?Interceptor|WebViewInterceptor|WebViewCookieManager)\s*(?:<[^\n(){}]*>)?\s*[({]|\b(?:extends\s+|:\s*)WebViewClient\b/],
+  ['blocked_antibot_pow', /\b(?:GatekeeperInterceptor|DDosGuard\w*|sucuriInterceptor|ProofOfWork\w*|solvePow|CloudflareChallenge\w*)\b/i],
+  ['blocked_image_crypto', /\b(?:\w*response\s*\.\s*aesDecrypt|aesDecryptWithPrependedIv|ImageDecryptInterceptor|ImageCipher|decryptImage|ScrambledImageInterceptor|cipherSource)\b|\bbody\.bytes\(\)[\s\S]{0,1024}?\baesDecrypt\b/i],
+  ['blocked_signed_reader', /\bsignedHeaders\b[\s\S]{0,4096}\bunseal\s*\(|\bsealedCapability\b/],
+  ['blocked_dynamic_js', /\b(?:eval|evaluateJavascript|new\s+Function)\s*\(/],
   ['native_jni', /\b(?:external\s+fun|System\.loadLibrary|System\.load\s*\()/],
   ['binary_crypto', /\b(?:Cipher\.getInstance|aesDecrypt|aesEncrypt|decrypt|doFinal|SecretKeySpec)\s*\(|encryptedPageList\s*=\s*true/],
 ];
@@ -74,10 +78,21 @@ export function blocker(text, path, theme) {
   if (theme === 'madara' && path.endsWith('MadaraBase.kt')) {
     code = code.replace(/fun renderChapterDocument\b[\s\S]*?(?=\n    (?:private|protected|override|open) )/, '');
   }
+  if (/x-gatekeeper-challenge/i.test(mask(text, false))) return { reason: 'blocked_antibot_pow', path, line: text.slice(0, text.search(/x-gatekeeper-challenge/i)).split('\n').length };
   for (const [reason, pattern] of blockers) {
     if (reason === 'native_bitmap_descramble' && /(?:CommentsInterceptor|BaoziBannerInterceptor|baozimanhua\/BannerChecker)\.kt$/.test(path)) continue;
     if (reason === 'binary_crypto' && ((theme === 'mccms' && path.endsWith('MCCMSConfig.kt')) ||
         (theme === 'madara' && path.endsWith('MadaraBase.kt')))) continue;
+    if (reason === 'blocked_dynamic_js' && /\b(?:QuickJs|jsEngine|jsContext)\b/i.test(code)) {
+      const optional = blocks(text, /fun\s+(?:parseGenres|fetchFilterData)\b[^{}]*\{/g);
+      const nuxt = /val\s+nuxtDefinition\s*=\s*selectFirst\("script:containsData\(__NUXT__\)"\)!!\.data\(\)/.test(text);
+      for (const call of code.matchAll(/\.(?:evaluate|executeScript)\s*\(/g)) {
+        if (optional.some(block => block.start < call.index && call.index < block.end)) continue;
+        // Only the data-only Nuxt adapter may handle this exact serialization sequence.
+        if (nuxt && /^\.evaluate\(\s*(?:"var window = \{\};"|nuxtDefinition|"JSON\.stringify\(window\.__NUXT__\)")\s*\)/.test(text.slice(call.index))) continue;
+        return { reason, path, line: code.slice(0, call.index).split('\n').length, symbol: call[0] };
+      }
+    }
     const match = code.match(pattern);
     if (match) return { reason, path, line: code.slice(0, match.index).split('\n').length, symbol: match[0].trim() };
   }
@@ -87,15 +102,22 @@ function kotlin(root, dir, theme) {
   const files = globSync('**/*.kt', { cwd: join(root, dir) }).sort();
   const code = [];
   const locations = [];
+  let crypto;
   for (const file of files) {
     const path = join(dir, file).replaceAll('\\', '/');
     const raw = readFileSync(join(root, path), 'utf8');
     const problem = blocker(raw, path, theme);
-    if (problem) return { problem };
+    if (problem?.reason === 'binary_crypto') crypto ??= problem;
+    else if (problem) return { problem };
     locations.push({ path, lines: raw.split('\n').length });
     code.push(mask(raw, false));
   }
-  return { code: code.join('\n'), locations };
+  const text = code.join('\n');
+  if (crypto && (/\.toResponseBody\(\s*"image\//.test(text) || /\b(?:ImageInterceptor|imageInterceptor|asResponseBody|toResponseBody)\b/.test(text) &&
+      /(?:\.bytes\(\)|\.byteStream\(\)|\.asResponseBody\(|\bimageInterceptor\b)/i.test(text))) {
+    return { problem: { ...crypto, reason: 'blocked_image_crypto' } };
+  }
+  return { code: text, locations, crypto };
 }
 
 export function* scanSources(root) {
@@ -110,16 +132,19 @@ export function* scanSources(root) {
     const site = kotlin(root, dir);
     if (theme && !inherited.has(theme)) {
       if (!/^[a-z0-9_-]+$/i.test(theme)) throw Error('Invalid theme path');
-      inherited.set(theme, kotlin(root, 'lib-multisrc/' + theme, theme).problem);
+      inherited.set(theme, kotlin(root, 'lib-multisrc/' + theme, theme));
     }
     const dependency = raw.match(/\b(?:speedbinb|publus|clipstudioreader|imagedecoder)\b/i);
     const fallback = ['gigaviewer', 'comiciviewer', 'initmanga'].includes(theme) && {
       reason: 'native_bitmap_descramble', path: dir + '/build.gradle.kts', line: gradle.themeLine, symbol: theme,
     };
-    const problem = site.problem ?? inherited.get(theme) ?? (fallback || null) ?? (dependency && {
+    const parent = inherited.get(theme);
+    const crypto = site.crypto ?? parent?.crypto;
+    const unknownCipher = crypto && !theme && !/\b(?:KeiSource|HttpSource|ParsedHttpSource)\b/.test(site.code);
+    const problem = site.problem ?? parent?.problem ?? (unknownCipher ? crypto : null) ?? (fallback || null) ?? (dependency && {
       reason: 'blocked_bitmap_drm', path: dir + '/build.gradle.kts',
       line: raw.slice(0, dependency.index).split('\n').length, symbol: dependency[0],
     });
-    yield { dir, lang, slug, gradle, theme, code: site.code, locations: site.locations, problem };
+    yield { dir, lang, slug, gradle, theme, crypto, themeCode: parent?.code, code: site.code, locations: site.locations, problem };
   }
 }

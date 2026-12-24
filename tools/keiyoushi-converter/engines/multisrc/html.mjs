@@ -5,7 +5,7 @@ export function madara({ base, config, html, request, cards, details, chapters }
     async list(mode, page, keyword) {
       if (config.noAjax) {
         const path = page > 1 ? 'page/' + page + '/' : '';
-        const route = mode === 'search' ? '/' + path + '?s=' + encodeURIComponent(keyword) + '&post_type=wp-manga'
+        const route = mode === 'search' ? '/' + path + '?' + (config.searchParam || 's') + '=' + encodeURIComponent(keyword) + '&post_type=wp-manga'
           : '/' + config.directory + '/' + path + '?m_orderby=' + (mode === 'latest' ? 'latest' : 'views');
         return cards(await html(base + route), mode);
       }
@@ -15,7 +15,7 @@ export function madara({ base, config, html, request, cards, details, chapters }
         'vars[post_type]': 'wp-manga', 'vars[post_status]': 'publish',
         'vars[manga_archives_item_layout]': 'big_thumbnail',
       };
-      if (mode === 'search') body['vars[s]'] = keyword;
+      if (mode === 'search') body['vars[' + (config.searchParam || 's') + ']'] = keyword;
       else {
         body['vars[orderby]'] = 'meta_value_num';
         body['vars[order]'] = 'DESC';
@@ -222,11 +222,32 @@ export function goda({ html, details }) {
   };
 }
 
-export function sinmh({ base, config, request }) {
+export function sinmh({ base, config, request, html, text, image, details }) {
+  const mobile = base.replace('www.', 'm.');
+  if (config.pageCount) return {
+    async detail(path) {
+      const result = await details(await html(mobile + path), path);
+      for (const chapter of result.chapters) {
+        if (chapter.url.startsWith(mobile + '/')) chapter.url = chapter.url.slice(mobile.length);
+      }
+      return result;
+    },
+    async pages(path) {
+      const doc = await html(mobile + path);
+      const count = Number(await text(doc, config.pageCount));
+      if (!Number.isInteger(count) || count < 1 || count > 10000) throw Error('Invalid page count');
+      const pages = [];
+      for (let n = 1; n <= count; n++) {
+        const part = n === 1 ? doc : await html(mobile + path.replace(/\.html$/, '-' + n + '.html'));
+        pages.push(image(await part.selectFirst(config.pages)));
+      }
+      return pages;
+    },
+  };
   return {
     async pages(path) {
       const host = (await request(base + '/js/config.js')).body.match(/resHost:[\s\S]*?domain"?\s*:\s*\["([^"]+)/)?.[1];
-      const { body } = await request((config.desktop ? base : base.replace('www.', 'm.')) + path);
+      const { body } = await request((config.desktop ? base : mobile) + path);
       const prefix = body.match(/chapterPath\s*=\s*"([^"]*)"/)?.[1] || '';
       const items = JSON.parse(body.match(/chapterImages\s*=\s*(\[[^\]]+\])/)[1]);
       return items.map(item => /^https?:/.test(item) ? item : host + (item.startsWith('/') ? item : '/' + prefix + item));
@@ -240,6 +261,208 @@ export function manga18({ request }) {
       const { body } = await request(path);
       const items = body.match(/slides_p_path\s*=\s*(\[[^\]]+\])/)[1].replace(/,\s*]/, ']');
       return Promise.all(JSON.parse(items).map(value => cadence.crypto.base64Decode(value)));
+    },
+  };
+}
+
+export function mangaverse({ config, origin, base, html, json, cards, chapters, details }) {
+  const home = base + '/' + config.locale + '/';
+  async function more(doc, from, params) {
+    const script = await doc.selectFirst('script#mangaverse-load-more-js-extra');
+    const data = script.data();
+    const { nonce } = JSON.parse(data.slice(data.indexOf('=') + 1).trim().replace(/;$/, ''));
+    const response = await json(origin + '/wp-admin/admin-ajax.php', {
+      action: 'mangaverse_load_more', nonce, lang: config.locale, ...params,
+    }, { Referer: from, 'X-Requested-With': 'XMLHttpRequest' });
+    return { doc: await cadence.html.parse(response.data.html, home), next: response.data.has_more };
+  }
+  return {
+    async list(mode, page, query) {
+      if (mode === 'search') return cards(await html(home + '?s=' + encodeURIComponent(query.trim()) + '&lang=' + config.locale), mode);
+      const doc = await html(home);
+      if (page === 1) return cards(doc, mode);
+      const result = await more(doc, home, { type: 'series_grid', page: String(page) });
+      return { ...await cards(result.doc, mode), hasNextPage: result.next };
+    },
+    async detail(path) {
+      const doc = await html(path);
+      const result = await details(doc, path);
+      const button = await doc.selectFirst('#load-more-series');
+      if (button) {
+        for (let page = 2; ; page++) {
+          const extra = await more(doc, origin + path, {
+            type: 'series', page: String(page), category_id: button.attr('data-category'), order: 'desc',
+          });
+          const rows = await chapters(extra.doc);
+          if (!rows.length || rows.at(-1).url === result.chapters.at(-1)?.url) throw Error('Invalid chapter pagination');
+          result.chapters.push(...rows);
+          if (!extra.next) break;
+        }
+      }
+      return result;
+    },
+  };
+}
+
+export function solomanga({ config, html, details }) {
+  return {
+    async list(mode, page, query) {
+      return { rows: config.name.toLowerCase().includes(query.toLowerCase()) ? [{ url: '/', title: config.name }] : [] };
+    },
+    async detail(path) {
+      return { ...await details(await html(path), path), title: config.name };
+    },
+  };
+}
+
+export function mangareader({ base, config, html, json, details, images }) {
+  return {
+    async detail(path) {
+      const doc = await html(path);
+      const result = await details(doc, path);
+      const rows = [];
+      for (const node of await doc.select(config.chapters)) {
+        const link = await node.selectFirst('a');
+        const id = node.attr('data-id');
+        if (id && link) rows.push({ url: '/chapter/' + id, title: link.attr('title') || link.text() });
+      }
+      return { ...result, chapters: rows };
+    },
+    async pages(path) {
+      const id = encodeURIComponent(path.slice('/chapter/'.length));
+      const result = await json(base + config.ajax.replace('{id}', id), undefined, { 'X-Requested-With': 'XMLHttpRequest' });
+      return images(await cadence.html.parse(result.html, base));
+    },
+  };
+}
+
+export function multichan({ request }) {
+  return {
+    async pages(path) {
+      const data = (await request(path)).body.match(/"fullimg"\s*:\s*(\[[^\]]+\])/);
+      if (!data) throw Error('Missing images');
+      return JSON.parse(data[1].replace(/,\s*\]$/, ']'));
+    },
+  };
+}
+
+export function gattsu({ html, images }) {
+  return {
+    async pages(path) {
+      return (await images(await html(path))).map(url => url.replace(/-\d+x\d+\./, '.'));
+    },
+  };
+}
+
+export function encryptedPages({ config, html }) {
+  return {
+    async pages(path) {
+      for (const script of await (await html(path)).select('script')) {
+        const match = script.data().match(/\bparams\s*=\s*'([^']+)'/);
+        if (!match) continue;
+        // The first 16 decoded bytes are a binary IV, so decoding as UTF-8 would lose data.
+        const raw = JSON.parse('"' + match[1] + '"');
+        const hex = await cadence.crypto.xorBytes({ data: raw, key: '00', keyEncoding: 'hex', outputEncoding: 'hex' });
+        const data = await cadence.crypto.aesDecrypt({
+          cipher: 'CBC', key: config.paramsKey, iv: hex.slice(0, 32), ivEncoding: 'hex',
+          ciphertext: hex.slice(32), inputEncoding: 'hex',
+        });
+        return JSON.parse(data).images;
+      }
+      throw Error('Missing page parameters');
+    },
+  };
+}
+
+export function mmlook({ base, config, html, cards, details, json, unpackPackedJs }) {
+  const desktop = base.replace('://m.', '://www.');
+  function local(row) {
+    if (row.url.startsWith(desktop + '/')) row.url = row.url.slice(desktop.length);
+    return row;
+  }
+  return {
+    async list(mode, page, query) {
+      const doc = mode === 'search' ? await html(desktop + '/s', { k: query.slice(0, 12) }) :
+        await html(desktop + '/rank/' + (mode === 'latest' ? 5 : 1));
+      const result = await cards(doc, mode);
+      return { rows: result.rows.map(local) };
+    },
+    async detail(path) {
+      const doc = await html(desktop + path);
+      const data = await details(doc, path);
+      data.chapters.forEach(local);
+      if (await doc.selectFirst('.chapterlistload .chaplist-more')) {
+        const id = path.replace(/^\/|\/$/g, '');
+        const more = await json(desktop + '/morechapter', { id });
+        data.chapters.push(...more.data.map(ch => ({ url: '/' + id + '/' + ch.chapterid + '.html', title: ch.chaptername })));
+      }
+      return data;
+    },
+    async pages(path) {
+      const doc = await html(desktop + path);
+      const id = (await doc.selectFirst('.readerContainer')).attr('data-id');
+      const script = (await doc.select('script')).find(node => /function\s*\(\s*p\s*,\s*a\s*,/.test(node.data()));
+      if (!script || !Object.prototype.hasOwnProperty.call(config.keys, id)) throw Error('Invalid reader data');
+      const packed = unpackPackedJs(script.data()).match(/^\s*var\s+\w+\s*=\s*"([a-zA-Z0-9+/=]+)"\s*;?\s*$/);
+      if (!packed) throw Error('Invalid packed data');
+      const data = await cadence.crypto.xorBytes({ data: packed[1], key: config.keys[id] });
+      return JSON.parse(await cadence.crypto.base64Decode(data));
+    },
+  };
+}
+
+export function koi({ config, base, html, json, cards, format, images }) {
+  return {
+    async list(mode, page, query) {
+      if (mode !== 'search') return cards(await html(base + format(config[mode], page, query)), mode);
+      const result = await json(base + '/wp-admin/admin-ajax.php', { action: 'searchtax', keyword: query });
+      return { rows: result.data.map(item => ({ title: item.title, url: item.link, cover: typeof item.img === 'string' ? item.img : '' })) };
+    },
+    async pages(path) {
+      const doc = await html(path);
+      for (const script of await doc.select('script')) {
+        const data = script.data();
+        const match = data.match(/\bhtmlContent\s*=\s*("(?:\\.|[^"\\])*")/);
+        if (!match) continue;
+        const payload = JSON.parse(JSON.parse(match[1]));
+        const password = ['One', 'Two', 'Three'].map(part => {
+          const field = data.match(new RegExp('secret' + part + '\\s*=\\s*["\\x27]([^"\\x27]+)'));
+          if (!field) throw Error('Missing content parameter');
+          return field[1];
+        }).join('');
+        const key = await cadence.crypto.pbkdf2({ password, salt: payload.salt, saltEncoding: 'hex',
+          iterations: 999, keyLength: 32, hash: config.hash });
+        const markup = await cadence.crypto.aesDecrypt({ cipher: 'CBC', key, keyEncoding: 'hex',
+          iv: payload.iv, ivEncoding: 'hex', ciphertext: payload.ciphertext });
+        return images(await cadence.html.parse(markup, base + path));
+      }
+      return images(doc);
+    },
+  };
+}
+
+export function aurora({ base, config, json }) {
+  return {
+    async list(mode, page, query) {
+      const data = await json(base + (mode === 'latest' ? config.latest : config.popular));
+      const rows = (data.series || data.updates).map(item => ({
+        title: item.title || item.name, cover: item.image, url: '/' + item.type + '/' + item.slug,
+      })).filter(row => row.title.toLowerCase().includes(query.toLowerCase()));
+      return { rows };
+    },
+    async detail(path) {
+      const data = await json(path);
+      return { title: data.title || data.name, cover: data.image,
+        chapters: data.chapters.map(ch => ({ url: path + '/' + ch.id, title: ch.title || 'Chapter ' + ch.number })) };
+    },
+    async pages(path) {
+      const data = await json(path);
+      const urls = [];
+      for (const page of data.pages) {
+        const value = await cadence.crypto.base64UrlDecode(page.url);
+        urls.push(await cadence.crypto.xorBytes({ data: value, key: data.key }));
+      }
+      return urls;
     },
   };
 }
