@@ -334,7 +334,9 @@ class ComicReaderTopHudColumn extends StatelessWidget {
                                       style: theme.textTheme.titleSmall,
                                     ),
                                     Text(
-                                      adapter.currentChapter.displayTitle,
+                                      adapter.comic.chapterDisplayTitle(
+                                        adapter.currentChapter,
+                                      ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: theme.textTheme.labelSmall,
@@ -1669,6 +1671,7 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final chapters = widget.adapter.comic.chapters;
+    final displayTitles = ComicChapterItem.resolveDisplayTitles(chapters);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1700,7 +1703,8 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          chapter.displayTitle,
+                          displayTitles[chapter.chapterId] ??
+                              chapter.displayTitle,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.bodyMedium?.copyWith(
@@ -2045,7 +2049,7 @@ class _ComicPromoteFormState extends State<_ComicPromoteForm> {
             borderRadius: BorderRadius.circular(14),
           ),
           child: Text(
-            '当前进度：${adapter.comic.title} · ${adapter.currentChapter.displayTitle} · 第 ${adapter.currentPageIndex + 1} 页',
+            '当前进度：${adapter.comic.title} · ${adapter.comic.chapterDisplayTitle(adapter.currentChapter)} · 第 ${adapter.currentPageIndex + 1} 页',
             style: CadenceTypography.tabular(
               theme.textTheme.bodySmall ?? const TextStyle(),
             ),

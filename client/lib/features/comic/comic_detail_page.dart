@@ -77,13 +77,14 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
     }
   }
 
-  List<ComicChapterItem> get _visibleChapters {
+  List<ComicChapterItem> _visibleChapters(Map<String, String> displayTitles) {
     final q = _chapterFilterCtrl.text.trim().toLowerCase();
     final list = _comic.chapters.where((c) {
       if (_unreadOnly && _comic.isChapterRead(c.chapterId)) return false;
       if (q.isEmpty) return true;
+      final resolvedTitle = displayTitles[c.chapterId] ?? c.displayTitle;
       return c.title.toLowerCase().contains(q) ||
-          c.displayTitle.toLowerCase().contains(q) ||
+          resolvedTitle.toLowerCase().contains(q) ||
           c.chapterId.toLowerCase().contains(q);
     }).toList();
     list.sort(
@@ -238,7 +239,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                 Text('发起同看', style: theme.textTheme.titleLarge),
                 const SizedBox(height: 6),
                 Text(
-                  '从「${_comic.title} · ${chapter.displayTitle}」开启共读',
+                  '从「${_comic.title} · ${_comic.chapterDisplayTitle(chapter)}」开启共读',
                   style: theme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: 18),
@@ -385,7 +386,8 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final primaryChapter = _primaryChapter;
-    final chapters = _visibleChapters;
+    final displayTitles = ComicChapterItem.resolveDisplayTitles(_comic.chapters);
+    final chapters = _visibleChapters(displayTitles);
     final (ambientStart, ambientEnd, _, _) =
         comicCoverPaletteFor(_comic.coverSeed);
 
@@ -414,7 +416,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                           icon: const Icon(Icons.play_arrow_rounded, size: 19),
                           label: Text(
                             _comic.hasProgress
-                                ? '继续阅读 ${primaryChapter.displayTitle}'
+                                ? '继续阅读 ${displayTitles[primaryChapter.chapterId] ?? primaryChapter.displayTitle}'
                                 : '开始阅读',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -635,7 +637,10 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                                     endIndent: 14,
                                   ),
                                   itemBuilder: (context, index) =>
-                                      _buildChapterRow(chapters[index]),
+                                      _buildChapterRow(
+                                    chapters[index],
+                                    displayTitles,
+                                  ),
                                 ),
                         ),
                       ],
@@ -654,7 +659,8 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final primaryChapter = _primaryChapter;
-    final chapters = _visibleChapters;
+    final displayTitles = ComicChapterItem.resolveDisplayTitles(_comic.chapters);
+    final chapters = _visibleChapters(displayTitles);
     final extraBottom = cadenceExtraBottomClearance(context);
     final compactHeight = MediaQuery.sizeOf(context).height < 500;
     final coverWidth = compactHeight ? 72.0 : 100.0;
@@ -825,8 +831,10 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                           indent: 14,
                           endIndent: 14,
                         ),
-                        itemBuilder: (context, index) =>
-                            _buildChapterRow(chapters[index]),
+                        itemBuilder: (context, index) => _buildChapterRow(
+                          chapters[index],
+                          displayTitles,
+                        ),
                       ),
               ),
             ],
@@ -853,7 +861,10 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
     );
   }
 
-  Widget _buildChapterRow(ComicChapterItem chapter) {
+  Widget _buildChapterRow(
+    ComicChapterItem chapter,
+    Map<String, String> displayTitles,
+  ) {
     final isRead = _comic.isChapterRead(chapter.chapterId);
     final isCurrentResume = chapter.chapterId == _comic.lastChapterId;
     final formattedDate = chapter.formattedUpdatedAt;
@@ -879,7 +890,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
       rowKey: ValueKey('comic_chapter_row_${chapter.chapterId}'),
       titleKey: ValueKey('comic_chapter_title_${chapter.chapterId}'),
       metaKey: ValueKey('comic_chapter_meta_${chapter.chapterId}'),
-      title: chapter.displayTitle,
+      title: displayTitles[chapter.chapterId] ?? chapter.displayTitle,
       subtitle: metaParts.isNotEmpty ? metaParts.join(' · ') : null,
       isCompleted: isRead,
       isCurrent: isCurrentResume,

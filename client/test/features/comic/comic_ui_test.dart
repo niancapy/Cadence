@@ -1436,6 +1436,218 @@ void main() {
         const ComicChapterItem(chapterId: 'plain2', title: '神秘的开始', index: 3).displayTitle,
         '第 4 话 · 神秘的开始',
       );
+      // P1-1: 节/節, fullwidth digits, unnumbered special prefixes, and strict 第+unit matching
+      expect(
+        const ComicChapterItem(chapterId: 'sec1', title: '9节', index: 8).displayTitle,
+        '9节',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'sec2', title: '9節', index: 8).displayTitle,
+        '9節',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'fw1', title: '第１话', index: 0).displayTitle,
+        '第１话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'fw2', title: '１２话', index: 11).displayTitle,
+        '１２话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'sp1', title: '番外：雨夜', index: 5).displayTitle,
+        '番外：雨夜',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'sp2', title: '序章 陨落', index: 0).displayTitle,
+        '序章 陨落',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'sp3', title: '序幕', index: 0).displayTitle,
+        '序幕',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'sp4', title: '楔子', index: 0).displayTitle,
+        '楔子',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'sp5', title: '特别篇 温泉回', index: 9).displayTitle,
+        '特别篇 温泉回',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'sp6', title: '特典', index: 10).displayTitle,
+        '特典',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'sp7', title: '后记', index: 11).displayTitle,
+        '后记',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'sp8', title: '尾声', index: 12).displayTitle,
+        '尾声',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'sp9', title: '附录', index: 13).displayTitle,
+        '附录',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'sp10', title: '预告', index: 14).displayTitle,
+        '预告',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'en_sp1', title: 'Prologue: Dawn', index: 0).displayTitle,
+        'Prologue: Dawn',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'en_sp2', title: 'Epilogue', index: 15).displayTitle,
+        'Epilogue',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'en_sp3', title: 'Extra 1', index: 16).displayTitle,
+        'Extra 1',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'en_sp4', title: 'Special', index: 17).displayTitle,
+        'Special',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'en_sp5', title: 'Omake', index: 18).displayTitle,
+        'Omake',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'en_sp6', title: 'Bonus', index: 19).displayTitle,
+        'Bonus',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'en_sp7', title: 'Oneshot', index: 0).displayTitle,
+        'Oneshot',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'phrase1', title: '第一场雪', index: 0).displayTitle,
+        '第 1 话 · 第一场雪',
+      );
+    });
+
+    test('ComicChapterItem.resolveDisplayTitles and ComicShelfEntry.chapterDisplayTitle preserve distinguishable raw titles on formatting collisions', () {
+      const chapters = [
+        ComicChapterItem(chapterId: 'a', title: '1', index: 0),
+        ComicChapterItem(chapterId: 'b', title: '第 1 话', index: 1),
+        ComicChapterItem(chapterId: 'c', title: '2', index: 2),
+      ];
+
+      final resolved = ComicChapterItem.resolveDisplayTitles(chapters);
+      expect(resolved['a'], '1');
+      expect(resolved['b'], '第 1 话');
+      expect(resolved['c'], '第 2 话');
+      expect({resolved['a'], resolved['b']}, hasLength(2));
+
+      const comic = ComicShelfEntry(
+        pluginId: 'kei.zh.zerobyw',
+        repoUrl: 'https://repo.example/index.v2.json',
+        mediaId: 'collision_demo',
+        title: '碰撞测试漫画',
+        chapters: chapters,
+      );
+      expect(comic.chapterDisplayTitle(chapters[0]), '1');
+      expect(comic.chapterDisplayTitle(chapters[1]), '第 1 话');
+      expect(comic.chapterDisplayTitle(chapters[2]), '第 2 话');
+    });
+
+    testWidgets(
+        'ComicDetailPage preserves P1-1 chapter numbering/special prefixes and deduplicates colliding formatted titles with independent tap and filter',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      const comic = ComicShelfEntry(
+        pluginId: 'kei.zh.zerobyw',
+        repoUrl: 'https://repo.example/index.v2.json',
+        mediaId: 'p1_regression',
+        title: '章节识别与碰撞回归',
+        chapters: [
+          ComicChapterItem(chapterId: 'a', title: '1', index: 0),
+          ComicChapterItem(chapterId: 'b', title: '第 1 话', index: 1),
+          ComicChapterItem(chapterId: 'sec', title: '9节', index: 2),
+          ComicChapterItem(chapterId: 'extra', title: '番外：雨夜', index: 3),
+          ComicChapterItem(chapterId: 'prologue', title: '序章 陨落', index: 4),
+          ComicChapterItem(chapterId: 'fullwidth', title: '第１话', index: 5),
+          ComicChapterItem(chapterId: 'snow', title: '第一场雪', index: 6),
+        ],
+      );
+
+      final openedIds = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: ComicDetailPage(
+            comic: comic,
+            onOpenChapter: (_, ch, {initialMode = SessionMode.solo, initialPageIndex = 0}) {
+              openedIds.add(ch.chapterId);
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // P1-1 five required cases
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('comic_chapter_title_sec'))).data,
+        '9节',
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('comic_chapter_title_extra'))).data,
+        '番外：雨夜',
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('comic_chapter_title_prologue'))).data,
+        '序章 陨落',
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('comic_chapter_title_fullwidth'))).data,
+        '第１话',
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('comic_chapter_title_snow'))).data,
+        '第 7 话 · 第一场雪',
+      );
+
+      // P1-2 colliding pair: (a, 0, "1") and (b, 1, "第 1 话") render two distinct labels
+      final titleA = tester
+          .widget<Text>(find.byKey(const ValueKey('comic_chapter_title_a')))
+          .data;
+      final titleB = tester
+          .widget<Text>(find.byKey(const ValueKey('comic_chapter_title_b')))
+          .data;
+      expect({titleA, titleB}, {'1', '第 1 话'});
+      expect({titleA, titleB}, hasLength(2));
+
+      // Both rows are independently clickable
+      await tester.tap(find.byKey(const ValueKey('comic_chapter_row_a')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('comic_chapter_row_b')));
+      await tester.pumpAndSettle();
+      expect(openedIds, ['a', 'b']);
+
+      // Filtering by "第 1 话" isolates row b; clearing restores both; filtering by "第一场雪" isolates snow
+      final filterField = find.byKey(const ValueKey('comic_detail_chapter_filter'));
+      await tester.enterText(filterField, '第 1 话');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('comic_chapter_row_b')), findsOneWidget);
+      expect(find.byKey(const ValueKey('comic_chapter_row_a')), findsNothing);
+
+      await tester.enterText(filterField, '第一场雪');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('comic_chapter_row_snow')), findsOneWidget);
+      expect(find.byKey(const ValueKey('comic_chapter_row_b')), findsNothing);
+
+      await tester.enterText(filterField, '');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('comic_chapter_row_a')), findsOneWidget);
+      expect(find.byKey(const ValueKey('comic_chapter_row_b')), findsOneWidget);
     });
 
     testWidgets(

@@ -104,18 +104,27 @@ class ComicChapterItem {
   });
 
   static final RegExp _bareNumberPattern = RegExp(
-    r'^\d+(?:\.\d+)?(?:\s*[-~～]\s*\d+(?:\.\d+)?)?$',
+    r'^[0-9０-９]+(?:[.．][0-9０-９]+)?(?:\s*[-~～]\s*[0-9０-９]+(?:[.．][0-9０-９]+)?)?$',
   );
   static final RegExp _hasChapterNumberPattern = RegExp(
-    r'(?:第\s*[\d一二三四五六七八九十百千万零〇两兩]|^\d+(?:\.\d+)?\s*(?:话|話|卷|回|章|集|册|冊|部|篇|折|期|季|番外|[.、:：\-\s])|^(?:ch(?:apter)?|ep(?:isode)?|vol(?:ume)?|part|page|no|prolog(?:ue)?|oneshot)\b|^#\s*\d)',
+    r'(?:'
+    r'第\s*(?:[0-9０-９]+(?:[.．][0-9０-９]+)?(?:\s*[-~～]\s*[0-9０-９]+(?:[.．][0-9０-９]+)?)?|[一二三四五六七八九十百千万萬零〇两兩]+)\s*(?:话|話|章|卷|回|节|節|集|部|篇|幕|期|册|冊|折|季|弹|彈)'
+    r'|^[0-9０-９]+(?:[.．][0-9０-９]+)?(?:\s*[-~～]\s*[0-9０-９]+(?:[.．][0-9０-９]+)?)?\s*(?:话|話|章|卷|回|节|節|集|部|篇|幕|期|册|冊|折|季|弹|彈|番外|[.、:：\-\s])'
+    r'|^(?:[\[【(（]\s*)?(?:番外|序章|序幕|楔子|特别篇|特別篇|特典|后记|後記|尾声|尾聲|附录|附錄|预告|預告|单话|單話|单章|單章|全一话|全一話|短篇|加更|彩蛋|通知|公告)'
+    r'|^(?:ch(?:apter)?|ep(?:isode)?|vol(?:ume)?|part|page|no|prolog(?:ue)?|epilog(?:ue)?|extra|special|omake|bonus|oneshot|one[\s-]?shot)\b'
+    r'|^#\s*[0-9０-９]'
+    r')',
     caseSensitive: false,
   );
 
   /// User-facing chapter label formatted for clear, consistent readability:
   /// - Blank titles fall back to `第 N 话`
   /// - Bare numeric/range titles (e.g. `1`, `8-12` from zerobyw) render as `第 1 话` / `第 8-12 话`
-  /// - Titles already carrying chapter/volume numbering render verbatim without duplication
-  /// - Title-only labels without numbering render as `第 N 话 · <title>`
+  /// - Titles already carrying chapter/volume numbering or special chapter
+  ///   prefixes (e.g. `9节`, `第１话`, `番外：雨夜`, `序章 陨落`, `Prologue`)
+  ///   render verbatim without duplication
+  /// - Title-only labels without numbering (including phrases like `第一场雪`)
+  ///   render as `第 N 话 · <title>`
   String get displayTitle {
     final trimmed = title.trim();
     final ordinal = index >= 0 ? index + 1 : 1;
@@ -129,6 +138,41 @@ class ComicChapterItem {
       return trimmed;
     }
     return '第 $ordinal 话 · $trimmed';
+  }
+
+  /// Resolves per-chapter display titles for a comic catalog, preserving each
+  /// chapter's distinguishable trimmed raw title when two or more distinct
+  /// source titles collide after formatting (e.g. `"1"` and `"第 1 话"` both
+  /// formatting to `"第 1 话"`).
+  static Map<String, String> resolveDisplayTitles(
+    Iterable<ComicChapterItem> chapters,
+  ) {
+    final grouped = <String, List<ComicChapterItem>>{};
+    for (final chapter in chapters) {
+      grouped
+          .putIfAbsent(chapter.displayTitle, () => <ComicChapterItem>[])
+          .add(chapter);
+    }
+    final resolved = <String, String>{};
+    for (final entry in grouped.entries) {
+      final formatted = entry.key;
+      final group = entry.value;
+      if (group.length <= 1) {
+        resolved[group.first.chapterId] = formatted;
+        continue;
+      }
+      final candidates = <String>{
+        for (final chapter in group)
+          chapter.title.trim().isNotEmpty ? chapter.title.trim() : formatted,
+      };
+      final preserveRaw = candidates.length > 1;
+      for (final chapter in group) {
+        final trimmed = chapter.title.trim();
+        resolved[chapter.chapterId] =
+            preserveRaw && trimmed.isNotEmpty ? trimmed : formatted;
+      }
+    }
+    return resolved;
   }
 
   /// Formats [updatedAtMs] as `YYYY-MM-DD`, returning null when omitted.
@@ -226,6 +270,23 @@ class ComicShelfEntry {
       }
     }
     return chapters.first;
+  }
+
+  /// Returns the collision-aware display title for [chapter] within [chapters].
+  /// Matches [ComicChapterItem.resolveDisplayTitles] for single-chapter call sites.
+  String chapterDisplayTitle(ComicChapterItem chapter) {
+    final formatted = chapter.displayTitle;
+    final trimmed = chapter.title.trim();
+    final selfCandidate = trimmed.isNotEmpty ? trimmed : formatted;
+    for (final other in chapters) {
+      if (other.displayTitle != formatted) continue;
+      final otherTrimmed = other.title.trim();
+      final otherCandidate = otherTrimmed.isNotEmpty ? otherTrimmed : formatted;
+      if (otherCandidate != selfCandidate) {
+        return selfCandidate;
+      }
+    }
+    return formatted;
   }
 
   double get resumeProgressFraction {

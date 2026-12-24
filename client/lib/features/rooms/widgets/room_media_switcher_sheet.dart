@@ -863,6 +863,7 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
     if (selected != null) {
       final chapters = List<ComicChapterItem>.from(selected.chapters)
         ..sort((a, b) => a.index.compareTo(b.index));
+      final displayTitles = ComicChapterItem.resolveDisplayTitles(chapters);
 
       return ListView(
         padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + extraBottom),
@@ -923,7 +924,7 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
                 ),
               ),
             )
-          else
+          else ...[
             for (final chapter in chapters)
               ListTile(
                 key: ValueKey(
@@ -936,7 +937,7 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
                 ),
                 leading: const Icon(Icons.menu_book_outlined),
                 title: Text(
-                  chapter.displayTitle,
+                  displayTitles[chapter.chapterId] ?? chapter.displayTitle,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -959,6 +960,7 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
                       }
                     : null,
               ),
+          ],
         ],
       );
     }
