@@ -245,16 +245,29 @@ void main() {
     expect(socket.sent.map((m) => m.$2['state']), ['DETACHED', 'BACKGROUND']);
     expect(local.currentMedia?.epId, 'ep2');
     expect(session.isWaitingRoomReady, isFalse);
+    // Replacing the same episode supersedes the earlier deferred readiness.
+    socket.receive('LOAD_MEDIA',
+        {...episode.toJson(), 'ep_id': 'ep2', 'start_position_ms': 8000},
+        seq: 6);
+    await tester.pump();
+    expect(socket.sent, hasLength(2));
     session.notifyAppLifecycle(inBackground: false);
     expect(session.isDetached, isTrue);
     session.resyncToRoom();
-    expect(socket.sent.last.$1, 'RESYNC_ME');
+    session.resyncToRoom();
+    expect(
+        socket.sent.skip(2).map((m) => m.$1), ['PEER_STATUS', 'CLIENT_READY']);
+    expect(socket.sent[2].$2, {'state': 'ONLINE'});
+    expect(socket.sent.last.$2,
+        {'media_seq': 6, 'ep_id': 'ep2', 'position_ms': 8000});
+    expect(session.isWaitingRoomReady, isTrue);
     socket.receive('PLAY_AT', {'position_ms': 9000, 'target_server_ts': 10000},
-        seq: 6);
+        seq: 7);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 1));
     expect(local.isPlaying, isTrue);
     expect(session.isDetached, isFalse);
+    expect(session.isWaitingRoomReady, isFalse);
     await finish();
   });
 

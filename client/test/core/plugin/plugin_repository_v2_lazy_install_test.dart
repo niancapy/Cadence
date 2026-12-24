@@ -76,6 +76,15 @@ class _Storage extends MemoryStorage {
 
 class _LoopbackHttp extends HttpOverrides {}
 
+enum _HostReturn {
+  uninterrupted,
+  foreground,
+  late,
+  duringBarrier,
+  afterBarrier,
+  disabled,
+}
+
 class _RoomSocket extends WsClient {
   _RoomSocket(SpaceCredentials creds)
       : super(
@@ -90,6 +99,9 @@ class _RoomSocket extends WsClient {
 
   final statuses = <String>[];
   final ready = <String>[];
+  final starts = <String>[];
+  late int targetServerTs;
+  int snapshots = 0;
 
   @override
   void send(String type, Map<String, dynamic> payload, {int seq = 0}) {
@@ -199,9 +211,14 @@ void main() {
   Iterable<String> scripts() =>
       storage.values.keys.where((key) => key.startsWith('plugin.script:'));
 
-  for (final revoke in [false, true]) {
+  for (final scenario in _HostReturn.values) {
+    final revoke = scenario != _HostReturn.uninterrupted;
+    final background = scenario == _HostReturn.duringBarrier ||
+        scenario == _HostReturn.afterBarrier;
+    final holdOther = scenario == _HostReturn.duringBarrier ||
+        scenario == _HostReturn.foreground;
     test(
-        'Go party follows guest episode switch with host revocation=$revoke',
+        'Go party follows guest episode switch with host ${scenario.name}',
         () => HttpOverrides.runWithHttpOverrides(() async {
               SharedPreferences.setMockInitialValues({});
               final base = await startServer();
@@ -216,9 +233,8 @@ void main() {
               await install();
               final sessions = <SyncSessionController>[];
               final ticks = <String, String>{};
-              final hostPlayer = _OpeningPlayer();
-              final hostSockets = <_RoomSocket>[];
-              final starts = <String>[];
+              final players = <_OpeningPlayer>[];
+              final sockets = <_RoomSocket>[];
               for (final device in ['host', 'guest', 'other']) {
                 final owner = device == 'host';
                 final identity = owner
@@ -228,9 +244,10 @@ void main() {
                         code: host.inviteCode!,
                         deviceId: device,
                         nickname: device);
+                final platform = _OpeningPlayer();
+                players.add(platform);
                 final player = LocalPlayerController(
-                    player: Player(
-                        platformPlayer: owner ? hostPlayer : TestPlayer()),
+                    player: Player(platformPlayer: platform),
                     resolveStream:
                         owner ? service.resolve : (_) async => source);
                 final room = SyncSessionController(
@@ -238,10 +255,13 @@ void main() {
                     pluginRepository: owner ? service : null,
                     createClient: (creds) {
                       final socket = _RoomSocket(creds);
-                      if (owner) hostSockets.add(socket);
+                      sockets.add(socket);
                       socket.messages.listen((event) {
-                        if (owner && event.type == 'PLAY_AT') {
-                          starts.add(event.payload['ep_id'] as String);
+                        if (event.type == 'ROOM_SNAPSHOT') socket.snapshots++;
+                        if (event.type == 'PLAY_AT') {
+                          socket.starts.add(event.payload['ep_id'] as String);
+                          socket.targetServerTs =
+                              event.payload['target_server_ts'] as int;
                         }
                         if (event.type == 'SYNC_TICK') {
                           ticks[device] = event.senderId;
@@ -269,7 +289,8 @@ void main() {
                   sessions.every((s) =>
                       s.localPlayer.isPlaying && s.timekeeperId == 'host'),
                   isTrue);
-              final hostSocket = hostSockets.single;
+              final hostPlayer = players.first;
+              final hostSocket = sockets.first;
               final guests = sessions.skip(1);
               bool playingNext(SyncSessionController s) =>
                   s.localPlayer.currentMedia?.epId == 'ep2' &&
@@ -299,8 +320,17 @@ void main() {
                 }
                 expect(owner.isDetached, isTrue);
                 expect(hostSocket.statuses, ['DETACHED']);
-                await service.setPluginEnabled(id, true, repoUrl: repo);
+                if (scenario != _HostReturn.disabled) {
+                  await service.setPluginEnabled(id, true, repoUrl: repo);
+                }
                 expect(owner.isDetached, isTrue);
+              }
+              if (background) owner.notifyAppLifecycle(inBackground: true);
+              final releaseOther = Completer<void>();
+              if (holdOther) {
+                players.last.whileOpening = () => releaseOther.future;
+              }
+              if (scenario == _HostReturn.late) {
                 // Force a late join after the guests have passed the barrier.
                 hostPlayer.whileOpening = () => until(
                     'guests playing ep2 before host ready',
@@ -310,15 +340,53 @@ void main() {
                   {...media.toJson(), 'ep_id': 'ep2'});
               expect(sessions[1].canControlRoom, isTrue);
               await sessions[1].loadMedia(next);
-              await until(
-                  'guests playing ep2 and host ready',
-                  () =>
-                      guests.every(playingNext) &&
-                      hostSocket.ready.contains('ep2'));
-              expect(hostSocket.ready, ['ep', 'ep2']);
-              await until('directed host PLAY_AT for ep2',
-                  () => starts.contains('ep2'));
-              expect(starts, ['ep', 'ep2']);
+              if (scenario == _HostReturn.disabled) {
+                await until(
+                    'only guests playing ep2',
+                    () =>
+                        guests.every(playingNext) &&
+                        owner.mediaError?.media.epId == 'ep2');
+                expect(owner.isDetached, isTrue);
+                expect(owner.localPlayer.isPlaying, isFalse);
+                expect(owner.isWaitingRoomReady, isFalse);
+                expect(owner.mediaError?.code, MediaFailure.resolutionFailed);
+                expect(hostSocket.statuses, ['DETACHED', 'DETACHED']);
+                expect(hostSocket.ready, ['ep']);
+                expect(hostSocket.starts, ['ep']);
+                expect(hostPlayer.stops, 1);
+                return;
+              }
+              if (background) {
+                await until(
+                    'host prepared in background and guest ready',
+                    () =>
+                        owner.localPlayer.currentMedia?.epId == 'ep2' &&
+                        owner.isDetached &&
+                        !owner.isWaitingRoomReady &&
+                        sockets[1].ready.contains('ep2'));
+                if (!holdOther) {
+                  await until('guests already playing ep2',
+                      () => guests.every(playingNext));
+                }
+                expect(hostSocket.ready, ['ep']);
+                expect(hostSocket.statuses, ['DETACHED', 'BACKGROUND']);
+                owner.notifyAppLifecycle(inBackground: false);
+                expect(owner.isDetached, isTrue);
+                owner.resyncToRoom();
+              }
+              final startDelay = Stopwatch();
+              if (holdOther) {
+                await until(
+                    'host back in active barrier',
+                    () =>
+                        sockets[1].ready.contains('ep2') &&
+                        sessions.last.members.any((m) =>
+                            m.deviceId == 'host' &&
+                            (m.state == 'READY' || m.state == 'ONLINE')));
+                expect(sockets.last.ready, ['ep']);
+                startDelay.start();
+                releaseOther.complete();
+              }
               await until(
                   'all three playing ep2 and ONLINE',
                   () => sessions.every((s) =>
@@ -327,7 +395,24 @@ void main() {
                       !s.isWaitingRoomReady &&
                       s.members.length == 3 &&
                       s.members.every((m) => m.state == 'ONLINE')));
-              expect(hostSockets, hasLength(1));
+              if (holdOther) {
+                expect(
+                    startDelay.elapsed, lessThan(const Duration(seconds: 3)));
+                expect(
+                    sockets.map((s) => s.targetServerTs).toSet(), hasLength(1));
+              }
+              final rounds = scenario == _HostReturn.duringBarrier ? 2 : 1;
+              for (var i = 0; i < rounds; i++) {
+                ticks.clear();
+                await until('ep2 host ticks reach both guests',
+                    () => ticks['guest'] == 'host' && ticks['other'] == 'host');
+              }
+              expect(sockets, hasLength(3));
+              for (final socket in sockets) {
+                expect(socket.snapshots, 1);
+                expect(socket.starts, ['ep', 'ep2']);
+                expect(socket.ready, ['ep', 'ep2']);
+              }
               expect(hostSocket.statuses.where((s) => s == 'DETACHED'),
                   hasLength(revoke ? 1 : 0));
               expect(hostPlayer.stops, revoke ? 1 : 0);
@@ -380,6 +465,28 @@ void main() {
       expect(session.timekeeperId, session.myDeviceId);
       expect(local.isPlaying, isTrue);
     }
+
+    test('background readiness rechecks V2 authorization legacy=$legacy',
+        () async {
+      createPlayer();
+      await startRoom();
+      await service.setPluginEnabled(id, false, repoUrl: repo);
+      await service.setPluginEnabled(id, true, repoUrl: repo);
+      session.notifyAppLifecycle(inBackground: true);
+      socket.receive('LOAD_MEDIA', {...first.toJson(), 'ep_id': 'ep2'}, seq: 3);
+      await until('background ep2 prepared',
+          () => local.currentMedia?.epId == 'ep2' && session.isDetached);
+      socket.sent.clear();
+      await service.setPluginEnabled(id, false, repoUrl: repo);
+      expect(platform.stops, 2);
+      session.notifyAppLifecycle(inBackground: false);
+      session.resyncToRoom();
+      expect(session.isDetached, isTrue);
+      expect(session.isWaitingRoomReady, isFalse);
+      expect(session.mediaError?.code, MediaFailure.resolutionFailed);
+      expect(socket.sent.single.$2, {'state': 'DETACHED'});
+      expect(local.isPlaying, isFalse);
+    });
 
     Future<void> replaceSource() async {
       await service.importLocalPlugin(
