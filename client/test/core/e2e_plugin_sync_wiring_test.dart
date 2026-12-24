@@ -1526,6 +1526,8 @@ void main() {
     expect(session.mediaError, isNull);
     expect(session.latestNotice, isNull);
     expect(session.isDetached, isFalse);
+    expect(socket.sent[2].$1, 'PEER_STATUS');
+    expect(socket.sent[2].$2, {'state': 'ONLINE'});
     expect(socket.sent.last.$1, 'CLIENT_READY');
     await finish();
   });

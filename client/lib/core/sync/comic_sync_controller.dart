@@ -210,7 +210,7 @@ class ComicSyncController {
     final video = _video(env.payload);
     if ((active || !video) && env.seq <= _lastSeq) return true;
     if (video) {
-      _session._resetPlaybackSync();
+      _session._resetPlaybackSync(videoSenderId: env.senderId);
       // A newer video also supersedes a pending comic authorization.
       _clearChapter();
       _requested = false;

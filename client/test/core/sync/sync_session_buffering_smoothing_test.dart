@@ -232,6 +232,32 @@ void main() {
     await finish();
   });
 
+  testWidgets('a background follower stays out of a new video barrier',
+      (tester) async {
+    await playing(tester);
+    socket.receive('ROOM_MODE', {'control_mode': 'HOST_ONLY'});
+    await tester.pump();
+    await local.seekByUser(const Duration(seconds: 8));
+    expect(session.isDetached, isTrue);
+    session.notifyAppLifecycle(inBackground: true);
+    socket.receive('LOAD_MEDIA', {...episode.toJson(), 'ep_id': 'ep2'}, seq: 5);
+    await tester.pump();
+    expect(socket.sent.map((m) => m.$2['state']), ['DETACHED', 'BACKGROUND']);
+    expect(local.currentMedia?.epId, 'ep2');
+    expect(session.isWaitingRoomReady, isFalse);
+    session.notifyAppLifecycle(inBackground: false);
+    expect(session.isDetached, isTrue);
+    session.resyncToRoom();
+    expect(socket.sent.last.$1, 'RESYNC_ME');
+    socket.receive('PLAY_AT', {'position_ms': 9000, 'target_server_ts': 10000},
+        seq: 6);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(local.isPlaying, isTrue);
+    expect(session.isDetached, isFalse);
+    await finish();
+  });
+
   testWidgets('explicit room seek supersedes an in-flight stream retry',
       (tester) async {
     final resolving = Completer<void>();

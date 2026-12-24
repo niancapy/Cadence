@@ -88,11 +88,13 @@ class _RoomSocket extends WsClient {
             deviceId: creds.deviceId,
             clockSync: ClockSync());
 
-  int detached = 0;
+  final statuses = <String>[];
+  final ready = <String>[];
 
   @override
   void send(String type, Map<String, dynamic> payload, {int seq = 0}) {
-    if (type == 'PEER_STATUS' && payload['state'] == 'DETACHED') detached++;
+    if (type == 'PEER_STATUS') statuses.add(payload['state'] as String);
+    if (type == 'CLIENT_READY') ready.add(payload['ep_id'] as String);
     super.send(type, payload, seq: seq);
   }
 }
@@ -197,90 +199,141 @@ void main() {
   Iterable<String> scripts() =>
       storage.values.keys.where((key) => key.startsWith('plugin.script:'));
 
-  test(
-      'Go party replaces a revoked host clock while all three stay connected',
-      () => HttpOverrides.runWithHttpOverrides(() async {
-            SharedPreferences.setMockInitialValues({});
-            final base = await startServer();
-            final api = SpaceApiClient();
-            final host = await api.createSpace(
-                serverBaseUrl: base,
-                mode: SessionMode.partyRoom,
-                deviceId: 'host',
-                nickname: 'Host');
-            await service.subscribe(repo);
-            await install();
-            final sessions = <SyncSessionController>[];
-            final ticks = <String, String>{};
-            late _RoomSocket hostSocket;
-            for (final device in ['host', 'guest', 'other']) {
-              final owner = device == 'host';
-              final identity = owner
-                  ? host
-                  : await api.joinSpaceByCode(
-                      serverBaseUrl: base,
-                      code: host.inviteCode!,
-                      deviceId: device,
-                      nickname: device);
-              final player = LocalPlayerController(
-                  player: Player(platformPlayer: TestPlayer()),
-                  resolveStream: owner ? service.resolve : (_) async => source);
-              final room = SyncSessionController(
-                  localPlayer: player,
-                  pluginRepository: owner ? service : null,
-                  createClient: (creds) {
-                    final socket = _RoomSocket(creds);
-                    if (owner) hostSocket = socket;
-                    socket.messages.listen((event) {
-                      if (event.type == 'SYNC_TICK') {
-                        ticks[device] = event.senderId;
-                      }
+  for (final revoke in [false, true]) {
+    test(
+        'Go party follows guest episode switch with host revocation=$revoke',
+        () => HttpOverrides.runWithHttpOverrides(() async {
+              SharedPreferences.setMockInitialValues({});
+              final base = await startServer();
+              final api = SpaceApiClient();
+              final host = await api.createSpace(
+                  serverBaseUrl: base,
+                  mode: SessionMode.partyRoom,
+                  controlMode: 'CO_CONTROL',
+                  deviceId: 'host',
+                  nickname: 'Host');
+              await service.subscribe(repo);
+              await install();
+              final sessions = <SyncSessionController>[];
+              final ticks = <String, String>{};
+              final hostPlayer = _OpeningPlayer();
+              final hostSockets = <_RoomSocket>[];
+              final starts = <String>[];
+              for (final device in ['host', 'guest', 'other']) {
+                final owner = device == 'host';
+                final identity = owner
+                    ? host
+                    : await api.joinSpaceByCode(
+                        serverBaseUrl: base,
+                        code: host.inviteCode!,
+                        deviceId: device,
+                        nickname: device);
+                final player = LocalPlayerController(
+                    player: Player(
+                        platformPlayer: owner ? hostPlayer : TestPlayer()),
+                    resolveStream:
+                        owner ? service.resolve : (_) async => source);
+                final room = SyncSessionController(
+                    localPlayer: player,
+                    pluginRepository: owner ? service : null,
+                    createClient: (creds) {
+                      final socket = _RoomSocket(creds);
+                      if (owner) hostSockets.add(socket);
+                      socket.messages.listen((event) {
+                        if (owner && event.type == 'PLAY_AT') {
+                          starts.add(event.payload['ep_id'] as String);
+                        }
+                        if (event.type == 'SYNC_TICK') {
+                          ticks[device] = event.senderId;
+                        }
+                      });
+                      return socket;
                     });
-                    return socket;
-                  });
-              addTearDown(() async {
-                room.dispose();
-                player.dispose();
-                await player.player.dispose();
-              });
-              room.attachSpace(identity);
-              sessions.add(room);
-            }
-            await until(
-                'three snapshots',
-                () => sessions
-                    .every((s) => s.hasRoomSnapshot && s.members.length == 3));
-            final owner = sessions.first;
-            await owner.loadMedia(media);
-            await until('host ticks reach both guests',
-                () => ticks['guest'] == 'host' && ticks['other'] == 'host');
-            expect(
-                sessions.every(
-                    (s) => s.localPlayer.isPlaying && s.timekeeperId == 'host'),
-                isTrue);
-            ticks.clear();
-            await service.setPluginEnabled(id, false, repoUrl: repo);
-            expect((owner.localPlayer.player.platform! as TestPlayer).stops, 1);
-            expect(owner.localPlayer.isPlaying, isFalse);
-            expect(hostSocket.detached, 1);
-            expect(owner.mediaError?.code, MediaFailure.resolutionFailed);
-            // Go excludes the new timekeeper itself from the broadcast.
-            await until('new guest clock reaches host and other guest', () {
-              final clock = owner.timekeeperId;
-              return {'guest', 'other'}.contains(clock) &&
-                  ticks['host'] == clock &&
-                  ticks[clock == 'guest' ? 'other' : 'guest'] == clock;
-            });
-            for (final guest in sessions.skip(1)) {
-              expect(guest.localPlayer.isPlaying, isTrue);
-              expect(guest.timekeeperId, owner.timekeeperId);
+                addTearDown(() async {
+                  room.dispose();
+                  player.dispose();
+                  await player.player.dispose();
+                });
+                room.attachSpace(identity);
+                sessions.add(room);
+              }
+              await until(
+                  'three snapshots',
+                  () => sessions.every(
+                      (s) => s.hasRoomSnapshot && s.members.length == 3));
+              final owner = sessions.first;
+              await owner.loadMedia(media);
+              await until('host ticks reach both guests',
+                  () => ticks['guest'] == 'host' && ticks['other'] == 'host');
               expect(
-                  guest.members.singleWhere((m) => m.deviceId == 'host').state,
-                  'DETACHED');
-            }
-            expect(owner.isDetached, isTrue);
-            expect(hostSocket.detached, 1);
-          }, _LoopbackHttp()));
+                  sessions.every((s) =>
+                      s.localPlayer.isPlaying && s.timekeeperId == 'host'),
+                  isTrue);
+              final hostSocket = hostSockets.single;
+              final guests = sessions.skip(1);
+              bool playingNext(SyncSessionController s) =>
+                  s.localPlayer.currentMedia?.epId == 'ep2' &&
+                  s.localPlayer.isPlaying;
+              if (revoke) {
+                ticks.clear();
+                await service.setPluginEnabled(id, false, repoUrl: repo);
+                expect(hostPlayer.stops, 1);
+                expect(owner.localPlayer.isPlaying, isFalse);
+                expect(hostSocket.statuses, ['DETACHED']);
+                expect(owner.mediaError?.code, MediaFailure.resolutionFailed);
+                // Go excludes the new timekeeper itself from the broadcast.
+                await until('new guest clock reaches host and other guest', () {
+                  final clock = owner.timekeeperId;
+                  return {'guest', 'other'}.contains(clock) &&
+                      ticks['host'] == clock &&
+                      ticks[clock == 'guest' ? 'other' : 'guest'] == clock;
+                });
+                for (final guest in guests) {
+                  expect(guest.localPlayer.isPlaying, isTrue);
+                  expect(guest.timekeeperId, owner.timekeeperId);
+                  expect(
+                      guest.members
+                          .singleWhere((m) => m.deviceId == 'host')
+                          .state,
+                      'DETACHED');
+                }
+                expect(owner.isDetached, isTrue);
+                expect(hostSocket.statuses, ['DETACHED']);
+                await service.setPluginEnabled(id, true, repoUrl: repo);
+                expect(owner.isDetached, isTrue);
+                // Force a late join after the guests have passed the barrier.
+                hostPlayer.whileOpening = () => until(
+                    'guests playing ep2 before host ready',
+                    () => guests.every(playingNext));
+              }
+              final next = SharedMediaDescriptor.fromJson(
+                  {...media.toJson(), 'ep_id': 'ep2'});
+              expect(sessions[1].canControlRoom, isTrue);
+              await sessions[1].loadMedia(next);
+              await until(
+                  'guests playing ep2 and host ready',
+                  () =>
+                      guests.every(playingNext) &&
+                      hostSocket.ready.contains('ep2'));
+              expect(hostSocket.ready, ['ep', 'ep2']);
+              await until('directed host PLAY_AT for ep2',
+                  () => starts.contains('ep2'));
+              expect(starts, ['ep', 'ep2']);
+              await until(
+                  'all three playing ep2 and ONLINE',
+                  () => sessions.every((s) =>
+                      playingNext(s) &&
+                      !s.isDetached &&
+                      !s.isWaitingRoomReady &&
+                      s.members.length == 3 &&
+                      s.members.every((m) => m.state == 'ONLINE')));
+              expect(hostSockets, hasLength(1));
+              expect(hostSocket.statuses.where((s) => s == 'DETACHED'),
+                  hasLength(revoke ? 1 : 0));
+              expect(hostPlayer.stops, revoke ? 1 : 0);
+              expect(owner.mediaError, isNull);
+            }, _LoopbackHttp()));
+  }
 
   for (final legacy in [false, true]) {
     final first = SharedMediaDescriptor.fromJson(

@@ -75,6 +75,7 @@ class SyncSessionController extends ChangeNotifier {
   final WsClient Function(SpaceCredentials) createClient;
   int _generation = 0;
   bool _preparing = false;
+  bool _rejoiningVideo = false;
   SharedMediaDescriptor? _roomMedia;
   SharedMediaDescriptor? get roomMedia => _roomMedia;
   ActiveRoomMediaKind get activeMediaKind {
@@ -881,6 +882,18 @@ class SyncSessionController extends ChangeNotifier {
       }
       return;
     }
+    if (_rejoiningVideo) {
+      if (comic._background) {
+        // Keep the prepared episode for explicit RESYNC_ME on return.
+        _rejoiningVideo = false;
+        isWaitingRoomReady = false;
+        isDetached = true;
+        notifyListeners();
+        return;
+      }
+      // Go ignores CLIENT_READY from detached peers, even after the barrier.
+      _wsClient?.send('PEER_STATUS', {'state': 'ONLINE'});
+    }
     _wsClient?.send('CLIENT_READY', {
       if (_videoSeq != null) 'media_seq': _videoSeq,
       'ep_id': desc.epId,
@@ -951,6 +964,11 @@ class SyncSessionController extends ChangeNotifier {
 
   void _finishScheduledStart() {
     isWaitingRoomReady = false;
+    // A late CLIENT_READY leaves the peer in READY even after directed PLAY_AT.
+    if (_rejoiningVideo && !comic._background) {
+      _wsClient?.send('PEER_STATUS', {'state': 'ONLINE'});
+    }
+    _rejoiningVideo = false;
     _resetCorrection();
     barrierProgress = null;
     notifyListeners();
@@ -1076,7 +1094,12 @@ class SyncSessionController extends ChangeNotifier {
     );
   }
 
-  void _resetPlaybackSync() {
+  void _resetPlaybackSync({String? videoSenderId}) {
+    // Only someone else's video-to-video switch preserves DETACHED on Go.
+    _rejoiningVideo = videoSenderId != null &&
+        videoSenderId != myDeviceId &&
+        _roomMedia != null &&
+        (isDetached || (_preparing && _rejoiningVideo));
     localPlayer.cancelPendingRetry();
     _resetStall();
     if (mediaError != null || latestNotice?.startsWith('此前全员离线') == true) {
