@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:cadence_client/core/plugin/js_plugin_runtime.dart';
 import 'package:cadence_client/core/plugin/plugin_http.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
+import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -95,6 +96,183 @@ void main() {
           registration: repo == null
               ? null
               : PluginManifest.validated(meta, repoUrl: repo));
+
+  group('plugin failure diagnostics', () {
+    const secret =
+        'private-token X-Custom:private-header Cookie:private-cookie '
+        '-----BEGIN PRIVATE KEY----- private-body #0 secret.dart:42';
+    const parse = '站点页面解析失败，该扩展源可能已改版';
+    const timeout = '连接站点超时，请检查网络或代理设置';
+    const connect = '无法连接到站点服务器，请检查网络或代理设置';
+    const tls = '与站点建立安全连接失败，请检查站点地址或网络';
+    const dns = '站点域名解析失败，该扩展源可能已更换域名或停服';
+    const get =
+        """cadence.http.get('https://demo.test/private?token=private-token',
+      {headers:{'X-Custom':'private-header',Cookie:'private-cookie'}})""";
+    late Dio dio;
+    setUp(() {
+      runtime.dispose();
+      dio = Dio();
+      runtime = JsPluginRuntime(storage: storage, dio: dio);
+    });
+    tearDown(() => dio.close(force: true));
+
+    Future<void> fails(String expected, [PluginFailure? category]) async {
+      try {
+        await runtime.getPopular();
+        fail('Expected a plugin failure');
+      } on PluginCallError catch (error) {
+        if (category != null) expect(error.failure, category);
+        expect(error.message, expected);
+        final message = PluginHubController.formatPluginError(error);
+        expect(message, expected);
+        for (final marker in [
+          'private-',
+          'demo.test',
+          '?token',
+          'X-Custom',
+          'Cookie',
+          'PRIVATE KEY',
+          'secret.dart',
+          '#0',
+          'package:'
+        ]) {
+          expect('$error $message', isNot(contains(marker)));
+        }
+      }
+    }
+
+    for (final (type, cause, expected) in [
+      (DioExceptionType.unknown, const HandshakeException(secret), tls),
+      (DioExceptionType.badCertificate, secret, tls),
+      (
+        DioExceptionType.connectionError,
+        const SocketException('Failed host lookup: $secret'),
+        dns
+      ),
+      (
+        DioExceptionType.connectionError,
+        const SocketException(secret, osError: OSError(secret, 11001)),
+        dns
+      ),
+      (
+        DioExceptionType.connectionError,
+        const SocketException(secret),
+        connect
+      ),
+      (DioExceptionType.connectionTimeout, secret, timeout),
+      (DioExceptionType.sendTimeout, secret, timeout),
+      (DioExceptionType.receiveTimeout, secret, timeout),
+      (DioExceptionType.cancel, 'HTTP timeout', timeout),
+    ]) {
+      final code = cause is SocketException ? cause.osError?.errorCode : null;
+      test('$type ${cause.runtimeType} ${code ?? ""} maps to $expected',
+          () async {
+        dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+          handler.reject(DioException(
+              requestOptions: options,
+              type: type,
+              message: secret,
+              error: cause));
+        }));
+        await load('globalThis.getPopular = async () => $get;');
+        await fails(expected);
+      });
+    }
+
+    for (final entry in const {
+      403: '站点拒绝访问（HTTP 403），可能需要更换网络或站点开启了防爬',
+      404: '站点页面不存在（HTTP 404），扩展源可能已改版',
+      429: '请求过于频繁被站点限流（HTTP 429），请稍后重试',
+      503: '站点服务器暂时异常（HTTP 5xx），请稍后重试',
+      200: parse,
+    }.entries) {
+      test('HTTP ${entry.key} and invalid UTF-8 stay redacted', () async {
+        final status = entry.key;
+        dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+          handler.resolve(Response<ResponseBody>(
+              requestOptions: options,
+              statusCode: status,
+              data: ResponseBody.fromBytes(
+                  [...utf8.encode(secret), if (status == 200) 255], status)));
+        }));
+        await load('''globalThis.getPopular = async () => {
+          const response = await $get;
+          throw Error(response.body);
+        };''');
+        await fails(entry.value, status == 200 ? PluginFailure.decode : null);
+      });
+    }
+
+    test('selector errors and arbitrary rejection values never reach the UI',
+        () async {
+      for (final statement in [
+        "return (await parse()).select('a[href*=]');",
+        "throw Error('HTTP 403 $secret');",
+        "throw '$secret';",
+        "throw {message:'$secret'};",
+      ]) {
+        await load('globalThis.getPopular = async () => { $statement };');
+        await fails(
+            parse,
+            statement.startsWith('return')
+                ? PluginFailure.selector
+                : PluginFailure.script);
+      }
+    });
+
+    test('malformed plugin output keeps its format exception boundary',
+        () async {
+      await load("globalThis.getPopular = async () => ({items: '$secret'});");
+      await expectLater(
+          runtime.getPopular(),
+          throwsA(isA<FormatException>().having(
+              PluginHubController.formatPluginError, 'message', parse)));
+    });
+
+    test('a recovered transport error does not leak into a later call',
+        () async {
+      dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+        handler.reject(DioException(
+            requestOptions: options, error: const HandshakeException(secret)));
+      }));
+      await load('''
+        let first = true;
+        globalThis.getPopular = async () => {
+          if (first) {
+            first = false;
+            try { await $get; }
+            catch { return {items:[],hasNextPage:true}; }
+          }
+          throw Error('$secret');
+        };
+      ''');
+      expect((await runtime.getPopular()).hasNextPage, isTrue);
+      await fails(parse, PluginFailure.script);
+    });
+
+    test('scripts can handle status, retry and clear stale error categories',
+        () async {
+      var count = 0;
+      dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+        final status = ++count == 1 ? 429 : 200;
+        handler.resolve(Response<ResponseBody>(
+            requestOptions: options,
+            statusCode: status,
+            data: ResponseBody.fromString('', status)));
+      }));
+      await load('''
+        globalThis.getPopular = async page => {
+          if (page === 1 && (await $get).status === 429 && (await $get).status === 200)
+            return {items:[],hasNextPage:true};
+          throw Error('$secret');
+        };
+      ''');
+      expect((await runtime.getPopular()).hasNextPage, isTrue);
+      await fails(parse);
+      expect(count, 3);
+    });
+  });
 
   test('R2 P1-B absUrl rejects raw controls before resolving relative links',
       () async {

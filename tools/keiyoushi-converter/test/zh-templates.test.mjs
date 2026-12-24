@@ -5,6 +5,7 @@ import test from 'node:test';
 import { Script } from 'node:vm';
 import { fixtureMatcher } from '../../../scripts/schema-fixture.mjs';
 import { render } from '../engines/runtime.mjs';
+import { transpile } from '../engines/declarative-transpiler.mjs';
 import { zhTemplate, zhTemplates, tryConvertZhTemplate } from '../engines/zh-templates/index.mjs';
 import { verifyPlugin } from '../lib/verifier.mjs';
 import { crypto, htmlPool } from './fixtures/host.mjs';
@@ -53,7 +54,7 @@ function fixture(slug, base, routes, options = {}) {
 }
 
 const packed = (source, dictionary = "'x'.split('|')") => "function(p,a,c,k,e,d){}('" + source + "',62,1," + dictionary + ')';
-const nuxt = data => doc({ script: node('window.__NUXT__=(function(a){return {data:[a]}}(' + JSON.stringify(data) + '));') });
+const nuxt = (data, children) => doc({ ...children, script: node('window.__NUXT__=(function(a){return {data:[a]}}(' + JSON.stringify(data) + '));') });
 
 for (const copy of [true, false]) {
   const api = copy ? 'https://api.copy4000.com/api/v3/' : 'https://api.manga2026.xyz/api/v3/';
@@ -188,7 +189,9 @@ fixture('manhuagui', 'www.manhuagui.com', {
 }, { warning: 'mixed', next: [true, true, false], images: guiData.files.map(file => 'https://i.hamreus.com/series/' + file + '?e=1234&m=abc') });
 
 const kkBook = { id: 1, title, vertical_image_url: cover };
-const kkList = nuxt({ dataList: [kkBook] });
+const kkList = nuxt({ dataList: [kkBook] }, {
+  'ul.pagination li': [doc({ a: link('/1') }), node('2', { class: 'itemBten active' }, { a: link('/2') }), doc({})],
+});
 fixture('kuaikanmanhua', 'www.kuaikanmanhua.com', {
   '/tag/0?region=1&pays=0&state=0&sort=2&page=2': kkList,
   '/tag/0?region=1&pays=0&state=0&sort=3&page=2': kkList,
@@ -638,6 +641,35 @@ function load(slug, fixture, adult = false) {
   assert.equal(actual.nsfw, warning === 'nsfw');
   assert.deepEqual(actual.capabilities, ['popular', 'latest', 'search', 'detail', 'pages']);
   return { host, calls, storage };
+}
+
+for (const slug of ['kuaikanmanhua', 'zerobyw']) {
+  test(slug + ' first page from reduced site markup includes both items and next page', async () => {
+    const read = ext => readFileSync(new URL('./fixtures/' + slug + ext, import.meta.url), 'utf8');
+    const html = read('.html');
+    const source = { lang: 'zh', baseUrl: 'https://site.test' };
+    const isZero = slug === 'zerobyw';
+    const profile = isZero ? transpile({ code: read('.kt') }, source) : zhTemplate({ lang: 'zh', slug, code }, source);
+    const snapshot = isZero ? doc({
+      'a[href*="/details/?kuid="]': [...html.matchAll(/<a href="([^"]+)"><img src="([^"]+)"><h3>([^<]+)<\/h3>/g)]
+        .map(([, href, src, label]) => node(label, { href }, { h3: node(label), img: node('', { src }) })),
+      'a:contains(下一页)': node('下一页'),
+    }) : doc({
+      script: node(html.match(/<script>(.*)<\/script>/)[1]),
+      'ul.pagination li': [...html.matchAll(/<li([^>]*)><a>(.*?)<\/a>/g)]
+        .map(([, attrs, label]) => node(label, { class: attrs.match(/class="([^"]+)"/)?.[1] ?? '' }, { a: node(label) })),
+    });
+    const host = { cadence: { crypto, html: htmlPool(() => snapshot), http: { async get(url) {
+      assert.equal(url, source.baseUrl + (isZero ? '/pc/pc/?page=1' : '/tag/0?region=1&pays=0&state=0&sort=2&page=1'));
+      return { status: 200, url, body: html };
+    } } } };
+    new Script(render(source, profile)).runInNewContext(host, { timeout: 500, contextCodeGeneration: { strings: false, wasm: false } });
+    const page = await host.getPopular(1);
+    assert.deepEqual(Array.from(page.items, item => [item.title, item.cover]), [
+      ['小龙', 'https://img.example/1.jpg'], ['山海', 'https://img.example/2.jpg'],
+    ]);
+    assert.equal(page.hasNextPage, true);
+  });
 }
 
 test('zh registry has fixtures for every template and rejects blocked or unrelated sites', () => {

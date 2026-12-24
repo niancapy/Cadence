@@ -158,9 +158,15 @@ interface HttpResponse {
 - **跨源重定向防泄漏保护（红线 6）**：宿主自行按步处理最多 5 次 `301/302/303/307/308` 重定向，每次跳转均经 `pluginHttpUri` 校验；一旦 `nextUri.origin != currentUri.origin`，宿主强制剥离 `Authorization`、`Cookie`、`Proxy-Authorization`、`X-Api-Key`、`X-Auth-Token` 及带鉴权语义的自定义头后再继续跳转，严禁私有头跨站泄漏。
 - **反盗链与大响应体保护**：拒绝非 `http`/`https` 协议及含 `userInfo` 的地址；响应体截断/拒绝阈值设为 8 MiB，防止大页面冲垮 QuickJS 64 MiB 内存上限。
 
+- **调用失败**。HTTP 状态和宿主 Promise 拒绝仍交给插件处理。只有导出调用失败时，宿主才根据本次请求的 DNS、TLS、连接、超时、HTTP 403/404/429/5xx 或解析错误显示固定中文提示。成功的重试会清除前次请求分类。并发调用无法明确归属的异常使用通用解析提示。界面只接收受控消息，插件抛出的文本、响应内容、请求信息和堆栈留在展示边界之外。脚本拒绝仍为 `StateError`，返回值解析错误仍为 `FormatException`。
+
 ### 4.2 `cadence.html`（Jsoup 风格 HTML5 / CSS 选择器引擎）
 
 > **零新增 Dart 依赖**：直接复用 [client/pubspec.yaml](../../../client/pubspec.yaml) 已引入的 `package:html ^0.15.5` 与 `xpath_selector_html_parser`，不新增任何第三方包。
+
+转换器为 Jsoup 路径属性值补引号，宿主也兼容旧脚本中的 `a[href*=/details/?kuid=]` 等选择器。宿主支持属性大小写修饰符 `i`、`s` 和按元素兄弟序号计算的 `:nth-child`、`:nth-last-child`，序号支持整数、奇偶和 `an+b`。
+
+快看漫画的 Nuxt 数据按受限词法解析。除字面量和参数引用外，可读取有容量上限的 `Array(n)` 及返回语句前对已绑定数组或无原型对象的标量索引写入。越界、原型键、未知绑定及可执行语句均拒绝。
 
 为直接支撑 `lib-multisrc` 主题模板与声明式 `KeiSource`/`ParsedHttpSource` 批量运行，宿主提供 Jsoup 风格文档解析接口：
 

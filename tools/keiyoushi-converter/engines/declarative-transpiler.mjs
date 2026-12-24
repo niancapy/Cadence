@@ -571,11 +571,11 @@ function declarative(code, source) {
     let selector = literal(code, prefix + 'Selector') || (list.includes('select(popularMangaSelector)') && literal(code, 'popularMangaSelector')) || css(list);
     if (list.includes('.select(mangaSelector)') && constants.get('mangaSelector') && css(list)) {
       selector = constants.get('mangaSelector').split(',').map(part =>
-        css(list) + ' ' + part.trim().replace(/(\[href\^=)(\/[\w/-]+)\]/g, '$1"$2"]').replace(/:has\(>\s*[\w.-]+\)/g, '')).join(', ');
+        css(list) + ' ' + part.trim().replace(/:has\(>\s*[\w.-]+\)/g, '')).join(', ');
       config[mode + 'Title'] = child(assignment(methods.mangaFromElement || '', 'title'))?.replace(/^>\s*/, '');
     }
-    if (selector?.includes('$')) selector = evaluate('"' + selector + '"', constants) ?? selector;
-    if (selector?.includes('$')) {
+    if (selector && /\$(?!=)/.test(selector)) selector = evaluate('"' + selector + '"', constants) ?? selector;
+    if (selector && /\$(?!=)/.test(selector)) {
       delete config[mode];
       continue;
     }
@@ -640,7 +640,7 @@ function declarative(code, source) {
       config.chapterNext = child(assignment(parseChapters, 'next'));
     }
     if (config.single) config.title ||= css(assignment(detail, 'fullTitle'));
-    if (!config.totalSelector && !config.partSelector && !config.single && (!config.chapters || config.chapters.includes('$'))) return { reason: 'unresolved_selectors' };
+    if (!config.totalSelector && !config.partSelector && !config.single && (!config.chapters || /\$(?!=)/.test(config.chapters))) return { reason: 'unresolved_selectors' };
   }
   if (/\bparseAs</.test(pages)) {
     if (/\basJsoup\b/.test(pages) || /substringAfter|substringBefore/.test(pages)) return { reason: 'custom_page_logic' };
@@ -671,7 +671,7 @@ function declarative(code, source) {
     const combined = pages.match(/select\("[^"]+"\)\s*\+\s*\w+\.select\("([^"]+)"\)/);
     if (combined) config.pages += ', ' + combined[1];
     config.pageAttr = keys.length > 1 ? keys : keys[0] || (/\bimgAttr\(/.test(pages) && 'data-src');
-    if (!config.pages || config.pages.includes('$') || !config.pageAttr || keys[0] === 'href') return { reason: 'unresolved_selectors' };
+    if (!config.pages || /\$(?!=)/.test(config.pages) || !config.pageAttr || keys[0] === 'href') return { reason: 'unresolved_selectors' };
   }
   if ((!config.pageNext && /\bwhile\b/.test(pages)) || /\b(?:when|Unpacker|decrypt|evaluate)\b/.test(pages)) return { reason: 'custom_page_logic' };
   return { config, adapter: config.mapping || config.fragments || config.detailMode || config.pagesMode || config.postback ? mixed : undefined };

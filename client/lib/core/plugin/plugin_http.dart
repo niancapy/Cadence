@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -8,6 +9,55 @@ import 'plugin_image_transform.dart' show maxPluginImageBytes;
 import 'plugin_models.dart';
 
 const _maxBytes = 8 * 1024 * 1024;
+
+enum PluginFailure {
+  dns('站点域名解析失败，该扩展源可能已更换域名或停服'),
+  tls('与站点建立安全连接失败，请检查站点地址或网络'),
+  connect('无法连接到站点服务器，请检查网络或代理设置'),
+  timeout('连接站点超时，请检查网络或代理设置'),
+  http403('站点拒绝访问（HTTP 403），可能需要更换网络或站点开启了防爬'),
+  http404('站点页面不存在（HTTP 404），扩展源可能已改版'),
+  http429('请求过于频繁被站点限流（HTTP 429），请稍后重试'),
+  http5xx('站点服务器暂时异常（HTTP 5xx），请稍后重试'),
+  decode('站点页面解析失败，该扩展源可能已改版'),
+  selector('站点页面解析失败，该扩展源可能已改版'),
+  script('站点页面解析失败，该扩展源可能已改版');
+
+  const PluginFailure(this.message);
+  final String message;
+
+  static PluginFailure? httpStatus(int? status) => switch (status) {
+        403 => http403,
+        404 => http404,
+        429 => http429,
+        final int code when code >= 500 && code < 600 => http5xx,
+        _ => null,
+      };
+
+  static PluginFailure httpError(Exception error) {
+    final dio = error is DioException ? error : null;
+    final cause = dio?.error ?? error;
+    if (cause is TlsException || dio?.type == DioExceptionType.badCertificate) {
+      return tls;
+    }
+    if (cause is TimeoutException ||
+        dio?.type == DioExceptionType.cancel && cause == 'HTTP timeout' ||
+        const {
+          DioExceptionType.connectionTimeout,
+          DioExceptionType.sendTimeout,
+          DioExceptionType.receiveTimeout,
+        }.contains(dio?.type)) {
+      return timeout;
+    }
+    if (cause is SocketException &&
+        (cause.message.startsWith('Failed host lookup') ||
+            const {11001, 11002, 11004}.contains(cause.osError?.errorCode))) {
+      return dns;
+    }
+    if (cause is FormatException) return decode;
+    return httpStatus(dio?.response?.statusCode) ?? connect;
+  }
+}
 
 Future<Uint8List> _body(Object? data, int maxBytes) async {
   final bytes = BytesBuilder(copy: false);

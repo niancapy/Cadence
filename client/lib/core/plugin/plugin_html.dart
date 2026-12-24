@@ -84,9 +84,36 @@ String _text(Element element, {bool own = false}) {
 
 // Mark matching elements temporarily so combinators and selector groups keep
 // their native CSS semantics even when a Jsoup pseudo-class is in the middle.
-final _pseudo = RegExp(
-    r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|:(containsOwn|contains|matches|nth-child)\(((?:\\.|[^()\\]|\([^()]*\))*)\)''',
+const _quoted = r'''(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')''';
+final _selectorToken = RegExp(
+    r'\\.|/\*[\s\S]*?\*/'
+    '|$_quoted'
+    r'|:(containsOwn|contains|matches|nth-child|nth-last-child)\(((?:\\.|[^()\\]|\([^()]*\))*)\)'
+    r'|\[\s*([\w-]+)\s*([*^$~|]?=)\s*'
+    '($_quoted'
+    r'''|(?!=)(?:\\(?:[\da-f]{1,6}\s|.)|[^\s\\\[\]"'()])+)(?:\s+([is]))?\s*\]''',
     caseSensitive: false);
+final _escape = RegExp(r'\\(?:([\da-fA-F]{1,6})\s?|(.))');
+
+// csslib does not parse attribute flags. CSS "i" folds ASCII only.
+bool _attributeMatches(
+    String value, String op, String target, bool insensitive) {
+  if (insensitive) {
+    String fold(String s) =>
+        s.replaceAllMapped(RegExp('[A-Z]'), (m) => m[0]!.toLowerCase());
+    value = fold(value);
+    target = fold(target);
+  }
+  return switch (op) {
+    '=' => value == target,
+    '|=' => value == target || value.startsWith('$target-'),
+    '~=' => target.isNotEmpty &&
+        value.split(RegExp(r'[\t\n\f\r ]+')).contains(target),
+    '^=' => target.isNotEmpty && value.startsWith(target),
+    r'$=' => target.isNotEmpty && value.endsWith(target),
+    _ => target.isNotEmpty && value.contains(target),
+  };
+}
 
 List<Element> _select(Node root, String css) {
   final query = root is Element
@@ -94,17 +121,33 @@ List<Element> _select(Node root, String css) {
       : (root as Document).querySelectorAll;
   final markers = <String, List<Element>>{};
   try {
-    final selector = css.replaceAllMapped(_pseudo, (match) {
-      if (match[1] == null) return match[0]!;
-      final kind = match[1]!.toLowerCase();
-      final arg = match[2]!.trim();
+    final selector = css.replaceAllMapped(_selectorToken, (match) {
+      final attribute = match[3]?.toLowerCase();
+      if (match[1] == null && attribute == null) return match[0]!;
+      final kind = match[1]?.toLowerCase();
+      final arg = (match[2] ?? match[5]!).trim();
       final value = arg.length >= 2 &&
               (arg.startsWith('"') || arg.startsWith("'")) &&
               arg.endsWith(arg[0])
           ? arg.substring(1, arg.length - 1)
           : arg;
+      if (attribute != null && match[6] == null && !arg.contains('\\')) {
+        if (value != arg || !RegExp(r'[/?:.=&%#]').hasMatch(value)) {
+          return match[0]!;
+        }
+        return '[$attribute${match[4]}"$value"]';
+      }
+      final target = value.replaceAllMapped(_escape, (escape) {
+        if (escape[1] == null) return escape[2]!;
+        final code = int.parse(escape[1]!, radix: 16);
+        if (code == 0 || code > 0x10ffff || code >= 0xd800 && code <= 0xdfff) {
+          return '\uFFFD';
+        }
+        return String.fromCharCode(code);
+      });
       final pattern = kind == 'matches' ? RegExp(value) : null;
-      final nth = kind == 'nth-child' ? _nth(value) : null;
+      final reverse = kind == 'nth-last-child';
+      final nth = kind == 'nth-child' || reverse ? _nth(value) : null;
       final elements = query('*');
       var marker = 'data-cadence-${markers.length}';
       while (elements.any((e) => e.attributes.containsKey(marker))) {
@@ -112,12 +155,22 @@ List<Element> _select(Node root, String css) {
       }
       final marked = markers[marker] = [];
       for (final e in elements) {
-        final matches = nth != null
-            ? nth(e.parentNode!.children.indexOf(e) + 1)
-            : pattern?.hasMatch(_text(e)) ??
-                _text(e, own: kind == 'containsown')
-                    .toLowerCase()
-                    .contains(value.toLowerCase());
+        final bool matches;
+        if (attribute != null) {
+          final actual = e.attributes[attribute];
+          matches = actual != null &&
+              _attributeMatches(
+                  actual, match[4]!, target, match[6]?.toLowerCase() == 'i');
+        } else if (nth != null) {
+          final siblings = e.parentNode!.children;
+          final index = siblings.indexOf(e);
+          matches = nth(reverse ? siblings.length - index : index + 1);
+        } else {
+          matches = pattern?.hasMatch(_text(e)) ??
+              _text(e, own: kind == 'containsown')
+                  .toLowerCase()
+                  .contains(value.toLowerCase());
+        }
         if (matches) {
           e.attributes[marker] = '';
           marked.add(e);
@@ -146,7 +199,9 @@ bool Function(int) _nth(String value) {
     return (i) => i == index;
   }
   final parts = expr.split('n');
-  if (parts.length != 2) throw const FormatException('Invalid nth-child');
+  if (parts.length != 2 || !RegExp(r'^(?:[+-]\d+)?$').hasMatch(parts.last)) {
+    throw const FormatException('Invalid nth-child');
+  }
   final a = switch (parts.first) {
     '' || '+' => 1,
     '-' => -1,

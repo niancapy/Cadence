@@ -28,6 +28,7 @@ export const sites = [
   ['zh', 'manwame', '', paramsKey],
   ['zh', 'manhuagui', '', 'if (showR18Default) addHeader("Cookie", "isAdult=1")'],
   ['zh', 'kuaikanmanhua', '', cookie],
+  ['zh', 'zerobyw', '', fixture('zerobyw')],
   ['zh', 'iqiyi', '', 'const val API_KEY = "' + key + '"'],
   ['zh', 'komiic', '', 'class Komiic : KeiSource()'],
 ];

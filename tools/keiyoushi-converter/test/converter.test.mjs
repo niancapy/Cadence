@@ -172,6 +172,35 @@ for (const [theme, selectors] of Object.entries(scenarios)) {
   });
 }
 
+test('Jsoup URL attributes are quoted only in selectors, including chapter and list paths', t => {
+  const { script } = convert(t, { zerobyw: ['', fixture('zerobyw')] });
+  const source = script('kei.en.zerobyw');
+  assert.ok(source.includes(JSON.stringify('a[href*="/details/?kuid="]')));
+  assert.ok(source.includes(JSON.stringify('div.grid a[href*="/view/index.php"]')));
+  const items = String.raw`a[a=/x][b^=https://example.org][c$=.jpg i][d~=/a?q=b&c=d s][e|=/x][f*=/a\"b][g='[href=/x]'][h="ok"][i=plain]`;
+  const normalized = String.raw`a[a="/x"][b^="https://example.org"][c$=".jpg" i][d~="/a?q=b&c=d" s][e|="/x"][f*="/a\"b"][g='[href=/x]'][h="ok"][i=plain]`;
+  const output = render({}, { config: { items, headers: { test: items } } });
+  assert.ok(output.includes('"items": ' + JSON.stringify(normalized)));
+  assert.ok(output.includes('"test": ' + JSON.stringify(items)));
+});
+
+test('Nuxt bindings accept bounded index assignments and reject executable statements', () => {
+  const parse = statement => parseNuxtIife('window.__NUXT__=(function(a,b,c){' + statement +
+    'return {tags:a,meta:b};})([],{},"冒险");');
+  const data = parse('a[0]=c;a[1]="亲情";b["category"]=c;');
+  assert.deepEqual(data.tags, ['冒险', '亲情']);
+  assert.equal(data.meta.category, '冒险');
+  assert.throws(() => parseNuxtIife('window.__NUXT__=(function(a){a[2]=1;return a})(Array(2));'), /Nuxt index/);
+  for (const size of ['-1', '1.5', '10000', 'run()', '1,2']) {
+    assert.throws(() => parseNuxtIife('window.__NUXT__=(function(a){return a})(Array(' + size + '));'), /Nuxt/);
+  }
+  for (const statement of ['unknown[0]=c;', 'c[0]=a;', 'a[999999999]=c;', 'a[-1]=c;',
+    'a[1]=c;', 'a[0]=run();', 'a[0]=a;', 'a[0]=missing;', 'b["__proto__"]=c;',
+    'b["constructor"]=a;', 'b["prototype"]=a;', 'a.length=3;', 'while(true){}']) {
+    assert.throws(() => parse(statement), /Nuxt/, statement);
+  }
+});
+
 test('declarative form search uses unescaped values and sends the selected page', async t => {
   const code = fixture('parsed').replace(/fun searchMangaRequest[^\n]+/, [
     'fun searchMangaRequest(page: Int, query: String): Request {',

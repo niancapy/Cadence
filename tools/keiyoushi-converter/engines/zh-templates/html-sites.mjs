@@ -54,8 +54,11 @@ export function kuaikanmanhua({ html, json }) {
         return { rows: (data?.hit ?? []).map(card), hasNextPage: data?.since >= 0 };
       }
       const doc = await html('/tag/0?region=1&pays=0&state=0&sort=' + (mode === 'latest' ? 3 : 2) + '&page=' + page);
-      const last = await doc.selectFirst('ul.pagination li:nth-last-child(2) a');
-      return { rows: ((await nuxt(doc))?.dataList ?? []).map(card), hasNextPage: last && !last.attr('class').includes('active') };
+      const pages = await doc.select('ul.pagination li');
+      const last = pages[pages.length - 2];
+      const link = last && await last.selectFirst('a');
+      const active = node => node.attr('class').split(/\s+/).includes('active');
+      return { rows: ((await nuxt(doc))?.dataList ?? []).map(card), hasNextPage: !!link && !active(last) && !active(link) };
     },
     async detail(path) {
       const { topicInfo, comicList } = await nuxt(await html(path));
