@@ -42,7 +42,9 @@
 - **做法**：规范化前检查原始主机、端口、路径和 Unicode 空白，方括号内须是合法 IPv6。把边界值加入[共享样例](shared/protocol/media-examples.json)，用最低支持版和本机 Go、Dart、[Schema 测试](scripts/comic-schema.test.mjs) 对拍。`1049054` 的 [Go 回归](server/internal/hub/comic_test.go)还核对拒绝后无广播、重启后旧书签可用。
 - **插件 HTTP**：`9ac117d` 的双参 POST 把正文里的 `query` 移入 URL，`4fb6de3` 又漏掉已编码的上游输入。请求、跳转、[仓库订阅](client/test/core/plugin/plugin_repository_v2_lazy_install_test.dart)与相对地址在 URI 解析前拒绝原始 `0x00–0x1F` 和 `0x7F`。[运行时测试](client/test/core/plugin/extension_spec_v2_runtime_test.dart)核对零发包及 `{query, page}` 完整入正文。仅含 `body` 和至少一个已知选项的对象才按旧式选项解包，同形正文显式传第三参 `{}`。
 - **转换器**：`9ac117d` 只验脚本会放行客户端拒绝的索引。用[CLI 反例](tools/keiyoushi-converter/test/converter.test.mjs)删除或破坏 `repo` 元数据，断言 `--verify-only` 非零退出，再用[商店联调](client/test/e2e_extension_v2_converter_wiring_test.dart)验证生成物能订阅、安装和执行。
-- **计数**：URL 校验 Seen 2× (2026-12-22, 2026-12-23)，POST 与索引各 Seen 1× (2026-12-23) | 状态：active
+- **分页与解码**：`2580129` 的 Node 模拟宿主保留过期文档、接受缺填充的标准 Base64，掩盖了 Flutter QuickJS 的失败。两端按解析顺序只保留最近 8 份 HTML 文档，第 9 份使首份及其子节点查询失效。分页循环前读出首屏元数据和翻页参数，用[九页快照](tools/keiyoushi-converter/test/zh-templates.test.mjs)和[真实 QuickJS](client/test/e2e_converter_v11_quickjs_test.dart)核对首屏字段与全部章节。[标准 Base64](tools/keiyoushi-converter/test/converter.test.mjs)严格检查填充，允许省略填充的 Base64URL 在适配器内转换并补齐。
+- **宿主边界**：`f767e62` 的 `cadence.crypto` 复用现有依赖，严格解码 UTF-8。gzip 和原始 DEFLATE 按块累计输出，超过 4 MiB 立即中止。[边界测试](client/test/core/plugin/plugin_crypto_test.dart)覆盖非法编码、恰好上限和多 1 字节，[QuickJS 错误测试](client/test/core/plugin/extension_spec_v2_runtime_test.dart)断言仅返回方法名和异常类型。
+- **计数**：URL 校验 Seen 2× (2026-12-22, 2026-12-23)，POST 与索引各 Seen 1× (2026-12-23)，分页与解码、宿主边界各 Seen 1× (2026-12-24) | 状态：active
 
 ### 真实画布要区分同代次重排与新目标定位
 - **证据**：`933ac57` 的连续小步滚动被吞、缩放后偏移漂移，窄屏还会提前标读。`d3b8d8b` 把图片补齐尺寸和二次缩放当作新目标，清掉了待发手势。
@@ -83,12 +85,14 @@
 
 ## 已固化的 P0 回归（移出活跃清单）
 
-### 每次外发前复核查询范围与封面请求头
+### 从转换到外发都要保留用户授权条件与请求头作用域
 - **证据**：`3d3f1cd` 用[退订回归](client/test/core/e2e_plugin_sync_wiring_test.dart)阻止迟到索引写回。`f8e8a82` 切页后仍会外发收藏词并接受旧漫画结果，`fb2f185` 撤权后仍能点击旧命中。
 - **做法**：目录变更或进入收藏时作废影视、漫画查询和详情，按当前授权过滤扩展命中。外搜只读允许外发的查询，离开收藏时清除本地词。用[隐私回归 P1-3](client/test/features/home/mihon_r2_review_regressions_test.dart)核对两类插件回调和迟到结果，用[撤权回归 P1-2a/b](client/test/features/home/uiux_skeleton_v2_test.dart)核对退订、移除或停用写盘失败后旧命中消失、收藏保留。
 - **成人源**：`9ac117d` 的已安装源仍会收到搜索词，`4fb6de3` 在等待脚本期间关闭 NSFW 仍会分发。[商店、已装列表、浏览与搜索](client/test/features/plugins/extension_review_test.dart)默认隐藏，关闭时清标题、卡片和旧命中。[安装与分发](client/test/core/plugin/plugin_repository_v2_lazy_install_test.dart)拒绝评级冲突，`ensureInstalled` 返回后复核可见性和查询代次，即使关后重开也要断言旧词未交给脚本。
 - **封面**：`9ac117d` 的跨源 302 泄漏私有头，`4fb6de3` 请求失败后同键仍挂在 pending 缓存。详情只继承同源头，逐跳检查并在跨源时去头。加载或解码失败按 URL 与请求头组成的键驱逐。[双源回环](client/test/features/plugins/extension_cover_test.dart)核对同源保留、跨源去头、原键可重试且其他键可复用。
-- **计数**：查询授权 Seen 2× (2026-12-22, 2026-12-23)，封面 Seen 1× (2026-12-23) | 状态：已固化（`4fb6de3`、`16dab89`）
+- **条件头**：`2580129` 跨分支提取常量，把成人 Cookie 固化成默认头。仅提取无条件常量，识别出的成人偏好只在 `showR18Default` 为布尔值 `true` 时随同源接口请求发送。用[转换器回归](tools/keiyoushi-converter/test/converter.test.mjs)覆盖默认关闭、显式开启和未知条件转人工。
+- **覆写归属**：`267bf2b` 把嵌套辅助类的预览 Referer 提升为默认头。用词法作用域栈和同模块源类型继承链识别 Unicode、反引号标识符及工厂内的源类。仅绑定唯一无参成员覆写 `headersBuilder()`，排除局部函数、带参重载与辅助类型。页图白名单核对同一声明的完整返回表达式，拼接或归属不明转人工。用[覆写夹具](tools/keiyoushi-converter/test/fixtures/overrides.mjs)和[宿主联调](client/test/e2e_converter_v11_quickjs_test.dart)核对收录结果及章节、图片的实际请求头。
+- **计数**：查询授权 Seen 2× (2026-12-22, 2026-12-23)，封面 Seen 1× (2026-12-23)，Kotlin 作用域 Seen 1× (2026-12-24) | 状态：已固化（`4fb6de3`、`16dab89`、`0a4d420`、`f5a5946`）
 
 ### Android 冷启先等视口可布局，海报网格独立保证非负宽度
 - **证据**：`7b10447` 在 API 36 模拟器的 `0×0` 预热帧按三列计算 `(0 − 2 × 10) / 3 ≈ −6.7dp`，导致 `Wrap` 挂载中断。筛选后残留三张视频卡，搜索聚焦触发 `_FocusInheritedScope`、`_dependents.isEmpty` 红屏，白屏点击时报 `RenderStack NEEDS-LAYOUT`。仅拦截零尺寸仍漏掉 `10×10` 小正视口。

@@ -29,11 +29,13 @@ Cadence 是本地优先的视频播放器和漫画阅读器。你可以独自看
 | [plugins-repo/](plugins-repo/) · [plugins/](plugins/) | [影视索引](plugins-repo/index.json)、[漫画索引](plugins/repo/comic-index.json)、示例与模板 |
 | [docs/](docs/) · [scripts/](scripts/) | 架构、设计、计划、工程规则与索引生成脚本 |
 
-## Extension Spec v2 与 Keiyoushi 转换器
+## Extension Spec v2.1 与 Keiyoushi 转换器 v1.1
 
-[Extension Spec v2](docs/architecture/subsystems/extension-spec-v2.md) 兼容 v1 影视与漫画插件。订阅 v2 仓库时只拉取索引，按需安装脚本并校验 SHA-256。不同仓库的插件即使 ID 相同也可独立启停。
+[Extension Spec v2.1](docs/architecture/subsystems/extension-spec-v2.md) 沿用 `schemaVersion: 2`，兼容 v1 影视与漫画插件。订阅时只拉取索引，按需安装脚本并校验 SHA-256。不同仓库的同 ID 插件可独立启停。QuickJS 插件可通过 `cadence.crypto` 在本机使用 AES、PBKDF2、编码转换和 gzip 解压等能力，客户端零新增依赖。
 
-在仓库根目录用 Node.js 26 和 Git 运行[通用转换器](tools/keiyoushi-converter/README.md)。第一条命令下载上游索引和源码，在工作树外的新目录生成仓库。已有产物可直接运行第二条命令复核。
+[通用转换器 v1.1](tools/keiyoushi-converter/README.md) 支持按主题转换、静态提取 Kotlin 请求和混合解析 HTML 与 JSON。通用规则未命中时，再匹配漫画柜、快看漫画、Komiic 等 [18 个高频中文源模板](tools/keiyoushi-converter/engines/zh-templates/index.mjs)。
+
+在仓库根目录用 Node.js 26 和 Git 运行。第一条命令下载上游索引和源码，在工作树外的新目录生成仓库。已有产物可直接运行第二条命令复核。
 
 ```powershell
 node tools/keiyoushi-converter/cli.mjs --out-dir "$env:TEMP/cadence-keiyoushi-repo"
