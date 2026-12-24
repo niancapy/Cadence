@@ -26,6 +26,9 @@ const _referers = {
   'privatehelper': '/',
   'localhelper': '/',
   'realoverride': '/preview/',
+  'localpreview': '/',
+  'nestedpreview': '/',
+  'objectpreview': '/',
   'refdirect': '/read/',
   'refchinese': '/read/',
   'refjapanese': '/read/',
@@ -433,7 +436,7 @@ void main() {
       expect(await File('$out/plugins/kei.en.$slug.js').exists(), isFalse);
     }
     expect(report['stats']['tier1'], 8);
-    expect(report['stats']['tier2'], 16);
+    expect(report['stats']['tier2'], 19);
     expect(report['stats']['tierZh'], 7);
     expect(report['rows'], hasLength(slugs.length + rejected.length));
   });

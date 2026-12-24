@@ -7,6 +7,10 @@ const factory = 'class LibraryFactory : SourceFactory {\n    override fun create
 const library = parsed.replace('abstract class', 'private class');
 const preview = 'super.headersBuilder().apply { add("Referer", "$baseUrl/preview/") }';
 const withBuilder = declaration => ['', parsed.replace('override fun headersBuilder() = super.headersBuilder().' + referer, declaration)];
+const previewType = 'class Preview : PreviewClient() { override fun headersBuilder() = ' + preview + ' }';
+const previewRequest = 'return GET(page.url, Preview().headersBuilder().build())';
+const withPreview = member => ['', withBuilder(member)[1] +
+  '\nopen class PreviewClient { open fun headersBuilder() = Headers.Builder() }'];
 const direct = 'doc.select("img.page").mapIndexed { i, node -> Page(i, imageUrl = node.absUrl("data-file")) }';
 const joined = direct.replace('node.absUrl("data-file")', '"https://cdn.example/" + node.attr("data-id") + ".jpg"');
 const helper = 'private fun pageListParse(doc: Document) = ' + direct;
@@ -22,6 +26,10 @@ export const overrideSites = {
         return GET(page.url, headersBuilder().build())
     }`),
   realoverride: withBuilder('override fun headersBuilder() = ' + preview),
+  localpreview: withPreview(`fun preview(page: Page): Request { ${previewType}\n        ${previewRequest} }`),
+  nestedpreview: withPreview(`private ${previewType}\n    fun preview(page: Page): Request { ${previewRequest} }`),
+  objectpreview: withPreview(`private ${previewType.replace('class', 'object')}
+    fun preview(page: Page): Request { ${previewRequest.replace('Preview()', 'Preview')} }`),
   overload: theme('override fun pageListParse(response: Response) = pageListParse(response.asJsoup()).drop(1)\n' + helper),
   complexhelper: theme('override fun pageListParse(response: Response) = ' + joined.replace('doc.', 'response.asJsoup().') + '\n' + helper),
   modifier: theme('override final fun pageListParse(doc: Document) = ' +

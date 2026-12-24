@@ -14,15 +14,61 @@ function headerValue(key, raw, baseUrl) {
   if (!/[$\\\r\n]/.test(value)) return value;
 }
 
-export function extractHeaders(code, baseUrl) {
+// A source can inherit its builder from another file in the same module.
+function sourceBuilders(builders, types, { theme, themeCode }) {
+  const bases = new Set(['HttpSource', 'ParsedHttpSource', 'KeiSource']);
+  const byName = Object.groupBy(types.concat(themeCode ? functions(themeCode).types : []), type => type.name);
+  // null means unresolved (including cycles), an empty chain is a known non-source.
+  const resolved = new Map();
+  function lineage(type) {
+    if (resolved.has(type)) return resolved.get(type);
+    resolved.set(type, null);
+    const chain = new Set();
+    let unresolved = false;
+    for (const parent of type.parents) {
+      const matches = byName[parent];
+      if (!matches && (bases.has(parent) || parent.toLowerCase() === theme)) {
+        chain.add(type);
+        continue;
+      }
+      const inherited = matches?.length === 1 && lineage(matches[0]);
+      if (!inherited) unresolved = true;
+      else if (inherited.size) {
+        chain.add(type);
+        for (const base of inherited) chain.add(base);
+      }
+    }
+    if (unresolved && !chain.size) return null;
+    resolved.set(type, chain);
+    return chain;
+  }
+  const helper = type => type.private && type.outer?.kind && lineage(type.outer)?.size;
+  const sources = types.filter(type => lineage(type)?.size && !helper(type));
+  if (!sources.length) return null;
+  const result = [];
+  for (const builder of builders) {
+    const { owner } = builder;
+    if (!owner) return null;
+    if (helper(owner)) continue;
+    const chain = lineage(owner);
+    if (!chain || !owner.parents.length) return null;
+    if (!chain.size) continue;
+    if (sources.some(source => !lineage(source).has(owner) && !chain.has(source))) return null;
+    result.push(builder);
+  }
+  return result;
+}
+
+export function extractHeaders(code, baseUrl, site = {}) {
   const clean = mask(code, false);
   if (!/\b(?:headersBuilder|configureHeaders|removeHeader|cookie|configureClient)\b/i.test(clean)) return {};
-  const { methods, declarations } = functions(clean);
+  const { methods, declarations, types } = functions(clean);
   const result = { headers: {} };
   // Consume complete builder chains. A literal inside another expression is not a default.
-  const builders = declarations.filter(method => method.name === 'headersBuilder' &&
+  const candidates = declarations.filter(method => method.name === 'headersBuilder' &&
     method.override && !method.local && !method.receiver && !method.parameters);
-  if (builders.length > 1 || (builders.length && !builders[0].member)) return null;
+  const builders = candidates.length ? sourceBuilders(candidates, types, site) : [];
+  if (!builders || builders.length > 1) return null;
   const builder = builders[0]?.body?.match(/^(?:return\s+)?super\.headersBuilder\(\)([\s\S]*)$/)?.[1];
   if (builders.length && builder === undefined) return null;
   const chain = (builder ?? '').replace(adultPreference, '');
@@ -72,34 +118,69 @@ export function classifyInterceptors(code) {
   });
 }
 
+// Only a colon or comma outside constructor arguments and type parameters starts a parent.
+function parentTypes(code, start) {
+  const parents = [];
+  let depth = 0;
+  let expectName = false;
+  for (const [token] of code.slice(start).matchAll(/`[^`\r\n]+`|[\p{L}\p{N}_]+|->|\S/gu)) {
+    if (token === '(' || token === '<') depth++;
+    else if (token === ')' || token === '>') depth--;
+    else if (!depth) {
+      if (token === ':' || token === ',' || token === '.') {
+        if (token === '.') parents.pop();
+        expectName = true;
+      } else if (expectName) {
+        parents.push(token.replaceAll('`', ''));
+        expectName = false;
+      } else if (!['private', 'protected', 'internal', 'public', 'constructor'].includes(token)) break;
+    }
+  }
+  return parents;
+}
+
 export function functions(code) {
   const methods = Object.create(null);
   const declarations = [];
   const clean = mask(code);
   const scopes = [];
-  const scopeToken = /\b(class|object)\s+(?:`[^`\r\n]+`|[\p{L}_][\p{L}\p{N}_]*)|\bobject(?=\s*:)|[{}]/gu;
+  const types = [];
+  const scopeToken = /\b(private\s+)?(class|object)\s+(`[^`\r\n]+`|[\p{L}_][\p{L}\p{N}_]*)|\bobject(?=\s*:)|[{}]/gu;
   let cursor = 0;
   let expressionEnd = 0;
   // Keep helpers and unsupported signatures so they cannot hide ambiguous overrides.
   const signature = /\b(?:override\s+(?:\w+\s+)*?)?fun\s+(?:<[^(){}]*>\s*)?((?:\w+\.)*)(`[^`\r\n]+`|[\p{L}\p{N}_]+)\s*(?=\()(?:\(([^(){}]*)\)\s*(?::\s*[\p{L}\p{N}_<>?,. ]+)?\s*([={]))?/gu;
-  for (const match of clean.matchAll(signature)) {
+  function scanScopes(until) {
     let pending = 'other';
-    for (const [token, kind] of clean.slice(cursor, match.index).matchAll(scopeToken)) {
+    for (const match of clean.slice(cursor, until).matchAll(scopeToken)) {
+      const [token, visibility, kind, name] = match;
+      if (kind) {
+        const position = cursor + match.index;
+        pending = {
+          kind, name: name.replaceAll('`', ''), private: Boolean(visibility), outer: scopes.at(-1),
+          parents: parentTypes(clean, position + token.length),
+        };
+        if (!scopes.includes('fun') && position >= expressionEnd) types.push(pending);
+        continue;
+      }
       if (token === '{') scopes.push(pending);
       else if (token === '}') scopes.pop();
-      pending = kind ?? (token === 'object' ? 'anonymous' : 'other');
+      pending = token === 'object' ? 'anonymous' : 'other';
     }
+  }
+  for (const match of clean.matchAll(signature)) {
+    scanScopes(match.index);
     cursor = match.index + match[0].length;
     const [, receiver, identifier, parameters, delimiter] = match;
     const name = identifier.replaceAll('`', '');
     // Expression-bodied functions can also contain local classes and anonymous objects.
     const inFunction = scopes.includes('fun') || match.index < expressionEnd;
     const owner = scopes.at(-1);
-    const namedType = owner === 'class' || owner === 'object';
+    const namedType = owner?.kind === 'class' || owner?.kind === 'object';
     const declaration = {
       name, receiver, parameters: parameters?.trim(), override: match[0].startsWith('override'),
       local: inFunction && (namedType || owner === 'anonymous'),
-      member: !inFunction && namedType && !scopes.includes('other'),
+      owner: !inFunction && namedType && !scopes.includes('other') ? owner : undefined,
     };
     declarations.push(declaration);
     if (!delimiter) continue;
@@ -119,7 +200,8 @@ export function functions(code) {
     declaration.body = code.slice(start, end).trim();
     methods[name] = declaration.body;
   }
-  return { methods, declarations };
+  scanScopes(clean.length);
+  return { methods, declarations, types };
 }
 
 function resolveHelper(methods, body = '', depth = 0) {

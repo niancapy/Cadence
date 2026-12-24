@@ -88,7 +88,7 @@ function convertSite(site, ext, source, commit) {
   };
   // Manhuagui models its own conditional cookie interceptor in the adapter.
   if (profile.tier !== 'zh-template' || slug !== 'manhuagui') {
-    const defaults = extractHeaders(code, baseUrl);
+    const defaults = extractHeaders(code, baseUrl, site);
     if (!defaults) return { reason: 'custom_interceptor_or_protocol', symbol: code.includes('headersBuilder') ? 'headersBuilder' : 'Cookie' };
     Object.assign(config, defaults, { headers: { ...config.headers, ...defaults.headers } });
   }

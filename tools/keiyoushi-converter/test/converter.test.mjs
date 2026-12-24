@@ -54,11 +54,12 @@ function index(slugs) {
 function convert(t, sources, langs) {
   const root = mkdtempSync(join(tmpdir(), 'kei-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const [slug, [theme, code]] of Object.entries(sources)) {
+  for (const [slug, [theme, code, baseClass]] of Object.entries(sources)) {
     const dir = join(root, 'src/en', slug);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'build.gradle.kts'), 'keiyoushi { name = "test"\n' + (theme ? 'theme = "' + theme + '"' : '') + '\n}');
     writeFileSync(join(dir, 'Site.kt'), code);
+    if (baseClass) writeFileSync(join(dir, 'Types.kt'), baseClass);
   }
   const out = join(root, 'out');
   const report = buildRepo({ root, out, index: index(Object.keys(sources)), commit: 'a'.repeat(40), langs });
@@ -487,6 +488,37 @@ test('only the source member override can change the inherited Referer', async t
     assert.equal(calls.at(-1).options.headers.Referer, expected);
     assert.equal(pages[0].httpHeaders.Referer, expected);
   }
+});
+
+test('header ownership follows module inheritance and excludes unrelated clients', async t => {
+  const source = fixture('parsed');
+  const { script } = convert(t, {
+    inheritedchain: ['', source.replace('ParsedHttpSource()', '中间层(1, 2), Marker'),
+      'abstract class 中间层(a: Int, b: Int) : `基 类`()\nabstract class `基 类` : pkg.ParsedHttpSource()'],
+    basebuilder: ['', overrideSites.inherited[1].replace('ParsedHttpSource()', 'Shared()'),
+      'abstract class Shared : HttpSource() { override fun headersBuilder() = super.headersBuilder().add("Referer", "$baseUrl/read/") }'],
+    both: ['', overrideSites.nestedpreview[1].replace('private class Preview',
+      'override fun headersBuilder() = super.headersBuilder().add("Referer", "$baseUrl/read/")\n    private class Preview')],
+    externalhelper: ['', source + '\nclass Helper : Client() { override fun headersBuilder() = super.headersBuilder() }',
+      'open class Client { open fun headersBuilder() = Headers.Builder() }'],
+  });
+  for (const slug of ['inheritedchain', 'basebuilder', 'both', 'externalhelper']) {
+    const { calls, pages } = await runParsed(script('kei.en.' + slug));
+    assert.equal(calls.at(-1).options.headers.Referer, base + '/read/');
+    assert.equal(pages[0].httpHeaders.Referer, base + '/read/');
+  }
+});
+
+test('unresolved or conflicting source ownership requires manual conversion', t => {
+  const inherited = overrideSites.inherited[1];
+  const override = 'override fun headersBuilder() = super.headersBuilder()';
+  const { report, out } = convert(t, {
+    unknownbase: ['', inherited + '\nclass Other : ExternalBase() { ' + override + ' }'],
+    cycle: ['', inherited + '\nclass Other : Base() { ' + override + ' }\nclass Base : Other()'],
+    multiple: ['', fixture('parsed') + '\nclass Other : HttpSource()'],
+  });
+  assert.equal(report.stats.manual.custom_interceptor_or_protocol, 3);
+  assert.deepEqual(readdirSync(join(out, 'plugins')), []);
 });
 
 test('ambiguous methods and unresolved header values require manual conversion', t => {
