@@ -24,4 +24,5 @@ const extensions = sites.map(([lang, slug, theme, code]) => {
   };
 });
 const report = buildRepo({ root, out: join(root, 'out'), index: { extensions }, commit: 'a'.repeat(40) });
-assert.equal(report.stats.passed, sites.length, JSON.stringify(report.rows));
+const expectedManual = process.argv[4] === 'v11' ? 5 : 0;
+assert.equal(report.stats.passed, sites.length - expectedManual, JSON.stringify(report.rows));

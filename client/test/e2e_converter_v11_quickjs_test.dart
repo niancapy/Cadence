@@ -110,7 +110,7 @@ Future<Object> _reply(HttpRequest request, String slug, Map readers) async {
         }
       };
     case '/find':
-      if (slug == 'parsed') {
+      if (slug == 'parsed' || slug.startsWith('ref')) {
         expect(request.method, 'GET');
         expect(query['q'], _keyword);
         return '<article class="hit">$link</article>';
@@ -289,6 +289,9 @@ Future<Object> _reply(HttpRequest request, String slug, Map readers) async {
           <ul class="chapter__list-box" id="chapterlist"><li class="chapter">$chapter</li></ul>
         </div>''';
     case '/chapter/2':
+      if (slug == 'directattr' || slug == 'directabs') {
+        return '<img class="page" data-file="$_page"><img class="page" data-file="https://img.example/2.jpg">';
+      }
       if (slug == 'manhuagui') {
         return """<script>function(p,a,c,k,e,d){}('SMH.imgData({"path":"/series/","files":["0.jpg"]});',62,1,'B5A='['decode']('|'))</script>""";
       }
@@ -309,6 +312,11 @@ Future<Object> _reply(HttpRequest request, String slug, Map readers) async {
 
 void main() {
   const slugs = [
+    'directattr',
+    'directabs',
+    'refdirect',
+    'refchain',
+    'refapply',
     'parsed',
     'hubstandard',
     'huburl',
@@ -330,10 +338,12 @@ void main() {
   late String base;
   late String out;
   late Map readers;
+  late Map report;
   late HttpServer server;
   late Directory root;
   final scripts = <String>[];
   final cookies = <String?>[];
+  String? chapterReferer;
   var active = '';
   var tamper = false;
 
@@ -352,11 +362,8 @@ void main() {
     out = '${root.path}/out';
     readers =
         jsonDecode(await File('${root.path}/readers.json').readAsString());
-    final report =
+    report =
         jsonDecode(await File('$out/conversion-report.json').readAsString());
-    expect(report['stats']['tier1'], 6);
-    expect(report['stats']['tier2'], 4);
-    expect(report['stats']['tierZh'], 7);
     server.listen((request) async {
       final path = request.uri.path;
       final response = request.response;
@@ -373,6 +380,9 @@ void main() {
           if (tamper && path.endsWith('.js')) response.add([32]);
         } else {
           cookies.add(request.headers.value('cookie'));
+          if (path == '/chapter/2') {
+            chapterReferer = request.headers.value('referer');
+          }
           final data = await _reply(request, active, readers);
           response.add(utf8.encode(data is String ? data : jsonEncode(data)));
         }
@@ -386,12 +396,40 @@ void main() {
     await root.delete(recursive: true);
   });
 
+  test(
+      'only uniquely bound page overrides and supported headers enter the catalog',
+      () async {
+    const rejected = [
+      'overload',
+      'complexhelper',
+      'modifier',
+      'backticks',
+      'refconditional'
+    ];
+    for (final slug in rejected) {
+      final row = (report['rows'] as List)
+          .singleWhere((r) => r['dir'] == 'src/en/$slug');
+      expect(row['status'], 'manual', reason: slug);
+      expect(
+          row['reason'],
+          slug == 'refconditional'
+              ? 'custom_interceptor_or_protocol'
+              : 'custom_kotlin_override');
+      expect(await File('$out/plugins/kei.en.$slug.js').exists(), isFalse);
+    }
+    expect(report['stats']['tier1'], 8);
+    expect(report['stats']['tier2'], 7);
+    expect(report['stats']['tierZh'], 7);
+    expect(report['rows'], hasLength(slugs.length + rejected.length));
+  });
+
   for (final slug in slugs) {
     test('$slug installs once and reads through QuickJS', () async {
       SharedPreferences.setMockInitialValues({});
       active = slug;
       scripts.clear();
       cookies.clear();
+      chapterReferer = null;
       final dio = Dio();
       addTearDown(() => dio.close(force: true));
       dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
@@ -468,7 +506,14 @@ void main() {
         expect(plugin.nsfw, isFalse);
         expect(cookies, [null, null, null]);
       }
-      if (slug == 'hubstandard' || slug == 'huburl') {
+      if (slug.startsWith('ref')) {
+        expect(chapterReferer, '$base/read/');
+        expect(images.single.httpHeaders['Referer'], '$base/read/');
+      }
+      if (slug == 'hubstandard' ||
+          slug == 'huburl' ||
+          slug == 'directattr' ||
+          slug == 'directabs') {
         expect(images.map((image) => image.url),
             [_page, 'https://img.example/2.jpg']);
       } else {

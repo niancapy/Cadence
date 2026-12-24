@@ -15,6 +15,7 @@ import { keyCodec } from '../lib/key-codec.mjs';
 import { verifyPlugin } from '../lib/verifier.mjs';
 import { unpackPackedJs, parseNuxtIife, lzDecompressBase64 } from '../engines/codecs.mjs';
 import { render } from '../engines/runtime.mjs';
+import { overrideSites } from './fixtures/overrides.mjs';
 import { node, exercise, scenarios, documentsFor, snapshots, crypto, dexResponse } from './fixtures/host.mjs';
 
 function varint(value) {
@@ -443,6 +444,40 @@ test('known header interceptors are applied only to matching origins', async t =
   assert.equal(calls[0].options.headers.Cookie, 'lang=en');
   assert.equal(pages[0].httpHeaders.Cookie, undefined);
   assert.equal(pages[0].httpHeaders.Referer, base + '/read/');
+});
+
+for (const [slug, site] of Object.entries(overrideSites)) {
+  test('Kotlin override binding and headers: ' + slug, async t => {
+    const { report, script, out } = convert(t, { [slug]: site });
+    if (['overload', 'complexhelper', 'modifier', 'backticks', 'refconditional'].includes(slug)) {
+      const [row] = report.rows;
+      assert.equal(row.status, 'manual');
+      assert.equal(row.reason, slug === 'refconditional' ? 'custom_interceptor_or_protocol' : 'custom_kotlin_override');
+      assert.deepEqual(readdirSync(join(out, 'plugins')), []);
+    } else if (slug.startsWith('ref')) {
+      const { calls, pages } = await runParsed(script('kei.en.' + slug));
+      assert.equal(calls.at(-1).options.headers.Referer, base + '/read/');
+      for (const page of pages) assert.equal(page.httpHeaders.Referer, base + '/read/');
+      if (slug !== 'refdirect') assert.equal(pages[0].httpHeaders.Accept, 'text/html');
+    } else {
+      const docs = snapshots(base, { ...scenarios.mangathemesia, pages: 'img.page', attr: 'data-file' });
+      await exercise(script('kei.en.' + slug), documentsFor, docs);
+    }
+  });
+}
+
+test('ambiguous methods and unresolved header values require manual conversion', t => {
+  const [theme, direct] = overrideSites.directabs;
+  const { report } = convert(t, {
+    reversed: [theme, 'protected fun `pageListParse`(response: Response) = response.asJsoup()\n' + direct],
+    unsupported: [theme, direct + '\nprivate fun pageListParse(doc: Document = cached()) = doc'],
+    helperonly: [theme, direct.replace('override open', 'private')],
+    continued: [theme, overrideSites.directattr[1] + '\n// Skip the preview\n.drop(1)'],
+    duplicatebuilder: ['', fixture('parsed') + '\nprivate fun headersBuilder(debug: Boolean) = super.headersBuilder()'],
+    dynamicreferer: ['', fixture('parsed').replace('$baseUrl/read/', '$baseUrl/$mode/')],
+  });
+  assert.equal(report.stats.manual.custom_kotlin_override, 4);
+  assert.equal(report.stats.manual.custom_interceptor_or_protocol, 2);
 });
 
 test('theme page overrides require the selected node attribute as the entire image URL', t => {

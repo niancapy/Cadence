@@ -33,7 +33,8 @@ node tools/keiyoushi-converter/cli.mjs --index-pb ./index.pb --source-dir ./exte
 - Tier 2（`transpiled`，旧报告为 `declarative`）静态提取声明式路由、`HttpUrl.Builder`、表单及 JSON 请求体，允许列表、详情和页表分别使用 JSON 或 HTML。无法可靠映射的动态 Kotlin 逻辑进入人工适配清单。
 - 通用转换未命中时，按源码目录、源语言和站点标识匹配 [18 个中文模板](engines/zh-templates/index.mjs)（`zh-template`）。漫画柜的成人 Cookie 仅在该扩展的 `showR18Default` 为布尔值 `true` 时发送。
 - 三类产物共用请求头过滤、逻辑键校验和脚本验证。原生图像重排、图片解密、DRM、WebView 和反爬挑战等阻塞项在模板匹配前排除。[Flutter 回环测试](../../client/test/e2e_converter_v11_quickjs_test.dart)验证懒安装、摘要校验、真实 QuickJS 解码及撤权。
-- 默认头仅从可识别的无条件构建链提取，常量 Cookie 仅允许语言设置。识别出的成人偏好只在插件存储中 `showR18Default` 为布尔值 `true` 时随同源接口请求发送。其他 Cookie 写入转人工适配。主题页图覆写仅支持选中节点直接用 `attr` 或 `absUrl` 提供完整地址，拼接、插值和回退表达式归入 `custom_kotlin_override`。
+- 默认头支持直接调用链和 `apply` 块内无条件的常量写入，常量 Cookie 仅允许语言设置。识别出的成人偏好只在插件存储中 `showR18Default` 为布尔值 `true` 时随同源接口请求发送。其他 Cookie 写入、无法解析的 `headersBuilder` 条件或动态头值归入 `custom_interceptor_or_protocol`。
+- 主题页图覆写必须能唯一绑定到声明，且由选中节点直接用 `attr` 或 `absUrl` 提供完整地址。同名重载、拼接、插值和回退表达式归入 `custom_kotlin_override`。扫描按 `fun` 后的声明名识别，支持反引号和不同修饰符顺序。
 - 分页前应读取首页元数据和下一页所需参数。Node 快照宿主与 Flutter 同样只保留最近 8 份可查询文档。MangaHub 在调用宿主前将无填充 Base64URL 补齐为标准 Base64。
 - 校验器用 `vm.Script` 解析脚本，禁用动态代码生成并限时加载，检查异步导出与清单，按原始字节生成摘要。仅对本工具生成或已审阅的脚本使用该检查器。Node VM 适合契约测试，执行不受信任的外来脚本需要额外的进程隔离。
 - 通过表示满足静态与加载契约。离线测试覆盖代表性 HTML 快照和 JSON 响应、路径防护、请求头与篡改拒绝。真实站点的可用性还受网页变更、区域、授权和反爬限制影响。

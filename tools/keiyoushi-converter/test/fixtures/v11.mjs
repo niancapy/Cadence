@@ -1,6 +1,7 @@
 import { createCipheriv } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { overrideSites } from './overrides.mjs';
 
 const fixture = name => readFileSync(new URL(name + '.kt', import.meta.url), 'utf8');
 const post = body => fixture('parsed').replace(/fun searchMangaRequest[^\n]+/, () =>
@@ -11,6 +12,7 @@ const paramsKey = 'const val PARAMS_KEY = "' + key + '"';
 const cookie = 'override fun headersBuilder() = super.headersBuilder().addHeader("Cookie", "lang=zh")';
 const conditional = 'super.headersBuilder().apply { if (showR18Default) add("Cookie", "isAdult=1") }';
 export const sites = [
+  ...Object.entries(overrideSites).map(([slug, site]) => ['en', slug, ...site]),
   ['en', 'hybrid', '', fixture('hybrid')],
   ['en', 'parsed', '', fixture('parsed').replace('super.headersBuilder()', conditional)],
   ['en', 'form', '', post('FormBody.Builder().apply { add("q", query)\nadd("p", "$page") }.build()')],

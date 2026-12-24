@@ -17,23 +17,28 @@ function headerValue(key, raw, baseUrl) {
 export function extractHeaders(code, baseUrl) {
   const clean = mask(code, false);
   if (!/\b(?:headersBuilder|configureHeaders|removeHeader|cookie|configureClient)\b/i.test(clean)) return {};
-  const methods = functions(clean);
+  const { methods, declarations } = functions(clean);
   const result = { headers: {} };
   // Consume complete builder chains. A literal inside another expression is not a default.
-  const builder = methods.headersBuilder?.trim().match(/^(?:return\s+)?super\.headersBuilder\(\)([\s\S]*)$/)?.[1] || '';
-  const chain = builder.replace(adultPreference, '');
+  const builders = declarations.filter(method => method.name === 'headersBuilder');
+  const builder = builders[0]?.body?.match(/^(?:return\s+)?super\.headersBuilder\(\)([\s\S]*)$/)?.[1];
+  if (builders.length > 1 || (builders.length && builder === undefined)) return null;
+  const chain = (builder ?? '').replace(adultPreference, '');
+  const operations = chain.replace(headerCall, '#').replace(/\s+/g, '');
+  if (!/^(?:\.(?:#|apply\{(?:#;?)+\}))*$/.test(operations)) return null;
+  if (builder && builder !== chain) result.optInCookie = 'isAdult=1';
   const configured = methods.configureHeaders?.trim().replace(/^return\s+/, '');
   const interceptor = methods.configureClient?.trim().match(/^add(?:Network)?Interceptor\s*\{\s*(\w+)\s*->\s*\1\.proceed\(\s*\1\.request\(\)\.newBuilder\(\)([\s\S]*)\.build\(\)\s*\)\s*\}$/);
   const isChain = body => /^(?:\s*\.\s*#)*\s*$/.test(body.replace(headerCall, '#'));
-  if (builder !== chain && isChain(chain)) result.optInCookie = 'isAdult=1';
-  const calls = [chain, configured && '.' + configured, interceptor?.[2]]
+  const calls = [configured && '.' + configured, interceptor?.[2]]
     .filter(body => body && isChain(body)).flatMap(body => [...body.matchAll(headerCall)]);
-  for (const [, action, key, raw] of calls) {
+  for (const [, action, key, raw] of [...chain.matchAll(headerCall), ...calls]) {
     if (action === 'removeHeader') {
       (result.removeHeaders ??= []).push(key);
       continue;
     }
     const value = headerValue(key, raw, baseUrl);
+    if (publicHeader.test(key) && !value) return null;
     if (value) result.headers[/^cookie$/i.test(key) ? 'Cookie' : key] = value;
   }
   const cookies = clean.match(/\b(?:add|set|header|addHeader)\s*\(\s*"Cookie"\s*,/gi) || [];
@@ -67,23 +72,30 @@ export function classifyInterceptors(code) {
 
 export function functions(code) {
   const methods = Object.create(null);
-  for (const block of blocks(code, /\bfun\s+(?:\w+\.)*(\w+)\s*\([^(){}]*\)\s*(?::\s*[\w<>?,. ]+)?\s*\{/g)) {
-    methods[block.name] = block.body;
-  }
+  const declarations = [];
   const clean = mask(code);
-  for (const match of clean.matchAll(/\bfun\s+(?:\w+\.)*(\w+)\s*\([^(){}]*\)\s*(?::\s*[\w<>?,. ]+)?\s*=/g)) {
+  // Keep helpers and unsupported signatures so they cannot hide ambiguous overrides.
+  const signature = /\b(?:override\s+(?:\w+\s+)*?)?fun\s+(?:<[^(){}]*>\s*)?(?:\w+\.)*(`\w+`|\w+)\s*(?=\()(?:\([^(){}]*\)\s*(?::\s*[\w<>?,. ]+)?\s*([={]))?/g;
+  for (const match of clean.matchAll(signature)) {
+    const name = match[1].replaceAll('`', '');
+    const declaration = { name, override: match[0].startsWith('override') };
+    declarations.push(declaration);
+    if (!match[2]) continue;
+    const block = match[2] === '{';
     const start = match.index + match[0].length;
     let end = start;
     let depth = 0;
     for (; end < clean.length; end++) {
       if ('({['.includes(clean[end])) depth++;
       if (')}]'.includes(clean[end])) depth--;
-      if (depth < 0 || (!depth && (clean[end] === ';' ||
+      if (depth < 0 || (!block && !depth && (clean[end] === ';' ||
           (clean[end] === '\n' && code.slice(start, end).trim() && !/^\s*\./.test(code.slice(end)))))) break;
     }
-    methods[match[1]] = code.slice(start, end).trim();
+    if (block && end === clean.length) throw Error('Unclosed Kotlin block');
+    declaration.body = code.slice(start, end).trim();
+    methods[name] = declaration.body;
   }
-  return methods;
+  return { methods, declarations };
 }
 
 function resolveHelper(methods, body = '', depth = 0) {
@@ -384,7 +396,7 @@ function textCodec(code, body) {
 }
 
 function declarative(code, source) {
-  const methods = functions(code);
+  const { methods } = functions(code);
   const constants = collectConstants(code, source);
   const config = {};
   const routes = [
