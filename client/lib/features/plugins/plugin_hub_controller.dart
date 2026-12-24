@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/plugin/js_plugin_runtime.dart';
+import '../../core/plugin/plugin_http.dart';
 import '../../core/plugin/plugin_models.dart';
 import '../../core/plugin/plugin_repository_service.dart';
 import '../../core/protocol/ws_models.dart';
@@ -2261,6 +2262,9 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   }
 
   static String formatPluginError(Object error) {
+    if (error is PluginCallError) return error.failure.message;
+    if (error is PluginResultError) return error.message;
+    if (error is TimeoutException) return PluginFailure.timeout.message;
     if (error is PluginHubException) return error.message;
     if (error is FormatException) {
       final msg = error.message;

@@ -51,7 +51,8 @@ Future<Object> _reply(HttpRequest request, String slug, Map readers) async {
         md5.convert(utf8.encode(signed)).toString());
   }
   if (slug == 'kaobeimanhua' && uri.path == '/comic/story/chapter/2' ||
-      slug == 'kuaikanmanhua' && uri.path.startsWith('/web')) {
+      slug == 'kuaikanmanhua' &&
+          (uri.path.startsWith('/web') || uri.path == '/tag/0')) {
     expect(cookie, 'lang=zh');
   } else if (slug != 'parsed' && slug != 'themesia') {
     expect(cookie, isNull);
@@ -72,6 +73,15 @@ Future<Object> _reply(HttpRequest request, String slug, Map readers) async {
       <div class="sr_compact"><a class="tagshow" data-chid="$page">第$page话</a></div>''';
   }
   switch (uri.path) {
+    case '/pc/pc/':
+    case '/tag/0':
+      expect(
+          uri.toString(),
+          slug == 'zerobyw'
+              ? '/pc/pc/?page=1'
+              : '/tag/0?region=1&pays=0&state=0&sort=2&page=1');
+      return File('../tools/keiyoushi-converter/test/fixtures/$slug.html')
+          .readAsString();
     case '/search/index.php':
       expect(query['q'], _keyword);
       return '<div class="gallary_item"><div class="title"><a href="/photos-index-aid-1.html">$_title</a></div></div>';
@@ -348,6 +358,7 @@ void main() {
     'manwame',
     'manhuagui',
     'kuaikanmanhua',
+    'zerobyw',
     'iqiyi',
     'komiic'
   ];
@@ -436,7 +447,7 @@ void main() {
       expect(await File('$out/plugins/kei.en.$slug.js').exists(), isFalse);
     }
     expect(report['stats']['tier1'], 8);
-    expect(report['stats']['tier2'], 19);
+    expect(report['stats']['tier2'], 20);
     expect(report['stats']['tierZh'], 7);
     expect(report['rows'], hasLength(slugs.length + rejected.length));
   });
@@ -494,6 +505,19 @@ void main() {
       }
       await hub.installPlugin(plugin);
       expect(scripts, [path]);
+      if (slug == 'zerobyw' || slug == 'kuaikanmanhua') {
+        final popular = await hub.browsePopular(plugin);
+        expect(popular.items.map((item) => item.title), [_title, '山海']);
+        expect(popular.items.map((item) => item.cover),
+            [_page, 'https://img.example/2.jpg']);
+        expect(popular.items.map((item) => item.mediaId).toSet(), hasLength(2));
+        expect(popular.hasNextPage, isTrue);
+        if (slug == 'zerobyw') {
+          await hub.uninstallPlugin(plugin);
+          expect(hub.enabledComicPlugins, isEmpty);
+          return;
+        }
+      }
       final hit = (await repository.searchComics(
               repoUrl: _repo, pluginId: id, keyword: _keyword))
           .single;

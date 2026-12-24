@@ -280,7 +280,25 @@ function standard() {
   return {};
 }
 
+// Skip strings, escapes, comments and Jsoup regex arguments before matching bare URL values.
+const selectorToken = /\\.|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|:(?:matches|containsOwn|contains)\((?:\\.|[^()\\]|\([^()]*\))*\)|(\[\s*[\w-]+\s*[*^$~|]?=\s*)((?!=)(?:\\.|[^\s\\[\]"'()])+)((?:\s+[is])?\s*\])/gi;
+const selectorFields = new Set([
+  'items', 'link', 'next', 'listTitle', 'listCover', 'title', 'cover', 'author', 'desc', 'chapters',
+  'chapterLink', 'chapterName', 'chapterNext', 'partSelector', 'pages', 'pageNext', 'pageNumbers', 'dateSelector',
+]);
+function normalizeSelector(css) {
+  return css.replace(selectorToken, (token, prefix, value, suffix) =>
+    prefix && /[/?:.=&%#]/.test(value) ? prefix + '"' + value + '"' + suffix : token);
+}
+
 export function render(manifest, { config, adapter = standard, codecs = [] }) {
+  config = { ...config };
+  for (const [key, value] of Object.entries(config)) {
+    if (typeof value === 'string' &&
+        (selectorFields.has(key) || /^(popular|latest|search)(Selector|Title|Next|Link)$/.test(key))) {
+      config[key] = normalizeSelector(value);
+    }
+  }
   const capabilities = ['popular', 'latest'].filter(mode => config[mode]);
   manifest.capabilities = [...capabilities, 'search', 'detail', 'pages'];
   const helpers = [...new Set(codecs)].map(name => {

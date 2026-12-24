@@ -16,6 +16,16 @@ import 'plugin_html.dart';
 import 'plugin_http.dart';
 import 'plugin_models.dart';
 
+class PluginCallError extends StateError {
+  final PluginFailure failure;
+  PluginCallError(this.failure, {String? legacyMethod})
+      : super(legacyMethod == null ? failure.message : '$legacyMethod failed');
+}
+
+class PluginResultError extends FormatException {
+  PluginResultError() : super(PluginFailure.decode.message);
+}
+
 class JsPluginRuntime {
   final Dio _dio;
   final bool _ownsDio;
@@ -24,6 +34,7 @@ class JsPluginRuntime {
   PluginHtml? _html;
   final bool Function()? isAuthorized;
   PluginManifest? _manifest;
+  final _calls = <Object, PluginCallError?>{};
   late List<String> _storageScope;
 
   PluginManifest? get manifest => _manifest;
@@ -125,6 +136,16 @@ class JsPluginRuntime {
   Future<void> _reply(QuickJsRuntime2 js, Map<String, dynamic> args) async {
     final method = args['method'] as String;
     final id = args['id'] as int;
+    // The bridge has request IDs but no caller ID. Never guess across overlapping calls.
+    final call = _calls.length == 1 ? _calls.keys.single : null;
+    void record(PluginFailure? failure) {
+      if (_js != js || !_calls.containsKey(call)) return;
+      _calls[call!] = failure == null
+          ? null
+          : PluginCallError(failure,
+              legacyMethod: _v2 || _manifest?.type == 'comic' ? null : method);
+    }
+
     String reply;
     try {
       if (_js != js || _manifest == null || isAuthorized?.call() == false) {
@@ -132,8 +153,16 @@ class JsPluginRuntime {
       }
       final value = await _handle(method, args['params']);
       if (isAuthorized?.call() == false) throw StateError('Plugin revoked');
+      if (method == 'http.request') {
+        record(PluginFailure.httpStatus((value as Map)['status'] as int?));
+      }
       reply = jsonEncode({'value': value});
     } on Exception catch (error) {
+      record(switch (method) {
+        'http.request' => PluginFailure.httpError(error),
+        'html.query' || 'html.xpath' => PluginFailure.selector,
+        _ => PluginFailure.script,
+      });
       reply = jsonEncode({'error': '$method failed (${error.runtimeType})'});
     } on TypeError {
       reply = jsonEncode({'error': 'Invalid $method parameters'});
@@ -315,27 +344,34 @@ class JsPluginRuntime {
       throw StateError('Plugin not loaded');
     }
     final context = _js;
-    final result = _evaluate('''
-      (async () => JSON.stringify(await globalThis.$method(...${jsonEncode(args)})))()
-    ''');
+    final call = Object();
+    _calls[call] = null;
     try {
+      // Rejections may contain arbitrary JS values. Only serialized results cross the bridge.
+      final result = _evaluate('''
+        (async () => {
+          try { return JSON.stringify(await globalThis.$method(...${jsonEncode(args)})); }
+          catch { return false; }
+        })()
+      ''');
       final raw = await (result.rawResult as Future)
           .timeout(const Duration(seconds: 30));
       if (_js != context || isAuthorized?.call() == false) {
         throw StateError('Plugin revoked');
       }
+      if (raw == false) {
+        throw _calls[call] ?? PluginCallError(PluginFailure.script);
+      }
       return parse(jsonDecode(raw as String));
     } on TypeError {
-      throw FormatException('Invalid $method result');
-    } on FormatException catch (error) {
+      throw PluginResultError();
+    } on FormatException {
       // Parser diagnostics can include source bytes or signed image URLs.
-      if ((_v2 || _manifest?.type == 'comic') && error.source != null) {
-        throw FormatException('Invalid $method result');
-      }
-      rethrow;
-    } on JSError catch (error) {
-      if (_v2 || _manifest?.type == 'comic') throw StateError('$method failed');
-      throw StateError('$method failed: ${error.message}');
+      throw PluginResultError();
+    } on JSError {
+      throw PluginCallError(PluginFailure.script);
+    } finally {
+      _calls.remove(call);
     }
   }
 

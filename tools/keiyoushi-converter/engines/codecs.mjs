@@ -62,11 +62,16 @@ export function lzDecompressBase64(input) {
 
 export function parseNuxtIife(scriptText) {
   if (scriptText.length > 4194304) throw Error('Nuxt input too large');
-  const start = /(?:window\.)?__NUXT__\s*=\s*\(\s*function\s*\(([\w$,\s]*)\)\s*\{\s*return\s*/.exec(scriptText);
+  const start = /(?:window\.)?__NUXT__\s*=\s*\(\s*function\s*\(([\w$,\s]*)\)\s*\{/.exec(scriptText);
   if (!start) throw Error('Missing Nuxt payload');
   const names = start[1].trim() ? start[1].split(',').map(name => name.trim()) : [];
   const bindings = new Set(names);
+  if (names.length !== bindings.size || names.some(name => !/^[$a-zA-Z_][$\w]*$/.test(name))) {
+    throw Error('Invalid Nuxt binding');
+  }
   const scope = new Map();
+  const fixedArrays = new WeakSet();
+  let remainingSlots = 50000;
   const token = /\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[$a-zA-Z_][$\w]*|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|.)/y;
   const body = start.index + start[0].length;
   let pos = body;
@@ -112,12 +117,52 @@ export function parseNuxtIife(scriptText) {
     }
     if (/^['"]/.test(item)) return string(item);
     if (/^-?\d|^(true|false|null)$/.test(item)) return JSON.parse(item);
+    if (item === 'Array' && eat('(')) {
+      const size = take();
+      take(')');
+      if (!/^(0|[1-9]\d{0,3})$/.test(size) || Number(size) > remainingSlots) {
+        throw Error('Invalid Nuxt array size');
+      }
+      remainingSlots -= Number(size);
+      const array = new Array(Number(size));
+      fixedArrays.add(array);
+      return array;
+    }
     if (item === 'void') { take('0'); return undefined; }
     if (item === '!') return !value(depth + 1, scan);
     if (scan && bindings.has(item)) return;
     if (!scope.has(item)) throw Error('Unknown Nuxt binding');
     return scope.get(item);
   }
+  // Scan before binding the arguments, then replay only literal indexed writes.
+  function assignments(scan) {
+    while (!eat('return')) {
+      const name = take();
+      if (!bindings.has(name)) throw Error('Unknown Nuxt target');
+      take('[');
+      const raw = take();
+      const key = /^['"]/.test(raw) ? string(raw) : raw;
+      const numeric = /^(?:0|[1-9]\d*)$/.test(key);
+      if (numeric && Number(key) >= 10000) throw Error('Invalid Nuxt index');
+      if (!numeric && (!/^['"]/.test(raw) || !/^[\w$-]+$/.test(key) ||
+          ['__proto__', 'constructor', 'prototype'].includes(key))) throw Error('Invalid Nuxt key');
+      take(']');
+      take('=');
+      const item = value(0, scan);
+      take(';');
+      if (scan) continue;
+      const target = scope.get(name);
+      if (Array.isArray(target)) {
+        const limit = fixedArrays.has(target) ? target.length - 1 : target.length;
+        if (!numeric || Number(key) > limit) throw Error('Invalid Nuxt index');
+      } else if (!target || Object.getPrototypeOf(target) !== null) {
+        throw Error('Invalid Nuxt target');
+      }
+      if (item !== null && typeof item === 'object') throw Error('Invalid Nuxt assignment');
+      target[key] = item;
+    }
+  }
+  assignments(true);
   value(0, true);
   eat(';');
   take('}');
@@ -131,5 +176,6 @@ export function parseNuxtIife(scriptText) {
   if (!closed) take(')');
   if (!/^\s*;?\s*(?:<\/script>|$)/.test(scriptText.slice(pos))) throw Error('Trailing Nuxt code');
   pos = body;
+  assignments(false);
   return value(0);
 }
