@@ -249,3 +249,224 @@ export function terrahistoricus({ json }) {
     },
   };
 }
+
+export function huakacomic({ json }) {
+  const api = '/api/bff';
+  const cursors = new Map();
+  const cursor = token => token ? '&pageToken=' + encodeURIComponent(token) : '';
+  const row = comic => ({
+    url: '/comics/' + comic.id, title: comic.title, cover: comic.thumbnailUrl?.replace('_thumb.', '_read.'),
+  });
+  async function collect(route, field) {
+    const items = [], seen = new Set();
+    let token;
+    do {
+      const { data } = await json(api + route + cursor(token));
+      items.push(...data[field]);
+      token = data.nextPageToken;
+      if (seen.has(token)) throw Error('Repeated cursor');
+      seen.add(token);
+    } while (token);
+    return items;
+  }
+  return {
+    async list(mode, page, keyword) {
+      const route = mode === 'search' && keyword
+        ? '/comic-search?pageSize=25&sort=relevance&query=' + encodeURIComponent(keyword)
+        : '/comics?pageSize=25&sort=' + (mode === 'latest' ? 'updated' : 'most_read');
+      const previous = cursors.get(route);
+      if (page > 1 && previous?.page !== page) throw Error('Expired cursor');
+      const { data } = await json(api + route + (page > 1 ? cursor(previous.token) : ''));
+      cursors.delete(route);
+      if (data.nextPageToken) cursors.set(route, { page: page + 1, token: data.nextPageToken });
+      if (cursors.size > 8) cursors.delete(cursors.keys().next().value);
+      return { rows: data.comics.map(row), hasNextPage: !!data.nextPageToken };
+    },
+    async detail(path) {
+      const { data: { comic } } = await json(api + path);
+      const episodes = await collect('/episodes?comicId=' + encodeURIComponent(comic.id) + '&sortOrder=desc&pageSize=25', 'episodes');
+      return {
+        ...row(comic), author: comic.authors?.join(', '), desc: comic.description, tags: [...comic.categories, ...comic.tags],
+        chapters: episodes.map(ep => ({ title: ep.title, url: '/episodes/' + ep.id })),
+      };
+    },
+    async pages(path) {
+      const pages = await collect('/comic-pages?episodeId=' + encodeURIComponent(path.split('/')[2]) + '&pageSize=25&mediaSize=read_hd', 'pages');
+      return pages.map(page => page.mediaUrl);
+    },
+  };
+}
+
+export function rehanman({ json }) {
+  const cdn = 'https://img.rehanman.com/uploads/data/china18sky/';
+  const row = book => ({ title: book.title, url: '/webtoon/' + book.title_normalized, cover: book.thumbnail && cdn + book.thumbnail });
+  async function query(fields, inputs) {
+    const body = { query: 'query ($inputs: InputEntries) { ' + fields + ' }', variables: { inputs } };
+    const result = await json('https://api.rehanman.com/manga-graphql', JSON.stringify(body), { 'Content-Type': 'application/json' });
+    if (result.errors?.length) throw Error('Entry query failed');
+    return result.data;
+  }
+  async function entry(path, pages = false) {
+    const fields = pages ? 'entries_data { chapters { index images } }'
+      : 'title title_normalized thumbnail description authors { name } genres { name } entries_data { volume_name chapters { index name } }';
+    return (await query('entry(inputs:$inputs) { entries_setting { premium } ' + fields + ' }', { title_normalized: path.split('/')[2] })).entry;
+  }
+  return {
+    async list(mode, page, keyword) {
+      const { entries } = await query('entries(inputs:$inputs) { docs { title title_normalized thumbnail } totalPages }', {
+        type: mode === 'search' ? 'search' : 'new', key: keyword.trim() || null, genre: null, genres: null,
+        page, limit: 30, adult: true, is_hide: false,
+      });
+      return { rows: entries.docs.map(row), hasNextPage: page < entries.totalPages };
+    },
+    async detail(path) {
+      const book = await entry(path);
+      const premium = book.entries_setting?.[0]?.premium;
+      return {
+        ...row(book), author: book.authors?.map(a => a.name).join(', '), tags: book.genres?.map(g => g.name), desc: book.description,
+        chapters: book.entries_data.chapters.map(c => ({
+          title: (premium && c.index >= 2 ? '🔒 ' : '') + c.name, url: path + '/' + book.entries_data.volume_name + '/ch-' + (c.index + 1),
+        })).reverse(),
+      };
+    },
+    async pages(path) {
+      const index = Number(path.match(/\/ch-(\d+)$/)[1]) - 1;
+      const book = await entry(path, true);
+      if (book.entries_setting?.[0]?.premium && index >= 2) throw Error('Locked chapter');
+      return book.entries_data.chapters.find(c => c.index === index).images.map(url => cdn + url);
+    },
+  };
+}
+
+export function utifa({ base, json }) {
+  const api = base + '/api';
+  const route = api + '/manga/common/';
+  const row = book => ({ title: book.title, url: '/manga/detail/' + book.id, cover: book.cover && api + book.cover });
+  return {
+    async list(mode, page, keyword) {
+      const body = { pageNum: page, pageSize: 24, keyword: keyword.trim() || null,
+        orderBy: mode === 'latest' ? 'updateTime' : 'views', order: 'desc', theme: null, grade: null, updateStatus: null };
+      const { data } = await json(route + 'list', JSON.stringify(body), { 'Content-Type': 'application/json' });
+      return { rows: data.records.map(row), hasNextPage: data.current < data.pages };
+    },
+    async detail(path) {
+      const { data } = await json(route + 'get?id=' + encodeURIComponent(path.split('/').pop()));
+      return {
+        ...row(data), author: data.author, desc: data.description, tags: data.genres,
+        chapters: data.chapters.map(c => ({ title: c.title, url: '/manga/chapter/' + c.id })).reverse(),
+      };
+    },
+    async pages(path) {
+      const { data } = await json(route + 'getChapterList?chapterId=' + encodeURIComponent(path.split('/').pop()));
+      return data.chapters.map(file => api + file.url);
+    },
+  };
+}
+
+export function xipimanhua({ request, json }) {
+  const api = 'https://hipapi1.s3file.top';
+  const cover = book => book.vertical_image_url && 'https://cover.s3imgs.top' + book.vertical_image_url;
+  async function decodeImages(encoded) {
+    const body = encoded.replace(/^qM9|Z7$/g, '');
+    const tail = Math.floor((body.length - 5) / 3);
+    const head = Math.floor((body.length - 5 - tail) / 2);
+    const blocks = body.slice(-tail) + body.slice(0, head) + body.slice(head + 2, -3 - tail);
+    const src = '_-9876543210abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    const dst = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+    const value = blocks.match(/.{1,7}/g).map((part, i) => i % 2 ? [...part].reverse().join('') : part).join('');
+    return JSON.parse(await cadence.crypto.base64UrlDecode(value.replace(/./g, ch => dst[src.indexOf(ch)])));
+  }
+  return {
+    async list(mode, page, keyword) {
+      const route = mode === 'search' ? '/v1/search?q=' + encodeURIComponent(keyword.trim()) + '&page=' + page + '&page_size=20'
+        : '/v1/mangas?sort=' + (mode === 'popular' ? 'popular' : 'updated') + '&page=' + page + '&per_page=18' + (mode === 'latest' ? '&_=' + Date.now() : '');
+      const { data } = await json(api + route);
+      const rows = (data.items || data.data).map(b => ({ title: b.title, url: '/works/' + (b.mid || b.id).split('-')[0], cover: cover(b) }));
+      return { rows, hasNextPage: data.page < data.total_pages };
+    },
+    async detail(path) {
+      const mid = encodeURIComponent(path.split('/')[2]);
+      const { data } = await json(api + '/v1/manga?mid=' + mid);
+      const chapters = [], now = Date.now();
+      let total = 1;
+      for (let i = 1; i <= total; i++) {
+        const result = await json(api + '/v1/manga/chapters?mid=' + mid + '&page=' + i + '&per_page=50&order=desc&_=' + now);
+        if (i === 1) total = result.data.total_pages;
+        for (const c of result.data.items) chapters.push({ title: c.title, url: '/chapter/' + c.hid });
+      }
+      return { title: data.title, cover: cover(data), desc: data.description, author: data.authors?.map(a => a.name).join(', '), chapters };
+    },
+    async pages(path) {
+      const hid = path.split('/')[2];
+      const ids = await cadence.crypto.base64UrlDecode(hid.split('-')[0]);
+      const id = await cadence.crypto.base64UrlEncode(ids.slice(ids.indexOf('-') + 1));
+      const apiHid = id.replace(/=+$/, '') + '-' + hid.slice(hid.indexOf('-') + 1);
+      const { body } = await request(api + '/v2/chapter?hid=' + encodeURIComponent(apiHid));
+      // Preserve 64-bit IDs before JSON.parse can round them.
+      const { data } = JSON.parse(body.replace(/("(?:order_id|sid)"\s*:\s*)(\d+)/g, '$1"$2"'));
+      const images = Array.isArray(data.images) ? data.images : await decodeImages(data.images);
+      if (!images.length) return [];
+      const size = BigInt(images.length);
+      const mask = (BigInt(data.sid) * 0x9e3779b1n ^ size * 0x85ebca6bn) % size;
+      const decoy = BigInt(data.order_id) ^ mask;
+      if (decoy >= 0n && decoy < size) images.splice(Number(decoy), 1);
+      const host = data.line === 9 ? 'https://hip-tx-s1.s3imgs.top' : 'https://hip-tx-1.s3imgs.top';
+      return images.map(url => /^https?:\/\//.test(url) ? url : host + '/' + url.replace(/^\//, ''));
+    },
+  };
+}
+
+export function tongli({ config, json }) {
+  const api = 'https://api.tongli.tw';
+  const row = book => ({
+    url: '/book/' + book.BookGroupID + '/' + book.IsSerial, title: book.BookTitle || book.Title, cover: book.BookCoverURL || book.CoverURL,
+  });
+  let pending;
+  async function token() {
+    const value = await cadence.storage.get('anonymous');
+    const saved = value && JSON.parse(value);
+    if (saved?.expires > Date.now()) return saved.id;
+    const endpoint = saved ? 'https://securetoken.googleapis.com/v1/token'
+      : 'https://www.googleapis.com/identitytoolkit/v3/relyingparty/signupNewUser';
+    const body = saved ? { grant_type: 'refresh_token', refresh_token: saved.refresh } : { returnSecureToken: true };
+    const data = await json(endpoint + '?key=' + encodeURIComponent(config.key), JSON.stringify(body), { 'Content-Type': 'application/json' });
+    const id = data.idToken || data.id_token, refresh = data.refreshToken || data.refresh_token;
+    if (!id || !refresh) throw Error('Anonymous session failed');
+    await cadence.storage.set('anonymous', JSON.stringify({ id, refresh, expires: Date.now() + 3600000 }));
+    return id;
+  }
+  async function authorized(path) {
+    pending ??= token().finally(() => { pending = undefined; });
+    const response = await cadence.http.get(api + path, { headers: { Authorization: 'Bearer ' + await pending } });
+    if (response.status !== 200) throw Error('HTTP ' + response.status);
+    return JSON.parse(response.body);
+  }
+  return {
+    async list(mode, page, keyword) {
+      if (mode === 'popular') return { rows: (await json(api + '/SellRanking/1')).RankingSet[0].Week.map(row), hasNextPage: false };
+      if (mode === 'latest') {
+        const data = await json(api + '/SellShelf/6e7e5b75-1acd-4b7c-0097-08d6179fc10a/' + page + '?pageSize=20');
+        return { rows: data.Books.map(row), hasNextPage: data.Page < data.TotalPage };
+      }
+      const boundary = 'cadence-' + Date.now();
+      const body = '--' + boundary + '\r\nContent-Disposition: form-data; name="SearchStr"\r\n\r\n' + keyword + '\r\n--' + boundary + '--\r\n';
+      const result = await json(api + '/Search', body, { 'Content-Type': 'multipart/form-data; boundary=' + boundary });
+      return { rows: result.map(row), hasNextPage: false };
+    },
+    async detail(path) {
+      const [, , id, serial] = path.split('/').map(encodeURIComponent);
+      const data = await json(api + '/Book?bookGroupID=' + id + '&isSerial=' + serial);
+      const volumes = await authorized('/Book/BookVol/' + id + '?bookID=null&isSerial=' + serial);
+      return {
+        ...row(data), desc: data.Introduction, author: data.Authors.map(a => a.Name).join(', '),
+        chapters: volumes.filter(v => !v.IsUpcoming).map(v => ({
+          url: '/volume/' + v.BookID, title: (v.IsFree || v.IsPurchased ? '' : '🔒 ') + v.Vol,
+        })).reverse(),
+      };
+    },
+    async pages(path) {
+      const result = await authorized('/Comic/sas/' + encodeURIComponent(path.split('/')[2]));
+      return result.Pages.map(page => page.ImageURL);
+    },
+  };
+}

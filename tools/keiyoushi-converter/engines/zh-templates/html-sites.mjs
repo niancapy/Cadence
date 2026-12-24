@@ -299,3 +299,304 @@ export function baozimhorg({ html, json, image }) {
     },
   };
 }
+
+export function bh3({ html, json, text, image, images }) {
+  return {
+    async list(mode, page, keyword) {
+      const doc = await html('/book');
+      const rows = [];
+      for (const item of await doc.select('a[href*=book]')) {
+        const title = await text(item, 'div.container-title');
+        if (mode === 'search' && !title.toLowerCase().includes(keyword.trim().toLowerCase())) continue;
+        const id = (await item.selectFirst('div.container')).attr('id');
+        rows.push({ title, url: '/book/' + id, cover: image(await item.selectFirst('img')) });
+      }
+      return { rows, hasNextPage: false };
+    },
+    async detail(path) {
+      const doc = await html(path);
+      const chapters = await json(path + '/get_chapter', undefined, { 'X-Requested-With': 'XMLHttpRequest' });
+      return {
+        title: await text(doc, 'div.title'), desc: await text(doc, 'div.detail_info1'),
+        cover: image(await doc.selectFirst('img.cover')),
+        chapters: chapters.map(c => ({ title: c.title, url: '/book/' + c.bookid + '/' + c.chapterid })),
+      };
+    },
+    async pages(path) { return images(await html(path)); },
+  };
+}
+
+export function mycomic({ html, text, image, attr, images }) {
+  return {
+    async list(mode, page, keyword) {
+      const query = mode === 'search' ? 'q=' + encodeURIComponent(keyword) : 'sort=' + (mode === 'popular' ? '-views' : '-update');
+      const doc = await html('/comics?' + query + (page > 1 ? '&page=' + page : ''));
+      const rows = [];
+      for (const item of await doc.select('div.grid > div.group')) {
+        const img = await item.selectFirst('img');
+        rows.push({ url: attr(await item.selectFirst('a'), 'href'), title: img.attr('alt'), cover: image(img) });
+      }
+      return { rows, hasNextPage: !!await doc.selectFirst('nav[role=navigation] a[rel=next]') };
+    },
+    async detail(path) {
+      const doc = await html(path);
+      const card = await doc.selectFirst('div[data-flux-card]');
+      const chapters = [];
+      for (const node of await doc.select('div[data-flux-card] + div div[x-data]')) {
+        const data = node.attr('x-data').match(/\bchapters\s*:\s*(\[(?:[^\]"\\]|"(?:\\.|[^"\\])*")*\])/);
+        if (!data) continue;
+        for (const c of JSON.parse(data[1])) chapters.push({ title: c.title, url: '/chapters/' + c.id });
+      }
+      return {
+        title: await text(card, 'div[data-flux-heading]'), cover: image(await card.selectFirst('img.object-cover')),
+        author: await text(card, 'div[data-flux-badge] + div :first-child a'),
+        desc: await text(card, 'div[x-show=show]') || await text(doc, 'meta[name=description]'), chapters,
+      };
+    },
+    async pages(path) { return images(await html(path)); },
+  };
+}
+
+export function hanime1({ html, text, attr, absolute, pathOf }) {
+  const src = img => img?.attr('data-srcset').split(',')[0].trim().split(/\s/)[0];
+  async function entries(doc, selector) {
+    const rows = [];
+    for (const node of await doc.select(selector + ' div.comic-rows-videos-div')) {
+      rows.push({
+        title: await text(node, 'div.comic-rows-videos-title'),
+        url: attr(await node.selectFirst('a'), 'href'), cover: src(await node.selectFirst('img')),
+      });
+    }
+    return rows;
+  }
+  return {
+    async list(mode, page, keyword) {
+      const route = { popular: '', latest: '?page=' + page, search: '/search?query=' + encodeURIComponent(keyword) + '&page=' + page };
+      const doc = await html('/comics' + route[mode]);
+      const selector = mode === 'search' ? 'div#comics-search-tag-top-row + div'
+        : 'h3:containsOwn(' + (mode === 'popular' ? '發燒漫畫' : '最新上傳') + ') ~';
+      return { rows: await entries(doc, selector), hasNextPage: mode !== 'popular' && !!await doc.selectFirst('ul.pagination a[rel=next]') };
+    },
+    async detail(path) {
+      const doc = await html(path);
+      const related = await entries(doc, 'h3:containsOwn(相關集數列表) ~');
+      const chapters = related.map(row => ({ title: row.title, url: row.url + '/1' }));
+      if (!chapters.length) chapters.push({ title: '單章節', url: path + '/1' });
+      return {
+        title: await text(doc, 'h3.title.comics-metadata-top-row'),
+        cover: src(await doc.selectFirst('div.col-md-4 img')), chapters,
+      };
+    },
+    async pages(path) {
+      const doc = await html(path);
+      const current = await doc.selectFirst('img#current-page-image');
+      const prefix = current.attr('data-prefix');
+      const ext = current.attr('data-extension');
+      const count = Number((await doc.selectFirst('.comic-show-content-nav')).attr('data-pages'));
+      if (!prefix || !Number.isInteger(count) || count < 1 || count > 10000) throw Error('Invalid gallery');
+      const gallery = path.slice(0, path.lastIndexOf('/'));
+      const detail = await html(gallery);
+      const extensions = new Map();
+      for (const link of await detail.select('a[href]')) {
+        if (!link.absUrl('href').startsWith(absolute(gallery) + '/')) continue;
+        const preview = src(await link.selectFirst('img[data-srcset]'));
+        if (preview) extensions.set(pathOf(link.attr('href')).split('/').pop(), preview.split('?')[0].split('.').pop());
+      }
+      return Array.from({ length: count }, (_, i) => prefix + (i + 1) + '.' + (extensions.get(String(i + 1)) || ext));
+    },
+  };
+}
+
+export function ikmmh({ html, request, json, cards, text, image, absolute }) {
+  return {
+    async list(mode, page, keyword) {
+      const path = { popular: '/booklists/9/' + encodeURIComponent('全部') + '/3/' + page + '.html',
+        latest: '/update/' + page + '.html', search: '/search?searchkey=' + encodeURIComponent(keyword) };
+      const { rows } = await cards(await html(path[mode]), mode);
+      return { rows, hasNextPage: mode === 'latest' ? page < 7 : mode === 'popular' && rows.length === 48 };
+    },
+    async detail(path) {
+      const doc = await html(path);
+      const route = '/api/comic/zyz/chapters?ph=1&tempid=3&zpid=' + encodeURIComponent(path.split('/')[2]) + '&page=0&line=48&orderby=desc';
+      const result = JSON.parse((await request(route)).body.replaceAll('\\,', ','));
+      return {
+        title: await text(doc, 'meta[property="og:title"]'), cover: image(await doc.selectFirst('meta[property="og:image"]')),
+        author: (await text(doc, 'meta[property="og:novel:author"]')).replaceAll('\\,', ','),
+        desc: await text(doc, '#js_desc_content'), chapters: result.length.map(c => ({ title: c.name, url: c.url })),
+      };
+    },
+    async pages(path) {
+      const [, , aid, file] = path.split('/');
+      const ctok = (await request(path)).headers['x-mk-ctok'];
+      if (!ctok) throw Error('Missing chapter token');
+      const urls = [];
+      for (;;) {
+        const body = { id: file.split('.')[0], aid, offset: String(urls.length), limit: '10', ctok };
+        const { data } = await json('/api/comic/read/pics', body, { Referer: absolute(path), 'X-Requested-With': 'XMLHttpRequest' });
+        if (!data.pic.length || !Number.isInteger(data.total) || data.total > 10000) throw Error('Invalid page batch');
+        urls.push(...data.pic.map(item => item.pic));
+        if (urls.length >= data.total) return urls;
+      }
+    },
+  };
+}
+
+export function xsnvshen({ html, text, image, attr, absolute, readerPages }) {
+  return {
+    async list(mode, page, keyword) {
+      const search = mode === 'search';
+      const route = search ? '/search?w=' + encodeURIComponent(keyword.trim())
+        : (mode === 'latest' ? '/album/new/' : '/album/') + (page > 1 ? '?p=' + page : '');
+      const doc = await html(route);
+      const rows = [];
+      for (const item of await doc.select(search ? 'ul.list_3c li' : 'ul.list > li:not([aria-hidden]) > a')) {
+        const a = search ? await item.selectFirst('.titlebox a') : item;
+        const url = a?.attr('href');
+        if (!/^\/album\/\d+$/.test(url)) continue;
+        rows.push({ url, title: search ? a.text() : await text(a, '.txtbts3'),
+          cover: image(await item.selectFirst(search ? '.picbox img' : 'img')) });
+      }
+      const options = await doc.select('#touch_page option');
+      const selected = options.findIndex(node => node.hasAttr('selected'));
+      return { rows, hasNextPage: !search && selected >= 0 && selected < options.length - 1 };
+    },
+    async detail(path) {
+      const doc = await html(path);
+      const photo = attr(await doc.selectFirst('#arcbox img[datafull]'), 'datafull');
+      return {
+        title: await text(doc, '.titlebox h1'), author: await text(doc, '.position a[href^="/girl/"]'),
+        cover: photo.replace(/^(https?:\/\/[^/]+)(\/.*)\/[^/]*$/, '$1/thumb_205x308$2/cover.jpg'),
+        chapters: [{ url: path, title: '图集' }],
+      };
+    },
+    async pages(path) {
+      const urls = [], refs = [];
+      let total = 1;
+      for (let p = 1; p <= total; p++) {
+        const url = absolute(path + (p > 1 ? '?p=' + p : ''));
+        const doc = await html(url);
+        if (p === 1) total = (await doc.select('#touch_page option')).length || 1;
+        for (const img of await doc.select('#arcbox img[datafull]')) {
+          urls.push(attr(img, 'datafull'));
+          refs.push(url);
+        }
+      }
+      return readerPages(urls, i => ({ Referer: refs[i] }));
+    },
+  };
+}
+
+export function jcomic({ html, cards, text, image, chapters }) {
+  return {
+    async list(mode, page, keyword) {
+      const route = mode === 'search' ? '/search/' + encodeURIComponent(keyword)
+        : '/cat/' + encodeURIComponent(mode === 'popular' ? '隨機' : '最近更新');
+      const result = await cards(await html(route + '/' + page), mode);
+      for (const row of result.rows) row.title = row.title.replace(/\(\d+\)/g, '').trim();
+      return result;
+    },
+    async detail(path) {
+      const doc = await html(path.replace('/page', '/eps'));
+      const title = (await text(doc, 'meta[property="og:title"], .comic-title, h1, title')).replace(/\(\d+\)/g, '').trim();
+      return {
+        title, cover: image(await doc.selectFirst('.col-md-6:nth-child(1) img')),
+        chapters: path.includes('/page') ? [{ title, url: path }] : (await chapters(doc)).reverse(),
+      };
+    },
+    async pages(path) {
+      const doc = await html(path);
+      return Promise.all((await doc.select('.comic-thumb')).map(img => {
+        const data = img.attr('data-locked');
+        if (!data) return image(img);
+        const encoded = data.replace(/^JCOMIC_TRAP_/, '').split('').reverse().join('');
+        return cadence.crypto.base64Decode(encoded.padEnd(Math.ceil(encoded.length / 4) * 4, '='));
+      }));
+    },
+  };
+}
+
+export function toptoon({ html, json, request, text, image, images, attr }) {
+  return {
+    async list(mode, page, keyword) {
+      const ranked = mode === 'popular';
+      const { body } = await request(ranked ? '/ranking' : '/search');
+      const url = body.match(/jsonFileUrl\s*[:=]\s*\[?\s*["']([^"']+)/)[1].replaceAll('\\/', '/');
+      const index = await json(url);
+      const adult = await cadence.storage.get('showR18Default') === true;
+      const entries = ranked ? (adult ? index.adult : index.normal || index.general) : Object.values(index);
+      if (!Array.isArray(entries)) throw Error('Missing ranking');
+      if (mode === 'latest') entries.sort((a, b) => String(b.lastUpdated?.pubDate || '').localeCompare(a.lastUpdated?.pubDate || ''));
+      const rows = [];
+      for (const item of entries) {
+        const { meta, thumbnail } = item;
+        if (!adult && (item.adult || meta.adult || meta.isAdult)) continue;
+        if (mode === 'search' && ![meta.title, meta.author?.authorString].some(s => s?.toLowerCase().includes(keyword.toLowerCase()))) continue;
+        const src = [thumbnail.standard].flat()[0];
+        rows.push({ url: '/comic/epList/' + item.id, title: meta.title,
+          cover: /^https?:\/\//.test(src) ? src : 'https://tw-contents-image.toptoon.net/' + src.replace(/^\//, '') });
+      }
+      return { rows, hasNextPage: false };
+    },
+    async detail(path) {
+      const doc = await html(path);
+      const chapters = [];
+      for (const ep of await doc.select('section.episode_area ul.list_area li.episodeBox')) {
+        const locked = await ep.selectFirst('button.coin, button.gift, button.waitFree');
+        const title = await text(ep, 'div.title') + ' ' + await text(ep, 'div.subTitle');
+        chapters.push({ url: attr(await ep.selectFirst('a'), 'href'), title: (locked ? '🔒 ' : '') + title });
+      }
+      return {
+        title: await text(doc, 'section.infoContent div.title'), cover: image(await doc.selectFirst('div.comicThumb img')),
+        desc: await text(doc, 'div.comic_story div.desc'), author: (await text(doc, 'section.infoContent div.etc')).split('|')[0],
+        chapters,
+      };
+    },
+    async pages(path) { return images(await html(path)); },
+  };
+}
+
+export function acgn({ base, html, request, cards, details, images }) {
+  const cx = '008124722090293425135:k7bx4juliog';
+  const cse = 'https://cse.google.com/cse';
+  const encode = encodeURIComponent;
+  const cursors = new Map();
+  return {
+    async list(mode, page, keyword) {
+      if (mode !== 'search' || !keyword.trim()) return { ...await cards(await html(base), mode), hasNextPage: false };
+      const ref = base + '/searchcse?q=' + encode(keyword);
+      const script = async url => (await request(url, undefined, { Referer: ref })).body;
+      const config = await script(cse + '.js?cx=' + encode(cx));
+      const version = config.match(/"cselibVersion":\s*"([^"]+)"/)[1];
+      const token = config.match(/"cse_token":\s*"([^"]+)"/)[1];
+      const exp = JSON.parse(config.match(/"exp":\s*(\[[^\]]*])/)[1]).join(',');
+      let start = cursors.get(ref + ':' + page) ?? (page - 1) * 20;
+      for (;;) {
+        const url = cse + '/element/v1?rsz=filtered_cse&num=20&hl=zh-TW&source=gcsc' + (start ? '&start=' + start : '')
+          + '&cselibv=' + encode(version) + '&cx=' + encode(cx) + '&q=' + encode(keyword) + '&cse_tok=' + encode(token)
+          + '&sort=&exp=' + encode(exp) + '&callback=google.search.cse.api1&rurl=' + encode(ref);
+        const payload = (await script(url)).match(/google\.search\.cse\.api1\(([\s\S]*)\)\s*;?\s*$/);
+        if (!payload) throw Error('Invalid search response');
+        const result = JSON.parse(payload[1]);
+        if (result.error) throw Error('Search refused');
+        const rows = [];
+        for (const item of result.results || []) {
+          const meta = item.richSnippet?.metatags;
+          if (!item.unescapedUrl.startsWith(base + '/manhua-') || !meta?.ogTitle) continue;
+          rows.push({ url: item.unescapedUrl, title: meta.ogTitle.match(/《(.*?)》/)?.[1] || meta.ogTitle, cover: meta.ogImage });
+        }
+        const next = result.cursor?.pages.map(p => Number(p.start)).find(n => n > start);
+        if (rows.length || !next) {
+          if (next) cursors.set(ref + ':' + (page + 1), next);
+          return { rows, hasNextPage: !!next };
+        }
+        start = next;
+      }
+    },
+    async detail(path) {
+      const result = await details(await html(path), path);
+      result.chapters.sort((a, b) => Number(b.url.match(/view-(\d+)/)[1]) - Number(a.url.match(/view-(\d+)/)[1]));
+      return result;
+    },
+    async pages(path) { return images(await html(path)); },
+  };
+}
