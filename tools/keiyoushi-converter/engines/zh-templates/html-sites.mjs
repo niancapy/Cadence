@@ -1,4 +1,8 @@
-export function manhuagui({ base, html, cards, text, image }) {
+export function manhuagui({ base, html, cards, text, image, headers: defaults }) {
+  // Static extraction also sees the conditional adult cookie. Only storage can opt in.
+  for (const name of Object.keys(defaults)) {
+    if (name.toLowerCase() === 'cookie') delete defaults[name];
+  }
   async function options() {
     return await cadence.storage.get('showR18Default') === true ? { Cookie: 'isAdult=1' } : {};
   }

@@ -6,7 +6,7 @@ import { buildRepo } from '../../cli.mjs';
 // The Flutter test owns the temporary directory and serves the unmodified output.
 const [, , root, baseUrl] = process.argv;
 const dated = 'override val chapterDateFormat = SimpleDateFormat("dd/MM/yyyy")';
-const sites = [
+const sites = process.argv[4] === 'v11' ? (await import('./v11.mjs')).sites : [
   ['en', 'madara', 'madara', dated],
   ['en', 'mangathemesia', 'mangathemesia', dated],
   ['zh', 'mccms', 'mccms', 'class Site : MCCMS() { val api = listOf("/api/data/pic?cid=", "/api/data/comicinfo?cid=") }'],

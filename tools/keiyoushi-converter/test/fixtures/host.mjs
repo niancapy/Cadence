@@ -5,10 +5,14 @@ import { createHash, createHmac, createCipheriv, createDecipheriv, pbkdf2Sync } 
 import { gunzipSync, inflateRawSync } from 'node:zlib';
 
 function bytes(value, encoding = 'utf8', max = 2097152) {
-  if (typeof value !== 'string' || !['utf8', 'hex', 'base64', 'base64url'].includes(encoding) ||
+  if (typeof value !== 'string' || !['utf8', 'hex', 'base64'].includes(encoding) ||
       (encoding === 'hex' && (value.length % 2 || /[^a-f0-9]/i.test(value))) ||
-      (encoding.startsWith('base64') && (!/^[\w+/-]*={0,2}$/.test(value) || value.length % 4 === 1))) throw Error('Invalid encoding');
+      (encoding === 'base64' && !/^[A-Za-z0-9+/]*={0,2}$/.test(value))) throw Error('Invalid encoding');
   const result = Buffer.from(value, encoding);
+  if (encoding === 'base64') {
+    const canonical = result.toString('base64');
+    if (value !== canonical && value !== canonical.replace(/=+$/, '')) throw Error('Invalid base64');
+  }
   if (result.length > max) throw Error('Input too large');
   return result;
 }
@@ -20,59 +24,83 @@ function output(data, encoding = 'utf8') {
 }
 
 function aes(opts, encrypt) {
-  const { cipher, keyEncoding, ivEncoding, padding, tag, aad } = opts;
-  const key = bytes(opts.key, keyEncoding);
+  const { cipher, keyEncoding, ivEncoding, tag, aad, inputEncoding = encrypt ? 'utf8' : 'base64',
+    outputEncoding = encrypt ? 'base64' : 'utf8' } = opts;
+  const blocks = cipher === 'CBC' || cipher === 'ECB';
+  const { padding = blocks ? 'pkcs7' : 'none' } = opts;
+  const key = bytes(opts.key, keyEncoding, 32);
   const iv = cipher === 'ECB' ? null : bytes(opts.iv, ivEncoding);
   if (!['CBC', 'ECB', 'GCM', 'CTR'].includes(cipher) || ![16, 24, 32].includes(key.length) ||
-      (iv && iv.length !== (cipher === 'GCM' ? 12 : 16)) || ![undefined, 'pkcs7', 'none'].includes(padding)) throw Error('Invalid AES options');
+      (iv && iv.length !== (cipher === 'GCM' ? 12 : 16)) ||
+      (cipher === 'ECB' && ('iv' in opts || 'ivEncoding' in opts)) ||
+      (padding !== 'none' && !(blocks && padding === 'pkcs7')) ||
+      ('tag' in opts && (cipher !== 'GCM' || encrypt)) || ('aad' in opts && cipher !== 'GCM') ||
+      !['base64', 'hex'].includes(encrypt ? outputEncoding : inputEncoding)) throw Error('Invalid AES options');
   const mode = 'aes-' + key.length * 8 + '-' + cipher.toLowerCase();
   const transform = encrypt ? createCipheriv(mode, key, iv) : createDecipheriv(mode, key, iv);
   transform.setAutoPadding(padding !== 'none');
-  let data = bytes(encrypt ? opts.plaintext : opts.ciphertext, opts.inputEncoding || (encrypt ? 'utf8' : 'base64'));
+  const appended = cipher === 'GCM' && !encrypt && !('tag' in opts);
+  let data = bytes(encrypt ? opts.plaintext : opts.ciphertext, inputEncoding, appended ? 2097168 : 2097152);
   if (cipher === 'GCM') {
-    if (aad) transform.setAAD(bytes(aad));
+    if ('aad' in opts) transform.setAAD(bytes(aad, inputEncoding));
     if (!encrypt) {
-      const authTag = tag ? bytes(tag, opts.inputEncoding || 'base64') : data.subarray(-16);
+      const authTag = appended ? data.subarray(-16) : bytes(tag, inputEncoding, 16);
       if (authTag.length !== 16) throw Error('Invalid tag');
       transform.setAuthTag(authTag);
-      if (!tag) data = data.subarray(0, -16);
+      if (appended) data = data.subarray(0, -16);
     }
   }
   const chunks = [transform.update(data), transform.final()];
   if (encrypt && cipher === 'GCM') chunks.push(transform.getAuthTag());
-  return output(Buffer.concat(chunks), opts.outputEncoding || (encrypt ? 'base64' : 'utf8'));
+  return output(Buffer.concat(chunks), outputEncoding);
 }
 
-export const crypto = {
-  md5: async value => createHash('md5').update(bytes(value)).digest('hex'),
-  sha1: async value => createHash('sha1').update(bytes(value)).digest('hex'),
-  sha256: async value => createHash('sha256').update(bytes(value)).digest('hex'),
-  hmacSha1: async (key, value) => createHmac('sha1', bytes(key)).update(bytes(value)).digest('hex'),
-  hmacSha256: async (key, value) => createHmac('sha256', bytes(key)).update(bytes(value)).digest('hex'),
-  hexEncode: async value => bytes(value).toString('hex'),
-  hexDecode: async value => output(bytes(value, 'hex')),
-  base64Encode: async value => bytes(value).toString('base64'),
-  aesDecrypt: async opts => aes(opts, false),
-  aesEncrypt: async opts => aes(opts, true),
-  async pbkdf2({ password, salt, saltEncoding, iterations, keyLength, hash = 'sha256' }) {
+function decodeBase64(value) {
+  return output(bytes(decodeURIComponent(value).replaceAll('-', '+').replaceAll('_', '/'), 'base64', Infinity));
+}
+
+const primitives = {
+  md5: value => createHash('md5').update(bytes(value, 'utf8', Infinity)).digest('hex'),
+  sha1: value => createHash('sha1').update(bytes(value)).digest('hex'),
+  sha256: value => createHash('sha256').update(bytes(value, 'utf8', Infinity)).digest('hex'),
+  hmacSha1: (key, value) => createHmac('sha1', bytes(key)).update(bytes(value)).digest('hex'),
+  hmacSha256: (key, value) => createHmac('sha256', bytes(key, 'utf8', Infinity)).update(bytes(value, 'utf8', Infinity)).digest('hex'),
+  hexEncode: value => bytes(value).toString('hex'),
+  hexDecode: value => output(bytes(value, 'hex')),
+  base64Encode: value => bytes(value, 'utf8', Infinity).toString('base64'),
+  aesDecrypt: opts => aes(opts, false),
+  aesEncrypt: opts => aes(opts, true),
+  pbkdf2({ password, salt, saltEncoding, iterations, keyLength, hash = 'sha256' }) {
     if (!Number.isInteger(iterations) || iterations < 1 || iterations > 200000 || !Number.isInteger(keyLength) ||
         keyLength < 1 || keyLength > 64 || !['sha256', 'sha1'].includes(hash)) throw Error('Invalid PBKDF2 options');
     return pbkdf2Sync(bytes(password), bytes(salt, saltEncoding, 1024), iterations, keyLength, hash).toString('hex');
   },
-  async xorBytes({ data, dataEncoding = 'base64', key, keyEncoding, outputEncoding }) {
+  xorBytes({ data, dataEncoding = 'base64', key, keyEncoding, outputEncoding }) {
     const raw = bytes(data, dataEncoding);
     const mask = bytes(key, keyEncoding);
     if (!mask.length) throw Error('Empty XOR key');
     return output(raw.map((byte, i) => byte ^ mask[i % mask.length]), outputEncoding);
   },
-  async gunzip({ data, inputEncoding = 'base64', rawDeflate, outputEncoding }) {
+  gunzip({ data, inputEncoding = 'base64', rawDeflate = false, outputEncoding = 'utf8' }) {
+    if (typeof rawDeflate !== 'boolean' || !['base64', 'hex'].includes(inputEncoding) ||
+        !['base64', 'utf8'].includes(outputEncoding)) throw Error('Invalid gunzip options');
     const unzip = rawDeflate ? inflateRawSync : gunzipSync;
     return output(unzip(bytes(data, inputEncoding), { maxOutputLength: 4194304 }), outputEncoding);
   },
-  base64UrlEncode: value => Buffer.from(value).toString('base64url'),
-  base64UrlDecode: value => Buffer.from(value, 'base64url').toString('utf8'),
-  base64Decode: value => Buffer.from(value, 'base64').toString('utf8'),
+  base64UrlEncode: value => bytes(value, 'utf8', Infinity).toString('base64url'),
+  base64UrlDecode: decodeBase64,
+  base64Decode: decodeBase64,
 };
+
+export const crypto = Object.fromEntries(Object.entries(primitives).map(([name, run]) => [
+  name, async (...args) => {
+    try {
+      return await run(...args);
+    } catch {
+      throw Error('crypto.' + name + ' failed (FormatException)');
+    }
+  },
+]));
 
 // Fixture DOM snapshots are keyed by the exact selectors requested through cadence.html.
 export function node(markup, base, children = {}) {
@@ -138,7 +166,7 @@ export async function exercise(script, respond, documents = {}, keyword = '龙 &
     else assert.match(page.url, new RegExp('/' + (i + 1) + '\\.jpg$'));
     assert.ok(Object.keys(page.httpHeaders).length);
   }
-  await assert.rejects(host.getDetail('k1:' + crypto.base64UrlEncode('//evil.test/')));
+  await assert.rejects(host.getDetail('k1:' + await crypto.base64UrlEncode('//evil.test/')));
   return { calls, pages, host };
 }
 

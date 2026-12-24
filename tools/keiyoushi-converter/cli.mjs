@@ -11,9 +11,7 @@ import { verifyPlugin } from './lib/verifier.mjs';
 import { multisrc } from './engines/multisrc/index.mjs';
 import { transpile, extractHeaders } from './engines/declarative-transpiler.mjs';
 import { render } from './engines/runtime.mjs';
-
-const zhModule = new URL('./engines/zh-templates/index.mjs', import.meta.url);
-const zh = existsSync(zhModule) ? await import(zhModule) : null;
+import { tryConvertZhTemplate } from './engines/zh-templates/index.mjs';
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url)));
 const indexUrl = 'https://github.com/keiyoushi/extensions/raw/repo/index.pb';
@@ -30,7 +28,7 @@ function summary(rows) {
   const zh = rows.filter(row => row.dir.startsWith('src/zh/'));
   return {
     scannedPackages: packages(rows), scannedSources: rows.length, passed: passed.length, passedPackages: packages(passed),
-    tier1: passed.filter(row => row.tier === 'multisrc').length, tier2: passed.filter(row => row.tier === 'declarative').length,
+    tier1: passed.filter(row => row.tier === 'multisrc').length, tier2: passed.filter(row => row.tier === 'transpiled').length,
     tierZh: passed.filter(row => row.tier === 'zh-template').length,
     zh: coverage(row => row.lang === 'zh'), chinese: coverage(row => /^zh(?:-|$)/.test(row.lang)),
     zhPackages: { passed: packages(zh.filter(row => row.status === 'passed')), total: packages(zh) },
@@ -46,12 +44,12 @@ function markdown({ commit, stats, rows }) {
   return [
     '# Keiyoushi → Cadence Spec v2', '', 'Upstream ' + commit, '',
     'Scanned ' + stats.scannedPackages + ' packages and ' + stats.scannedSources + ' sources.',
-    'Passed ' + stats.passed + ' plugins across ' + stats.passedPackages + ' packages. Tier 1 ' + stats.tier1 + ', Tier 2 ' + stats.tier2 + ', zh-template ' + stats.tierZh + '.',
+    'Passed ' + stats.passed + ' plugins across ' + stats.passedPackages + ' packages. Tier 1 multisrc ' + stats.tier1 + ', Tier 2 transpiled ' + stats.tier2 + ', zh-template ' + stats.tierZh + '.',
     'zh ' + fraction(stats.zh) + ', zh including variants ' + fraction(stats.chinese) + ', src/zh packages ' + fraction(stats.zhPackages) + '.',
     '', 'Pass means syntax, VM load, manifest, exports and digest checks. Website compatibility requires per-site testing.', '',
     ...['themes', 'blockedPackages', 'blocked', 'manual'].flatMap(key => ['| ' + key + ' | Count |', '| --- | ---: |', table(stats[key]), '']),
-    '## Source diagnostics', '', '| Module | Language | Source ID | Theme | Status | Reason | Location |', '| --- | --- | --- | --- | --- | --- | --- |',
-    ...rows.map(row => '| ' + [row.dir, row.lang, row.sourceId, row.theme, row.status, row.reason, row.path ? row.path + ':' + row.line : row.dir].join(' | ') + ' |'), '',
+    '## Source diagnostics', '', '| Module | Language | Source ID | Theme | Tier | Status | Reason | Location |', '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    ...rows.map(row => '| ' + [row.dir, row.lang, row.sourceId, row.theme, row.tier, row.status, row.reason, row.path ? row.path + ':' + row.line : row.dir].join(' | ') + ' |'), '',
   ].join('\n');
 }
 
@@ -76,7 +74,7 @@ function convertSite(site, ext, source, commit) {
   const baseUrl = (source.baseUrl || definition?.baseUrl || gradle.baseUrl || '').replace(/\/$/, '');
   const resolved = { ...source, baseUrl };
   let profile = site.theme ? multisrc(site, resolved) : transpile(site, resolved);
-  if (profile.reason && zh) profile = zh.zhTemplate(site, resolved) ?? profile;
+  if (profile.reason) profile = tryConvertZhTemplate({ site, source: resolved }) ?? profile;
   if (profile.reason) return profile;
   const { config } = profile;
   const mirrors = definition?.mirrors.filter(url => url !== baseUrl);
@@ -92,7 +90,7 @@ function convertSite(site, ext, source, commit) {
   const removed = [...code.matchAll(/\bremoveHeader\("([\w-]+)"\)/g)].map(m => m[1]);
   if (removed.length) config.removeHeaders = removed;
   const script = render(manifest, profile);
-  return { script, entry: verifyPlugin(script), tier: profile.tier || (theme ? 'multisrc' : 'declarative') };
+  return { script, entry: verifyPlugin(script), tier: profile.tier || (theme ? 'multisrc' : 'transpiled') };
 }
 
 export function buildRepo({ root, index, out, commit, langs }) {

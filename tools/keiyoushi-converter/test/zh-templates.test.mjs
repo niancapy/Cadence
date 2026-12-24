@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { createCipheriv, createDecipheriv, createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { createCipheriv, createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { Script } from 'node:vm';
 import { fixtureMatcher } from '../../../scripts/schema-fixture.mjs';
@@ -30,23 +30,6 @@ function params(value) {
   return "params = '" + Buffer.concat([iv, encrypt(value, iv)]).toString('base64').replaceAll('/', '\\/') + "'";
 }
 
-const sdkCrypto = {
-  ...crypto,
-  async md5(value) {
-    return createHash('md5').update(value).digest('hex');
-  },
-  async xorBytes(options) {
-    const { data, ...rest } = options;
-    assert.deepEqual(rest, { dataEncoding: 'base64', key: '00', keyEncoding: 'hex', outputEncoding: 'hex' });
-    return Buffer.from(data, 'base64').toString('hex');
-  },
-  async aesDecrypt(opts) {
-    assert.equal(opts.cipher, 'CBC');
-    const decipher = createDecipheriv('aes-128-cbc', opts.key, Buffer.from(opts.iv, opts.ivEncoding));
-    return Buffer.concat([decipher.update(Buffer.from(opts.ciphertext, opts.inputEncoding)), decipher.final()]).toString();
-  },
-};
-
 // Exact CSS snapshots follow the converter's host fixture. Reject unregistered document and HTTP routes.
 function node(label = '', attrs = {}, children = {}) {
   return {
@@ -69,24 +52,8 @@ function fixture(slug, base, routes, options = {}) {
   fixtures[slug] = { base: 'https://' + base, routes, images: pages, ...options };
 }
 
-// B1 supplies these three functions during integration. On the standalone B2 branch only, model the
-// frozen input/output contract with the same literal samples used by the real decoder tests.
 const packed = (source, dictionary = "'x'.split('|')") => "function(p,a,c,k,e,d){}('" + source + "',62,1," + dictionary + ')';
 const nuxt = data => doc({ script: node('window.__NUXT__=(function(a){return {data:[a]}}(' + JSON.stringify(data) + '));') });
-const codecs = existsSync(new URL('../engines/codecs.mjs', import.meta.url)) ? {} : {
-  unpackPackedJs(source) {
-    const match = source.match(/function\(p,a,c,k,e,d\)\{\}\('([^']+)',62,1,'x'\.split\('\|'\)\)/);
-    assert.ok(match);
-    return match[1];
-  },
-  lzDecompressBase64(value) {
-    assert.equal(value, 'B5A=');
-    return 'x';
-  },
-  parseNuxtIife(script) {
-    return { data: [JSON.parse(script.match(/return \{data:\[a\]\}\}\((.*)\)\);/)[1])] };
-  },
-};
 
 for (const copy of [true, false]) {
   const api = copy ? 'https://api.copy4000.com/api/v3/' : 'https://api.manga2026.xyz/api/v3/';
@@ -320,7 +287,7 @@ function load(slug, fixture, adult = false) {
     if (slug === 'iqiyi') {
       const { pathname, search } = new URL(url);
       assert.match(search, /&qiyiId=[\da-f]{32}&timeStamp=\d+&srcPlatform=15&appVer=3.0.0&agentVersion=h5&agentType=115$/);
-      assert.equal(headers.md5, await sdkCrypto.md5(pathname + search.slice(1) + key));
+      assert.equal(headers.md5, createHash('md5').update(pathname + search.slice(1) + key).digest('hex'));
       route = route.split('&qiyiId=')[0];
     }
     if (slug === 'kaobeimanhua' && route.startsWith('https://api.copy4000.com/')) {
@@ -336,8 +303,8 @@ function load(slug, fixture, adult = false) {
     if (result.select) documents.set(url, result);
     return { status: 200, url, body: result.select ? url : typeof result === 'string' ? result : JSON.stringify(result) };
   }
-  const host = { ...codecs, cadence: {
-    crypto: sdkCrypto, storage: { get: async () => adult },
+  const host = { cadence: {
+    crypto, storage: { get: async () => adult },
     http: { get: request, post: (url, body, options) => request(url, options, body) },
     html: { parse: async id => {
       assert.ok(documents.has(id), 'Missing document ' + id);
@@ -391,7 +358,7 @@ for (const [slug, fixture] of Object.entries(fixtures)) {
     assert.equal(detail.chapters.length, fixture.chapters ?? 1);
     const chapter = detail.chapters[0];
     assert.equal(chapter.index, 0);
-    if (slug === 'mangabz') assert.equal(crypto.base64UrlDecode(chapter.chapter_id.slice(3)), '/m2/');
+    if (slug === 'mangabz') assert.equal(await crypto.base64UrlDecode(chapter.chapter_id.slice(3)), '/m2/');
     assert.match(chapter.chapter_id, /^k1:[\w-]+$/);
     assert.ok(chapter.title && plain({ $ref: '#/$defs/PlainText' }, chapter.title));
     const result = await host.getChapterPages(id, chapter.chapter_id);
@@ -454,7 +421,7 @@ test('reject foreign paths, signed labels, corrupted AES and cross-origin reader
     await assert.rejects(host.getPopular(2), error);
   }
   for (const [slug, body, error] of [
-    ['manwame', "params = 'AA=='", /invalid initialization vector/i],
+    ['manwame', "params = 'AA=='", /^Error: crypto\.aesDecrypt failed \(FormatException\)$/],
     ['mh1234', 'location.replace("https://evil.test/reader")', /Foreign logical path/],
   ]) {
     const entry = fixtures[slug];

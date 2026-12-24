@@ -149,7 +149,7 @@ test('k1 logical paths reject cross-site, traversal, signed and malformed coordi
   assert.equal(await encodeKey('/manga/one-piece/'), 'k1:L21hbmdhL29uZS1waWVjZS8');
   assert.equal(await decodeKey(await encodeKey('/漫画/1?p=2')), '/漫画/1?p=2');
   for (const path of ['https://evil', '//evil', '/a//b', '/a\r\nb', '/../bad', '/%2e%2e/evil', '/%252fhost', '/\\evil', '/c?token=x']) {
-    await assert.rejects(decodeKey('k1:' + crypto.base64UrlEncode(path)));
+    await assert.rejects(decodeKey('k1:' + await crypto.base64UrlEncode(path)));
   }
 });
 
@@ -335,33 +335,7 @@ test('FormBody keeps arbitrary characters and computes the zero-based offset', a
   assert.equal(calls[1].options.headers['Content-Type'], 'application/x-www-form-urlencoded');
 });
 
-const hybrid = `class Hybrid : KeiSource() {
-  override suspend fun getPopularMangaList(page: Int) = getCards(client.get("$baseUrl/popular").asJsoup())
-  private fun getCards(doc: Document) = doc.toCards()
-  private fun Document.toCards() = select(
-    "article"
-  ).map { it.toSManga() }
-  private fun Element.toSManga() = SManga.create().apply { title = selectFirst("a.title")!!.text() }
-  override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
-    val u = baseUrl.toHttpUrl().newBuilder().addPathSegment("search").addQueryParameter("q", query).build()
-    val dto = client.get(u).parseAs<Search>()
-    return MangasPage(dto.data.hit.map { book -> SManga.create().apply {
-      title = book.name
-      url = "/book/" + book.slug
-    } }, false)
-  }
-  override suspend fun getMangaUpdate(manga: SManga) {
-    val doc = client.get(baseUrl + manga.url).asJsoup()
-    return SMangaUpdate(doc.toDetails(), doc.toSChapters())
-  }
-  private fun Document.toDetails() = SManga.create().apply { title = selectFirst("h1")!!.text() }
-  private fun Document.toSChapters() = select(".chapter").map { it.toChapter() }
-  override suspend fun getPageList(chapter: SChapter) = client.get(baseUrl + chapter.url).asJsoup()
-    .select(
-      "img.page"
-    )
-    .mapIndexed { index, img -> Page(index, imageUrl = img.absUrl("data-original").ifEmpty { img.absUrl("data-file") }) }
-}`;
+const hybrid = fixture('hybrid');
 const hybridDocs = () => snapshots(base, { ...scenarios.parsed, title: 'h1', link: 'a[href]' });
 
 test('JSON search and HTML details follow two helpers, multiline selectors and attribute fallbacks', async t => {
@@ -481,11 +455,24 @@ test('v2.1 crypto host covers codecs, authentication, limits and binary IVs', as
   await assert.rejects(crypto.pbkdf2({ password: '', salt: '', keyLength: 32, iterations: 200001 }));
   await assert.rejects(crypto.gunzip({ data: gzipSync(Buffer.alloc(4194305)).toString('base64') }));
   for (const cipher of ['CBC', 'CTR', 'ECB', 'GCM']) {
-    const opts = { cipher, key: '0123456789abcdef', iv: cipher === 'GCM' ? 'abcdefghijkl' : 'abcdefghijklmnop' };
+    const opts = { cipher, key: '0123456789abcdef' };
+    if (cipher !== 'ECB') opts.iv = cipher === 'GCM' ? 'abcdefghijkl' : 'abcdefghijklmnop';
     const ciphertext = await crypto.aesEncrypt({ ...opts, plaintext: '龙' });
     assert.equal(await crypto.aesDecrypt({ ...opts, ciphertext }), '龙');
     if (cipher === 'GCM') await assert.rejects(crypto.aesDecrypt({ ...opts, ciphertext, tag: Buffer.alloc(16).toString('base64') }));
   }
+  const gcm = { cipher: 'GCM', key: '0123456789abcdef', iv: 'abcdefghijkl' };
+  const ciphertext = await crypto.aesEncrypt({ ...gcm, plaintext: '文', aad: 'meta', outputEncoding: 'hex' });
+  assert.equal(await crypto.aesDecrypt({ ...gcm, ciphertext: ciphertext.slice(0, -32), tag: ciphertext.slice(-32),
+    inputEncoding: 'hex', aad: '6d657461' }), '文');
+  for (const opts of [{ cipher: 'ECB' }, { padding: 'pkcs7' }, { tag: '' }, { outputEncoding: 'utf8' },
+    { cipher: 'CTR', iv: '0123456789abcdef', aad: 'meta' }]) {
+    await assert.rejects(crypto.aesEncrypt({ ...gcm, plaintext: '文', ...opts }),
+      { message: 'crypto.aesEncrypt failed (FormatException)' });
+  }
+  await assert.rejects(crypto.gunzip({ data: gzipSync('x').toString('base64'), rawDeflate: 0 }));
+  await assert.rejects(crypto.xorBytes({ data: '_w==', key: 'a', outputEncoding: 'hex' }));
+  await assert.rejects(crypto.base64UrlDecode('_w'));
 });
 
 test('hentaihand anonymous REST uses language IDs and rejects unsafe display text', async t => {
@@ -625,7 +612,7 @@ test('Aurora JSON page data decodes URL-safe Base64 and XOR', async t => {
   const { script } = convert(t, { aurora: ['aurora', ''] });
   const book = { title: 'Story', type: 'book', slug: '1', chapters: [{ id: '2', number: 2 }] };
   const pages = await Promise.all(['/1.jpg', '/2.jpg'].map(async data => ({
-    url: crypto.base64UrlEncode(await crypto.xorBytes({ key: 'demo', data, dataEncoding: 'utf8', outputEncoding: 'base64' })),
+    url: await crypto.base64UrlEncode(await crypto.xorBytes({ key: 'demo', data, dataEncoding: 'utf8', outputEncoding: 'base64' })),
   })));
   await exercise(script('kei.en.aurora'), url => {
     if (url.pathname === '/book/1') return book;
@@ -730,7 +717,7 @@ test('chapter ranges replay the original form on the same origin only', async t 
   }, docs);
   assert.deepEqual({ ...calls[3].body }, { state: 'a&amp;', __EVENTTARGET: 'group2' });
   docs.detail = form('https://other.example/submit');
-  await assert.rejects(host.getDetail('k1:' + crypto.base64UrlEncode('/book/1')), /Foreign logical path/);
+  await assert.rejects(host.getDetail('k1:' + await crypto.base64UrlEncode('/book/1')), /Foreign logical path/);
   assert.equal(calls.at(-1).url, base + '/book/1');
 });
 

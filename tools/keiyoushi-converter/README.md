@@ -29,8 +29,9 @@ node tools/keiyoushi-converter/cli.mjs --index-pb ./index.pb --source-dir ./exte
 
 `conversion-report.json` 记录每个源的结果、上游目录、语言、源 ID、主题和诊断位置。`conversion-report.md` 给出相同批次的可读摘要。统计按源拆分，`passedPackages` 为至少有一个源通过的扩展包数。中文分别统计 `zh`、包含变体的 `zh-*` 和源码目录 `src/zh/`。阻塞计数按首次命中原因归类。
 
-- Tier 1 复用 HTML、Blogger Feed、JSON API 和 SvelteKit 模板。主题配置集中在 `engines/multisrc/index.mjs`。支持 Madara、MangaThemesia、ZeistManga、MangaCatalog、Keyoapp、GalleryAdults、YiiManga、FoolSlide、PizzaReader、WPComics、ZinMangaArt、Masonry、YiiMadara、CrunchyScanSt、UzayManga、MCCMS、SinMH、GoDa、DM5、Manga18、FMReader、MMRCMS、HeanCMS、Liliana。模板按子类的字面量参数调整选择器、目录、章节端点、日期和请求头。DM5 仅支持直接提供图片的阅读页。
-- Tier 2 静态分析声明式请求、选择器、字段映射和简单表单，另按源码中的路由和 DTO 特征识别多语言 API。动态 Kotlin、任意拦截器或无法解析的自定义逻辑会进入人工适配清单。
-- 原生图像重排、DRM、WebView、JNI 和二进制解密进入阻塞清单。示例包括当前上游的 GigaViewer、MangaBox、MangaHub 和 MMLook。MCCMS 按实际加密配置判断，Madara 按站点调用 WebView 的位置判断。
+- Tier 1（`multisrc`）复用 [主题配置](engines/multisrc/index.mjs)，按子类字面量和白名单覆写调整请求、选择器及章节映射。MCCMS、MMLook 等模板可解码受支持的文本页表。
+- Tier 2（`transpiled`，旧报告为 `declarative`）静态提取声明式路由、`HttpUrl.Builder`、表单及 JSON 请求体，允许列表、详情和页表分别使用 JSON 或 HTML。无法可靠映射的动态 Kotlin 逻辑进入人工适配清单。
+- 通用转换未命中时，按源码目录、源语言和站点标识匹配 [18 个中文模板](engines/zh-templates/index.mjs)（`zh-template`）。漫画柜的成人 Cookie 仅在该扩展的 `showR18Default` 为布尔值 `true` 时发送。
+- 三类产物共用请求头过滤、逻辑键校验和脚本验证。原生图像重排、图片解密、DRM、WebView 和反爬挑战等阻塞项在模板匹配前排除。[Flutter 回环测试](../../client/test/e2e_converter_v11_quickjs_test.dart)验证懒安装、摘要校验、真实 QuickJS 解码及撤权。
 - 校验器用 `vm.Script` 解析脚本，禁用动态代码生成并限时加载，检查异步导出与清单，按原始字节生成摘要。仅对本工具生成或已审阅的脚本使用该检查器。Node VM 适合契约测试，执行不受信任的外来脚本需要额外的进程隔离。
 - 通过表示满足静态与加载契约。离线测试覆盖代表性 HTML 快照和 JSON 响应、路径防护、请求头与篡改拒绝。真实站点的可用性还受网页变更、区域、授权和反爬限制影响。
