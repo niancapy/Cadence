@@ -1,5 +1,7 @@
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/comic/comic_disk_image_cache.dart';
 import '../../core/comic/comic_models.dart';
 import '../../core/comic/local_comic_controller.dart';
 import '../../core/plugin/comic_demo.dart';
@@ -30,9 +32,11 @@ Future<void> initializeComicDemo(PluginHubController plugins) async {
   if (!await prefs.setBool(key, true)) throw StateError('漫画演示源初始化记录保存失败');
 }
 
-LocalComicController createLocalComic(PluginRepositoryService repository) =>
+LocalComicController createLocalComic(PluginRepositoryService repository,
+        {ComicDiskImageCache? disk}) =>
     LocalComicController(
       store: LocalComicStore(),
+      disk: disk,
       registrations: repository,
       registrationGeneration: (book) =>
           repository.registrationGeneration(book.repoUrl, book.pluginId),
@@ -41,12 +45,13 @@ LocalComicController createLocalComic(PluginRepositoryService repository) =>
             repoUrl: media.book.repoUrl, pluginId: media.book.pluginId);
         return true;
       },
-      loadPages: (media) async {
+      loadPages: (media, {CancelToken? cancelToken}) async {
         final pages = await repository.resolveComicChapterPages(
           repoUrl: media.book.repoUrl,
           pluginId: media.book.pluginId,
           comicId: media.book.mediaId,
           chapterId: media.position.chapterId,
+          cancelToken: cancelToken,
         );
         return [
           for (final page in pages)
