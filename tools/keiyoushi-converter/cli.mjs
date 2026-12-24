@@ -6,7 +6,8 @@ import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { fixtureMatcher } from '../../scripts/schema-fixture.mjs';
 import { parseIndexPb } from './lib/index-pb.mjs';
-import { scanSources } from './lib/source-scanner.mjs';
+import { restProfile } from './engines/rest.mjs';
+import { scanSources, imageBlock } from './lib/source-scanner.mjs';
 import { verifyPlugin } from './lib/verifier.mjs';
 import { multisrc } from './engines/multisrc/index.mjs';
 import { transpile, extractHeaders } from './engines/declarative-transpiler.mjs';
@@ -29,6 +30,7 @@ function summary(rows) {
   return {
     scannedPackages: packages(rows), scannedSources: rows.length, passed: passed.length, passedPackages: packages(passed),
     tier1: passed.filter(row => row.tier === 'multisrc').length, tier2: passed.filter(row => row.tier === 'transpiled').length,
+    imageTransform: passed.filter(row => row.imageTransform).length,
     tierZh: passed.filter(row => row.tier === 'zh-template').length,
     zh: coverage(row => row.lang === 'zh'), chinese: coverage(row => /^zh(?:-|$)/.test(row.lang)),
     zhPackages: { passed: packages(zh.filter(row => row.status === 'passed')), total: packages(zh) },
@@ -44,7 +46,7 @@ function markdown({ commit, stats, rows }) {
   return [
     '# Keiyoushi → Cadence Spec v2', '', 'Upstream ' + commit, '',
     'Scanned ' + stats.scannedPackages + ' packages and ' + stats.scannedSources + ' sources.',
-    'Passed ' + stats.passed + ' plugins across ' + stats.passedPackages + ' packages. Tier 1 multisrc ' + stats.tier1 + ', Tier 2 transpiled ' + stats.tier2 + ', zh-template ' + stats.tierZh + '.',
+    'Passed ' + stats.passed + ' plugins across ' + stats.passedPackages + ' packages. Tier 1 multisrc ' + stats.tier1 + ', Tier 2 transpiled ' + stats.tier2 + ', zh-template ' + stats.tierZh + ', imageTransform ' + stats.imageTransform + '.',
     'zh ' + fraction(stats.zh) + ', zh including variants ' + fraction(stats.chinese) + ', src/zh packages ' + fraction(stats.zhPackages) + '.',
     '', 'Pass means syntax, VM load, manifest, exports and digest checks. Website compatibility requires per-site testing.', '',
     ...['themes', 'blockedPackages', 'blocked', 'manual'].flatMap(key => ['| ' + key + ' | Count |', '| --- | ---: |', table(stats[key]), '']),
@@ -73,8 +75,14 @@ function convertSite(site, ext, source, commit) {
   const definition = gradle.sources.find(item => item.id === source.id) ?? gradle.sources.find(item => item.lang === source.lang);
   const baseUrl = (source.baseUrl || definition?.baseUrl || gradle.baseUrl || '').replace(/\/$/, '');
   const resolved = { ...source, baseUrl };
-  let profile = site.theme ? multisrc(site, resolved) : transpile(site, resolved);
-  if (profile.reason) profile = tryConvertZhTemplate({ site, source: resolved }) ?? profile;
+  let profile;
+  if (site.problem) {
+    profile = restProfile(code, resolved) ?? tryConvertZhTemplate({ site, source: resolved });
+    if (profile?.imageTransform !== true) return site.problem;
+  } else {
+    profile = theme ? multisrc(site, resolved) : transpile(site, resolved);
+    if (profile.reason) profile = tryConvertZhTemplate({ site, source: resolved }) ?? profile;
+  }
   if (profile.reason) return profile;
   const { config } = profile;
   const mirrors = definition?.mirrors.filter(url => url !== baseUrl);
@@ -86,14 +94,13 @@ function convertSite(site, ext, source, commit) {
     ...(mirrors?.length && { mirrors }), ...(ext.iconUrl && { iconUrl: ext.iconUrl }),
     origin: { provider: 'keiyoushi', pkg: ext.pkg, sourceId: source.id, theme, commit, convertedBy: 'keiyoushi-converter@' + version },
   };
-  // Manhuagui models its own conditional cookie interceptor in the adapter.
-  if (profile.tier !== 'zh-template' || slug !== 'manhuagui') {
+  if (profile.ownsHeaders !== true) {
     const defaults = extractHeaders(code, baseUrl, site);
     if (!defaults) return { reason: 'custom_interceptor_or_protocol', symbol: code.includes('headersBuilder') ? 'headersBuilder' : 'Cookie' };
     Object.assign(config, defaults, { headers: { ...config.headers, ...defaults.headers } });
   }
   const script = render(manifest, profile);
-  return { script, entry: verifyPlugin(script), tier: profile.tier || (theme ? 'multisrc' : 'transpiled') };
+  return { script, entry: verifyPlugin(script), imageTransform: profile.imageTransform, tier: profile.tier || (theme ? 'multisrc' : 'transpiled') };
 }
 
 export function buildRepo({ root, index, out, commit, langs }) {
@@ -112,8 +119,8 @@ export function buildRepo({ root, index, out, commit, langs }) {
     for (const source of ext.sources) {
       if (langs && !langs.includes(source.lang)) continue;
       const row = { dir, pkg: ext.pkg, lang: source.lang, sourceId: source.id, theme };
-      if (problem) {
-        rows.push({ ...row, status: 'blocked', ...problem });
+      if (problem && (!imageBlock(problem) || site.hardBlock)) {
+        rows.push({ ...row, status: 'blocked', ...problem, ...(imageBlock(problem) && { hardBlock: site.hardBlock.reason }) });
         continue;
       }
       let result;
@@ -126,7 +133,8 @@ export function buildRepo({ root, index, out, commit, langs }) {
         } else throw error;
       }
       if (result.reason) {
-        rows.push({ ...row, status: 'manual', ...location(site, result), ...result });
+        rows.push(problem ? { ...row, status: 'blocked', ...problem } :
+          { ...row, status: 'manual', ...location(site, result), ...result });
         continue;
       }
       const { script, entry } = result;
@@ -136,7 +144,7 @@ export function buildRepo({ root, index, out, commit, langs }) {
       const scriptUrl = './plugins/' + id + '.js';
       writeFileSync(join(out, scriptUrl), script, { flag: 'wx' });
       plugins.push({ ...entry, scriptUrl });
-      rows.push({ ...row, status: 'passed', id, tier: result.tier });
+      rows.push({ ...row, status: 'passed', id, tier: result.tier, imageTransform: result.imageTransform });
     }
   }
   const repo = {

@@ -166,10 +166,46 @@ export function foolslide({ base, config, cards, html, request, format }) {
   };
 }
 
-export function gallery({ html, images, config, origin }) {
+export function gallery({ html, images, image, config, origin, cards, format, base, details, absolute }) {
+  async function withFallback(node) {
+    const primary = image(node);
+    const list = node?.attr('data-fallbacks');
+    if (!primary || !list) return primary;
+    const alternatives = JSON.parse(list);
+    if (!Array.isArray(alternatives)) throw Error('Invalid gallery alternatives');
+    for (const candidate of [primary, ...alternatives]) {
+      const url = absolute(candidate);
+      const response = await cadence.http.request({ method: 'HEAD', url });
+      if (response.status !== 404) return url;
+    }
+    throw Error('Missing gallery image');
+  }
   return {
+    async list(mode, page, keyword) {
+      const route = format(config[mode], page, keyword);
+      const doc = await html(route.startsWith('/') ? base + route : route);
+      const result = await cards(doc, mode, config.fallback ? withFallback : image);
+      if (config.chapterUrlReplace && config.countSelector) {
+        for (const row of result.rows) row.url = row.url.replace(...config.chapterUrlReplace);
+      }
+      return result;
+    },
+    async detail(path) {
+      const doc = await html(path);
+      const result = await details(doc, path);
+      if (config.fallback) result.cover = await withFallback(await doc.selectFirst(config.cover));
+      return result;
+    },
     async pages(path) {
       const doc = await html(path);
+      if (config.countSelector) {
+        const cover = image(await doc.selectFirst(config.cover));
+        const nodes = await doc.select(config.countSelector);
+        const count = Number(nodes.map(node => node.text().trim()).find(text => /^\d+ pages$/.test(text))?.split(' ')[0]);
+        if (!cover || !Number.isInteger(count) || count < 1 || count > 10000) throw Error('Invalid gallery count');
+        const prefix = cover.slice(0, cover.lastIndexOf('/') + 1);
+        return Array.from({ length: count }, (_, i) => prefix + (i + 1) + '.' + config.extension);
+      }
       for (const script of await doc.select('script')) {
         const serialized = script.data().match(/\$\.parseJSON\('(\{[^']+\})'\)/)?.[1];
         if (!serialized) continue;

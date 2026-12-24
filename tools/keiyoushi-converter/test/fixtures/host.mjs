@@ -156,18 +156,25 @@ export function htmlPool(resolve) {
   };
 }
 
-export async function exercise(script, respond, documents = {}, keyword = '龙 & sky', expectedPages) {
+export function fixtureHost(script, respond, documents = {}) {
   const calls = [];
   async function request(url, options, body) {
     calls.push({ url, options, body });
-    const data = await respond(new URL(url), body);
+    const data = await respond(new URL(url), body, options);
+    if (data?.status && typeof data.body === 'string') return { url, ...data };
     return { status: 200, url, body: typeof data === 'string' ? data : JSON.stringify(data) };
   }
   const host = { cadence: {
     crypto, html: htmlPool(key => documents[key]), storage: { get: async () => false },
-    http: { get: request, post: (url, body, options) => request(url, options, body) },
+    http: { get: request, post: (url, body, options) => request(url, options, body),
+      request: ({ url, body, ...options }) => request(url, options, body) },
   } };
   runInNewContext(script, host, { timeout: 500, contextCodeGeneration: { strings: false, wasm: false } });
+  return { host, calls };
+}
+
+export async function exercise(script, respond, documents = {}, keyword = '龙 & sky', expectedPages) {
+  const { host, calls } = fixtureHost(script, respond, documents);
   const popular = await host.getPopular();
   const search = await host.search(keyword, 2);
   assert.equal(popular.items.length, 1);

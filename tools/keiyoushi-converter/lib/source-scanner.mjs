@@ -73,13 +73,14 @@ const blockers = [
   ['binary_crypto', /\b(?:Cipher\.getInstance|aesDecrypt|aesEncrypt|decrypt|doFinal|SecretKeySpec)\s*\(|encryptedPageList\s*=\s*true/],
 ];
 
-export function blocker(text, path, theme) {
+export function blocker(text, path, theme, skipImages = false) {
   let code = mask(text);
   if (theme === 'madara' && path.endsWith('MadaraBase.kt')) {
     code = code.replace(/fun renderChapterDocument\b[\s\S]*?(?=\n    (?:private|protected|override|open) )/, '');
   }
   if (/x-gatekeeper-challenge/i.test(mask(text, false))) return { reason: 'blocked_antibot_pow', path, line: text.slice(0, text.search(/x-gatekeeper-challenge/i)).split('\n').length };
   for (const [reason, pattern] of blockers) {
+    if (skipImages && imageBlock({ reason })) continue;
     if (reason === 'native_bitmap_descramble' && /(?:CommentsInterceptor|BaoziBannerInterceptor|baozimanhua\/BannerChecker)\.kt$/.test(path)) continue;
     if (reason === 'binary_crypto' && ((theme === 'mccms' && path.endsWith('MCCMSConfig.kt')) ||
         (theme === 'madara' && path.endsWith('MadaraBase.kt')))) continue;
@@ -98,26 +99,33 @@ export function blocker(text, path, theme) {
   }
 }
 
+export const imageBlock = problem => ['blocked_image_crypto', 'native_bitmap_descramble'].includes(problem?.reason);
+
 function kotlin(root, dir, theme) {
   const files = globSync('**/*.kt', { cwd: join(root, dir) }).sort();
   const code = [];
   const locations = [];
-  let crypto;
+  let crypto, image;
   for (const file of files) {
     const path = join(dir, file).replaceAll('\\', '/');
     const raw = readFileSync(join(root, path), 'utf8');
-    const problem = blocker(raw, path, theme);
+    let problem = blocker(raw, path, theme);
+    // Retain the first diagnostic, but a second blocker can veto an image claim.
+    if (imageBlock(problem)) {
+      image ??= problem;
+      problem = blocker(raw, path, theme, true);
+    }
     if (problem?.reason === 'binary_crypto') crypto ??= problem;
-    else if (problem) return { problem };
+    else if (problem) return { problem: image ?? problem, hardBlock: problem };
     locations.push({ path, lines: raw.split('\n').length });
     code.push(mask(raw, false));
   }
   const text = code.join('\n');
   if (crypto && (/\.toResponseBody\(\s*"image\//.test(text) || /\b(?:ImageInterceptor|imageInterceptor|asResponseBody|toResponseBody)\b/.test(text) &&
       /(?:\.bytes\(\)|\.byteStream\(\)|\.asResponseBody\(|\bimageInterceptor\b)/i.test(text))) {
-    return { problem: { ...crypto, reason: 'blocked_image_crypto' } };
+    image ??= { ...crypto, reason: 'blocked_image_crypto' };
   }
-  return { code: text, locations, crypto };
+  return { code: text, locations, crypto, problem: image };
 }
 
 export function* scanSources(root) {
@@ -141,10 +149,12 @@ export function* scanSources(root) {
     const parent = inherited.get(theme);
     const crypto = site.crypto ?? parent?.crypto;
     const unknownCipher = crypto && !theme && !/\b(?:KeiSource|HttpSource|ParsedHttpSource)\b/.test(site.code);
-    const problem = site.problem ?? parent?.problem ?? (unknownCipher ? crypto : null) ?? (fallback || null) ?? (dependency && {
+    const dependencyBlock = dependency && {
       reason: 'blocked_bitmap_drm', path: dir + '/build.gradle.kts',
       line: raw.slice(0, dependency.index).split('\n').length, symbol: dependency[0],
-    });
-    yield { dir, lang, slug, gradle, theme, crypto, themeCode: parent?.code, code: site.code, locations: site.locations, problem };
+    };
+    const problem = site.problem ?? parent?.problem ?? (unknownCipher ? crypto : null) ?? (fallback || null) ?? dependencyBlock;
+    const hardBlock = site.hardBlock ?? parent?.hardBlock ?? dependencyBlock;
+    yield { hardBlock, dir, lang, slug, gradle, theme, crypto, themeCode: parent?.code, code: site.code, locations: site.locations, problem };
   }
 }
