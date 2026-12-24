@@ -183,6 +183,18 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void _wireLocalPlayerHooks() {
+    localPlayer.onStreamRevoked = (media) {
+      final current = _roomMedia;
+      // During preparation the load itself reports failure for its generation.
+      if (_preparing ||
+          isDetached ||
+          current == null ||
+          !current.sameEpisode(media)) {
+        return;
+      }
+      _reportMediaFailure(current, StateError('Video source changed'));
+    };
+
     localPlayer.onUserPlayPause = (playing) {
       if (_roomMedia == null || comic._blocksVideo || isWaitingRoomReady) {
         return;
@@ -839,6 +851,9 @@ class SyncSessionController extends ChangeNotifier {
         await localPlayer.waitForSyncBuffer(
             desc.startPositionMs, deadline.future);
       }
+      if (!localPlayer.currentStreamAuthorized) {
+        throw StateError('Video source changed');
+      }
     } on Exception catch (error) {
       if (generation == _generation) _reportMediaFailure(desc, error);
       return;
@@ -874,6 +889,8 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void _reportMediaFailure(SharedMediaDescriptor media, Object error) {
+    _scheduledPlayTimer?.cancel();
+    _resetStall();
     final code = switch (error) {
       RepositoryNotSubscribedError() => MediaFailure.repositoryNotSubscribed,
       TimeoutException() => MediaFailure.timeout,
@@ -897,7 +914,7 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   void _handlePlayAt(Map<String, dynamic> payload) {
-    localPlayer.cancelPendingRetry();
+    localPlayer.cancelPendingRetry(takeOver: true);
     final clock = _wsClient?.clockSync;
     if (clock == null) return;
     final targetServerTs = (payload['target_server_ts'] as num).toInt();
@@ -926,7 +943,8 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   Future<void> _playAuthorized() async {
-    if (!await localPlayer.play()) {
+    final generation = _generation;
+    if (!await localPlayer.play() && generation == _generation && !isDetached) {
       _reportMediaFailure(_roomMedia!, StateError('Video source changed'));
     }
   }
@@ -942,7 +960,7 @@ class SyncSessionController extends ChangeNotifier {
     final generation = _generation;
     final action = payload['action'] as String? ?? '';
     if (action != 'SPEED') {
-      localPlayer.cancelPendingRetry();
+      localPlayer.cancelPendingRetry(takeOver: true);
       final scheduled = _scheduledPlayTimer;
       if (scheduled != null && scheduled.isActive) {
         if (!const {'PLAY', 'PAUSE', 'SEEK'}.contains(action)) return;
@@ -1111,6 +1129,7 @@ class SyncSessionController extends ChangeNotifier {
   @override
   void dispose() {
     localPlayer.removeListener(_bufferChanged);
+    localPlayer.onStreamRevoked = null;
     localPlayer.onUserPlayPause = null;
     localPlayer.onUserSeek = null;
     localPlayer.onUserSpeedChange = null;

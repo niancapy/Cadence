@@ -12,11 +12,12 @@
 ## 内存缓冲和下一集
 
 - [VideoBufferConfig](../../../client/lib/core/player/video_buffer_config.dart) 按移动端与桌面端配置 mpv。省流、均衡、流畅三档的前向与后向总预算依次为移动 24、48、88 MiB，桌面 36、96、176 MiB。启动按均衡档创建唯一播放器，偏好恢复、切档和 Android 后台切换串行写入原生属性。禁用磁盘缓存，网络超时 15 秒，lavf 对断流和连接失败重连，单次重连延迟上限 5 秒。Android 暂停时两个预读时长置零，恢复时取最新档位。
-- [视频偏好](../../../client/lib/core/storage/video_preferences_store.dart) 沿用 `cadence_video_preferences_v1`。缺失 `buffer_profile` 时用 `standard`，缺失 `preload_next_episode` 时开启。播放页监听 `bufferedPosition`、`isBuffering`、`bufferingPercentage` 和连续播中缓冲 5 秒后的 `isStalled`。锁屏时仅显示只读提示。解锁后可用 `retryCurrentStream` 在原播放器重新解析、定位并保持实际倍速。重试复用开流代次，退出页面、显式定位、换片和远端播控会作废待完成的重试。
+- [视频偏好](../../../client/lib/core/storage/video_preferences_store.dart) 沿用 `cadence_video_preferences_v1`。缺失 `buffer_profile` 时用 `standard`，缺失 `preload_next_episode` 时开启。播放页监听 `bufferedPosition`、`isBuffering`、`bufferingPercentage` 和连续播中缓冲 5 秒后的 `isStalled`。锁屏时仅显示只读提示。解锁后可用 `retryCurrentStream` 在原播放器重新解析、定位并保持实际倍速。重试复用开流代次，退出页面、显式定位和换片会作废待完成的重试。同集远端播控接管重试时，保留已成功重开且仍获授权的流，按房间最新位置与播停状态执行。
 - 播放页从同一影片和线路提供下一集逻辑坐标，调用 `prefetchNextEpisode`。时长至少 60 秒且进入最后 60 秒或达到 85% 时，[单槽预解析](../../../client/lib/core/player/video_stream_prefetcher.dart) 保留直链与请求头 90 秒。共看发起方保留匹配的槽，收到服务端 `LOAD_MEDIA` 后消费。消费前复核仓库、插件、影片、线路、集、登记代次、可见性与 `checkPlaybackAuthorization`。失败按未命中处理，直链和请求头只在本机内存中传递。
 - 换片、切漫画、退房、退出播放页、停用预解析、撤权与到期时清槽，取消该槽专属的 `CancelToken` 并释放运行时。`getPlayUrl` 和 `getStream` 将令牌传至脚本发起的 HTTP 请求，共享 Dio 的其他请求继续执行。
 - 在平台 `open(play: false)` 前绑定流授权并监听仓库和来源变化。旧版空 `repo_url` 绑定实际选中的仓库、插件 ID、启停状态与登记代次。更换首选来源、停用、卸载、退订或隐藏成人源立即撤权，普通源切换 NSFW 可见性时仍可播放。
-- 撤权或装载未能提交时，控制器拒播并用 `player.stop()` 清空平台播放列表。迟到的失败只清理本次装载。播放按钮、双击、空格键与房间起播统一通过 `LocalPlayerController.play` 复核当前流。失权后本地提示重新选集，房间上报暂离。同 ID 重装后须重新解析。
+- 撤权或装载未能提交时，控制器拒播并用 `player.stop()` 清空平台播放列表。迟到的失败只清理本次装载。播放按钮、双击、空格键与房间起播统一通过 `LocalPlayerController.play` 复核当前流。失权后本地提示重新选集。同 ID 重装后须重新解析。
+- 已提交的当前房间视频撤权时，`onStreamRevoked` 通知会话记录 `MediaFailure.resolutionFailed`，上报一次 `DETACHED` 并保持连接。服务端可立即改选时间基准端，接收其进度并向其余连接广播 `SYNC_TICK`。准备中的装载由当前代次的准备失败路径负责上报。
 
 ## Android 视频输出
 

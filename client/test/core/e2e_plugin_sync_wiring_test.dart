@@ -435,14 +435,23 @@ void main() {
       } else {
         await hub.removeRepository(repo);
       }
-      expect(await socket.exchange('LOAD_MEDIA', coordinates), 'PEER_STATUS');
+      expect(session.isDetached, isTrue);
+      expect(session.mediaError?.code, MediaFailure.resolutionFailed);
+      expect(socket.sent.map((event) => event.$1),
+          ['CLIENT_READY', 'PEER_STATUS']);
+      expect(socket.sent.last.$2['state'], 'DETACHED');
+
+      // A new barrier for the same episode must independently recheck access.
+      socket.receive('LOAD_MEDIA', coordinates, seq: 2);
+      await pumpEventQueue();
       expect(
           session.mediaError?.cause,
           revoke == 'disable'
               ? PluginDisabledError
               : RepositoryNotSubscribedError);
       expect(socket.sent.map((event) => event.$1),
-          ['CLIENT_READY', 'PEER_STATUS']);
+          ['CLIENT_READY', 'PEER_STATUS', 'PEER_STATUS']);
+      expect(socket.sent.last.$2['state'], 'DETACHED');
       expect(platform.opened, hasLength(1));
       expect(requests, [repo, script]);
     });
@@ -967,7 +976,10 @@ void main() {
         expect(local.currentMedia?.mediaId, 'series');
         expect(local.isPlaying, isFalse);
         if (revoke) {
-          expect(socket.sent, isEmpty);
+          expect(socket.sent.single.$1, 'PEER_STATUS');
+          expect(socket.sent.single.$2['state'], 'DETACHED');
+          expect(session.mediaError?.code, MediaFailure.resolutionFailed);
+          expect(session.mediaError?.media.mediaId, 'series');
           expect(session.latestNotice, unavailable);
           expect(session.pauseReason, 'ALL_OFFLINE');
         } else {

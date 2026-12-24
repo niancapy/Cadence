@@ -1,13 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:cadence_client/core/config/app_config.dart';
 import 'package:cadence_client/core/player/local_player_controller.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/core/sync/clock_sync.dart';
+import 'package:cadence_client/core/sync/space_api_client.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
+import 'package:cadence_client/core/sync/ws_client.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart'
-    show PluginHubException;
+    show PluginHubController, PluginHubException;
 import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/main.dart' show createPluginHub;
 import 'package:cadence_client/theme/cadence_theme.dart';
@@ -19,7 +24,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../loopback_server.dart' show until;
+import '../../loopback_server.dart';
 import '../player/test_player.dart';
 import '../sync/sync_session_controller_test.dart' show credentials;
 import '../sync/test_socket.dart';
@@ -69,8 +74,38 @@ class _Storage extends MemoryStorage {
   }
 }
 
+class _LoopbackHttp extends HttpOverrides {}
+
+class _RoomSocket extends WsClient {
+  _RoomSocket(SpaceCredentials creds)
+      : super(
+            wsUrl: AppConfig.toWebSocketUrl(
+                httpBaseUrl: creds.serverBaseUrl,
+                spaceId: creds.spaceId,
+                deviceId: creds.deviceId,
+                token: creds.token),
+            spaceId: creds.spaceId,
+            deviceId: creds.deviceId,
+            clockSync: ClockSync());
+
+  int detached = 0;
+
+  @override
+  void send(String type, Map<String, dynamic> payload, {int seq = 0}) {
+    if (type == 'PEER_STATUS' && payload['state'] == 'DETACHED') detached++;
+    super.send(type, payload, seq: seq);
+  }
+}
+
 class _OpeningPlayer extends TestPlayer {
   Future<void> Function()? whileOpening;
+
+  void startBuffering() => bufferingController.add(true);
+
+  void publishDuration() {
+    state = state.copyWith(duration: const Duration(hours: 1));
+    durationController.add(state.duration);
+  }
 
   @override
   Future<void> open(Playable playable, {bool play = true}) async {
@@ -162,43 +197,295 @@ void main() {
   Iterable<String> scripts() =>
       storage.values.keys.where((key) => key.startsWith('plugin.script:'));
 
+  test(
+      'Go party replaces a revoked host clock while all three stay connected',
+      () => HttpOverrides.runWithHttpOverrides(() async {
+            SharedPreferences.setMockInitialValues({});
+            final base = await startServer();
+            final api = SpaceApiClient();
+            final host = await api.createSpace(
+                serverBaseUrl: base,
+                mode: SessionMode.partyRoom,
+                deviceId: 'host',
+                nickname: 'Host');
+            await service.subscribe(repo);
+            await install();
+            final sessions = <SyncSessionController>[];
+            final ticks = <String, String>{};
+            late _RoomSocket hostSocket;
+            for (final device in ['host', 'guest', 'other']) {
+              final owner = device == 'host';
+              final identity = owner
+                  ? host
+                  : await api.joinSpaceByCode(
+                      serverBaseUrl: base,
+                      code: host.inviteCode!,
+                      deviceId: device,
+                      nickname: device);
+              final player = LocalPlayerController(
+                  player: Player(platformPlayer: TestPlayer()),
+                  resolveStream: owner ? service.resolve : (_) async => source);
+              final room = SyncSessionController(
+                  localPlayer: player,
+                  pluginRepository: owner ? service : null,
+                  createClient: (creds) {
+                    final socket = _RoomSocket(creds);
+                    if (owner) hostSocket = socket;
+                    socket.messages.listen((event) {
+                      if (event.type == 'SYNC_TICK') {
+                        ticks[device] = event.senderId;
+                      }
+                    });
+                    return socket;
+                  });
+              addTearDown(() async {
+                room.dispose();
+                player.dispose();
+                await player.player.dispose();
+              });
+              room.attachSpace(identity);
+              sessions.add(room);
+            }
+            await until(
+                'three snapshots',
+                () => sessions
+                    .every((s) => s.hasRoomSnapshot && s.members.length == 3));
+            final owner = sessions.first;
+            await owner.loadMedia(media);
+            await until('host ticks reach both guests',
+                () => ticks['guest'] == 'host' && ticks['other'] == 'host');
+            expect(
+                sessions.every(
+                    (s) => s.localPlayer.isPlaying && s.timekeeperId == 'host'),
+                isTrue);
+            ticks.clear();
+            await service.setPluginEnabled(id, false, repoUrl: repo);
+            expect((owner.localPlayer.player.platform! as TestPlayer).stops, 1);
+            expect(owner.localPlayer.isPlaying, isFalse);
+            expect(hostSocket.detached, 1);
+            expect(owner.mediaError?.code, MediaFailure.resolutionFailed);
+            // Go excludes the new timekeeper itself from the broadcast.
+            await until('new guest clock reaches host and other guest', () {
+              final clock = owner.timekeeperId;
+              return {'guest', 'other'}.contains(clock) &&
+                  ticks['host'] == clock &&
+                  ticks[clock == 'guest' ? 'other' : 'guest'] == clock;
+            });
+            for (final guest in sessions.skip(1)) {
+              expect(guest.localPlayer.isPlaying, isTrue);
+              expect(guest.timekeeperId, owner.timekeeperId);
+              expect(
+                  guest.members.singleWhere((m) => m.deviceId == 'host').state,
+                  'DETACHED');
+            }
+            expect(owner.isDetached, isTrue);
+            expect(hostSocket.detached, 1);
+          }, _LoopbackHttp()));
+
   for (final legacy in [false, true]) {
+    final first = SharedMediaDescriptor.fromJson(
+        {...media.toJson(), if (legacy) 'repo_url': ''});
+    const start = {'position_ms': 0, 'target_server_ts': 10000};
+    late PluginHubController hub;
+    late _OpeningPlayer platform;
+    late LocalPlayerController local;
+    late TestSocket socket;
+    late SyncSessionController session;
+
+    void createPlayer({bool adult = false}) {
+      SharedPreferences.setMockInitialValues({});
+      release(nsfw: adult);
+      hub = createPluginHub(service)..showNsfw = adult;
+      addTearDown(hub.dispose);
+      platform = _OpeningPlayer();
+      local = LocalPlayerController(
+          player: Player(platformPlayer: platform),
+          resolveStream: hub.resolveStream,
+          videoCatalog: hub);
+    }
+
+    Future<void> startRoom() async {
+      await hub.installPlugin((await hub.subscribeRepository(repo)).single);
+      socket = TestSocket();
+      session = SyncSessionController(
+          localPlayer: local,
+          pluginRepository: service,
+          videoCatalog: hub,
+          createClient: (_) => socket);
+      addTearDown(() async {
+        session.dispose();
+        local.dispose();
+        await local.player.dispose();
+      });
+      session.attachSpace(credentials(SessionMode.partyRoom));
+      socket.receive(
+          'ROSTER_UPDATE', {'timekeeper_id': 'me', 'host_device_id': 'me'});
+      expect(
+          await socket.exchange('LOAD_MEDIA', first.toJson()), 'CLIENT_READY');
+      socket.receive('PLAY_AT', start, seq: 2);
+      await pumpEventQueue();
+      expect(session.timekeeperId, session.myDeviceId);
+      expect(local.isPlaying, isTrue);
+    }
+
+    Future<void> replaceSource() async {
+      await service.importLocalPlugin(
+          id: id, name: 'Local', version: '1', sourceCode: '''
+            globalThis.search = async () => [];
+            globalThis.getDetail = async () => ({});
+            globalThis.getPlayUrl = async () => ({url:"https://cdn.test/local.mp4",format:"mp4"});
+          ''');
+      await hub.loadSavedRepositories();
+      expect(hub.legacyVideoSource(id)?.repoUrl, PluginManifest.localRepoUrl);
+    }
+
+    for (final change in [
+      'disable',
+      'uninstall',
+      'unsubscribe',
+      'hide NSFW',
+      if (legacy) 'replace',
+      'control'
+    ]) {
+      test('active V2 clock after $change legacy=$legacy', () async {
+        createPlayer(adult: change == 'hide NSFW');
+        await startRoom();
+        socket.sent.clear();
+        switch (change) {
+          case 'disable':
+            await service.setPluginEnabled(id, false, repoUrl: repo);
+          case 'uninstall':
+            await uninstall();
+          case 'unsubscribe':
+            await service.unsubscribe(repo);
+          case 'hide NSFW':
+            hub.showNsfw = false;
+          case 'replace':
+            await replaceSource();
+          case 'control':
+            hub.showNsfw = true;
+        }
+        await pumpEventQueue();
+        final allowed = change == 'control';
+        expect(platform.stops, allowed ? 0 : 1);
+        expect(local.currentStreamAuthorized, allowed);
+        expect(platform.state.playing, allowed);
+        expect(session.isDetached, !allowed);
+        expect(session.mediaError?.code,
+            allowed ? null : MediaFailure.resolutionFailed);
+        if (!allowed) {
+          expect(session.mediaError!.media.sameEpisode(first), isTrue);
+          socket.receive('PLAY_AT', start, seq: 3);
+          await pumpEventQueue();
+          expect(await local.play(), isFalse);
+          await local.player.play();
+          await pumpEventQueue();
+          expect(platform.state.playing, isFalse);
+          expect(socket.sent.single.$1, 'PEER_STATUS');
+          expect(socket.sent.single.$2['state'], 'DETACHED');
+        } else {
+          expect(socket.sent, isEmpty);
+        }
+      });
+    }
+
+    for (final command in ['PAUSE', 'SEEK', 'none', 'dispose', 'revoke']) {
+      testWidgets('WatchPage V2 retry during $command legacy=$legacy',
+          (tester) async {
+        createPlayer();
+        await tester.runAsync(startRoom);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(MaterialApp(
+            theme: buildCadenceDarkTheme(session.mode),
+            home: WatchPage(
+                localPlayer: local,
+                syncSession: session,
+                deviceId: 'me',
+                videoSurfaceBuilder: (_) => const SizedBox.expand())));
+        await tester.pumpAndSettle();
+        await platform.seek(const Duration(seconds: 60));
+        platform.startBuffering();
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 5));
+        expect(local.isStalled, isTrue);
+        platform.hasDuration = false;
+        await tester.runAsync(() async {
+          await tester
+              .tap(find.byKey(const ValueKey('watch_buffering_retry_btn')));
+          await until('QuickJS retry open', () => platform.opened.length == 2);
+        });
+        expect(tester.takeException(), isNull);
+        await tester.pump();
+        expect(platform.opened, hasLength(2));
+        expect(platform.state.duration, Duration.zero);
+        expect(local.currentStreamAuthorized, isTrue);
+        socket.sent.clear();
+        if (command == 'revoke') {
+          await tester.runAsync(
+              () => service.setPluginEnabled(id, false, repoUrl: repo));
+          await tester.runAsync(pumpEventQueue);
+          await tester.pump();
+          expect(session.mediaError?.code, MediaFailure.resolutionFailed);
+          expect(session.isDetached, isTrue);
+          expect(socket.sent.where((entry) => entry.$2['state'] == 'DETACHED'),
+              hasLength(1));
+        }
+        if (command == 'dispose' || command == 'revoke') {
+          await tester.pumpWidget(const SizedBox());
+          await tester.runAsync(pumpEventQueue);
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(platform.stops, 1);
+          expect(local.currentStreamAuthorized, isFalse);
+          return;
+        }
+        Future<void> remote(String action, int seq) async {
+          socket.receive(
+              'PLAY_STATE',
+              {
+                'action': action,
+                'position_ms': 73000,
+                'speed': 1.0,
+                'is_playing': action != 'PAUSE'
+              },
+              seq: seq);
+          await tester.runAsync(pumpEventQueue);
+        }
+
+        if (command != 'none') {
+          await remote(command, 3);
+          await tester.pump();
+        }
+        platform.publishDuration();
+        await tester.runAsync(pumpEventQueue);
+        await tester.pump(const Duration(milliseconds: 500));
+        final position = local.currentPositionMs;
+        final playing = local.isPlaying;
+        expect(session.isDetached, isFalse);
+        await remote('PLAY', 4);
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(platform.stops, 0);
+        expect(local.currentStreamAuthorized, isTrue);
+        expect(local.isPlaying, isTrue);
+        expect(session.isDetached, isFalse);
+        expect(position, command == 'none' ? 60000 : 73000);
+        expect(playing, command != 'PAUSE');
+        expect(local.currentPositionMs, 73000);
+        expect(platform.opened, hasLength(2));
+        expect(session.mediaError, isNull);
+        expect(socket.sent.where((e) => e.$2['state'] == 'DETACHED'), isEmpty);
+        await tester.pumpWidget(const SizedBox());
+      });
+    }
+
     for (final reuse in [false, true]) {
       test('ordinary V2 after CLIENT_READY, legacy=$legacy reuse=$reuse',
           () async {
-        SharedPreferences.setMockInitialValues({});
-        final hub = createPluginHub(service);
-        addTearDown(hub.dispose);
-        await hub.installPlugin((await hub.subscribeRepository(repo)).single);
-        final first = SharedMediaDescriptor.fromJson(
-            {...media.toJson(), if (legacy) 'repo_url': ''});
+        createPlayer();
+        await startRoom();
         final next = reuse
             ? first
             : SharedMediaDescriptor.fromJson(
                 {...first.toJson(), 'ep_id': 'ep2'});
-        final platform = TestPlayer();
-        final local = LocalPlayerController(
-            player: Player(platformPlayer: platform),
-            resolveStream: hub.resolveStream,
-            videoCatalog: hub);
-        final socket = TestSocket();
-        final session = SyncSessionController(
-            localPlayer: local,
-            pluginRepository: service,
-            videoCatalog: hub,
-            createClient: (_) => socket);
-        addTearDown(() async {
-          session.dispose();
-          local.dispose();
-          await local.player.dispose();
-        });
-        session.attachSpace(credentials(SessionMode.partyRoom));
-        expect(await socket.exchange('LOAD_MEDIA', first.toJson()),
-            'CLIENT_READY');
-        const start = {'position_ms': 0, 'target_server_ts': 10000};
-        socket.receive('PLAY_AT', start, seq: 2);
-        await pumpEventQueue();
-        expect(local.isPlaying, isTrue);
         await platform.seek(const Duration(minutes: 59));
         if (!reuse) await local.prefetchNextEpisode(next, repository: service);
         expect(local.hasPrefetchedNextEpisode, !reuse);
@@ -220,15 +507,7 @@ void main() {
         expect(local.currentStreamAuthorized, isTrue);
         expect(platform.stops, 0);
         if (legacy) {
-          await service.importLocalPlugin(
-              id: id, name: 'Local', version: '1', sourceCode: '''
-            globalThis.search = async () => [];
-            globalThis.getDetail = async () => ({});
-            globalThis.getPlayUrl = async () => ({url:"https://cdn.test/local.mp4",format:"mp4"});
-          ''');
-          await hub.loadSavedRepositories();
-          expect(
-              hub.legacyVideoSource(id)?.repoUrl, PluginManifest.localRepoUrl);
+          await replaceSource();
           expect(local.currentStreamAuthorized, isFalse);
           expect(platform.stops, 1);
           expect(await local.play(), isFalse);

@@ -52,6 +52,7 @@ class LocalPlayerController extends ChangeNotifier {
       (_currentAuthorization?.current ?? currentMedia != null);
   bool _opening = false;
   bool _retrying = false;
+  int? _remoteRetryId;
   bool syncActive = false;
   double _defaultSpeed = 1.0;
 
@@ -72,6 +73,7 @@ class LocalPlayerController extends ChangeNotifier {
 
   /// Optional callback wired when a sync session (`DUO_PRIVATE` or `PARTY_ROOM`) is attached.
   void Function(bool isPlaying)? onUserPlayPause;
+  void Function(SharedMediaDescriptor media)? onStreamRevoked;
   void Function(int positionMs)? onUserSeek;
   void Function(double speed)? onUserSpeedChange;
 
@@ -374,8 +376,8 @@ class LocalPlayerController extends ChangeNotifier {
         retry: true);
   }
 
-  void cancelPendingRetry() {
-    if (_retrying) _cancelOpen();
+  void cancelPendingRetry({bool takeOver = false}) {
+    if (_retrying) _cancelOpen(takeOverRetry: takeOver);
   }
 
   void cancelPendingOpen() {
@@ -383,7 +385,8 @@ class LocalPlayerController extends ChangeNotifier {
     _cancelOpen();
   }
 
-  void _cancelOpen() {
+  void _cancelOpen({bool takeOverRetry = false}) {
+    _remoteRetryId = takeOverRetry ? _openId : null;
     _openId++;
     _opening = _retrying = false;
     _finishWaiting();
@@ -399,12 +402,16 @@ class LocalPlayerController extends ChangeNotifier {
   }
 
   Future<void> _unload() {
+    final revoked =
+        _currentAuthorization?.current == false ? currentMedia : null;
     _currentAuthorization?.changes.removeListener(_authorizationChanged);
     _currentAuthorization = null;
     _unloaded = true;
     _updateStall();
     _finishWaiting();
-    return _runGuarded(player.stop);
+    final stopped = _runGuarded(player.stop);
+    if (revoked != null) onStreamRevoked?.call(revoked);
+    return stopped;
   }
 
   Future<void> suspendForCrossMedia() async {
@@ -539,6 +546,13 @@ class LocalPlayerController extends ChangeNotifier {
         _playbackCycle = id;
         notifyListeners();
       });
+      // The room now owns position and play state on the reopened episode.
+      if (id == _remoteRetryId &&
+          _currentAuthorization == authorization &&
+          currentStreamAuthorized) {
+        _playbackCycle = id;
+        notifyListeners();
+      }
       if (solo && id == _openId) {
         await _persistLocalProgress(
             positionMs: repository == null ? null : descriptor.startPositionMs);
