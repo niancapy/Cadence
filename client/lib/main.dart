@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:uuid/uuid.dart';
@@ -11,6 +13,7 @@ import 'features/comic/comic_hub_controller.dart';
 import 'features/comic/comic_library.dart';
 import 'core/player/local_history_store.dart';
 import 'core/player/local_player_controller.dart';
+import 'core/player/video_buffer_config.dart';
 import 'core/player/video_preferences.dart';
 import 'core/plugin/js_plugin_runtime.dart';
 import 'core/plugin/plugin_models.dart';
@@ -117,7 +120,7 @@ class CadenceApp extends StatefulWidget {
   State<CadenceApp> createState() => _CadenceAppState();
 }
 
-class _CadenceAppState extends State<CadenceApp> {
+class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
   late final String _deviceId;
   late final Player _player;
   late final LocalHistoryStore _historyStore;
@@ -137,7 +140,10 @@ class _CadenceAppState extends State<CadenceApp> {
   void initState() {
     super.initState();
     _deviceId = 'dev_${const Uuid().v4().substring(0, 8)}';
-    _player = Player();
+    final config =
+        VideoBufferConfig(VideoBufferProfile.standard, defaultTargetPlatform);
+    _player = Player(
+        configuration: PlayerConfiguration(bufferSize: config.bufferSize));
     _historyStore = const LocalHistoryStore();
     _videoPreferences = VideoPreferencesController();
     _roomPreferences = RoomPreferencesController();
@@ -165,7 +171,9 @@ class _CadenceAppState extends State<CadenceApp> {
       historyStore: _historyStore,
       videoPreferences: _videoPreferences,
       resolveStream: _pluginHub.resolveStream,
+      videoCatalog: _pluginHub,
     );
+    WidgetsBinding.instance.addObserver(this);
 
     // Optional overlay layer: starts dormant in SessionMode.solo (zero network calls)
     const credentials = SpaceCredentialsStore();
@@ -198,6 +206,7 @@ class _CadenceAppState extends State<CadenceApp> {
   void _onCatalogChanged() {
     if (_catalogRevision == _pluginHub.catalogRevision) return;
     _catalogRevision = _pluginHub.catalogRevision;
+    _localPlayer.clearPrefetch();
     unawaited(
         restoreComicLibrary(_comicHub, _localComic.store, _pluginRepository)
             .catchError((Object error) {
@@ -208,7 +217,18 @@ class _CadenceAppState extends State<CadenceApp> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    if (state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.paused) {
+      unawaited(_localPlayer
+          .setBackgroundPrefetchSuspended(state == AppLifecycleState.paused));
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _pluginHub.removeListener(_onCatalogChanged);
     _comicHub.dispose();
     _ownedThemeController?.dispose();

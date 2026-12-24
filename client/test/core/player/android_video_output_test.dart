@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cadence_client/core/player/local_player_controller.dart';
+import 'package:cadence_client/core/player/video_preferences.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:flutter/foundation.dart';
@@ -12,6 +13,12 @@ import '../sync/test_socket.dart';
 import 'test_player.dart';
 
 class _Streams extends Fake implements PlayerStream {
+  @override
+  Stream<Duration> get buffer => const Stream.empty();
+  @override
+  Stream<bool> get buffering => const Stream.empty();
+  @override
+  Stream<double> get bufferingPercentage => const Stream.empty();
   final logs = StreamController<PlayerLog>.broadcast();
   final playback = StreamController<bool>.broadcast();
   final completions = StreamController<bool>.broadcast();
@@ -32,6 +39,7 @@ class _AndroidPlayer extends Fake implements NativePlayer {
   @override
   PlayerState state = const PlayerState();
   final writes = <String>[];
+  final bufferWrites = <String>[];
   final properties = {'vo': 'gpu', 'hwdec': 'no', 'vid': 'no'};
   Future<void> Function(String)? onOutput;
   Future<void> Function(String)? onConfigured;
@@ -97,7 +105,9 @@ class _AndroidPlayer extends Fake implements NativePlayer {
   @override
   Future<void> setProperty(String property, String value,
       {bool waitForInitialization = true}) async {
-    writes.add('$property=$value');
+    final target =
+        const {'vo', 'vid', 'hwdec'}.contains(property) ? writes : bufferWrites;
+    target.add('$property=$value');
     properties[property] = value;
     if (property == 'vo') await onOutput!(value);
   }
@@ -110,13 +120,16 @@ void main() {
   late Player player;
   late LocalPlayerController local;
 
-  void start(TargetPlatform platform) {
+  void start(TargetPlatform platform,
+      {VideoPreferencesController? preferences}) {
     SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = platform;
     native = _AndroidPlayer();
     player = Player(platformPlayer: native);
     local = LocalPlayerController(
-        player: player, resolveStream: (_) async => source);
+        player: player,
+        videoPreferences: preferences,
+        resolveStream: (_) async => source);
     debugDefaultTargetPlatformOverride = null;
     addTearDown(() async {
       await native.stream.logs.close();
@@ -124,6 +137,45 @@ void main() {
       await native.stream.completions.close();
     });
   }
+
+  test('Android serializes pure-memory cache, reconnect, suspend and resume',
+      () async {
+    final preferences = VideoPreferencesController();
+    addTearDown(preferences.dispose);
+    start(TargetPlatform.android, preferences: preferences);
+    addTearDown(local.dispose);
+    final pause = local.setBackgroundPrefetchSuspended(true);
+    final resume = local.setBackgroundPrefetchSuspended(false);
+    await Future.wait([pause, resume]);
+    List<String> expected(bool suspended) => [
+          'cache-on-disk=no',
+          'cache=yes',
+          'demuxer-donate-buffer=yes',
+          'force-seekable=yes',
+          'network-timeout=15',
+          'stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5,reconnect_on_network_error=1',
+          'demuxer-max-bytes=33554432',
+          'demuxer-max-back-bytes=16777216',
+          'cache-secs=${suspended ? 0 : 30}',
+          'demuxer-readahead-secs=${suspended ? 0 : 15}',
+          'demuxer-hysteresis-secs=20',
+        ];
+    expect(native.bufferWrites,
+        [...expected(false), ...expected(true), ...expected(false)]);
+    await local.setBackgroundPrefetchSuspended(true);
+    await preferences.update(
+        preferences.value.copyWith(bufferProfile: VideoBufferProfile.high));
+    await local.setBackgroundPrefetchSuspended(true);
+    expect(native.properties['demuxer-max-bytes'], '67108864');
+    expect(native.properties['demuxer-max-back-bytes'], '25165824');
+    expect(native.properties['cache-secs'], '0');
+    expect(native.properties['demuxer-readahead-secs'], '0');
+    await local.setBackgroundPrefetchSuspended(false);
+    expect(native.properties['cache-secs'], '60');
+    expect(native.properties['demuxer-readahead-secs'], '30');
+    expect(local.player.platform, same(native));
+    expect(native.writes, isEmpty);
+  });
 
   for (final message in [
     'eglCreateContext: EGL_BAD_ATTRIBUTE',

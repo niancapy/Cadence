@@ -7,7 +7,9 @@ import '../plugin/plugin_models.dart';
 import '../plugin/plugin_repository_service.dart';
 import '../protocol/ws_models.dart';
 import 'local_history_store.dart';
+import 'video_buffer_config.dart';
 import 'video_preferences.dart';
+import 'video_stream_prefetcher.dart';
 
 typedef ResolveStreamCallback = Future<PlayStreamSource> Function(
   SharedMediaDescriptor descriptor,
@@ -23,6 +25,28 @@ class LocalPlayerController extends ChangeNotifier {
   static const Duration _guardCooldown = Duration(milliseconds: 350);
   final LocalHistoryStore historyStore;
   final VideoPreferencesController? videoPreferences;
+  final LegacyVideoCatalog? videoCatalog;
+  final bool prebufferForSync;
+  final _platform = defaultTargetPlatform;
+  late VideoBufferProfile _profile;
+  bool _suspended = false;
+  Future<void>? _configuration;
+  final _bufferSubscriptions = <StreamSubscription>[];
+  Duration _bufferedPosition = Duration.zero;
+  Duration get bufferedPosition => _bufferedPosition;
+  bool _buffering = false;
+  bool get isBuffering => _buffering;
+  double _percentage = 0;
+  double get bufferingPercentage => _percentage;
+  Timer? _stallTimer;
+  bool get isStalled => _stallTimer != null && !_stallTimer!.isActive;
+  VideoStreamPrefetcher? _prefetch;
+  bool get hasPrefetchedNextEpisode => _prefetch?.source != null;
+  PluginRepositoryService? _currentRepository;
+  VideoSourceAuthorization? _currentAuthorization;
+  bool get currentStreamAuthorized => _currentAuthorization?.current ?? true;
+  bool _opening = false;
+  bool _retrying = false;
   bool syncActive = false;
   double _defaultSpeed = 1.0;
 
@@ -37,7 +61,7 @@ class LocalPlayerController extends ChangeNotifier {
   int _openId = 0;
   int _playbackCycle = 0;
   int get playbackCycle => _playbackCycle;
-  Completer<void>? _waitingForDuration;
+  Completer<void>? _waiting;
   double? _volumeBeforeComic;
   Future<void>? _suspension;
 
@@ -57,10 +81,32 @@ class LocalPlayerController extends ChangeNotifier {
     required this.resolveStream,
     this.historyStore = const LocalHistoryStore(),
     this.videoPreferences,
-  }) {
+    this.videoCatalog,
+    bool? prebufferForSync,
+  }) : prebufferForSync = prebufferForSync ?? player.platform is NativePlayer {
     baseSpeed = _defaultSpeed = videoPreferences?.value.defaultSpeed ?? 1.0;
     videoPreferences?.addListener(_preferencesChanged);
     final native = player.platform;
+    _profile =
+        videoPreferences?.value.bufferProfile ?? VideoBufferProfile.standard;
+    unawaited(_configureBuffer());
+    if (native != null) {
+      _bufferSubscriptions.addAll([
+        player.stream.buffer.listen((value) {
+          _bufferedPosition = value.isNegative ? Duration.zero : value;
+          notifyListeners();
+        }),
+        player.stream.buffering.listen((value) {
+          _buffering = value;
+          _updateStall();
+          notifyListeners();
+        }),
+        player.stream.bufferingPercentage.listen((value) {
+          _percentage = value.isFinite ? value.clamp(0.0, 100.0) : 0;
+          notifyListeners();
+        }),
+      ]);
+    }
     if (!kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android &&
         native is NativePlayer) {
@@ -76,7 +122,9 @@ class LocalPlayerController extends ChangeNotifier {
     }
 
     _playingSub = player.stream.playing.listen((playing) {
-      if (!inRemoteGuard) onUserPlayPause?.call(playing);
+      _updateStall();
+      if (!inRemoteGuard && !isBuffering) onUserPlayPause?.call(playing);
+      if (isBuffering) notifyListeners();
       _persistLocalProgress();
     });
 
@@ -87,8 +135,44 @@ class LocalPlayerController extends ChangeNotifier {
     );
   }
 
+  void _updateStall() {
+    if (isPlaying && isBuffering) {
+      _stallTimer ??= Timer(const Duration(seconds: 5), notifyListeners);
+    } else {
+      _stallTimer?.cancel();
+      _stallTimer = null;
+    }
+  }
+
+  Future<void> _configureBuffer() {
+    final native = player.platform;
+    if (native is! NativePlayer) return Future.value();
+    final properties = VideoBufferConfig(_profile, _platform)
+        .properties(suspended: _suspended);
+    return _configuration =
+        (_configuration ?? Future<void>.value()).then((_) async {
+      for (final entry in properties.entries) {
+        if (_disposed) return;
+        await native.setProperty(entry.key, entry.value);
+      }
+    });
+  }
+
+  Future<void> setBackgroundPrefetchSuspended(bool suspended) {
+    if (_suspended == suspended) return _configuration ?? Future.value();
+    _suspended = suspended;
+    if (suspended) clearPrefetch();
+    return _configureBuffer();
+  }
+
   void _preferencesChanged() {
-    final speed = videoPreferences!.value.defaultSpeed;
+    final preferences = videoPreferences!.value;
+    if (!preferences.preloadNextEpisode) clearPrefetch();
+    if (_profile != preferences.bufferProfile) {
+      _profile = preferences.bufferProfile;
+      unawaited(_configureBuffer());
+    }
+    final speed = preferences.defaultSpeed;
     if (speed == _defaultSpeed) return;
     _defaultSpeed = speed;
     if (syncActive) return;
@@ -192,9 +276,82 @@ class LocalPlayerController extends ChangeNotifier {
   Future<void> prepareForSyncBarrier(SharedMediaDescriptor descriptor) =>
       _open(descriptor, solo: false);
 
+  Future<void> prefetchNextEpisode(SharedMediaDescriptor descriptor,
+      {PluginRepositoryService? repository}) async {
+    final current = currentMedia;
+    if (_disposed ||
+        _opening ||
+        _suspended ||
+        _volumeBeforeComic != null ||
+        !(videoPreferences?.value.preloadNextEpisode ?? true) ||
+        current == null ||
+        !descriptor.hasLogicalIds ||
+        !current.sameTitle(descriptor) ||
+        current.lineIndex != descriptor.lineIndex ||
+        current.epId == descriptor.epId) {
+      return;
+    }
+    final duration = player.state.duration.inMilliseconds;
+    if (duration < 60000 ||
+        (duration - currentPositionMs > 60000 &&
+            currentPositionMs * 100 < duration * 85)) {
+      return;
+    }
+    repository ??= _currentRepository;
+    if (_prefetch?.matches(descriptor, repository) == true) return;
+    clearPrefetch();
+    final VideoSourceAuthorization authorization;
+    try {
+      logicalEpisodeId(descriptor.epId);
+      authorization =
+          VideoSourceAuthorization(descriptor, repository, videoCatalog);
+    } on FormatException {
+      return;
+    }
+    final next =
+        _prefetch = VideoStreamPrefetcher(authorization, clearPrefetch);
+    await next.start(resolveStream);
+    if (_prefetch == next && next.source != null) notifyListeners();
+  }
+
+  void clearPrefetch() {
+    final next = _prefetch;
+    if (next == null) return;
+    _prefetch = null;
+    next.cancel();
+    scheduleMicrotask(() {
+      if (!_disposed) notifyListeners();
+    });
+  }
+
+  Future<void> retryCurrentStream({PluginRepositoryService? repository}) async {
+    final media = currentMedia;
+    if (_disposed ||
+        _opening ||
+        media == null ||
+        _volumeBeforeComic != null ||
+        (syncActive && !isPlaying)) {
+      return;
+    }
+    await _open(media.copyWith(startPositionMs: currentPositionMs),
+        solo: !syncActive,
+        repository: repository ?? _currentRepository,
+        retry: true);
+  }
+
+  void cancelPendingRetry() {
+    if (_retrying) _cancelOpen();
+  }
+
   void cancelPendingOpen() {
+    clearPrefetch();
+    _cancelOpen();
+  }
+
+  void _cancelOpen() {
     _openId++;
-    final pending = _waitingForDuration;
+    _opening = _retrying = false;
+    final pending = _waiting;
     if (pending != null && !pending.isCompleted) pending.complete();
   }
 
@@ -224,82 +381,140 @@ class LocalPlayerController extends ChangeNotifier {
   }
 
   Future<void> _open(SharedMediaDescriptor descriptor,
-      {required bool solo, PluginRepositoryService? repository}) async {
-    cancelPendingOpen();
+      {required bool solo,
+      PluginRepositoryService? repository,
+      bool retry = false}) async {
+    _cancelOpen();
+    if (_prefetch?.matches(descriptor, repository) != true ||
+        !hasPrefetchedNextEpisode) {
+      clearPrefetch();
+    }
     final id = _openId;
-    if (_volumeBeforeComic != null) {
-      await restoreAfterCrossMedia();
-      if (id != _openId) return;
-    }
-    await _persistLocalProgress();
-    if (solo &&
-        descriptor.startPositionMs == 0 &&
-        (videoPreferences?.value.rememberSoloProgress ?? true)) {
-      final saved = await historyStore.load();
-      if (saved != null && descriptor.sameEpisode(saved)) {
-        descriptor =
-            descriptor.copyWith(startPositionMs: saved.startPositionMs);
-      }
-    }
-    if (id != _openId) return;
-    final reuse = !solo && currentMedia?.sameEpisode(descriptor) == true;
-    // Only the hub can resolve legacy coordinates with no repository URL.
-    final sourceRepository = descriptor.repoUrl.isEmpty ? null : repository;
-    final resolve = sourceRepository?.resolve ?? resolveStream;
-    if (reuse) {
-      if (sourceRepository != null) {
-        await sourceRepository.checkPlaybackAuthorization(descriptor);
-      } else {
-        await resolve(descriptor);
-      }
-    }
-    final source = reuse ? null : await resolve(descriptor);
-    if (id != _openId) return;
-    await runRemoteAction(() async {
-      if (source != null) {
-        // Never attribute an old position to a new or failed stream.
-        currentMedia = null;
-        await player.open(Media(source.url, httpHeaders: source.headers),
-            play: false);
+    // Empty repository coordinates belong to the resolver when there is no catalog.
+    final service =
+        descriptor.repoUrl.isEmpty && videoCatalog == null ? null : repository;
+    final authorization = VideoSourceAuthorization(descriptor,
+        hasPrefetchedNextEpisode ? repository : service, videoCatalog);
+    _opening = true;
+    _retrying = retry;
+    try {
+      if (_volumeBeforeComic != null) {
+        await restoreAfterCrossMedia();
         if (id != _openId) return;
       }
-      if ((!solo || descriptor.startPositionMs > 0) &&
-          player.state.duration <= Duration.zero) {
-        await _waitForDuration();
-        if (id != _openId) return;
-      }
-      if (reuse || descriptor.startPositionMs > 0) {
-        await player.seek(Duration(milliseconds: descriptor.startPositionMs));
-        if (id != _openId) return;
-      }
-      if (solo && videoPreferences != null) baseSpeed = _defaultSpeed;
-      await player.setRate(baseSpeed);
+      await _persistLocalProgress();
       if (id != _openId) return;
-      if (solo) {
-        await player.play();
-      } else {
-        await player.pause();
+      if (solo &&
+          !retry &&
+          descriptor.startPositionMs == 0 &&
+          (videoPreferences?.value.rememberSoloProgress ?? true)) {
+        final saved = await historyStore.load();
+        if (saved != null && descriptor.sameEpisode(saved)) {
+          descriptor =
+              descriptor.copyWith(startPositionMs: saved.startPositionMs);
+        }
       }
       if (id != _openId) return;
-      currentMedia = descriptor;
-      _playbackCycle = id;
-      notifyListeners();
-    });
-    if (solo && id == _openId) {
-      await _persistLocalProgress(
-          positionMs: repository == null ? null : descriptor.startPositionMs);
+      final reuse = !solo &&
+          !retry &&
+          currentMedia?.sameEpisode(descriptor) == true &&
+          currentStreamAuthorized;
+      // Only the hub can resolve legacy coordinates with no repository URL.
+      final sourceRepository = descriptor.repoUrl.isEmpty ? null : repository;
+      final resolve = sourceRepository?.resolve ?? resolveStream;
+      if (!hasPrefetchedNextEpisode) await authorization.checkVisibility();
+      await _configuration;
+      if (id != _openId) return;
+      if (!authorization.current) throw StateError('Video source changed');
+      if (authorization.repository != null &&
+          (reuse || hasPrefetchedNextEpisode || retry)) {
+        await authorization.check();
+        if (id != _openId) return;
+        if (!authorization.current) throw StateError('Video source changed');
+      }
+      final cached = _prefetch?.source;
+      clearPrefetch();
+      if (reuse && sourceRepository == null) await resolve(descriptor);
+      final source = reuse ? null : cached ?? await resolve(descriptor);
+      if (id != _openId) return;
+      if (!authorization.current) throw StateError('Video source changed');
+      final play = retry ? isPlaying : solo;
+      await runRemoteAction(() async {
+        if (source != null) {
+          // Never attribute an old position to a new or failed stream.
+          if (!retry) currentMedia = null;
+          _bufferedPosition = Duration.zero;
+          _percentage = 0;
+          _buffering = false;
+          _updateStall();
+          await player.open(Media(source.url, httpHeaders: source.headers),
+              play: false);
+          if (id != _openId) return;
+        }
+        if ((!solo || descriptor.startPositionMs > 0) &&
+            player.state.duration <= Duration.zero) {
+          await _waitForDuration();
+          if (id != _openId) return;
+        }
+        if (reuse || descriptor.startPositionMs > 0) {
+          await player.seek(Duration(milliseconds: descriptor.startPositionMs));
+          if (id != _openId) return;
+        }
+        if (solo && !retry && videoPreferences != null) {
+          baseSpeed = _defaultSpeed;
+        }
+        await player.setRate(effectiveSpeed);
+        if (id != _openId) return;
+        if (!authorization.current) throw StateError('Video source changed');
+        if (play) {
+          await player.play();
+        } else {
+          await player.pause();
+        }
+        if (id != _openId) return;
+        currentMedia = descriptor;
+        _currentRepository = repository;
+        _currentAuthorization = authorization;
+        _playbackCycle = id;
+        notifyListeners();
+      });
+      if (solo && id == _openId) {
+        await _persistLocalProgress(
+            positionMs: repository == null ? null : descriptor.startPositionMs);
+      }
+    } finally {
+      if (id == _openId) _opening = _retrying = false;
     }
   }
 
   Future<void> _waitForDuration() async {
-    final ready = _waitingForDuration = Completer<void>();
+    final ready = _waiting = Completer<void>();
     final sub = player.stream.duration.listen((duration) {
       if (duration > Duration.zero && !ready.isCompleted) ready.complete();
     });
     try {
       await ready.future.timeout(const Duration(seconds: 15));
     } finally {
-      if (_waitingForDuration == ready) _waitingForDuration = null;
+      if (_waiting == ready) _waiting = null;
+      unawaited(sub.cancel());
+    }
+  }
+
+  Future<void> waitForSyncBuffer(int startMs, Future<void> deadline) async {
+    final target = Duration(milliseconds: startMs + 1500);
+    if (bufferedPosition >= target) return;
+    final ready = _waiting = Completer<void>();
+    final sub = player.stream.buffer.listen((position) {
+      if (position >= target && !ready.isCompleted) ready.complete();
+    });
+    try {
+      await Future.any([ready.future, deadline])
+          .timeout(const Duration(seconds: 3), onTimeout: () {});
+      if (!currentStreamAuthorized) {
+        throw StateError('Video source changed');
+      }
+    } finally {
+      if (_waiting == ready) _waiting = null;
       unawaited(sub.cancel());
     }
   }
@@ -310,6 +525,7 @@ class LocalPlayerController extends ChangeNotifier {
   }
 
   Future<void> seekByUser(Duration target) async {
+    cancelPendingRetry();
     await _runGuarded(() => seekTo(target));
     onUserSeek?.call(target.inMilliseconds);
     await _persistLocalProgress(positionMs: target.inMilliseconds);
@@ -360,6 +576,10 @@ class LocalPlayerController extends ChangeNotifier {
     cancelPendingOpen();
     unawaited(_persistLocalProgress());
     _cooldown?.cancel();
+    _stallTimer?.cancel();
+    for (final sub in _bufferSubscriptions) {
+      unawaited(sub.cancel());
+    }
     _historySaveTimer?.cancel();
     _playingSub?.cancel();
     _gpuErrors?.cancel();

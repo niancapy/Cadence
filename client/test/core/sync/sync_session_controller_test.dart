@@ -666,7 +666,8 @@ void main() {
     await finish();
   });
 
-  testWidgets('SYNC_TICK corrects both signs at 299, 300, 2000 and 2001 ms',
+  testWidgets(
+      'SYNC_TICK starts at 300, resets at 200 and smooths lag over 2000 ms',
       (tester) async {
     start();
     await local.openAndPlaySolo(episode);
@@ -678,11 +679,18 @@ void main() {
     // 100 ms of transit at 2x moves the 9800 ms anchor to 10000 ms.
     for (final (position, rate, expected) in [
       (9700, 2.1, 9700),
-      (9701, 2.0, 9701),
+      (9701, 2.1, 9701),
+      (9799, 2.1, 9799),
+      (9800, 2.0, 9800),
       (10300, 1.9, 10300),
-      (10299, 2.0, 10299),
-      (8000, 2.1, 8000),
-      (7999, 2.0, 10000),
+      (10299, 1.9, 10299),
+      (10201, 1.9, 10201),
+      (10200, 2.0, 10200),
+      (8001, 2.1, 8001),
+      (8000, 2.16, 8000),
+      (7999, 2.16, 7999),
+      (5500, 2.16, 5500),
+      (5499, 2.0, 10000),
       (12000, 1.9, 12000),
       (12001, 2.0, 10000),
     ]) {

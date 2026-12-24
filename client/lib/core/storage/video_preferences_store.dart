@@ -2,6 +2,9 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../player/video_buffer_config.dart';
+export '../player/video_buffer_config.dart' show VideoBufferProfile;
+
 class VideoPreferences {
   static const List<double> supportedSpeeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
   static const List<int> supportedSeekSteps = [5, 10, 15, 30];
@@ -11,6 +14,8 @@ class VideoPreferences {
   final bool rememberSoloProgress;
   final int seekStepSeconds;
   final bool autoHideHud;
+  final VideoBufferProfile bufferProfile;
+  final bool preloadNextEpisode;
 
   const VideoPreferences({
     this.defaultSpeed = 1.0,
@@ -18,6 +23,8 @@ class VideoPreferences {
     this.rememberSoloProgress = true,
     this.seekStepSeconds = 10,
     this.autoHideHud = true,
+    this.bufferProfile = VideoBufferProfile.standard,
+    this.preloadNextEpisode = true,
   });
 
   VideoPreferences copyWith({
@@ -26,6 +33,8 @@ class VideoPreferences {
     bool? rememberSoloProgress,
     int? seekStepSeconds,
     bool? autoHideHud,
+    VideoBufferProfile? bufferProfile,
+    bool? preloadNextEpisode,
   }) =>
       VideoPreferences(
         defaultSpeed: defaultSpeed ?? this.defaultSpeed,
@@ -33,6 +42,8 @@ class VideoPreferences {
         rememberSoloProgress: rememberSoloProgress ?? this.rememberSoloProgress,
         seekStepSeconds: seekStepSeconds ?? this.seekStepSeconds,
         autoHideHud: autoHideHud ?? this.autoHideHud,
+        bufferProfile: bufferProfile ?? this.bufferProfile,
+        preloadNextEpisode: preloadNextEpisode ?? this.preloadNextEpisode,
       );
 
   void _validate() {
@@ -60,6 +71,9 @@ class VideoPreferencesStore {
         rememberSoloProgress: data['remember_solo_progress'] as bool? ?? true,
         seekStepSeconds: data['seek_step_seconds'] as int? ?? 10,
         autoHideHud: data['auto_hide_hud'] as bool? ?? true,
+        bufferProfile:
+            VideoBufferProfile.fromStorageValue(data['buffer_profile']),
+        preloadNextEpisode: data['preload_next_episode'] as bool? ?? true,
       ).._validate();
     } on TypeError {
       throw const FormatException('视频偏好数据损坏');
@@ -75,6 +89,8 @@ class VideoPreferencesStore {
       'remember_solo_progress': value.rememberSoloProgress,
       'seek_step_seconds': value.seekStepSeconds,
       'auto_hide_hud': value.autoHideHud,
+      'buffer_profile': value.bufferProfile.storageValue,
+      'preload_next_episode': value.preloadNextEpisode,
     });
     var saved = false;
     try {
