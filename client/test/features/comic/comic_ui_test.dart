@@ -1525,6 +1525,55 @@ void main() {
         const ComicChapterItem(chapterId: 'phrase1', title: '第一场雪', index: 0).displayTitle,
         '第 1 话 · 第一场雪',
       );
+      // R2 P1: range and enumeration merged chapters with explicit chapter units
+      expect(
+        const ComicChapterItem(chapterId: 'm1', title: '第1至3话', index: 0).displayTitle,
+        '第1至3话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'm2', title: '第1、2话', index: 0).displayTitle,
+        '第1、2话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'm3', title: '第1–3话', index: 0).displayTitle,
+        '第1–3话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'm4', title: '第一至三话', index: 0).displayTitle,
+        '第一至三话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'm5', title: '第1、2、3话', index: 0).displayTitle,
+        '第1、2、3话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'm6', title: '第1-3话', index: 0).displayTitle,
+        '第1-3话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'm7', title: '第1~3话', index: 0).displayTitle,
+        '第1~3话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'm8', title: '第1到3话', index: 0).displayTitle,
+        '第1到3话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'm9', title: '第1和2话', index: 0).displayTitle,
+        '第1和2话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'm10', title: '第1与2话', index: 0).displayTitle,
+        '第1与2话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'm11', title: '第1&2话', index: 0).displayTitle,
+        '第1&2话',
+      );
+      expect(
+        const ComicChapterItem(chapterId: 'm_neg', title: '第一和第三场雪', index: 0).displayTitle,
+        '第 1 话 · 第一和第三场雪',
+      );
     });
 
     test('ComicChapterItem.resolveDisplayTitles and ComicShelfEntry.chapterDisplayTitle preserve distinguishable raw titles on formatting collisions', () {
@@ -1575,6 +1624,11 @@ void main() {
           ComicChapterItem(chapterId: 'prologue', title: '序章 陨落', index: 4),
           ComicChapterItem(chapterId: 'fullwidth', title: '第１话', index: 5),
           ComicChapterItem(chapterId: 'snow', title: '第一场雪', index: 6),
+          ComicChapterItem(chapterId: 'm_zhi', title: '第1至3话', index: 7),
+          ComicChapterItem(chapterId: 'm_list', title: '第1、2话', index: 8),
+          ComicChapterItem(chapterId: 'm_endash', title: '第1–3话', index: 9),
+          ComicChapterItem(chapterId: 'm_cn_range', title: '第一至三话', index: 10),
+          ComicChapterItem(chapterId: 'm_triple', title: '第1、2、3话', index: 11),
         ],
       );
 
@@ -1614,6 +1668,27 @@ void main() {
         tester.widget<Text>(find.byKey(const ValueKey('comic_chapter_title_snow'))).data,
         '第 7 话 · 第一场雪',
       );
+      // R2 P1 five merged-chapter cases preserved verbatim without redundant prefix
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('comic_chapter_title_m_zhi'))).data,
+        '第1至3话',
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('comic_chapter_title_m_list'))).data,
+        '第1、2话',
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('comic_chapter_title_m_endash'))).data,
+        '第1–3话',
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('comic_chapter_title_m_cn_range'))).data,
+        '第一至三话',
+      );
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('comic_chapter_title_m_triple'))).data,
+        '第1、2、3话',
+      );
 
       // P1-2 colliding pair: (a, 0, "1") and (b, 1, "第 1 话") render two distinct labels
       final titleA = tester
@@ -1626,7 +1701,15 @@ void main() {
       expect({titleA, titleB}, hasLength(2));
 
       // Both rows are independently clickable
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('comic_chapter_row_a')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('comic_chapter_row_a')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('comic_chapter_row_b')),
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('comic_chapter_row_b')));
       await tester.pumpAndSettle();
