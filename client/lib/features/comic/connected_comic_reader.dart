@@ -386,6 +386,7 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
         index: source.index,
         url: source.url,
         headers: source.httpHeaders,
+        imageTransform: source.imageTransform,
         width: source.width ?? image?.width,
         height: source.height ?? image?.height,
         isFailed: failed,

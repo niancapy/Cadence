@@ -1,3 +1,4 @@
+import '../../../core/plugin/plugin_image_transform.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../plugins/widgets/plugin_network_image.dart';
@@ -84,6 +85,7 @@ class VideoPosterArtwork extends StatelessWidget {
   final String mediaId;
   final String coverUrl;
   final Map<String, String> coverHeaders;
+  final PluginImageTransform? coverTransform;
   final int paletteIndex;
   final bool showMonogram;
 
@@ -92,6 +94,7 @@ class VideoPosterArtwork extends StatelessWidget {
     required this.mediaId,
     this.coverUrl = '',
     this.coverHeaders = const {},
+    this.coverTransform,
     this.paletteIndex = 0,
     this.showMonogram = true,
   });
@@ -156,7 +159,7 @@ class VideoPosterArtwork extends StatelessWidget {
     }
 
     return Image(
-      image: PluginNetworkImage(url, coverHeaders),
+      image: PluginNetworkImage(url, coverHeaders, transform: coverTransform),
       fit: BoxFit.cover,
       errorBuilder: (_, __, ___) => fallback,
       loadingBuilder: (context, child, progress) {

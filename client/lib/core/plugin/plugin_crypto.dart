@@ -28,13 +28,10 @@ String pluginCrypto(String method, Map<String, dynamic> options) {
         return _aes(options, encrypt: method == 'crypto.aesEncrypt');
       case 'crypto.xorBytes':
         final key = _bytes(options['key'], options.option('keyEncoding'));
-        if (key.isEmpty) throw _invalid;
         final data =
             _bytes(options['data'], options.option('dataEncoding', 'base64'));
-        for (var i = 0; i < data.length; i++) {
-          data[i] ^= key[i % key.length];
-        }
-        return _encode(data, options.option('outputEncoding'));
+        return _encode(
+            xorRawBytes(data, key), options.option('outputEncoding'));
       case 'crypto.gunzip':
         return _gunzip(options);
       default:
@@ -82,6 +79,20 @@ Uint8List _bytes(Object? value, [String encoding = 'utf8', int max = _limit]) {
     default:
       throw _invalid;
   }
+}
+
+Uint8List cryptoFieldBytes(Map<String, dynamic> options, String name,
+        [int max = _limit]) =>
+    _bytes(options[name], options.option('${name}Encoding'), max);
+
+/// The caller owns the mutable input buffer.
+Uint8List xorRawBytes(Uint8List data, Uint8List key, {int? maxBytes}) {
+  if (key.isEmpty) throw _invalid;
+  final end = maxBytes == null ? data.length : min(data.length, maxBytes);
+  for (var i = 0; i < end; i++) {
+    data[i] ^= key[i % key.length];
+  }
+  return data;
 }
 
 int _digit(int code) {
@@ -397,6 +408,37 @@ Uint8List _gcm(Uint8List keys, Uint8List iv, Uint8List data, Uint8List aad,
   return Uint8List(data.length + 16)
     ..setAll(0, data)
     ..setAll(data.length, _tag(keys, iv, aad, data));
+}
+
+/// Decrypt a private image buffer with already validated parameters.
+Uint8List decryptRawAes(Uint8List data, Map<String, dynamic> options) {
+  final keys = _expandKey(cryptoFieldBytes(options, 'key', 32));
+  final mode = options['cipher'];
+  final prefix = options['prependedIvLength'] as int?;
+  Uint8List? iv;
+  if (prefix != null) {
+    if (data.length <= prefix) throw _invalid;
+    iv = data.sublist(0, prefix);
+    data = Uint8List.sublistView(data, prefix);
+  } else if (mode != 'ECB') {
+    iv = cryptoFieldBytes(options, 'iv', 16);
+  }
+  switch (mode) {
+    case 'CBC':
+    case 'ECB':
+      return _blocks(keys, data, iv,
+          encrypt: false, padded: options['padding'] != 'none');
+    case 'CTR':
+      _ctr(keys, data, iv!);
+      return data;
+    case 'GCM':
+      final aad = options.containsKey('aad')
+          ? cryptoFieldBytes(options, 'aad')
+          : Uint8List(0);
+      return _gcm(keys, iv!, data, aad, encrypt: false);
+    default:
+      throw _invalid;
+  }
 }
 
 String _aes(Map<String, dynamic> options, {required bool encrypt}) {

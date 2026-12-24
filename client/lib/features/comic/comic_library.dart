@@ -54,6 +54,7 @@ LocalComicController createLocalComic(PluginRepositoryService repository) =>
                 index: page.index,
                 url: page.url,
                 httpHeaders: page.httpHeaders,
+                imageTransform: page.imageTransform,
                 width: page.width,
                 height: page.height),
         ];
@@ -118,6 +119,7 @@ ComicHubController createComicHub(
               title: hit.item.title,
               coverUrl: hit.item.cover,
               coverHeaders: hit.item.coverHeaders,
+              coverTransform: hit.item.coverTransform,
               statusText: hit.item.remark,
               sourceLabel: hit.plugin.name,
               isFavorited: false,
@@ -145,6 +147,7 @@ ComicHubController createComicHub(
       final updated = comic.copyWith(
           title: detail.title,
           coverUrl: detail.cover.isNotEmpty ? detail.cover : comic.coverUrl,
+          coverTransform: detail.coverTransform,
           coverHeaders: detail.coverHeaders.isNotEmpty
               ? detail.coverHeaders
               : inheritedCoverHeaders(
@@ -245,6 +248,8 @@ Future<void> restoreComicLibrary(ComicHubController hub, LocalComicStore store,
             mediaId: item.mediaId,
             title: item.title,
             coverUrl: item.cover,
+            coverHeaders: item.coverHeaders,
+            coverTransform: item.coverTransform,
             statusText: item.remark,
             isFavorited: false),
   ]);

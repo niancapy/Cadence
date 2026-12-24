@@ -67,8 +67,8 @@
 | `getPopular(page = 1)` | 全部（需声明 `"popular"`） | `page: int >= 1` | `{ items: MediaListItem[], hasNextPage: boolean }`。用于「热门」发现浏览。 |
 | `getLatest(page = 1)` | 全部（需声明 `"latest"`） | `page: int >= 1` | `{ items: MediaListItem[], hasNextPage: boolean }`。用于「最新」发现浏览。 |
 | `search(keyword, page = 1, filters = {})` | 全部（必选） | `keyword: string`, `page: int >= 1`, `filters?: Record<string, unknown>` | **v2 标准**：`{ items: MediaListItem[], hasNextPage: boolean }`；**v1 兼容**：直接返回 `MediaListItem[]`（宿主自动包装为 `{ items, hasNextPage: false }`）。空结果返回 `{ items: [], hasNextPage: false }`。 |
-| `getDetail(id)` | 全部（必选） | `id: LogicalID` | **漫画**：`{ title, cover, desc, author?, status?, tags?, coverHeaders?, chapters: [{ chapter_id, title, index, updated_at_ms? }] }`（`index` 从 `0` 连续递增，`chapter_id` 唯一且通过 `logicalComicId` 校验，非空）；<br>**视频**：`{ title, cover, desc, lines: [{ name, episodes: [{ epId, title }] }] }`。 |
-| `getChapterPages(comicId, chapterId)` | `comic`（必选） | `comicId: ComicKey`, `chapterId: ComicKey` | `{ pages: [{ index, url, httpHeaders, width?, height? }] }`。`index` 从 `0` 连续递增，每页 `httpHeaders`（兼容别名 `headers`，二者互斥）独立透传至本机图片加载器；`url` 必须通过 `pluginHttpUri`（仅离线 `mock_comic_demo` 允许有限长 PNG Data URI）。宿主继续兼容 v1 单参 `getChapterPages(chapterId)`。 |
+| `getDetail(id)` | 全部（必选） | `id: LogicalID` | **漫画**：`{ title, cover, desc, author?, status?, tags?, coverHeaders?, coverTransform?, chapters: [{ chapter_id, title, index, updated_at_ms? }] }`（`index` 从 `0` 连续递增，`chapter_id` 唯一且通过 `logicalComicId` 校验，非空）；<br>**视频**：`{ title, cover, desc, lines: [{ name, episodes: [{ epId, title }] }] }`。 |
+| `getChapterPages(comicId, chapterId)` | `comic`（必选） | `comicId: ComicKey`, `chapterId: ComicKey` | `{ pages: [{ index, url, httpHeaders, width?, height?, imageTransform? }] }`。`index` 从 `0` 连续递增，每页 `httpHeaders`（兼容别名 `headers`，二者互斥）独立透传至本机图片加载器；`url` 必须通过 `pluginHttpUri`（仅离线 `mock_comic_demo` 允许有限长 PNG Data URI）。宿主继续兼容 v1 单参 `getChapterPages(chapterId)`。 |
 | `getStream(mediaId, epId)` | `video`（v2 必选，兼容 `getPlayUrl(epId)`） | `mediaId: LogicalID`, `epId: LogicalID` | `{ url, format, httpHeaders }`（兼容 `headers` 别名）。宿主优先检测并调用 `getStream(mediaId, epId)`，若未导出则无缝回退至 v1 `getPlayUrl(epId)`。返回流地址与请求头仅交本机播放器 `Media.httpHeaders`。 |
 
 其中 `MediaListItem` 定义：
@@ -96,6 +96,37 @@ Spec v2 为转换器及第三方网站插件确立统一的**确定性逻辑键�
   - 跨设备完全确定一致，双人/多人共读仅交换 `k1:...` 逻辑键，绝不泄露真实站点域名或页面路径。
 - **防 SSRF 解码护栏**：转换器生成脚本的解码函数 `decodeKey(key)` 必须校验解码结果严格以单个 `/` 开头且不含 `//` 协议相对路径或 `\r\n`，再与 `manifest.baseUrl` 拼接请求，防止恶意房间坐标诱导跨站请求。
 
+### 3.2 Spec v2.2 本机图像变换
+
+清单与索引沿用 `schemaVersion: 2`。每个 `getChapterPages` 页对象可带 `imageTransform`，每个 `search`、`getPopular`、`getLatest` 列表项及漫画 `getDetail` 结果可在有封面时带 `coverTransform`。两字段都是单个声明式对象，省略即直接解码。详情显式变换优先，沿用封面或换成同源地址时可继承列表变换，跨源替换时清除继承值。变换只驻本机内存，禁止写入 `LOAD_MEDIA`、房间、书签、持久缓存或日志。
+
+```json
+{
+  "index": 0,
+  "url": "https://cdn.example.com/page.png",
+  "httpHeaders": {},
+  "imageTransform": { "type": "tileGrid", "cols": 2, "rows": 2, "mapping": [1, 2, 0, 3] }
+}
+```
+
+下列签名中 `?` 表示可省略，显式空值和未知字段均拒绝。所有位置、计数、尺寸与索引均为整数。`Encoding` 取 `utf8`（默认）、`hex` 或标准 `base64`，每个编码字段只可与对应数据一起提供。
+
+| `type` | 字段和执行语义 |
+| --- | --- |
+| `aesDecrypt` | `cipher: CBC ∣ ECB ∣ CTR ∣ GCM`、`key: string`、`keyEncoding?: Encoding`，密钥解码后为 16、24 或 32 字节。除 ECB 外必须二选一，显式 `iv: string` 配可选 `ivEncoding?: Encoding`，或 `prependedIvLength` 从密文开头取 IV。CBC、CTR 为 16 字节，GCM 为 12 字节，ECB 禁传三项。CBC、ECB 的 `padding?` 默认 `pkcs7`，也可用 `none`，均要求整块。CTR、GCM 仅允许 `none`（默认）。仅 GCM 可传 `aad?: string`、`aadEncoding?: Encoding`，默认空，最多 2 MiB，密文尾含 16 字节认证标签。所有模式的 `outputFormat?` 默认为 `raw`，`dataUri` 仅接受 `data:image/<格式>;base64,` 加标准 Base64，格式限 jpeg、jpg、png、webp、gif、avif、bmp。 |
+| `xorBytes` | `key: string`、`keyEncoding?: Encoding`，解码后 1–4096 字节。循环异或全部字节或仅前 `maxBytes?` 个字节，该值须为正。 |
+| `reverseVerticalStrips` | `count: 2..256`、`remainderMode?: "firstDest"`。高度不足时原样返回。按 `h ~/ count` 等高切条，余数归源图最底条，倒序后位于顶部。 |
+| `reverseHorizontalStrips` | `count: 2..256`、`maxHeight?: 正整数`。宽度不足或高度达到阈值时原样返回。从右向左按 `w ~/ count` 切条，余数归源图最左条，倒序后位于最右。 |
+| `tileGrid` | `cols: 1..64`、`rows: 1..64`，乘积 `n` 为 2–256。`mapping: int[]` 是 0 至 n−1 的双射，行优先，`mapping[目标] = 来源`。边界用 `col * w ~/ cols`、`row * h ~/ rows`，从左上角按源和目标各自宽高的较小值复制，未覆盖处透明。 |
+| `stripMap` | `axis: "vertical" ∣ "horizontal"`、`strips: [srcPos, dstPos, size][]` 共 1–256 条。沿纵轴或横轴依序复制，起点非负、长度为正，源和目标终点均不得超出实际轴长。 |
+
+四个像素算子均支持 `skipGif?: boolean`（默认 `true`）。前三字节为 `GIF` 时旁路重排并保留动画。其他图片按首帧原尺寸在整数矩形上绘制，禁用抗锯齿和插值。插件负责计算数值参数，宿主只执行上述白名单操作。
+
+- 图片预取和展示共用受控 HTTP 通道，最多跳转 5 次，跨源剥离私有头。图片响应、解密结果与 Data URI 解码结果各限 16 MiB。普通插件 HTTP 响应仍限 8 MiB。
+- 字节变换在独立 isolate 复用本机加密实现。解码前读取实际尺寸，宽 1–8192、高 1–32768，总像素最多 16,777,216。释放中间画布、图像、缓冲区和编解码器，预取窗口外的迟到结果立即释放。
+- 参数错误抛出 `FormatException('Invalid image transform')`，解密、填充、认证或图像变换失败抛出 `FormatException('Image transform failed')`。仅 GCM 认证完整内容。其他模式通过填充和图片解码检查可检测的错误。错误信息禁止携带 URL、密钥、IV 或密文。
+- 实现见[图像管线](../../../client/lib/core/plugin/plugin_image_transform.dart)，回归见[逐像素与边界测试](../../../client/test/core/plugin/plugin_image_transform_test.dart)和[封面缓存与重试](../../../client/test/features/plugins/extension_cover_test.dart)。
+
 ---
 
 ## 四、统一 QuickJS 宿主运行时 SDK（`globalThis.cadence`）
@@ -122,7 +153,7 @@ interface HttpResponse {
 }
 ```
 - 提供简写 `cadence.http.get(url, options?)`、`cadence.http.post(url, body, options?)`。双参数 POST 将 `{query, page}` 等业务对象完整写入正文。仅兼容同时含 `body` 和至少一个请求选项且无其他字段的旧式选项对象。正文恰与旧式对象同形时，显式传第三参 `{}`。
-- 请求地址、重定向目标和相对资源地址在 URI 解析前拒绝原始 ASCII 控制字符（`0x00–0x1F`、`0x7F`）。影视和漫画封面沿用插件 HTTP 的逐跳校验与跨源去头策略。详情替换封面 URL 时仅同源可继承列表的 `coverHeaders`。图片缓存键包含 URL 和请求头，加载或解码失败时逐键驱逐，允许原请求重试。
+- 请求地址、重定向目标和相对资源地址在 URI 解析前拒绝原始 ASCII 控制字符（`0x00–0x1F`、`0x7F`）。影视和漫画封面沿用插件 HTTP 的逐跳校验与跨源去头策略。详情替换封面 URL 时仅同源可继承列表的 `coverHeaders`。图片缓存键包含 URL、请求头与变换参数，下载、变换或解码失败时逐键驱逐，允许原请求重试。
 - **默认请求头**：若插件未显式传入 `User-Agent`，宿主自动填充标准现代浏览器 UA；若 `manifest.baseUrl` 存在且请求目标与 `baseUrl` **同源**，自动补充默认 `Referer: <baseUrl>/`（插件显式指定时可覆盖）。
 - **跨源重定向防泄漏保护（红线 6）**：宿主自行按步处理最多 5 次 `301/302/303/307/308` 重定向，每次跳转均经 `pluginHttpUri` 校验；一旦 `nextUri.origin != currentUri.origin`，宿主强制剥离 `Authorization`、`Cookie`、`Proxy-Authorization`、`X-Api-Key`、`X-Auth-Token` 及带鉴权语义的自定义头后再继续跳转，严禁私有头跨站泄漏。
 - **反盗链与大响应体保护**：拒绝非 `http`/`https` 协议及含 `userInfo` 的地址；响应体截断/拒绝阈值设为 8 MiB，防止大页面冲垮 QuickJS 64 MiB 内存上限。

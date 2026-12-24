@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../comic/comic_models.dart' show comicId, comicText;
+import 'plugin_image_transform.dart';
 
 Uri pluginHttpUri(Object? value, {Uri? base, bool trim = false}) {
   if (value is! String || RegExp(r'[\x00-\x1f\x7f\\]').hasMatch(value)) {
@@ -20,11 +21,28 @@ Uri pluginHttpUri(Object? value, {Uri? base, bool trim = false}) {
 
 Map<String, String> inheritedCoverHeaders(
     String original, String replacement, Map<String, String> headers) {
-  if (headers.isEmpty || replacement.isEmpty) return headers;
-  if (original.isEmpty) return const {};
-  return pluginHttpUri(original).origin == pluginHttpUri(replacement).origin
+  return headers.isEmpty || _inheritsCover(original, replacement)
       ? headers
       : const {};
+}
+
+bool _inheritsCover(String original, String replacement) =>
+    replacement.isEmpty ||
+    (original.isNotEmpty &&
+        pluginHttpUri(original).origin == pluginHttpUri(replacement).origin);
+
+PluginImageTransform? inheritedCoverTransform(
+        String original, String replacement, PluginImageTransform? transform) =>
+    transform != null && _inheritsCover(original, replacement)
+        ? transform
+        : null;
+
+PluginImageTransform? _coverTransform(Map<String, dynamic> json) {
+  if (!json.containsKey('coverTransform')) return null;
+  if (json['cover'] is! String || (json['cover'] as String).isEmpty) {
+    throw const FormatException('Invalid image transform');
+  }
+  return PluginImageTransform.fromJson(json['coverTransform']);
 }
 
 Map<String, String> pluginHeaders(Object? value) {
@@ -306,6 +324,7 @@ class MediaPageResult {
 
 class MediaSearchItem {
   final Map<String, String> coverHeaders;
+  final PluginImageTransform? coverTransform;
   final String mediaId;
   final String title;
   final String cover;
@@ -317,6 +336,7 @@ class MediaSearchItem {
     required this.cover,
     this.remark = '',
     this.coverHeaders = const {},
+    this.coverTransform,
   });
 
   factory MediaSearchItem.fromJson(Map<String, dynamic> json) {
@@ -329,7 +349,8 @@ class MediaSearchItem {
       title: json['title'] as String? ?? '',
       cover: json['cover'] as String? ?? '',
       remark: json['remark'] as String? ?? '',
-      coverHeaders: pluginHeaders(json['coverHeaders']),
+      coverHeaders: Map.unmodifiable(pluginHeaders(json['coverHeaders'])),
+      coverTransform: _coverTransform(json),
     );
   }
 
@@ -396,6 +417,7 @@ class ComicDetail {
   final String? status;
   final List<String> tags;
   final Map<String, String> coverHeaders;
+  final PluginImageTransform? coverTransform;
 
   const ComicDetail({
     required this.title,
@@ -404,6 +426,7 @@ class ComicDetail {
     this.status,
     this.tags = const [],
     this.coverHeaders = const {},
+    this.coverTransform,
     this.cover = '',
     this.desc = '',
   });
@@ -437,7 +460,8 @@ class ComicDetail {
       author: json['author'],
       status: json['status'],
       tags: List<String>.unmodifiable(json['tags'] ?? const []),
-      coverHeaders: pluginHeaders(json['coverHeaders']),
+      coverHeaders: Map.unmodifiable(pluginHeaders(json['coverHeaders'])),
+      coverTransform: _coverTransform(json),
     );
   }
 }
@@ -447,6 +471,7 @@ class ComicPage {
   final int index;
   final String url;
   final Map<String, String> httpHeaders;
+  final PluginImageTransform? imageTransform;
   final int? width;
   final int? height;
 
@@ -456,6 +481,7 @@ class ComicPage {
     required this.index,
     required this.url,
     this.httpHeaders = const {},
+    this.imageTransform,
     this.width,
     this.height,
   });
@@ -517,6 +543,9 @@ class ComicPage {
       index: index,
       url: url,
       httpHeaders: Map.unmodifiable(headers),
+      imageTransform: json.containsKey('imageTransform')
+          ? PluginImageTransform.fromJson(json['imageTransform'])
+          : null,
       width: width as int?,
       height: height as int?,
     );

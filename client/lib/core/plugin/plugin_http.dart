@@ -4,22 +4,23 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
+import 'plugin_image_transform.dart' show maxPluginImageBytes;
 import 'plugin_models.dart';
 
 const _maxBytes = 8 * 1024 * 1024;
 
-Future<Uint8List> _body(Object? data) async {
+Future<Uint8List> _body(Object? data, int maxBytes) async {
   final bytes = BytesBuilder(copy: false);
   if (data is ResponseBody) {
     await for (final chunk in data.stream) {
       bytes.add(chunk);
-      if (bytes.length > _maxBytes) {
+      if (bytes.length > maxBytes) {
         throw const FormatException('HTTP response too large');
       }
     }
   } else if (data != null) {
     bytes.add(data is String ? utf8.encode(data) : data as List<int>);
-    if (bytes.length > _maxBytes) {
+    if (bytes.length > maxBytes) {
       throw const FormatException('HTTP response too large');
     }
   }
@@ -69,16 +70,19 @@ Future<Map<String, Object?>> pluginRequest(
   };
 }
 
-Future<Uint8List> pluginImageBytes(
-    String url, Map<String, String> headers) async {
+Future<Uint8List> pluginImageBytes(String url, Map<String, String> headers,
+    {CancelToken? cancelToken}) async {
   final dio = Dio();
   try {
-    final (response, bytes) =
-        await _send(dio, pluginHttpUri(url), pluginHeaders(headers));
+    final (response, bytes) = await _send(
+        dio, pluginHttpUri(url), pluginHeaders(headers),
+        maxBytes: maxPluginImageBytes, cancelToken: cancelToken);
     if (response.statusCode != 200) {
       throw StateError('Image HTTP ${response.statusCode}');
     }
     return bytes;
+  } on DioException {
+    throw const FormatException('Image request failed');
   } finally {
     dio.close();
   }
@@ -89,9 +93,15 @@ Future<(Response<dynamic>, Uint8List)> _send(
     {String method = 'GET',
     Object? body,
     Duration duration = const Duration(seconds: 15),
+    int maxBytes = _maxBytes,
+    CancelToken? cancelToken,
     bool follow = true}) async {
   var crossedOrigin = false;
+  if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
   final token = CancelToken();
+  // A single request timeout must not cancel the entire preload window.
+  final cancellation =
+      cancelToken?.whenCancel.asStream().listen((_) => token.cancel());
   final timer = Timer(duration, () => token.cancel('HTTP timeout'));
   try {
     for (var hop = 0;; hop++) {
@@ -118,7 +128,7 @@ Future<(Response<dynamic>, Uint8List)> _send(
       final status = response.statusCode;
       final location = response.headers.value('location');
       final current = response.requestOptions.uri;
-      final bytes = await _body(response.data);
+      final bytes = await _body(response.data, maxBytes);
       if (!follow ||
           location == null ||
           !const [301, 302, 303, 307, 308].contains(status)) {
@@ -137,5 +147,6 @@ Future<(Response<dynamic>, Uint8List)> _send(
     }
   } finally {
     timer.cancel();
+    unawaited(cancellation?.cancel());
   }
 }

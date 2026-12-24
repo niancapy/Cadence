@@ -1258,7 +1258,8 @@ class _ComicPageTile extends StatelessWidget {
     }
 
     return Image(
-      image: PluginNetworkImage(url, page.headers),
+      image:
+          PluginNetworkImage(url, page.headers, transform: page.imageTransform),
       fit: BoxFit.contain,
       errorBuilder: (_, __, ___) => demoPanel,
       loadingBuilder: (context, child, progress) {

@@ -240,6 +240,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
         title: item.title,
         coverUrl: item.cover,
         coverHeaders: item.coverHeaders,
+        coverTransform: item.coverTransform,
         statusText: item.remark,
         sourceLabel: _plugin.name,
         isFavorited: false,
@@ -542,6 +543,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                                     title: item.title,
                                     coverUrl: item.cover,
                                     coverHeaders: item.coverHeaders,
+                                    coverTransform: item.coverTransform,
                                     coverSeed: index,
                                     sourceLabel: _plugin.name,
                                     isFavorited: false,
@@ -551,6 +553,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                                   mediaId: item.mediaId,
                                   coverUrl: item.cover,
                                   coverHeaders: item.coverHeaders,
+                                  coverTransform: item.coverTransform,
                                   paletteIndex: index,
                                 );
                           return MihonPosterCard(

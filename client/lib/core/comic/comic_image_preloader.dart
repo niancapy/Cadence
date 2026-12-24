@@ -4,8 +4,10 @@ import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
 
-import '../plugin/plugin_models.dart' show pluginHeaders, pluginHttpUri;
+import '../plugin/plugin_http.dart';
+import '../plugin/plugin_image_transform.dart';
 import 'comic_models.dart';
 
 typedef ComicImageLoader = Future<ui.Image> Function(ComicPageSource page);
@@ -17,7 +19,6 @@ class ComicImagePreloader extends ChangeNotifier {
   CancelToken _requests = CancelToken();
   ComicImagePreloader({ComicImageLoader? load}) : _load = load;
 
-  static const _maxPixels = 16 * 1024 * 1024;
   static const _png = 'data:image/png;base64,';
 
   Future<ui.Image> _decode(ComicPageSource page) async {
@@ -28,39 +29,50 @@ class ComicImagePreloader extends ChangeNotifier {
       }
       bytes = base64Decode(page.url.substring(_png.length));
     } else {
-      final dio = Dio();
-      try {
-        final response = await dio.getUri<List<int>>(pluginHttpUri(page.url),
-            cancelToken: _requests,
-            options: Options(
-                responseType: ResponseType.bytes,
-                followRedirects: false,
-                headers: pluginHeaders(page.httpHeaders),
-                receiveTimeout: const Duration(seconds: 15)));
-        bytes = Uint8List.fromList(response.data!);
-      } finally {
-        dio.close();
-      }
+      bytes = await pluginImageBytes(page.url, page.httpHeaders,
+          cancelToken: _requests);
     }
-    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-    try {
-      final descriptor = await ui.ImageDescriptor.encoded(buffer);
-      try {
-        if (descriptor.width * descriptor.height > _maxPixels) {
-          throw const FormatException('漫画图片尺寸超限');
-        }
-        final codec = await descriptor.instantiateCodec();
-        try {
-          return (await codec.getNextFrame()).image;
-        } finally {
-          codec.dispose();
-        }
-      } finally {
-        descriptor.dispose();
+    if (page.imageTransform?.skipsGif(bytes) == true) {
+      final codec = await pluginImageCodec(bytes);
+      if (!_window.contains(page)) {
+        codec.dispose();
+        throw StateError('Image no longer requested');
       }
-    } finally {
-      buffer.dispose();
+      return _playGif(page, codec);
     }
+    return decodeAndTransformPluginImage(bytes, transform: page.imageTransform);
+  }
+
+  final _animations = <ComicPageSource, VoidCallback>{};
+
+  Future<ui.Image> _playGif(ComicPageSource page, ui.Codec codec) {
+    final first = Completer<ui.Image>();
+    final stream = MultiFrameImageStreamCompleter(
+        codec: SynchronousFuture(codec), scale: 1);
+    final listener = ImageStreamListener((info, _) {
+      if (!first.isCompleted) {
+        first.complete(info.image);
+      } else {
+        _images[page]!.dispose();
+        _images[page] = info.image;
+        notifyListeners();
+      }
+    }, onError: (error, stack) {
+      _animations.remove(page)!();
+      if (_images.remove(page) case final image?) {
+        image.dispose();
+        _errors[page] = error.runtimeType;
+        notifyListeners();
+      }
+    });
+    _animations[page] = () {
+      stream.removeListener(listener);
+      if (!first.isCompleted) {
+        first.completeError(const FormatException('Image transform failed'));
+      }
+    };
+    stream.addListener(listener);
+    return first.future;
   }
 
   final _images = <ComicPageSource, ui.Image>{};
@@ -79,6 +91,11 @@ class ComicImagePreloader extends ChangeNotifier {
       if (visible.last + 1 < pages.length) pages[visible.last + 1],
       if (visible.first > 0) pages[visible.first - 1]
     };
+    _animations.removeWhere((page, stop) {
+      if (_window.contains(page)) return false;
+      stop();
+      return true;
+    });
     _images.removeWhere((page, image) {
       if (_window.contains(page)) return false;
       image.dispose();
@@ -133,6 +150,10 @@ class ComicImagePreloader extends ChangeNotifier {
     _requests.cancel();
     _requests = CancelToken();
     _errors.clear();
+    for (final stop in _animations.values) {
+      stop();
+    }
+    _animations.clear();
     for (final image in _images.values) {
       image.dispose();
     }

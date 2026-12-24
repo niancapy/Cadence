@@ -1,5 +1,7 @@
 import '../../core/comic/comic_models.dart' show ComicPaperPreset;
-import '../../core/plugin/plugin_models.dart' show ComicChapter;
+import '../../core/plugin/plugin_image_transform.dart';
+import '../../core/plugin/plugin_models.dart'
+    show ComicChapter, inheritedCoverTransform;
 import '../../core/protocol/ws_models.dart';
 import '../../theme/cadence_theme.dart' show ComicPaperTheme;
 import '../../theme/material_compat.dart';
@@ -127,6 +129,7 @@ class ComicShelfEntry {
   /// Local-only HTTP headers for cover image loading (Red Line 6).
   /// Never persisted or transmitted in room sync payloads.
   final Map<String, String> coverHeaders;
+  final PluginImageTransform? coverTransform;
   final int coverSeed;
   final ComicReadingMode defaultMode;
   final List<ComicChapterItem> chapters;
@@ -153,6 +156,7 @@ class ComicShelfEntry {
     this.tags = const [],
     this.coverUrl = '',
     this.coverHeaders = const {},
+    this.coverTransform,
     this.coverSeed = 0,
     this.defaultMode = ComicReadingMode.webtoon,
     this.chapters = const [],
@@ -209,6 +213,7 @@ class ComicShelfEntry {
     List<String>? tags,
     String? coverUrl,
     Map<String, String>? coverHeaders,
+    PluginImageTransform? coverTransform,
     int? coverSeed,
     ComicReadingMode? defaultMode,
     List<ComicChapterItem>? chapters,
@@ -233,6 +238,9 @@ class ComicShelfEntry {
       tags: tags ?? this.tags,
       coverUrl: coverUrl ?? this.coverUrl,
       coverHeaders: coverHeaders ?? this.coverHeaders,
+      coverTransform: coverTransform ??
+          inheritedCoverTransform(
+              this.coverUrl, coverUrl ?? '', this.coverTransform),
       coverSeed: coverSeed ?? this.coverSeed,
       defaultMode: defaultMode ?? this.defaultMode,
       chapters: chapters ?? this.chapters,
@@ -255,6 +263,7 @@ class ComicPageImage {
   final int index;
   final String url;
   final Map<String, String> headers;
+  final PluginImageTransform? imageTransform;
   final int? width;
   final int? height;
   final String panelTitle;
@@ -267,6 +276,7 @@ class ComicPageImage {
     required this.index,
     this.url = '',
     this.headers = const {},
+    this.imageTransform,
     this.width,
     this.height,
     this.panelTitle = '',
@@ -301,6 +311,7 @@ class ComicPageImage {
       index: index,
       url: url ?? this.url,
       headers: headers ?? this.headers,
+      imageTransform: imageTransform,
       width: width ?? this.width,
       height: height ?? this.height,
       panelTitle: panelTitle ?? this.panelTitle,

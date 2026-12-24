@@ -1,5 +1,7 @@
 import 'dart:ui';
 
+import '../plugin/plugin_image_transform.dart';
+
 typedef ComicBookKey = ({String repoUrl, String pluginId, String mediaId});
 typedef ComicChapterPagesLoader = Future<List<ComicPageSource>> Function(
     ComicMedia media);
@@ -56,6 +58,7 @@ class ComicPageSource {
   final int index;
   final String url;
   final Map<String, String> httpHeaders;
+  final PluginImageTransform? imageTransform;
   final int? width;
   final int? height;
 
@@ -63,6 +66,7 @@ class ComicPageSource {
       {required this.index,
       required this.url,
       Map<String, String> httpHeaders = const {},
+      this.imageTransform,
       this.width,
       this.height})
       : httpHeaders = Map.unmodifiable(httpHeaders);
