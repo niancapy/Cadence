@@ -42,7 +42,8 @@ export function parseGradle(raw) {
     const source = {
       name: literal(part, 'name'), lang: literal(part, 'lang'),
       id: part.match(/\bid\s*=\s*"?(\d+)/)?.[1],
-      baseUrl: literal(part, 'baseUrl') ?? mirrors[0], mirrors,
+      baseUrl: literal(part, 'baseUrl') ?? part.match(/\bbaseUrl\s*\{\s*custom\s*\(\s*"(https?:\/\/[^"$]+)"\s*\)/)?.[1] ?? mirrors[0],
+      mirrors,
     };
     const loop = body.slice(0, block.start).match(/listOf\(([^()]*)\)\s*\.forEach\s*\{\s*(?:\w+\s*->\s*)?$/);
     if (loop && !source.lang) {

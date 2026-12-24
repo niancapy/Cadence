@@ -109,21 +109,8 @@ function install(host, create) {
     if (!row.title) throw Error('Invalid title');
     if (!row.url || /[\x00-\x1f\x7f#]/.test(row.url)) throw Error('Invalid logical path');
   }
-  // The renderer maps URLs to isolated page records. Attach local reader headers after URL validation.
   function readerPages(urls, headersFor) {
-    return {
-      length: urls.length,
-      map(makePage) {
-        return urls.map((item, index) => {
-          const url = typeof item === 'string' ? item : item.url;
-          if (/[\x00-\x1f\x7f]/.test(url)) throw Error('Invalid page URL');
-          const page = makePage(url, index);
-          if (headersFor) Object.assign(page.httpHeaders, headersFor(index));
-          if (item.imageTransform) page.imageTransform = item.imageTransform;
-          return page;
-        });
-      },
-    };
+    return urls.map((url, index) => ({ url, httpHeaders: headersFor(index) }));
   }
   const site = create({ ...host, readerPages });
   return {
@@ -137,10 +124,7 @@ function install(host, create) {
       manga.chapters.forEach(clean);
       return { ...manga, title: plain(manga.title), desc: plain(manga.desc), author: plain(manga.author) };
     },
-    async pages(chapter, comic) {
-      const pages = await site.pages(chapter, comic);
-      return host.config.imageTransform ? readerPages(pages) : pages;
-    },
+    pages: site.pages,
   };
 }
 

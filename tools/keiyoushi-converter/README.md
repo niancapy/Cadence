@@ -18,6 +18,7 @@ node tools/keiyoushi-converter/cli.mjs --index-pb ./index.pb --source-dir ./exte
 ```
 
 - `--index-pb` 接受本地文件或 HTTP(S) URL。使用同批次的索引与源码，以便核对源 ID、语言和版本。
+- 从转换器 1.2.0 起，索引和脚本的插件版本在上游版本后追加转换器的数字版本（如 `1.6.1.1.2.0`）。客户端按数字段比较，上游版本相同时也能发现转换器更新。索引缺少源地址时支持 Gradle 的 `baseUrl { custom("…") }` 常量。
 - `--source-dir` 指向含 `src/` 和 `lib-multisrc/` 的 Git 工作树。溯源字段使用其 HEAD，转换会读取当前磁盘文件。
 - `--langs` 按商店源的语言标签精确筛选。省略时扫描全量。多源包以商店 source ID 区分，同语言的不同源也会各自输出。
 - `--out-dir` 默认是 `dist/cadence-keiyoushi-repo`。使用新目录或空目录，生成完成后整体移入。真实站点产物请放在 Cadence 工作树外。

@@ -89,7 +89,7 @@ function convertSite(site, ext, source, commit) {
   const suffix = ext.sources.length > 1 ? '.' + source.id : '';
   const manifest = {
     schemaVersion: 2, id: 'kei.' + source.lang.toLowerCase() + '.' + slug + suffix,
-    name: source.name || ext.name, mediaType: 'comic', version: ext.version, lang: source.lang,
+    name: source.name || ext.name, mediaType: 'comic', version: ext.version + '.' + version, lang: source.lang,
     nsfw: ext.nsfw, contentWarning: ext.contentWarning, baseUrl,
     ...(mirrors?.length && { mirrors }), ...(ext.iconUrl && { iconUrl: ext.iconUrl }),
     origin: { provider: 'keiyoushi', pkg: ext.pkg, sourceId: source.id, theme, commit, convertedBy: 'keiyoushi-converter@' + version },

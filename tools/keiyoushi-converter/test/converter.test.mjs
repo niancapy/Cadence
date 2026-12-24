@@ -88,6 +88,8 @@ test('v1.6 DSL, aliases, mirrors and optional native code', () => {
   assert.equal(module.sources[0].name, '中文');
   assert.equal(module.sources[0].id, '111');
   assert.equal(module.sources[0].mirrors.length, 2);
+  const custom = parseGradle('keiyoushi { source { baseUrl { custom("https://site.test") } } }');
+  assert.equal(custom.sources[0].baseUrl, 'https://site.test');
   const old = parseGradle('ext { extName = "Old"; extClass = ".Old"; isNsfw = true; themePkg = "mccms"; overrideVersionCode = 7 }');
   assert.deepEqual([old.name, old.extClass, old.nsfw, old.theme, old.versionCode], ['Old', '.Old', true, 'mccms', 7]);
   assert.equal(blocker('error("open in WebView") // runWebView()', 'x.kt'), undefined);
@@ -122,6 +124,8 @@ test('only verified plugins enter index, blocked and manual sources retain locat
   const catalog = JSON.parse(readFileSync(join(out, 'index.v2.json')));
   assert.ok(accepts(schema, catalog));
   const entry = catalog.plugins[0];
+  assert.equal(entry.version, '1.6.1.1.2.0');
+  assert.equal(entry.origin.convertedBy, 'keiyoushi-converter@1.2.0');
   assert.ok(!accepts(schema, { ...catalog, plugins: [{ ...entry, sha256: 'invalid' }] }));
   assert.ok(!accepts(schema, { ...catalog, plugins: [{ ...entry, capabilities: ['search', 'detail'] }] }));
   assert.equal(entry.sha256, createHash('sha256').update(script(entry.id)).digest('hex'));
@@ -250,7 +254,7 @@ test('bad manifests, syntax, API use and missing methods fail closed', t => {
   const { script } = convert(t, { site: ['madara', 'class Site'] });
   const source = script('kei.en.site');
   for (const [from, to] of [
-    ['"schemaVersion": 2', '"schemaVersion": 1'], ['"comic"', '"audio"'], ['"1.6.1"', '"unstable"'],
+    ['"schemaVersion": 2', '"schemaVersion": 1'], ['"comic"', '"audio"'], [/"version": "[\d.]+"/, '"version": "unstable"'],
     ['kei.en.site', 'kei.en.png'], ['"nsfw": false', '"nsfw": 0'], ['"keiyoushi"', '"bad"'],
     ['globalThis.getDetail', 'globalThis.absent'], [base, 'file:///tmp'],
   ]) assert.throws(() => verifyPlugin(source.replace(from, to)));
