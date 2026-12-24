@@ -12,11 +12,11 @@ import { buildRepo, verifyRepo } from '../cli.mjs';
 import { parseIndexPb } from '../lib/index-pb.mjs';
 import { parseGradle, blocker } from '../lib/source-scanner.mjs';
 import { keyCodec } from '../lib/key-codec.mjs';
-import { verifyPlugin } from '../lib/verifier.mjs';
-import { unpackPackedJs, parseNuxtIife, lzDecompressBase64 } from '../engines/codecs.mjs';
+import { verifyPlugin, validateImageTransform } from '../lib/verifier.mjs';
+import { parseQwikState, unpackPackedJs, parseNuxtIife, lzDecompressBase64 } from '../engines/codecs.mjs';
 import { render } from '../engines/runtime.mjs';
 import { overrideSites } from './fixtures/overrides.mjs';
-import { node, exercise, scenarios, documentsFor, snapshots, crypto, dexResponse } from './fixtures/host.mjs';
+import { node, fixtureHost, exercise, scenarios, documentsFor, snapshots, crypto, dexResponse } from './fixtures/host.mjs';
 
 function varint(value) {
   let n = BigInt(value);
@@ -1000,3 +1000,514 @@ for (const [theme, items, link, title, pages] of [
     assert.equal(calls.at(-1).url, base + '/book/1');
   });
 }
+
+const element = (markup, children) => node(markup, base, children);
+const document = children => element('<main></main>', children);
+const picture = n => 'https://images.example/' + n + '.jpg';
+const pictures = [picture(1), picture(2)];
+
+test('nullable map and when branches fold path, let, buildList and the single-chapter fallback', async t => {
+  const body = `
+    val tags = buildList { languageTag?.let(::add) }
+    return baseUrl.toHttpUrl().newBuilder().apply {
+      languageTag?.let { addPathSegments("tag/$it/") }
+      addQueryParameter("s", query)
+      languageTag?.let { addQueryParameter("lang", it) }
+      if (tags.isNotEmpty()) addQueryParameter("tag", tags.joinToString("+"))
+    }.build()`;
+  const code = requestFixture(body) + `
+    val languageTag get() = LANGUAGE_TAGS[lang]
+    val LANGUAGE_TAGS = mapOf("en" to "english")
+    fun chapterListParse(document: Document) {
+      return chapters.ifEmpty { listOf(SChapter.create().apply {
+        name = "Chapter"
+        url = document.location().toHttpUrl().encodedPath
+      }) }
+    }`;
+  const alternate = code.replace('LANGUAGE_TAGS[lang]', 'when (lang) { "en" -> "english" else -> null }');
+  const { script } = convert(t, { multi: ['', code], alternate: ['', alternate] });
+  for (const id of ['kei.en.multi.9007199254740993', 'kei.zh.multi.2', 'kei.en.alternate']) {
+    const docs = snapshots(base, scenarios.parsed);
+    const { host, calls } = fixtureHost(script(id), () => 'detail', docs);
+    await host.search('abc');
+    assert.equal(calls[0].url, base + (id.includes('.zh.') ? '?s=abc' : '/tag/english/?s=abc&lang=english&tag=english'));
+    docs.detail = document({ 'h1, meta[property="og:title"]': [element('<h1>Story</h1>')] });
+    const key = await keyCodec(crypto).encodeKey('/book');
+    assert.equal((await host.getDetail(key)).chapters[0].chapter_id, key);
+  }
+});
+
+test('non-primary image Accept stays off the main request and data-total leaves page one unsuffixed', async t => {
+  const code = fixture('parsed') + `
+    override fun OkHttpClient.Builder.configureClient() = addInterceptor { chain ->
+      val request = chain.request()
+      if (request.url.host == baseUrl.toHttpUrl().host) {
+        chain.proceed(request)
+      } else {
+        chain.proceed(request.newBuilder().header("Accept", "image/avif,image/webp,*/*").build())
+      }
+    }
+    fun chapterListParse(document: Document) {
+      val count = document.selectFirst("form[data-page-jump]")?.attr("data-total")?.toIntOrNull() ?: 1
+      return (count downTo 1).map { page -> SChapter.create() }
+    }`;
+  const { script, report } = convert(t, { site: ['', code], unsafe: ['', code.replace('"Accept"', '"Cookie"')] });
+  assert.equal(report.stats.passed, 1);
+  const doc = document({
+    'h1, meta[property="og:title"]': [element('<h1>Story</h1>')],
+    'form[data-page-jump]': [element('<form data-total="3">')],
+    'img.page': [element('<img data-file="/same.jpg">'), element('<img data-file="https://cdn.test/image.jpg">')],
+  });
+  const { host, calls } = fixtureHost(script('kei.en.site'), () => 'doc', { doc });
+  const codec = keyCodec(crypto);
+  const id = await codec.encodeKey('/photo/9');
+  const { chapters } = await host.getDetail(id);
+  assert.equal(chapters.length, 3);
+  assert.equal(await codec.decodeKey(chapters[0].chapter_id), '/photo/9/3');
+  assert.equal(chapters[2].chapter_id, id);
+  const { pages } = await host.getChapterPages(id, id);
+  assert.equal(calls[0].options.headers.Accept, undefined);
+  assert.equal(pages[0].httpHeaders.Accept, undefined);
+  assert.equal(pages[1].httpHeaders.Accept, 'image/avif,image/webp,*/*');
+});
+
+test('MadaraNoAjax accepts filter-only search, lowercase update and lock checks only', async t => {
+  const code = `class Site : MadaraNoAjax() {
+    override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
+      val url = searchUrlBuilder(page, query).apply {
+        filters.firstInstanceOrNull<TagFilter>()?.let { addQueryParameter("tag", it.value()) }
+      }.build()
+      val document = client.get(url, Fetch.DOCUMENT).asJsoup()
+      return MangasPage(parseArchive(document), document.selectFirst(nextPageSelector()) != null)
+    }
+    override suspend fun getMangaUpdate(manga: SManga) = super.getMangaUpdate(
+      manga.apply { url = url.lowercase() }, chapters, fetchDetails, fetchChapters)
+    override fun parsePages(document: Document): List<Page> {
+      document.selectFirst(".locked")?.let { error(it.text()) }
+      return super.parsePages(document)
+    }
+  }`;
+  const { report, script } = convert(t, { site: ['madara', code],
+    altered: ['madara', code.replace('super.parsePages(document)', 'super.parsePages(document).drop(1)')],
+    overloaded: ['madara', code + '\noverride fun `getMangaUpdate`(a: Int) = a'] });
+  assert.equal(report.stats.passed, 1);
+  const docs = snapshots(base, scenarios.madara);
+  docs.reader = document({ '.locked': [element('<span>Locked</span>')] });
+  const { host } = fixtureHost(script('kei.en.site'), documentsFor, docs);
+  const id = (await host.search('Story')).items[0].mediaId;
+  const chapter = (await host.getDetail(id)).chapters[0];
+  await assert.rejects(host.getChapterPages(id, chapter.chapter_id), /Restricted chapter/);
+});
+
+test('Gallery language constant, read path normalization and sequential cover directory pages', async t => {
+  const code = `class Site : GalleryAdults() {
+    override val mangaLang = when (lang) { "en" -> LANGUAGE_ENGLISH }
+    override val supportsLatest = false
+    override fun basicSearchUrl(page: Int, query: String) = "$baseUrl/search".toHttpUrl().newBuilder().addQueryParameter("q", query).build()
+    override fun parseChapterList(document: Document, url: String) = super.parseChapterList(document, url.replace("/read/", "/g/"))
+    override fun Element.totalPages() = selectFirst("#info > div:matchesOwn(pages)")?.ownText()
+    override suspend fun pageListParse(document: Document): List<Page> {
+      val imagesUrl = document.selectFirst("#cover img")!!.imgAttr().substringBeforeLast('/')
+      return (1..document.totalPages().toInt()).map { Page(it - 1, imageUrl = "$imagesUrl/$it.webp") }
+    }
+  }`;
+  const { script } = convert(t, { site: ['galleryadults', code] });
+  const doc = document({
+    'div.thumb': [element('<a href="/read/1" title="Story"></a>')],
+    'h1, .gallery_title': [element('<h1>Story</h1>')],
+    '#cover img': [element('<img src="/books/cover.jpg">')],
+    '#info > div': [element('<div>2 pages</div>')],
+  });
+  const { calls } = await exercise(script('kei.en.site'), () => 'doc', { doc }, 'term', [base + '/books/1.webp', base + '/books/2.webp']);
+  assert.equal(calls[0].url, base + '/language/english/?page=1');
+  assert.equal(calls[1].url, base + '/search?q=term&page=2');
+  assert.equal(calls[2].url, base + '/g/1');
+});
+
+test('Qwik typed roots inline nested references, constants, stores and cycles without running strings', () => {
+  const input = [5, [3, 20, 0, 'name', 0, 'array', 4, [3, 2, 3, 3]], 1, '0 3', 35, [1, 0], 1, 3, 0, 'throw Error()'];
+  const roots = parseQwikState(input);
+  assert.equal(roots[0].id, 'name');
+  assert.equal(roots[0].array, roots[1]);
+  assert.deepEqual(roots[1], [true, false]);
+  assert.equal(roots[2], roots[0]);
+  assert.equal(roots[3], null);
+  assert.equal(roots[4], 'throw Error()');
+  assert.equal(input[1][6], 4);
+  for (const bad of [[1], [1, 3], [1, '3 2'], [4, [0]]]) assert.throws(() => parseQwikState(bad), /Invalid Qwik/);
+});
+
+test('six transform types enforce encoding, bounds, permutations and cipher parameters with redacted errors', () => {
+  const key = '0123456789abcdef';
+  const aes = { type: 'aesDecrypt', key, cipher: 'CBC', prependedIvLength: 16 };
+  const grid = { type: 'tileGrid', cols: 2, rows: 1, mapping: [1, 0] };
+  for (const valid of [aes, { ...aes, cipher: 'GCM', prependedIvLength: 12, aad: 'a' },
+    { type: 'aesDecrypt', key, cipher: 'ECB' }, { type: 'xorBytes', key: 'YQ==', keyEncoding: 'base64' },
+    { type: 'reverseVerticalStrips', count: 256 }, { type: 'reverseHorizontalStrips', count: 2, maxHeight: 1 },
+    grid, { type: 'stripMap', strips: [[1, 0, 2]], axis: 'vertical' }]) assert.equal(validateImageTransform(valid), valid);
+  for (const invalid of [null, {}, { ...aes, iv: key }, { ...aes, cipher: 'ECB', iv: key }, { ...aes, key: undefined },
+    { ...aes, cipher: 'CTR', padding: 'pkcs7' }, { ...aes, keyEncoding: 'hex' }, { ...aes, aad: 'x' },
+    { type: 'xorBytes', key: 'YQ', keyEncoding: 'base64' }, { type: 'xorBytes', key: 'a'.repeat(4097) },
+    { type: 'reverseVerticalStrips', count: 1 }, { type: 'reverseHorizontalStrips', count: 500 },
+    { ...grid, mapping: [0, 0] }, { ...grid, mapping: [2, 0] }, { ...grid, skipGif: 1 },
+    { type: 'stripMap', strips: [[0, 0, 0]], axis: 'horizontal' }]) {
+    assert.throws(() => validateImageTransform(invalid), { message: 'Invalid image transform' });
+  }
+});
+
+test('runtime validates local page and cover transforms, strips foreign credentials and rejects raw control characters', async t => {
+  const { script } = convert(t, { site: ['', fixture('parsed')] });
+  const { sha256, ...manifest } = verifyPlugin(script('kei.en.site'));
+  const adapter = () => {
+    const cover = { title: 'Story', url: '/item', cover: '/poster', coverTransform: { type: 'reverseVerticalStrips', count: 2 } };
+    return {
+      list: async () => ({ rows: [cover, { ...cover, url: '/other', cover: '' }] }),
+      detail: async () => ({ ...cover, chapters: [{ title: 'One', url: '/one' }] }),
+      pages: async path => [{ url: path === '/bad' ? '/a\x00b' : 'https://img.test/a',
+        httpHeaders: { Cookie: 'private', Referer: 'https://example.org/' },
+        imageTransform: { type: 'reverseHorizontalStrips', count: 2 } }],
+    };
+  };
+  const source = render(manifest, { config: {}, adapter, imageTransform: true, ownsHeaders: true });
+  verifyPlugin(source);
+  const { host } = fixtureHost(source);
+  const { items } = await host.search('Story');
+  assert.equal(items[0].coverTransform.count, 2);
+  assert.ok(!('coverTransform' in items[1]));
+  const id = items[0].mediaId;
+  const detail = await host.getDetail(id);
+  assert.equal(detail.coverTransform.count, 2);
+  const { pages } = await host.getChapterPages(id, detail.chapters[0].chapter_id);
+  assert.equal(pages[0].imageTransform.count, 2);
+  assert.equal(pages[0].httpHeaders.Cookie, undefined);
+  assert.equal(pages[0].httpHeaders.Referer, 'https://example.org/');
+  await assert.rejects(host.getChapterPages(id, await keyCodec(crypto).encodeKey('/bad')), /Invalid media URL/);
+  assert.throws(() => verifyPlugin(source.replaceAll('count: 2', 'count: 1')), /Invalid image transform/);
+  for (const key of ['imageTransform', 'coverTransform']) {
+    assert.throws(() => verifyPlugin(source + '\nglobalThis.search = async () => ({ items: [{ ' + key + ': { type: "invalid" } }] });'), /Invalid image transform/);
+  }
+  assert.throws(() => verifyPlugin(source + '\nglobalThis.search = async () => cadence.http.get("/?adult_mode=all");'), /Invalid default adult/);
+});
+
+const api = 'https://api.example';
+const story = { title: 'Story', id: '1' };
+const next = { pageCount: 1 };
+const thumb = element('<img src="/thumb.jpg">');
+const titleNode = element('<h1>Story</h1>');
+const oneLink = element('<a href="/one">One</a>');
+const providerCode = 'reader/access reader/chapters readerSourceId drmData readableChapterCount stats/titles';
+
+async function protocol(t, code, respond, documents, options = {}) {
+  const site = ['', 'class Site : KeiSource() {\n' + code + '\n}'];
+  const { report, script } = convert(t, { multi: site });
+  assert.equal(report.stats.passed, 2, JSON.stringify(report.rows));
+  const plugin = script('kei.zh.multi.2');
+  const result = await exercise(plugin, respond, documents, options.keyword || 'Story', pictures);
+  assert.equal(result.host.manifest.lang, 'zh');
+  return result;
+}
+
+test('GraphQL browsing resolves Qwik nested title and live language editions before paging chapters', async t => {
+  const state = [4, [0, { ...story, comic_ids: ['a', 'b', 'c'] }, 0, { id: 'a', chaps_normal: 1, translatedLanguage: 'zh' },
+    0, { id: 'b', chaps_normal: 4, translatedLanguage: 'ja' }, 0, { id: 'c', chaps_normal: 2, translatedLanguage: 'zh', isPublic: false }]];
+  const docs = { title: document({ 'script[type="qwik/state"]': [element('<script>' + JSON.stringify(state) + '</script>')] }) };
+  await protocol(t, 'get_title_browse_items get_comic_chapterList_fullList get_chapterNode qwik/state', (url, body) => {
+    if (url.pathname === '/title/1') return 'title';
+    assert.equal(url.pathname, '/query/');
+    const { query, variables } = JSON.parse(body);
+    if (query.includes('get_title_browse_items')) {
+      assert.deepEqual(variables.select.incTLangs, ['zh']);
+      return { data: { get_title_browse_items: [{ id: '1', data: story }], get_title_browse_pager: { next: 0 } } };
+    }
+    if (query.includes('get_comic_chapterList_fullList')) {
+      assert.equal(variables.select.comic_id, 'a');
+      return { data: { get_comic_chapterList_fullList: { items: [{ data: { id: '2', dname: 'One' } }], paging: { next: 0 } } } };
+    }
+    assert.equal(variables.id, '2');
+    return { data: { get_chapterNode: { data: { imageUrls: pictures } } } };
+  }, docs);
+});
+
+test('advanced title search uses strict opt-in and filters language variants after JSON POST', async t => {
+  const code = '/api/v1/title/search-advanced /chapter-listing-by-title-id /api/v1/chapter-detail chapterLanguage\n' +
+    'val langs = when (lang) { "zh" -> listOf("zh", "zh-cn") }';
+  const { host, calls } = await protocol(t, code, (url, body) => {
+    if (url.pathname.endsWith('search-advanced')) {
+      assert.equal(url.searchParams.get('chapterLanguage'), 'zh,zh-cn');
+      return { data: [{ name: 'Story', slug: 'book' }], pagination: { total_pages: 3 } };
+    }
+    if (url.pathname.endsWith('/book')) return { data: { id: '1', name: 'Story' } };
+    if (body) {
+      assert.deepEqual(JSON.parse(body), { title_id: '1' });
+      return { data: [{ id: '2', lang: 'zh-cn', number: 1 }, { id: '3', lang: 'en', number: 1 }] };
+    }
+    assert.equal(url.searchParams.get('chapter_id'), '2');
+    return { data: { chapter: { pages: pictures } } };
+  });
+  assert.equal(new URL(calls[0].url).searchParams.get('adult_mode'), 'no_18');
+  host.cadence.storage.get = async () => 'true';
+  await host.getLatest();
+  assert.match(calls.at(-1).url, /adult_mode=no_18/);
+  host.cadence.storage.get = async key => key === 'showR18Default';
+  await host.search('Story');
+  assert.match(calls.at(-1).url, /adult_mode=all/);
+});
+
+test('RSC titles keep adult flags off, filter chapters and encrypt a fresh request with the host', async t => {
+  const code = '/api/analytics/popular /api/sp PagesPayloadDto chapterId extractNextJs aesCbc(PAYLOAD_SECRET.sha256(), iv)\n' +
+    'val PAYLOAD_SECRET = "fixture"';
+  const book = { ...story, url: 'story' };
+  const { host, calls } = await protocol(t, code, async (url, body) => {
+    if (url.pathname === '/comic/story') return '1:{"manga":"$2","chapters":"$L3:list"}\n2:' +
+      JSON.stringify(book) + '\n3:' + JSON.stringify({ list: [{ id: 'c', number: 1, lang: 'zh' }] });
+    if (url.pathname === '/api/sp') {
+      const [iv, ciphertext] = JSON.parse(body).payload.split(':');
+      const text = await crypto.aesDecrypt({ cipher: 'CBC', key: await crypto.sha256('fixture'), keyEncoding: 'hex',
+        iv, ivEncoding: 'hex', ciphertext, inputEncoding: 'hex' });
+      assert.deepEqual(JSON.parse(text), { chapterId: 'c' });
+      return { chapter: { data: pictures } };
+    }
+    return { data: [book, { ...book, nsfw: true, url: 'adult' }] };
+  });
+  assert.match(calls[0].url, /nsfw=false&suggestive=false/);
+  assert.match(calls[1].url, /nsfw=false&suggestive=false/);
+  host.cadence.storage.get = async key => key === 'showR18Default';
+  assert.equal((await host.getLatest()).items.length, 2);
+  assert.match(calls.at(-1).url, /nsfw=true&suggestive=true/);
+});
+
+test('localized toon API skips locked episodes and respects server pagination', async t => {
+  const code = 'apiUrl("toons") apiUrl("episodes") urlSlug viewsCount:desc\nval API_URL = "' + api + '"';
+  await protocol(t, code, url => {
+    assert.equal(url.searchParams.get('locale'), 'zh');
+    if (url.pathname === '/episodes/open') return { data: { pages: pictures.map(url => ({ url })) } };
+    const episodes = [{ documentId: 'open', title: 'One', pages: [{}] }, { title: 'Locked', pages: [] }];
+    return { data: url.pathname === '/toons' ? [{ ...story, urlSlug: 'book' }] : episodes, meta: { pagination: next } };
+  });
+});
+
+test('album lists, nested search and full resolution pages share one logical id', async t => {
+  const code = '/tag/$langName /search/complex filter[language][0] SHAlbumPages\nval apiUrl = "' + api +
+    '"\nval langName = when (lang) { "zh" -> "chinese" }';
+  const book = { ...story, series: { slug: 'series' }, slug: 'slug', preview: { sizes: { thumb: '/cover' } } };
+  await protocol(t, code, url => {
+    if (url.pathname === '/tag/chinese') return { data: { albums: [book] }, pagination: {} };
+    if (url.pathname === '/search/complex') {
+      assert.equal(url.searchParams.get('filter[language][0]'), 'Chinese');
+      return { data: [{ object: book }], pagination: {} };
+    }
+    if (url.pathname === '/manga/slug') return { data: book };
+    assert.equal(url.pathname, '/manga/slug/pages');
+    return { data: { pages: pictures.map(full => ({ sizes: { full } })) } };
+  });
+});
+
+test('gallery book search encodes language in path and sends Origin for CDN images', async t => {
+  const code = 'addPathSegment("search") popular-today /book/$id num_pages\nval API_URL = "' + api + '"\nval tags = mapOf("zh" to "chinese")';
+  const book = { id: 1, title: { english: 'Story' }, images: { pages: pictures.map(t => ({ t })) } };
+  const { pages } = await protocol(t, code, url => {
+    if (url.pathname === '/book/1') return book;
+    assert.match(decodeURIComponent(url.pathname), /language:"chinese"/);
+    return { result: [book], num_pages: 2 };
+  });
+  assert.equal(pages[0].httpHeaders.Origin, base);
+});
+
+test('gallery script data and language cookie stay local to the gallery origin', async t => {
+  const code = 'comic_data Image_List IMAGE_SERVER lang_filter comic/list\nval siteLanguage = when (lang) { "zh" -> "Chinese" }';
+  const reader = ['var IMAGE_SERVER = {"1":["https://images.example"]};', 'var image_server_id = 1;',
+    'var IMAGE_FOLDER = "/";', 'Image_List = [{"sort":"1","extension":"jpg"},{"sort":"2","extension":"jpg"}];'].join('\n');
+  const docs = {
+    list: document({ '.gallery-group': [document({ 'h5.title a': [element('<a href="/book" title="Story"></a>')] })] }),
+    book: document({ script: [element('<script>var comic_data = {"title":"Story"};</script>')],
+      'a[href*="route=comic/reader"]': [element('<a href="/read"></a>')] }),
+    read: document({ script: [element('<script>' + reader + '</script>')] }),
+  };
+  const { calls, pages } = await protocol(t, code, url => url.pathname === '/index.php' ? 'list' : url.pathname.slice(1), docs);
+  assert.equal(calls[0].options.headers.Cookie, 'lang_filter=Chinese');
+  assert.equal(pages[0].httpHeaders.Cookie, undefined);
+});
+
+test('localized photos use offset JSON lists, language cookie, HTML metadata and page links', async t => {
+  const code = '/popular/api/galleries/list/ /search/srch.php pp_lang g_url t_url\nval mangaSelector = "a.photo"';
+  const doc = document({ '.gallery-title h1': [titleNode], 'a.photo': pictures.map(url => element('<a href="' + url + '"></a>')) });
+  const { calls, pages } = await protocol(t, code, url => url.pathname === '/book' ? 'book' :
+    [{ desc: 'Story', g_url: '/book', t_url: '/poster' }], { book: doc });
+  assert.match(calls[1].url, /offset=20/);
+  assert.equal(calls[0].options.headers.Cookie, 'pp_lang=');
+  assert.equal(pages[0].httpHeaders.Cookie, undefined);
+});
+
+test('cartoon catalog and search sign locale API queries and emit free episodes only', async t => {
+  const code = '/api/content/detail /api/content/episodes /api/cartoons/pictures is_fee SIGN_KEY).md5()\n' +
+    'val API_URL = "' + api + '"\nval H5_URL = "' + base + '"\nval SIGN_KEY = "fixture"';
+  const link = element('<a href="/cn/detail/1"></a>', { 'div.content-title': [titleNode] });
+  const doc = document({ 'div.genre-content div.items a': [link],
+    'div.comics-result div.recommend-item': [document({ a: [link], 'div.recommend-comics-title': [titleNode] })] });
+  await protocol(t, code, async url => {
+    if (url.origin === base) return 'list';
+    const query = url.search.slice(url.search.indexOf('&') + 1);
+    assert.equal(url.searchParams.get('sign'), await crypto.md5(url.pathname + query + 'fixture'));
+    assert.equal(url.searchParams.get('_language'), 'cn');
+    if (url.pathname.endsWith('detail')) return { data: story };
+    if (url.pathname.endsWith('episodes')) return { data: [{ is_fee: true }, { title: 'One', id: 2, is_fee: false }] };
+    assert.equal(url.searchParams.get('id'), '2');
+    return { data: pictures.map(url => ({ url })) };
+  }, { list: doc });
+});
+
+test('mobile episodes query canvas language and collect HTML page URLs', async t => {
+  const code = 'readingLanguageCode viewerLink episodeList div#_imageList > img webtoon_list';
+  const doc = document({
+    '.webtoon_list li a': [element('<a title="Story" href="/zh/canvas/list?title_no=1"></a>')],
+    'h1.subj, h3.subj': [titleNode],
+    'div#_imageList > img': pictures.map(url => element('<img data-url="' + url + '">')),
+  });
+  const { calls } = await protocol(t, code, url => {
+    if (!url.pathname.endsWith('/episodes')) return 'doc';
+    assert.equal(url.searchParams.get('readingLanguageCode'), 'zh');
+    return { result: { episodeList: [{ episodeTitle: 'One', viewerLink: '/read' }] } };
+  }, { doc });
+  assert.equal(calls[0].options.headers.Cookie, 'locale=zh');
+});
+
+test('static catalog filters locally and sorts pages by numeric image suffix', async t => {
+  const code = 'catalogPages pg-episodesList pg-works__wrap img_comic_\nval AWARD_PATH = "/award/"\n' +
+    'val DREAMERS_PATH = "/books/"\nval COMIC_PATH = "/comics/"';
+  const doc = document({ title: [titleNode], 'ul.pg-episodesList a': [oneLink],
+    'img[src*="/img_comic_"]': [2, 1].map(i => element('<img src="/img_comic_' + i + '.jpg">')) });
+  const { script } = convert(t, { multi: ['', code] });
+  const { calls, host } = await exercise(script('kei.zh.multi.2'), () => 'doc', { doc }, 'sto',
+    [base + '/img_comic_1.jpg', base + '/img_comic_2.jpg']);
+  assert.equal(calls[0].url, base + '/books/cn/');
+  assert.equal((await host.search('missing')).items.length, 0);
+});
+
+test('ranked episodes select free links and require explicit preference before display cookie exchange', async t => {
+  const code = 'get_search_data_v2 index/set_display/ js-episode-link load_image_ normal_ep';
+  const episode = element('<a onclick="location.href=x" data-c="YQ==" data-e="MQ==" data-v="Mg=="></a>');
+  const doc = document({
+    'li > div.visual a[href]': [element('<a href="/toon/1"></a>', { 'h4.title': [titleNode], img: [thumb] })],
+    '#glo_contents section.relative h2': [titleNode],
+    'li.normal_ep': [document({ 'a.js-episode-link': [episode], 'div.cell-title strong': [titleNode] }),
+      document({ 'a.js-episode-link': [oneLink] })],
+    'div[id^=load_image_] img[data-src]': pictures.map(url => element('<img data-src="' + url + '">')),
+    'a[onclick*="setFamilyMode(\'N\'"]': [oneLink],
+  });
+  const { script } = convert(t, { first: ['', code], second: ['', code], adult: ['', code] });
+  const { host, calls } = await exercise(script('kei.en.adult'), url => {
+    if (url.pathname.includes('set_display')) return { status: 302, headers: { 'set-cookie': 'display=A; Path=/' }, body: 'doc' };
+    if (!url.pathname.includes('get_search_data')) return 'doc';
+    return { searchResult: { hits: { total: { value: 1 }, hits: [{ _source: { ...story, toon_idx: 1, image: {} } }] } } };
+  }, { doc }, 'Story', pictures);
+  assert.ok(calls.every(call => !call.options.headers.Cookie && !call.url.includes('display=A')));
+  host.cadence.storage.get = async () => true;
+  await host.getPopular();
+  assert.equal(calls.at(-2).options.followRedirects, false);
+  assert.equal(calls.at(-1).options.headers.Cookie, 'display=A');
+});
+
+test('archive reads first-screen metadata before nine pages and confirms warnings only after opt-in', async t => {
+  const code = '/search.php div.webcomic-result archive-comic is--image-segment View Webcomic';
+  const list = document({ 'div.webcomic-result': [document({
+    'div.webcomic-result-avatar a': [element('<a href="/comic?url=story"></a>')],
+    'div.webcomic-result-title': [element('<div title="Story"></div>')],
+  })] });
+  const docs = { list, book: document({ 'h1, meta[property="og:title"], title': [titleNode] }),
+    reader: document({ 'div.is--comic-page div.is--image-segment div img, #comicimage': pictures.map(url => element('<img src="' + url + '">')) }),
+    warning: document({ title: [element('<title>Content Warning</title>')], 'input[name=proceed][value="View Webcomic"]': [oneLink],
+      'input[name=token]': [element('<input value="fixture">')] }) };
+  for (let i = 1; i <= 9; ++i) docs[i] = document({
+    'a[href]': [element('<a href="/reader"></a>', { '.archive-comic-title': [titleNode] })],
+    'span.vfpagecurrent + a.vfpage': i < 9 ? [element('<a href="/archive/' + (i + 1) + '"></a>')] : [],
+  });
+  let warning = false;
+  const { host, calls } = await protocol(t, code, (url, body) => {
+    if (url.pathname === '/search.php') return warning && !body ? 'warning' : 'list';
+    if (url.pathname === '/comic') return 'book';
+    if (url.pathname.endsWith('archive')) return '1';
+    return url.pathname.split('/').pop();
+  }, docs);
+  warning = true;
+  await assert.rejects(host.getPopular(), /Content warning/);
+  host.cadence.storage.get = async () => true;
+  await host.getPopular();
+  assert.equal(calls.at(-1).body.proceed, 'View Webcomic');
+  assert.equal(calls.at(-1).options.headers.Origin, base);
+});
+
+test('only an explicit image profile may claim bitmap sources, retaining hard blockers and opaque page errors', async t => {
+  const code = 'import android.graphics.Bitmap\n' + providerCode;
+  const { report, script } = convert(t, { multi: ['', code], unknown: ['', 'import android.graphics.Bitmap'],
+    challenge: ['', code, 'class GatekeeperInterceptor'], dynamic: ['', code + '\neval(script)'] });
+  assert.equal(report.stats.imageTransform, 2);
+  assert.equal(report.stats.blocked.native_bitmap_descramble, 3);
+  assert.equal(report.rows.find(row => row.dir.endsWith('/challenge')).hardBlock, 'blocked_antibot_pow');
+  assert.equal(report.rows.find(row => row.dir.endsWith('/dynamic')).hardBlock, 'blocked_dynamic_js');
+  let metadata = [[[0, 1, 1], [1, 0, 1]], null];
+  const { host, pages } = await exercise(script('kei.zh.multi.2'), url => {
+    if (url.pathname === '/api/manga') return { items: [story], total: 1 };
+    if (url.pathname === '/api/manga/1') return story;
+    if (url.pathname.endsWith('/sources')) return [{ sourceId: 'public', readableChapterCount: 1 }];
+    if (url.pathname.endsWith('/chapters')) return { items: [{ id: 'a', title: 'One' }], total: 1 };
+    if (url.pathname.endsWith('/access/a')) return { token: 'fixture' };
+    assert.equal(url.searchParams.get('d'), 'fixture');
+    return { pages: pictures, drmData: metadata };
+  }, {}, 'Story', pictures);
+  assert.equal(pages[0].imageTransform.type, 'stripMap');
+  assert.equal(pages[1].imageTransform, undefined);
+  metadata = ['protected'];
+  await assert.rejects(host.getChapterPages(await keyCodec(crypto).encodeKey('/manga/1'),
+    await keyCodec(crypto).encodeKey('/reader/public/a')), /Unsupported protected/);
+});
+
+test('gallery search keeps its language and retries an alternate cover only for a 404', async t => {
+  const code = `class Site : GalleryAdults() {
+    override val mangaLang = when (lang) { "en" -> LANGUAGE_ENGLISH }
+    override fun OkHttpClient.Builder.configureClient() = apply {
+      addInterceptor { chain ->
+        val request = chain.request()
+        val frag = request.url.fragment.orEmpty()
+        var response = chain.proceed(request)
+        if (!frag.startsWith("fallback") || response.isRealSuccess()) { return@addInterceptor response }
+        frag.substringAfter("fallback").parseAs<List<String>>().forEach {
+          response.close()
+          response = chain.proceed(request.newBuilder().url(it).build())
+          if (response.isRealSuccess()) return@addInterceptor response
+        }
+        response
+      }
+    }
+    override fun getSortOrderURIs() = listOf("Relevance" to "relevance", "Newest" to "newest", "Best" to "top")
+    override fun basicSearchUrl(page: Int, query: String, filters: FilterList): String {
+      return "$baseUrl/search".toHttpUrl().newBuilder().apply {
+        addQueryParameter("q", query.ifEmpty { "*" })
+        addQueryParameter("lang", mangaLang)
+      }.build().toString()
+    }
+    override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
+      val isSpecialPath = query.toIntOrNull() != null ||
+        filters.firstInstanceOrNull<RandomEntryFilter>()?.state == true ||
+        (supportSpeechless && filters.firstInstanceOrNull<SpeechlessFilter>()?.state == true)
+      if (isSpecialPath) return super.getSearchMangaList(page, query, filters)
+      return parseSearchManga(client.get(basicSearchUrl(page, query, filters).addPageUri(page), Fetch.DOCUMENT))
+    }
+  }`;
+  const { script, report } = convert(t, { site: ['galleryadults', code],
+    unsafe: ['galleryadults', code.replace('.url(it)', '.header("Cookie", "unsafe")')] });
+  assert.equal(report.stats.passed, 1);
+  const cover = { ...thumb, attr: key => key === 'data-fallbacks' ? JSON.stringify([picture(1)]) : thumb.attr(key) };
+  const doc = document({ 'div.thumb': [element('<a href="/g/1" title="Story"></a>', { img: [cover] })] });
+  let status = 404;
+  const { host, calls } = fixtureHost(script('kei.en.site'), (url, body, options) => {
+    if (!options.method) return 'doc';
+    assert.equal(options.method, 'HEAD');
+    return { status: url.origin === base ? status : 200, body: '' };
+  }, { doc });
+  const { items } = await host.search('Story', 2);
+  assert.equal(calls[0].url, base + '/search?q=Story&lang=english&page=2');
+  assert.equal(items[0].cover, picture(1));
+  status = 403;
+  assert.equal((await host.getLatest()).items[0].cover, base + '/thumb.jpg');
+  assert.equal(calls.filter(call => call.url === picture(1)).length, 1);
+});

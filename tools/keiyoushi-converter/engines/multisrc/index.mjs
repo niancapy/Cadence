@@ -206,6 +206,17 @@ const overrides = {
 
 function isSafeThemeOverride(theme, methods, name, config) {
   const body = methods[name]?.trim();
+  if (config.noAjax && name === 'getMangaUpdate') {
+    config.lowercase = /^super\.getMangaUpdate\(manga\.apply\{url=url\.lowercase\(\)\},chapters,fetchDetails,fetchChapters,?\)$/.test(body?.replace(/\s/g, ''));
+    return config.lowercase;
+  }
+  if (config.noAjax && name === 'getSearchMangaList') {
+    const search = body?.match(/^val url = searchUrlBuilder\(page, query\)\.apply \{([\s\S]*?)\}\.build\(\)\s*val document = client\.get\(url, Fetch\.DOCUMENT\)\.asJsoup\(\)\s*return MangasPage\(parseArchive\(document\), document\.selectFirst\(nextPageSelector\(\)\) != null\)$/);
+    return !!search && !/\b(?!(?:firstInstanceOrNull|filter|forEach|let|addQueryParameter|value|trim|split|map|joinToString|takeIf)\b)\w+\s*\(|[=;]|\b(?:Cookie|header|authorization)\b/i.test(search[1]);
+  }
+  if (theme === 'galleryadults' && name === 'getSearchMangaList' && config.fallback) {
+    return /^val isSpecialPath = query\.toIntOrNull\(\) != null \|\| (?:filters\.firstInstanceOrNull<\w+Filter>\(\)\?\.state == true \|\| )+\(supportSpeechless && filters\.firstInstanceOrNull<SpeechlessFilter>\(\)\?\.state == true\) if \(isSpecialPath\) return super\.getSearchMangaList\(page, query, filters\) return parseSearchManga\(client\.get\(basicSearchUrl\(page, query, filters\)\.addPageUri\(page\), Fetch\.DOCUMENT\)\)$/.test(body?.replace(/\s+/g, ' '));
+  }
   if (!body || /\b(?:POST|post|parseAs|decrypt|Regex|script|evaluate|WebView)\b/.test(body)) return false;
   if (theme === 'sinmh' && ['getPageList', 'getImageUrl'].includes(name)) {
     const count = methods.getPageList?.match(/selectFirst\("([^"$]+)"\)!!\.text\(\)\.toInt\(\)/)?.[1];
@@ -292,13 +303,29 @@ export function multisrc(site, source) {
   if (site.crypto && !['mmlook', 'mccms', 'koi', 'mangahub', 'mangotheme', 'aurora'].includes(site.theme)) return { reason: 'unsupported_crypto_flow' };
   if (!Object.hasOwn(templates, site.theme)) return { reason: 'unsupported_theme' };
   const { methods, declarations } = functions(site.code);
-  const profile = themeProfile(site, source, methods);
+  const profile = themeProfile(site, source, methods, declarations);
   if (profile.reason) return profile;
   const pageMethods = declarations.filter(method => ['pageListParse', 'parsePageList', 'parsePages'].includes(method.name));
   if (!pageMethods.length) return profile;
   const { name, body, override } = pageMethods[0];
   const unsupported = { reason: 'custom_kotlin_override', symbol: name };
-  if (pageMethods.length !== 1 || !override) return unsupported;
+  if (pageMethods.length !== 1 || !override || !body || pageMethods[0].local) return unsupported;
+  if (profile.config.noAjax && name === 'parsePages') {
+    const guards = body.replace(/document\.selectFirst\("([^"$]+)"\)\?\.let\s*\{\s*(?:error\(it\.text\(\)\)|title\s*->\s*val needsLogin = document\.selectFirst\("[^"$]+"\) != null\s*error\(if \(needsLogin\) "[^"$]+" else title\.text\(\)\))\s*\}/g,
+      (_, selector) => {
+        profile.config.locked = [profile.config.locked, selector].filter(Boolean).join(', ');
+        return '';
+      });
+    if (guards.trim() === 'return super.parsePages(document)') return profile;
+  }
+  if (site.theme === 'galleryadults' && name === 'pageListParse') {
+    const series = body.match(/^val (\w+) = document\.selectFirst\("([^"$]+)"\)!!\.imgAttr\(\)\.substringBeforeLast\('\/'\)\s*return \(1\.\.document\.totalPages\(\)\.toInt\(\)\)\.map \{ Page\(it - 1, imageUrl = "\$\1\/\$it\.(webp|jpg|png)"\) \}$/);
+    const count = methods.totalPages?.match(/^selectFirst\("([^"$]+):matchesOwn\(/);
+    if (series && count) {
+      Object.assign(profile.config, { cover: series[2], countSelector: count[1], extension: series[3] });
+      return profile;
+    }
+  }
   const map = body?.match(/^(?:return\s+)?\w+(?:\.asJsoup\(\))?\s*\.select\(\s*"([^"$\\]+)"\s*\)\s*\.mapIndexed\s*\{\s*(\w+)\s*,\s*(\w+)\s*->\s*([\s\S]+?)\s*\}$/);
   if (!map) return unsupported;
   const page = map[4].match(/^Page\(\s*(\w+)\s*,\s*imageUrl\s*=\s*(\w+)\.(?:attr|absUrl)\(\s*"(?:abs:)?([\w-]+)"\s*\)\s*,?\s*\)$/);
@@ -307,7 +334,7 @@ export function multisrc(site, source) {
   return profile;
 }
 
-function themeProfile({ theme, code, themeCode = '' }, source, methods) {
+function themeProfile({ theme, code, themeCode = '' }, source, methods, declarations) {
   if (theme === 'mccms' && /:\s*MCCMS\(/.test(code)) {
     const pictureApi = code.includes('/api/data/pic?cid=') && code.includes('/api/data/comicinfo?cid=');
     if (!pictureApi && !(code.includes('.episode-list .desc_item > a') && code.includes('.cate-rows .item > a.main'))) {
@@ -321,10 +348,30 @@ function themeProfile({ theme, code, themeCode = '' }, source, methods) {
     return { adapter: api.mccms, config };
   }
   const config = { ...templates[theme] };
-  if (!classifyInterceptors(code) || !configureTheme(theme, config, code, source, methods)) return { reason: 'custom_kotlin_override' };
-  const overridesPattern = /override\s+(?:suspend\s+)?fun\s+(getPageList|fetchChapterDocument|fetchChapters|getSearchMangaList|getMangaUpdate|getImageUrl|parseChapterList|intercept|fetchChapterList)\b/g;
-  for (const match of code.matchAll(overridesPattern)) {
-    if (!isSafeThemeOverride(theme, methods, match[1], config)) return { reason: 'custom_kotlin_override', symbol: match[0] };
+  if (theme === 'madara') config.noAjax = /\bMadaraNoAjax\s*\(/.test(code);
+  let interceptors = code;
+  if (theme === 'galleryadults' && methods.configureClient) {
+    const fallback = methods.configureClient.replace(/\s+/g, ' ');
+    const readOnly = [
+      'apply { addInterceptor { chain -> val request = chain.request() val frag = request.url.fragment.orEmpty()',
+      'var response = chain.proceed(request) if (!frag.startsWith("fallback") || response.isRealSuccess()) {',
+      'return@addInterceptor response } frag.substringAfter("fallback").parseAs<List<String>>().forEach {',
+      'response.close() response = chain.proceed(request.newBuilder().url(it).build())',
+      'if (response.isRealSuccess()) return@addInterceptor response } response } }',
+    ].join(' ');
+    if (fallback === readOnly && declarations.filter(d => d.name === 'configureClient').length === 1) {
+      config.fallback = true;
+      interceptors = code.replace(methods.configureClient, '');
+    }
+  }
+  if (!classifyInterceptors(interceptors) || !configureTheme(theme, config, code, source, methods)) return { reason: 'custom_kotlin_override' };
+  const guarded = ['getPageList', 'fetchChapterDocument', 'fetchChapters', 'getSearchMangaList', 'getMangaUpdate',
+    'getImageUrl', 'parseChapterList', 'intercept', 'fetchChapterList'];
+  for (const { name, body, local, override } of declarations) {
+    if (!override || !guarded.includes(name)) continue;
+    if (local || !body || declarations.filter(d => d.name === name).length !== 1 || !isSafeThemeOverride(theme, methods, name, config)) {
+      return { reason: 'custom_kotlin_override', symbol: name };
+    }
   }
   for (const [key, pattern] of Object.entries(overrides)) {
     const value = literal(code, pattern);
@@ -334,7 +381,6 @@ function themeProfile({ theme, code, themeCode = '' }, source, methods) {
   if (config.popularSelector && !config.searchSelector && !['keyoapp', 'zeistmanga'].includes(theme)) config.items = config.popularSelector;
   config.searchParam = literal(code, 'searchQueryParameter|searchParam');
   if (theme === 'madara') {
-    config.noAjax = /\bMadaraNoAjax\s*\(/.test(code);
     config.chapterMode = code.match(/chapterMode.*ChapterMode\.(\w+)/)?.[1] ??
       (/useNewChapterEndpoint\s*=\s*true/.test(code) ? 'MangaAjax' : 'MangaPage');
     config.size = Number(code.match(/pageSize\s*=\s*(\d+)/)?.[1] ?? 25);
@@ -379,8 +425,12 @@ function themeProfile({ theme, code, themeCode = '' }, source, methods) {
     if (/textSearchOnlyPageOne\s*=\s*true/.test(code)) config.search = '/search?key={q}';
   }
   if (theme === 'galleryadults') {
-    const language = code.match(new RegExp('"' + source.lang + '"\\s*->\\s*"([\\w-]+)"'))?.[1];
+    const pair = [...code.matchAll(/"([\w-]+)"\s*->\s*(?:"([\w-]+)"|LANGUAGE_(ENGLISH|JAPANESE|CHINESE|KOREAN|MULTI))/g)]
+      .find(match => match[1] === source.lang);
+    const language = pair?.[2] || (pair?.[3] !== 'MULTI' && pair?.[3]?.toLowerCase());
+    if (pair?.[3]) config.cover = '#cover img';
     if (language) {
+      if (/supportsLatest\s*=\s*false/.test(code)) config.popular = config.latest;
       config.popular = '/language/' + language + config.popular;
       config.latest = '/language/' + language + config.latest;
       config.search = config.search.replace('{q}', '{q}+language:' + language);
@@ -390,11 +440,18 @@ function themeProfile({ theme, code, themeCode = '' }, source, methods) {
     config.items = config.popularSelector || config.items;
     config.search = config.search.replace('?q=', '?' + (literal(code, 'basicSearchKey') || 'q') + '=');
     const basic = methods.basicSearchUrl || literal(code, 'basicSearchUrl');
-    if (basic) {
+    if (config.fallback && basic?.includes('addQueryParameter("q", query.ifEmpty { "*" })')) {
+      const order = [...(methods.getSortOrderURIs || '').matchAll(/"[^"]+" to "([\w-]+)"/g)].map(m => m[1]);
+      if (order.length < 3 || !pair || !basic.includes('addQueryParameter("lang", mangaLang)')) return { reason: 'custom_kotlin_override' };
+      const suffix = '&lang=' + (language || '') + '&page={page}';
+      config.popular = '/search?q=*&sort=' + order[2] + suffix;
+      config.latest = '/search?q=*&sort=' + order[1] + suffix;
+      config.search = '/search?q={q}' + suffix;
+    } else if (basic) {
       const route = extractRoute(basic.startsWith('/') ? '"' + basic + '"' : basic,
         new Map([['baseUrl', ''], ['query', '{q}'], ['page', '{page}']]), methods)?.route;
       if (!route?.includes('{q}')) return { reason: 'custom_kotlin_override' };
-      config.search = route;
+      config.search = route + (pair?.[3] && !route.includes('{page}') ? '&page={page}' : '');
     }
     config.serverPrefix = literal(code, 'serverPrefix') || 'm';
   }

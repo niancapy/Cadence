@@ -59,5 +59,119 @@ export function verifyPlugin(input) {
     const method = exportsByCapability[cap];
     if (!run('Object.prototype.toString.call(globalThis.' + method + ') === "[object AsyncFunction]"')) throw Error('Missing async ' + method);
   }
+  for (const field of ['imageTransform', 'coverTransform']) {
+    if (Object.hasOwn(manifest, field)) validateImageTransform(manifest[field]);
+  }
+  if (source.includes('ownsHeaders') || /(?:image|cover)Transform["']?\s*:|function validateImageTransform\b/.test(source)) {
+    // Probe synchronous fixtures and the first requests only. No network or credentials.
+    run('(' + probe.toString() + ')()');
+    const { requests, results, invalidTransform } = JSON.parse(run('JSON.stringify(globalThis.probeResult)'));
+    if (invalidTransform) throw Error('Invalid image transform');
+    const adultSwitch = /(?:adultStatus|isAdult|nsfw|suggestive)["']?\s*(?:=|:)\s*["']?(?:1|true)\b|adult_mode["']?\s*(?:=|:)\s*["']?all\b/i;
+    if (!manifest.nsfw && requests.some(value => adultSwitch.test(value.replace(/\\"/g, '"')))) {
+      throw Error('Invalid default adult preference');
+    }
+    for (const result of results) {
+      for (const row of [result, ...(result.items || []), ...(result.pages || [])]) {
+        for (const key of ['imageTransform', 'coverTransform']) {
+          if (Object.hasOwn(row, key)) validateImageTransform(row[key]);
+        }
+      }
+    }
+  }
   return { ...manifest, sha256: createHash('sha256').update(bytes).digest('hex') };
+}
+
+function probe() {
+  const requests = [], results = [];
+  globalThis.probeResult = { requests, results };
+  const request = (...args) => {
+    requests.push(JSON.stringify(args));
+    return new Promise(() => {});
+  };
+  cadence.http = { get: request, post: request, request };
+  cadence.storage.get = async () => false;
+  cadence.crypto.base64UrlEncode = async () => 'LzE';
+  cadence.crypto.base64UrlDecode = async () => '/1';
+  const key = 'k1:LzE';
+  for (const [name, args] of Object.entries({
+    search: ['test'], getPopular: [], getLatest: [], getDetail: [key], getChapterPages: [key, key],
+  })) {
+    if (!globalThis[name]) continue;
+    globalThis[name](...args).then(result => {
+      if (result) results.push(result);
+    }, error => {
+      if (error?.message === 'Invalid image transform') globalThis.probeResult.invalidTransform = true;
+    });
+  }
+}
+
+// Serialized into QuickJS as well. Never include values in validation errors.
+export function validateImageTransform(value) {
+  const check = valid => { if (!valid) throw Error('Invalid image transform'); };
+  const integer = (n, min = 1, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && n >= min && n <= max;
+  const fields = (...allowed) => check(Object.keys(value).every(name => name === 'type' || allowed.includes(name)));
+  const bytes = (text, encoding = 'utf8') => {
+    check(typeof text === 'string');
+    if (encoding === 'hex') {
+      check(text.length % 2 === 0 && !/[^a-f0-9]/i.test(text));
+      return text.length / 2;
+    }
+    if (encoding === 'base64') {
+      check(text.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(text));
+      if (text.endsWith('==')) check(/[AQgw]==$/.test(text));
+      else if (text.endsWith('=')) check(/[AEIMQUYcgkosw048]=$/.test(text));
+      return text.length / 4 * 3 - (text.endsWith('==') ? 2 : text.endsWith('=') ? 1 : 0);
+    }
+    check(encoding === 'utf8');
+    let size = 0;
+    for (const char of text) {
+      const code = char.codePointAt(0);
+      check(code < 0xd800 || code > 0xdfff);
+      size += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+    }
+    return size;
+  };
+  check(value && typeof value === 'object' && !Array.isArray(value));
+  const { type, cipher, key, keyEncoding, iv, ivEncoding, prependedIvLength, count, mapping, rows, cols } = value;
+  if (type === 'aesDecrypt') {
+    fields('cipher', 'key', 'keyEncoding', 'iv', 'ivEncoding', 'prependedIvLength', 'padding', 'aad', 'aadEncoding', 'outputFormat');
+    check(['CBC', 'ECB', 'CTR', 'GCM'].includes(cipher) && [16, 24, 32].includes(bytes(key, keyEncoding)));
+    check([undefined, 'raw', 'dataUri'].includes(value.outputFormat));
+    check([undefined, 'none'].includes(value.padding) || (value.padding === 'pkcs7' && ['CBC', 'ECB'].includes(cipher)));
+    const size = cipher === 'GCM' ? 12 : 16;
+    if (iv === undefined) {
+      check(ivEncoding === undefined && prependedIvLength === (cipher === 'ECB' ? undefined : size));
+    } else {
+      check(cipher !== 'ECB' && prependedIvLength === undefined && bytes(iv, ivEncoding) === size);
+    }
+    if (value.aad === undefined) check(value.aadEncoding === undefined);
+    else check(cipher === 'GCM' && bytes(value.aad, value.aadEncoding) <= 2 * 1024 * 1024);
+  } else if (type === 'xorBytes') {
+    fields('key', 'keyEncoding', 'maxBytes');
+    check(integer(bytes(key, keyEncoding), 1, 4096) && (value.maxBytes === undefined || integer(value.maxBytes)));
+  } else {
+    check(value.skipGif === undefined || typeof value.skipGif === 'boolean');
+    if (type === 'reverseVerticalStrips') {
+      fields('count', 'skipGif', 'remainderMode');
+      check(integer(count, 2, 256) && [undefined, 'firstDest'].includes(value.remainderMode));
+    } else if (type === 'reverseHorizontalStrips') {
+      fields('count', 'skipGif', 'maxHeight');
+      check(integer(count, 2, 256) && (value.maxHeight === undefined || integer(value.maxHeight)));
+    } else if (type === 'tileGrid') {
+      fields('cols', 'rows', 'mapping', 'skipGif');
+      const n = rows * cols;
+      check(integer(cols, 1, 64) && integer(rows, 1, 64) && integer(n, 2, 256));
+      check(Array.isArray(mapping) && mapping.length === n && new Set(mapping).size === n);
+      for (const index of mapping) check(integer(index, 0, n - 1));
+    } else {
+      fields('axis', 'strips', 'skipGif');
+      check(type === 'stripMap' && ['horizontal', 'vertical'].includes(value.axis));
+      check(Array.isArray(value.strips) && integer(value.strips.length, 1, 256));
+      for (const strip of value.strips) {
+        check(Array.isArray(strip) && strip.length === 3 && integer(strip[0], 0) && integer(strip[1], 0) && integer(strip[2]));
+      }
+    }
+  }
+  return value;
 }

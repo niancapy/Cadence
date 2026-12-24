@@ -133,3 +133,74 @@ export function parseNuxtIife(scriptText) {
   pos = body;
   return value(0);
 }
+
+// Qwik 2 serializes a table of [type, payload] pairs, including references into nested pairs.
+export function parseQwikState(input) {
+  const constants = [null, null, true, false, '', [], {}, null, null, null, null, null, null, null, null,
+    Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER - 1, Number.MIN_SAFE_INTEGER, ':', '.', 'id', 'ref'];
+  const check = ok => { if (!ok) throw Error('Invalid Qwik state'); };
+  check(Array.isArray(input) && input.length % 2 === 0);
+  const data = JSON.parse(JSON.stringify(input));
+  const roots = new Map();
+  const resolving = new Set();
+  const indexOf = value => {
+    const index = Number(String(value).match(/^\d+/)?.[0]);
+    check(index < data.length / 2);
+    return index;
+  };
+  for (let i = 0; i < data.length; i += 2) {
+    const path = data[i + 1];
+    if (data[i] !== 1 || typeof path !== 'string' || !path.includes(' ')) continue;
+    let parent, position, type;
+    let value = data;
+    for (const step of path.split(' ')) {
+      check(Array.isArray(value) && /^\d+$/.test(step));
+      parent = value;
+      position = Number(step) * 2;
+      check(position + 1 < parent.length);
+      type = parent[position];
+      value = parent[position + 1];
+      if (type === 1) {
+        const target = indexOf(value) * 2;
+        type = data[target];
+        value = data[target + 1];
+      }
+
+    }
+    parent[position] = 1;
+    parent[position + 1] = i / 2;
+    data[i] = type;
+    data[i + 1] = value;
+  }
+  function root(index, depth) {
+    if (resolving.has(index)) return null;
+    if (roots.has(index)) return roots.get(index);
+    resolving.add(index);
+    const result = resolve(data, index * 2, depth);
+    roots.set(index, result);
+    resolving.delete(index);
+    return result;
+  }
+  function resolve(pairs, pos, depth) {
+    check(depth <= 256);
+    const type = pairs[pos], value = pairs[pos + 1];
+    if (type === 0) return value;
+    if (type === 1) return root(indexOf(value), depth + 1);
+    if (type === 3) return constants[value] ?? null;
+    if (type === 35) return resolve(value, 0, depth + 1);
+    if (type === 5 && !Array.isArray(value)) return {};
+    if (type !== 4 && type !== 5) return null;
+    check(Array.isArray(value) && value.length % 2 === 0);
+    const result = type === 4 ? [] : Object.create(null);
+    for (let i = 0; i < value.length; i += 2) {
+      const item = resolve(value, i, depth + 1);
+      if (type === 4) result.push(item);
+      else {
+        i += 2;
+        result[item] = resolve(value, i, depth + 1);
+      }
+    }
+    return result;
+  }
+  return Array.from({ length: data.length / 2 }, (_, i) => root(i, 0));
+}

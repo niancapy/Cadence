@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
 import * as decoders from './codecs.mjs';
+import { validateImageTransform } from '../lib/verifier.mjs';
 import { keyCodec } from '../lib/key-codec.mjs';
 
 const { $defs } = JSON.parse(readFileSync(new URL('../../../shared/protocol/protocol.v1.json', import.meta.url)));
 const invalidText = ['SafeText', 'DisplayText', 'PlainText'].map(key => $defs[key].not.pattern).join('|');
 
 // Only these functions and serialized configuration enter QuickJS.
-function install(manifest, config, keyCodec, adapter, invalidText, codecs) {
+function install(manifest, config, keyCodec, adapter, invalidText, codecs, validateTransform) {
   'use strict';
   globalThis.manifest = manifest;
   const base = manifest.baseUrl.replace(/\/$/, '');
@@ -20,11 +21,13 @@ function install(manifest, config, keyCodec, adapter, invalidText, codecs) {
     return invalidText.test(label) ? '' : label;
   }
 
-  function headersFor(url, values = headers) {
+  function headersFor(url, values = headers, media = false) {
     const copy = { ...values };
     if (!url.startsWith(origin + '/')) {
       for (const key of Object.keys(copy)) {
-        if (/cookie|authorization|token|api-key|secret/i.test(key)) delete copy[key];
+        const allowed = media ? /^(?:referer|origin|accept|accept-language|user-agent|content-type|x-requested-with)$/i.test(key)
+          : !/cookie|authorization|token|api-key|secret/i.test(key);
+        if (!allowed) delete copy[key];
       }
     }
     return copy;
@@ -32,6 +35,7 @@ function install(manifest, config, keyCodec, adapter, invalidText, codecs) {
 
   function absolute(value) {
     if (!value) return '';
+    if (typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value)) throw Error('Invalid media URL');
     if (value.startsWith('//')) value = origin.split(':')[0] + ':' + value;
     if (value.startsWith('/')) value = origin + value;
     if (!/^[a-zA-Z][\w+.-]*:/.test(value)) value = base + '/' + value;
@@ -79,6 +83,7 @@ function install(manifest, config, keyCodec, adapter, invalidText, codecs) {
 
   function attr(node, name) {
     if (!node?.attr(name)) return '';
+    if (/[\x00-\x1f\x7f]/.test(node.attr(name))) throw Error('Invalid media URL');
     return node.absUrl(name) || node.attr(name).trim();
   }
 
@@ -114,7 +119,7 @@ function install(manifest, config, keyCodec, adapter, invalidText, codecs) {
     return config.jsonBodies?.[mode] ? JSON.stringify(body) : body;
   }
 
-  async function cards(doc, mode) {
+  async function cards(doc, mode, coverImage = image) {
     const rows = [];
     for (const node of await doc.select(config[mode + 'Selector'] || config.items)) {
       const link = node.hasAttr(config.linkAttr || 'href') ? node : await first(node, config[mode + 'Link'] || config.link || 'a[href]');
@@ -122,7 +127,7 @@ function install(manifest, config, keyCodec, adapter, invalidText, codecs) {
       const url = config.linkPrefix ? config.linkPrefix + link.attr(config.linkAttr) : attr(link, config.linkAttr || 'href');
       const label = config[mode + 'Title'] || config.listTitle;
       const title = (label && await text(node, label)) || link?.attr('title') || link?.text().trim() || cover?.attr('alt');
-      if (url && title) rows.push({ url, title, cover: image(cover, config.coverAttr) });
+      if (url && title) rows.push({ url, title, cover: await coverImage(cover, config.coverAttr) });
     }
     const next = config[mode + 'Next'] || config.next || 'a[rel=next], a.next, .pagination .next a';
     return { rows, hasNextPage: !!await doc.selectFirst(next) || rows.length === config.size };
@@ -131,7 +136,15 @@ function install(manifest, config, keyCodec, adapter, invalidText, codecs) {
   async function chapters(doc) {
     const rows = [];
     for (const node of await doc.select(config.chapters)) {
-      const link = node.hasAttr('href') ? node : await first(node, config.chapterLink || 'a[href]');
+      let link;
+      if (config.chapterLink === 'a:not(:has(img))') {
+        for (const anchor of await node.select('a[href]')) {
+          if (!await anchor.selectFirst('img')) {
+            link = anchor;
+            break;
+          }
+        }
+      } else link = node.hasAttr('href') ? node : await first(node, config.chapterLink || 'a[href]');
       const url = attr(link, config.chapterAttr || 'href');
       const title = (config.chapterName && await text(node, config.chapterName)) || link?.text() || link?.attr('title');
       if (url && title) {
@@ -162,13 +175,21 @@ function install(manifest, config, keyCodec, adapter, invalidText, codecs) {
     const author = config.author ? await text(doc, config.author) : '';
     let list;
     if (config.single) list = [{ title, url }];
-    else if (config.partSelector) {
+    else if (config.totalSelector) {
+      const form = await doc.selectFirst(config.totalSelector);
+      const count = form ? Number(form.attr('data-total')) : 1;
+      if (!Number.isInteger(count) || count < 1 || count > 10000) throw Error('Invalid part count');
+      list = Array.from({ length: count }, (_, i) => ({
+        title: 'Page ' + (count - i), url: i === count - 1 ? url : url.replace(/\/$/, '') + '/' + (count - i),
+      }));
+    } else if (config.partSelector) {
       const nodes = await doc.select(config.partSelector);
       const count = nodes.length ? Number(nodes.at(-1).text()) : 1;
       if (!Number.isInteger(count) || count < 1 || count > 10000) throw Error('Invalid part count');
       list = Array.from({ length: count }, (_, i) => ({ title: 'Part ' + (count - i), url: url.replace(/\/$/, '') + '/' + (count - i) }));
     } else {
       list = await paginated(doc, config.chapterNext, chapters);
+      if (!list.length && config.singleFallback) list.push({ title: config.singleFallback, url });
     }
     return { title, cover, desc, author, chapters: list };
   }
@@ -194,12 +215,16 @@ function install(manifest, config, keyCodec, adapter, invalidText, codecs) {
     for (const element of await doc.select(config.pages)) {
       const img = element.tag === 'img' || config.pageAttr ? element : await element.selectFirst('img');
       const url = config.pageOverride ? attr(img, config.pageAttr) : image(img, config.pageAttr);
-      if (url) urls.push(config.imageReplace ? url.replace(...config.imageReplace) : url);
+      if (url) {
+        const src = config.upgradeHttp ? url.replace(/^http:/, 'https:') : url;
+        urls.push(config.imageReplace ? src.replace(...config.imageReplace) : src);
+      }
     }
     return urls;
   }
 
   async function images(doc, chapter) {
+    if (config.locked && await doc.selectFirst(config.locked)) throw Error('Restricted chapter');
     const links = config.pageNumbers && await doc.select(config.pageNumbers);
     const urls = await paginated(doc, config.pageNext, imageList);
     if (links) {
@@ -216,6 +241,19 @@ function install(manifest, config, keyCodec, adapter, invalidText, codecs) {
   const custom = adapter({ base, origin, config, manifest, headers, html, json, request, cards, details,
     chapters, images, text, image, attr, format, form, pathOf, absolute, codecs, ...codecs });
 
+  function mediaHeaders(url, extra) {
+    const defaults = config.imageHeaders && (!config.foreignImages || !url.startsWith(origin + '/'))
+      ? config.imageHeaders : headers;
+    return headersFor(url, { ...defaults, ...extra }, true);
+  }
+
+  function coverFields(row) {
+    const cover = absolute(row.cover);
+    const fields = { cover, coverHeaders: config.foreignImages ? mediaHeaders(cover) : headersFor(cover) };
+    if (cover && row.coverTransform !== undefined) fields.coverTransform = validateTransform(row.coverTransform);
+    return fields;
+  }
+
   async function browse(mode, page, keyword = '') {
     let result;
     if (custom.list) result = await custom.list(mode, page, keyword);
@@ -231,13 +269,13 @@ function install(manifest, config, keyCodec, adapter, invalidText, codecs) {
     const filter = config.languageFilter;
     for (const row of result.rows) {
       if (filter?.suffix && row.title.endsWith(filter.suffix) === filter.exclude) continue;
-      const mediaId = await encodeKey(pathOf(row.url));
+      const path = pathOf(row.url);
+      const mediaId = await encodeKey(config.lowercase ? path.toLowerCase() : path);
       if (ids.has(mediaId)) continue;
       const title = plain(row.title);
       if (!title) throw Error('Missing title');
       ids.add(mediaId);
-      const cover = absolute(row.cover);
-      items.push({ mediaId, title, cover, remark: '', coverHeaders: headersFor(cover) });
+      items.push({ mediaId, title, remark: '', ...coverFields(row) });
     }
     return { items, hasNextPage: !!result.hasNextPage };
   }
@@ -259,19 +297,29 @@ function install(manifest, config, keyCodec, adapter, invalidText, codecs) {
       list.push({ chapter_id, title: plain(row.title), index: list.length, updated_at_ms: row.updated_at_ms });
     }
     if (!list.length || !plain(manga.title)) throw Error('Missing details or chapters');
-    const cover = absolute(manga.cover);
-    return { title: plain(manga.title), cover, coverHeaders: headersFor(cover),
+    return { title: plain(manga.title), ...coverFields(manga),
       tags: manga.tags && [...new Set(manga.tags.map(plain).filter(Boolean))],
       desc: plain(manga.desc), author: plain(manga.author), chapters: list };
   };
   globalThis.getChapterPages = async (comicId, chapterId) => {
     const comic = await decodeKey(comicId);
     const chapter = await decodeKey(chapterId);
-    const urls = custom.pages && !config.pageOverride ? await custom.pages(chapter, comic) : await images(await html(chapter), chapter);
+    let urls;
+    if (custom.pages && !config.pageOverride) urls = await custom.pages(chapter, comic);
+    else if (config.landingRedirect) {
+      let response = await request(chapter);
+      const go = response.url.match(/[?&]go=([^&]+)/)?.[1];
+      if (go) response = await request(pathOf(decodeURIComponent(go)));
+      if (/[?&]go=/.test(response.url)) throw Error('Restricted chapter');
+      urls = await images(await cadence.html.parse(response.body, response.url), chapter);
+    } else urls = await images(await html(chapter), chapter);
     if (!urls.length) throw Error('Missing pages');
-    return { pages: urls.map((url, index) => {
+    return { pages: urls.map((page, index) => {
+      const url = absolute(typeof page === 'string' ? page : page?.url);
       if (!url) throw Error('Invalid page');
-      return { index, url: absolute(url), httpHeaders: headersFor(absolute(url), config.imageHeaders || headers) };
+      const result = { index, url, httpHeaders: mediaHeaders(url, page.httpHeaders) };
+      if (page.imageTransform !== undefined) result.imageTransform = validateTransform(page.imageTransform);
+      return result;
     }) };
   };
 }
@@ -280,14 +328,16 @@ function standard() {
   return {};
 }
 
-export function render(manifest, { config, adapter = standard, codecs = [] }) {
+export function render(manifest, { config, adapter = standard, codecs = [], imageTransform, ownsHeaders }) {
   const capabilities = ['popular', 'latest'].filter(mode => config[mode]);
   manifest.capabilities = [...capabilities, 'search', 'detail', 'pages'];
   const helpers = [...new Set(codecs)].map(name => {
     if (!Object.hasOwn(decoders, name)) throw Error('Invalid codec');
     return decoders[name].toString();
   });
+  if (ownsHeaders) config = { ...config, ownsHeaders: true };
+  const validate = imageTransform || /(?:image|cover)Transform/.test(adapter.toString()) ? validateImageTransform : 'undefined';
   return [...helpers, ''].join('\n') + '(' + install.toString() + ')(\n' + JSON.stringify(manifest, null, 2) + ',\n' +
     JSON.stringify(config, null, 2) + ',\n' + keyCodec.toString() + ',\n' + adapter.toString() +
-    ',\nnew RegExp(' + JSON.stringify(invalidText) + ', "u"), {' + codecs.join(', ') + '});\n';
+    ',\nnew RegExp(' + JSON.stringify(invalidText) + ', "u"), {' + codecs.join(', ') + '}, ' + validate + ');\n';
 }
