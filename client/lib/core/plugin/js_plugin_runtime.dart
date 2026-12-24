@@ -151,7 +151,8 @@ class JsPluginRuntime {
       if (_js != js || _manifest == null || isAuthorized?.call() == false) {
         throw StateError('Plugin not loaded');
       }
-      final value = await _handle(method, args['params']);
+      final value = await _handle(method, args['params'],
+          cancelToken: call is CancelToken ? call : null);
       if (isAuthorized?.call() == false) throw StateError('Plugin revoked');
       if (method == 'http.request') {
         record(PluginFailure.httpStatus((value as Map)['status'] as int?));
@@ -174,10 +175,12 @@ class JsPluginRuntime {
     if (_js == js) _evaluate('__reply($id, $reply)');
   }
 
-  Future<Object> _handle(String method, Map<String, dynamic> params) async {
+  Future<Object> _handle(String method, Map<String, dynamic> params,
+      {CancelToken? cancelToken}) async {
     switch (method) {
       case 'http.request':
-        return pluginRequest(_dio, _manifest!, params);
+        return pluginRequest(_dio, _manifest!, params,
+            cancelToken: cancelToken);
       case 'html.parse':
         return _html!.parse(params);
       case 'html.query':
@@ -290,8 +293,8 @@ class JsPluginRuntime {
     });
   }
 
-  Future<List<ComicPage>> getChapterPages(
-      String comicId, String chapterId) async {
+  Future<List<ComicPage>> getChapterPages(String comicId, String chapterId,
+      {CancelToken? cancelToken}) async {
     final plugin = _manifest;
     if (plugin == null || plugin.type != 'comic') {
       throw StateError('Expected comic plugin');
@@ -302,7 +305,8 @@ class JsPluginRuntime {
     final chapterOnly = !_v2 &&
         _evaluate('globalThis.getChapterPages.length').stringResult == '1';
     return _call('getChapterPages', chapterOnly ? [chapterId] : ids,
-        (data) => ComicPage.parsePages(data, pluginId: plugin.id));
+        (data) => ComicPage.parsePages(data, pluginId: plugin.id),
+        cancelToken: cancelToken);
   }
 
   Future<MediaDetail> getDetail(String mediaId) async {
@@ -339,12 +343,15 @@ class JsPluginRuntime {
   }
 
   Future<T> _call<T>(
-      String method, List<Object> args, T Function(dynamic) parse) async {
-    if (_manifest == null || isAuthorized?.call() == false) {
+      String method, List<Object> args, T Function(dynamic) parse,
+      {CancelToken? cancelToken}) async {
+    if (_manifest == null ||
+        isAuthorized?.call() == false ||
+        cancelToken?.isCancelled == true) {
       throw StateError('Plugin not loaded');
     }
     final context = _js;
-    final call = Object();
+    final call = cancelToken ?? Object();
     _calls[call] = null;
     try {
       // Rejections may contain arbitrary JS values. Only serialized results cross the bridge.

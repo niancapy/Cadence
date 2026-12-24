@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'plugin_image_transform.dart' show maxPluginImageBytes;
 import 'plugin_models.dart';
@@ -59,7 +60,8 @@ enum PluginFailure {
   }
 }
 
-Future<Uint8List> _body(Object? data, int maxBytes) async {
+Future<Uint8List> _body(Object? data, int maxBytes,
+    {ProgressCallback? onProgress, int total = -1}) async {
   final bytes = BytesBuilder(copy: false);
   if (data is ResponseBody) {
     await for (final chunk in data.stream) {
@@ -67,18 +69,21 @@ Future<Uint8List> _body(Object? data, int maxBytes) async {
       if (bytes.length > maxBytes) {
         throw const FormatException('HTTP response too large');
       }
+      onProgress?.call(bytes.length, total);
     }
   } else if (data != null) {
     bytes.add(data is String ? utf8.encode(data) : data as List<int>);
     if (bytes.length > maxBytes) {
       throw const FormatException('HTTP response too large');
     }
+    onProgress?.call(bytes.length, total);
   }
   return bytes.takeBytes();
 }
 
 Future<Map<String, Object?>> pluginRequest(
-    Dio dio, PluginManifest plugin, Map<String, dynamic> params) async {
+    Dio dio, PluginManifest plugin, Map<String, dynamic> params,
+    {CancelToken? cancelToken}) async {
   var uri = pluginHttpUri(params['url']);
   final query = params['query'] as Map<String, dynamic>?;
   if (query != null && query.isNotEmpty) {
@@ -108,7 +113,11 @@ Future<Map<String, Object?>> pluginRequest(
     headers['Referer'] = '${plugin.baseUrl.replaceFirst(RegExp(r'/+$'), '')}/';
   }
   final (response, bytes) = await _send(dio, uri, headers,
-      method: method, body: params['body'], duration: duration, follow: follow);
+      cancelToken: cancelToken,
+      method: method,
+      body: params['body'],
+      duration: duration,
+      follow: follow);
   final status = response.statusCode;
   return {
     'status': status,
@@ -122,21 +131,48 @@ Future<Map<String, Object?>> pluginRequest(
   };
 }
 
+const _publicHeaders = {
+  'accept',
+  'accept-language',
+  'user-agent',
+  'content-type'
+};
+
+bool hasPrivateImageHeaders(Map<String, String> headers) =>
+    headers.keys.any((name) => !_publicHeaders.contains(name.toLowerCase()));
+
+class PluginImageFailure extends FormatException {
+  final PluginFailure failure;
+  PluginImageFailure(this.failure) : super(failure.message);
+}
+
+var _imageClient = Dio();
+
+@visibleForTesting
+void resetPluginImageClient([Dio? client]) {
+  _imageClient.close(force: true);
+  _imageClient = client ?? Dio();
+}
+
 Future<Uint8List> pluginImageBytes(String url, Map<String, String> headers,
-    {CancelToken? cancelToken}) async {
-  final dio = Dio();
+    {CancelToken? cancelToken,
+    ProgressCallback? onProgress,
+    void Function()? onUncacheable}) async {
   try {
     final (response, bytes) = await _send(
-        dio, pluginHttpUri(url), pluginHeaders(headers),
-        maxBytes: maxPluginImageBytes, cancelToken: cancelToken);
+        _imageClient, pluginHttpUri(url), pluginHeaders(headers),
+        onProgress: onProgress,
+        onUncacheable: onUncacheable,
+        maxBytes: maxPluginImageBytes,
+        cancelToken: cancelToken);
     if (response.statusCode != 200) {
+      final failure = PluginFailure.httpStatus(response.statusCode);
+      if (failure != null) throw PluginImageFailure(failure);
       throw StateError('Image HTTP ${response.statusCode}');
     }
     return bytes;
-  } on DioException {
-    throw const FormatException('Image request failed');
-  } finally {
-    dio.close();
+  } on DioException catch (error) {
+    throw PluginImageFailure(PluginFailure.httpError(error));
   }
 }
 
@@ -147,6 +183,8 @@ Future<(Response<dynamic>, Uint8List)> _send(
     Duration duration = const Duration(seconds: 15),
     int maxBytes = _maxBytes,
     CancelToken? cancelToken,
+    ProgressCallback? onProgress,
+    void Function()? onUncacheable,
     bool follow = true}) async {
   var crossedOrigin = false;
   if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
@@ -168,19 +206,25 @@ Future<(Response<dynamic>, Uint8List)> _send(
       ).compose(dio.options, uri.toString(), data: body, cancelToken: token);
       if (crossedOrigin) {
         // Filter after Dio merges its defaults, including site-specific credentials.
-        request.headers.removeWhere((name, _) => !const {
-              'accept',
-              'accept-language',
-              'user-agent',
-              'content-type'
-            }.contains(name.toLowerCase()));
+        request.headers.removeWhere(
+            (name, _) => !_publicHeaders.contains(name.toLowerCase()));
         request.queryParameters.clear();
       }
       final response = await dio.fetch<dynamic>(request);
       final status = response.statusCode;
       final location = response.headers.value('location');
       final current = response.requestOptions.uri;
-      final bytes = await _body(response.data, maxBytes);
+      if (onUncacheable != null &&
+          (response.headers['set-cookie'] != null ||
+              (response.headers['cache-control'] ?? const []).any((value) =>
+                  RegExp(r'\b(no-store|private)\b', caseSensitive: false)
+                      .hasMatch(value)))) {
+        onUncacheable();
+      }
+      final bytes = await _body(response.data, maxBytes,
+          onProgress: status == 200 ? onProgress : null,
+          total: int.tryParse(response.headers.value('content-length') ?? '') ??
+              -1);
       if (!follow ||
           location == null ||
           !const [301, 302, 303, 307, 308].contains(status)) {
@@ -188,7 +232,10 @@ Future<(Response<dynamic>, Uint8List)> _send(
       }
       if (hop == 5) throw StateError('Too many redirects');
       uri = pluginHttpUri(location, base: current);
-      if (uri.origin != current.origin) crossedOrigin = true;
+      if (uri.origin != current.origin) {
+        crossedOrigin = true;
+        if (hasPrivateImageHeaders(headers)) onUncacheable?.call();
+      }
       if ((status == 303 && method != 'HEAD') ||
           ((status == 301 || status == 302) && method == 'POST')) {
         method = 'GET';

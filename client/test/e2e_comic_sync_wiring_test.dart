@@ -229,8 +229,13 @@ void main() {
         unorderedEquals(['host', 'peer']));
     expect(peer.comic.mode, ComicFollowMode.following);
     await until(
-        'initial window', () => second.images.image(second.pages[1]) != null);
-    expect(requests, ['/0', '/1']);
+        'initial window',
+        () =>
+            second.pages.length == 4 &&
+            second.pages.every((page) => second.images.image(page) != null));
+    expect(requests.first, '/0');
+    expect(requests, unorderedEquals(['/0', '/1', '/2', '/3']));
+    final beforeRevocation = List.of(requests);
     peer.comic.sendPin(pageIndex: 0, normX: .3, normY: .75, text: '这里');
     await until(
         'pin',
@@ -262,14 +267,14 @@ void main() {
         'end of prefetch or revoked',
         () =>
             peer.isDetached || second.images.image(second.pages.last) != null);
-    expect(requests, ['/0', '/1']);
+    expect(requests, beforeRevocation);
     expect(peer.isDetached, isTrue);
     expect(second.pages, isEmpty);
     second.retryPage(3);
     second.positionAt(ComicPosition('river:2', 2));
     await until('relay acknowledged detachment',
         () => host.comic.memberModes['peer'] == ComicFollowMode.detached);
-    expect(requests, ['/0', '/1']);
+    expect(requests, beforeRevocation);
     await otherRepository.setPluginEnabled('mock_comic_demo', true);
     peer.resyncToRoom();
     await until(

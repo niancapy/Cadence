@@ -97,11 +97,19 @@ Wave 5 的协议、插件、阅读内核和页面已完成接线，后续真机�
 | `comic_models.dart` | 定义不可变的书键、阅读坐标与视图快照。书键为 `(repo_url, plugin_id, media_id)`，话键再加 `chapter_id`。插件 DTO 归 B，漫画线协议 DTO 位于 `core/sync/comic_protocol.dart`。 |
 | `core/storage/local_comic_store.dart` | `LocalComicStore` 用独立的 SharedPreferences 键保存书架、条漫或翻页偏好、每书最后坐标、展示标题和 `read_chapter_ids: Set<String>`。集合按字符串数组持久化，旧记录缺字段时读为空集。书架、章节目录和房间 `lastComic` 读档时将旧标题中成对的尖括号换成全角，仍含链接、请求头或签名的展示文本清空。逻辑 ID、仓库、坐标以及网络输入和新建媒体均按原规则校验。滚动停止、翻页、换话前、后台和退出时串行提交完整快照，写入成功再标记已保存。失败提示重试并保留上次成功值，损坏记录保留原文待显式重置。 |
 | `local_comic_controller.dart` | 唯一持有当前书、话、已解析页、实际可见位置、阅读布局和错误。提供只读快照与变更通知，接受 `openChapter`、`onUserViewport`、`retryPage`。异步结果按话键和请求代次提交，失败保留原可读页。 |
-| `comic_image_preloader.dart` | 复用本机图片缓存与同页在途请求，优先可见页，再预取前后各一页。离窗释放预取引用，换话废弃过期结果。按实际解码尺寸限制内存，模式切换不清缓存。 |
+| `comic_image_preloader.dart` | 同一队列按可见页（最多同时 2 页）、后 N 页、前 1 页（双页含前一对开）、下一话前 2 页排序，总并发上限 3。每页独立取消令牌，离窗停动画、释放图像、取消在途及退避任务。 |
+| [comic_disk_image_cache.dart](../../../client/lib/core/comic/comic_disk_image_cache.dart) | 本机临时目录按仓库与插件分区，文件名为 SHA-256 摘要。串行读写，临时文件原子改名。6 小时写入 TTL、128 MiB LRU，登记代次仅进程内有效，阅读器独占目录。 |
 | `comic_sync_controller.dart` | 由会话持有，维护漫画房间锚点、领读者、跟随模式、成员轨与短暂气泡。接受 `requestFollowMode`、`jumpToMember`、`sendPin` 意图，消费确认包并向本地控制器下发带代次的定位请求。 |
 | `core/sync/sync_session_controller.dart` | 沿用唯一连接、身份、`SessionMode`、成员、权限、生命周期和重连。分派快照与 `LOAD_MEDIA`，漫画期间停用视频钩子和定时进度。只有会话发包，页面不保存第二份房态或直连 WS。 |
 
 核心按书键维护个人已读集合。本机读到话末时仅加入该话的 `chapter_id`，预取和跳过的话不计入。详情页按集合成员资格逐话置灰，书架未读数取当前目录 ID 集合与 `read_chapter_ids` 的差集大小。跳读、重读、目录重排或下架都按稳定 ID 计算。双页偏好在画布不足 900 像素宽时按实际单页判定，宽屏按当前展开的最后一页判定。书架与详情仅消费核心成功写入的快照，失败保留旧值并支持重试。
+
+### 页图缓存和跨话预取
+
+- `cadence_comic_library` 中 `preload_ahead_pages` 只接受整数 2、4、6，缺省 4。`prefetch_next_chapter` 只接受布尔值，缺省开启。非法值按原有损坏偏好处理。
+- `pageState(index)` 暴露 `idle → queued → downloading → decoding → ready` 或 `error`。下载进度为 0 到 1，未知长度为 null。连接中断、超时、429、5xx 分别在 400 和 1200 ms 后重试，其他错误直接给出脱敏提示。`retryPage` 驱逐该键并强制重下。
+- 解码图按宽 × 高 × 4 计费，移动端 64 MiB / 16 张、桌面 160 MiB / 32 张，可见页优先。原始编码字节 LRU 分别为 32 / 64 MiB。请求身份含仓库、插件、登记代次、书、话、页、URL、规范化头及完整变换值。共享 Dio 逐跳检查重定向，跨源去私有头，受保护的跨源响应、私有或禁止存储的响应不进入复用缓存。磁盘只收普通 HTTP(S) 图，排除带私有头的请求、变换、离线数据和预热页。
+- 阅读器用 `setNextChapterHint` 提供同书下一话，传 null 清空。到末 3 页（总页数不超过 3 时读至至少 75%）且可见页全部就绪后，控制器解析页表并预热前两页。单槽仅驻内存 10 分钟，通过 `nextChapterPrefetchState` 和 `prefetchedNextChapterId` 通知。切话复核书、话、登记代次和授权后接管预热图。关闭偏好取消页表 HTTP 和预热，停用、卸载、退订、替换或隐藏成人源还会作废该来源的本话页表和两层缓存。
 
 ### 热升级、退房和恢复
 

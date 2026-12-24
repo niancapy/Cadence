@@ -1,5 +1,7 @@
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
+
 import '../plugin/plugin_image_transform.dart';
 
 typedef ComicBookKey = ({String repoUrl, String pluginId, String mediaId});
@@ -12,19 +14,50 @@ enum ComicFit { width, height, contain, original }
 
 enum ComicPaperPreset { followTheme, pureWhite, warmSepia, pureBlack }
 
+enum ComicPageLoadPhase { idle, queued, downloading, decoding, ready, error }
+
+@immutable
+class ComicPageLoadState {
+  final ComicPageLoadPhase phase;
+  final double? progress;
+  final int attempt;
+  final String? errorMessage;
+
+  const ComicPageLoadState({
+    this.phase = ComicPageLoadPhase.idle,
+    this.progress,
+    this.attempt = 0,
+    this.errorMessage,
+  });
+
+  bool get isLoading =>
+      phase == ComicPageLoadPhase.queued ||
+      phase == ComicPageLoadPhase.downloading ||
+      phase == ComicPageLoadPhase.decoding;
+  bool get isReady => phase == ComicPageLoadPhase.ready;
+  bool get isError => phase == ComicPageLoadPhase.error;
+}
+
+enum ComicNextChapterPrefetchState { idle, loading, ready, failed }
+
 class ComicPreferences {
+  static const List<int> supportedPreloadAheadPages = [2, 4, 6];
   final ComicLayout layout;
   final ComicFit fit;
   final bool singleCover;
   final bool showCornerPageBadge;
   final ComicPaperPreset paperTheme;
+  final int preloadAheadPages;
+  final bool prefetchNextChapter;
 
   const ComicPreferences(
       {this.layout = ComicLayout.strip,
       this.fit = ComicFit.width,
       this.singleCover = false,
       this.showCornerPageBadge = true,
-      this.paperTheme = ComicPaperPreset.followTheme});
+      this.paperTheme = ComicPaperPreset.followTheme,
+      this.preloadAheadPages = 4,
+      this.prefetchNextChapter = true});
 
   ComicPreferences copyWith({
     ComicLayout? layout,
@@ -32,6 +65,8 @@ class ComicPreferences {
     bool? singleCover,
     bool? showCornerPageBadge,
     ComicPaperPreset? paperTheme,
+    int? preloadAheadPages,
+    bool? prefetchNextChapter,
   }) =>
       ComicPreferences(
         layout: layout ?? this.layout,
@@ -39,6 +74,8 @@ class ComicPreferences {
         singleCover: singleCover ?? this.singleCover,
         showCornerPageBadge: showCornerPageBadge ?? this.showCornerPageBadge,
         paperTheme: paperTheme ?? this.paperTheme,
+        preloadAheadPages: preloadAheadPages ?? this.preloadAheadPages,
+        prefetchNextChapter: prefetchNextChapter ?? this.prefetchNextChapter,
       );
 
   int spreadIndex(int page) =>

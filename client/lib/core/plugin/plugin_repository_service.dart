@@ -100,6 +100,7 @@ class PluginRepositoryService extends ChangeNotifier {
       _enablementChanges.stream;
 
   bool _showNsfw = false;
+  final _adultComics = <(String, String)>{};
   int _visibilityRevision = 0;
   bool get showNsfw => _showNsfw;
   int get visibilityRevision => _visibilityRevision;
@@ -108,6 +109,13 @@ class PluginRepositoryService extends ChangeNotifier {
     if (_showNsfw == value) return;
     _showNsfw = value;
     _visibilityRevision++;
+    if (!value) {
+      for (final source in _adultComics) {
+        _revisions[source] = ++_nextGeneration;
+      }
+      _adultComics.clear();
+    }
+    notifyListeners();
   }
 
   final Dio _dio;
@@ -684,6 +692,9 @@ class PluginRepositoryService extends ChangeNotifier {
           .manifest;
     }
     if (plugin.type != type) throw StateError('Expected $type plugin');
+    if (type == 'comic' && plugin.nsfw && !showNsfw) {
+      throw PluginDisabledError(pluginId);
+    }
     return plugin;
   }
 
@@ -764,6 +775,15 @@ class PluginRepositoryService extends ChangeNotifier {
       }
       if (type != null && plugin.type != type) {
         throw StateError('Expected $type plugin');
+      }
+      if (type == 'comic') {
+        final source = (_repoKey(repoUrl), pluginId);
+        if (plugin.nsfw) {
+          if (!showNsfw) throw PluginDisabledError(pluginId);
+          _adultComics.add(source);
+        } else {
+          _adultComics.remove(source);
+        }
       }
     }
 
@@ -1065,13 +1085,18 @@ class PluginRepositoryService extends ChangeNotifier {
     required String pluginId,
     required String comicId,
     required String chapterId,
+    CancelToken? cancelToken,
   }) async {
     // Reject invalid room coordinates before downloading or executing any script.
     comic.comicId(pluginId);
     comic.comicId(comicId);
     comic.comicId(chapterId);
-    return _withPlugin(repoUrl, pluginId, 'comic',
-        (runtime) => runtime.getChapterPages(comicId, chapterId),
+    return _withPlugin(
+        repoUrl,
+        pluginId,
+        'comic',
+        (runtime) => runtime.getChapterPages(comicId, chapterId,
+            cancelToken: cancelToken),
         room: true);
   }
 

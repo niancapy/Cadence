@@ -63,8 +63,19 @@ class LocalComicStore {
 
   Future<void> load() => _commit();
   Future<void> reset() => _commit(reset: true);
-  Future<void> setPreferences(ComicPreferences settings) =>
-      _commit(settings: settings);
+  Future<void> setPreferences(ComicPreferences settings) async {
+    _validateAhead(settings.preloadAheadPages);
+    await _commit(settings: settings);
+  }
+
+  static int _validateAhead(Object? value) {
+    if (value is! int ||
+        !ComicPreferences.supportedPreloadAheadPages.contains(value)) {
+      throw const FormatException('漫画预加载页数无效');
+    }
+    return value;
+  }
+
   Future<void> setFavorite(ComicMedia media, bool favorite) =>
       _commit(media: media, favorite: favorite);
   Future<void> cacheBook(
@@ -99,6 +110,12 @@ class LocalComicStore {
             true,
         paperTheme: ComicPaperPreset.values
             .byName(data['paper_theme'] ?? 'followTheme'),
+        preloadAheadPages: data.containsKey('preload_ahead_pages')
+            ? _validateAhead(data['preload_ahead_pages'])
+            : 4,
+        prefetchNextChapter: data.containsKey('prefetch_next_chapter')
+            ? data['prefetch_next_chapter'] as bool
+            : true,
       );
       _entries = books;
       _settings = settings;
@@ -163,6 +180,8 @@ class LocalComicStore {
         'single_cover': next.singleCover,
         'show_corner_page_badge': next.showCornerPageBadge,
         'paper_theme': next.paperTheme.name,
+        'preload_ahead_pages': next.preloadAheadPages,
+        'prefetch_next_chapter': next.prefetchNextChapter,
       });
       // SharedPreferences updates its own cache before the platform write completes.
       var saved = false;

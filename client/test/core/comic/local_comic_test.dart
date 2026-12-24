@@ -321,7 +321,6 @@ void main() {
     final done = Completer<void>();
     images.addListener(() {
       if (list
-          .take(3)
           .every((p) => images.image(p) != null || images.error(p) != null)) {
         done.complete();
       }
@@ -329,9 +328,11 @@ void main() {
     images.show(list, [1]);
     images.show(list, [1]);
     await done.future;
-    expect(seen, [('ref1', 'ua1'), ('ref2', 'ua2'), ('ref0', 'ua0')]);
+    expect(seen.first, ('ref1', 'ua1'));
+    expect(
+        seen, unorderedEquals([for (var i = 0; i < 4; i++) ('ref$i', 'ua$i')]));
     expect(images.image(list[1])?.width, 1);
-    expect(images.image(list[3]), isNull);
+    expect(images.image(list[3])?.width, 1);
     final offline =
         ComicPageSource(index: 0, url: 'data:image/png;base64,$png');
     final decoded = Completer<void>();

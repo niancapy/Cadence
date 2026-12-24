@@ -1,12 +1,16 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/foundation.dart';
 
 import '../storage/local_comic_store.dart';
+import 'comic_disk_image_cache.dart';
 import 'comic_image_preloader.dart';
 import 'comic_models.dart';
 
 typedef ComicViewportRequest = ({int generation, ComicPosition position});
+typedef _CancelableLoader = Future<List<ComicPageSource>>
+    Function(ComicMedia media, {CancelToken? cancelToken});
 
 enum ComicPositioning { target, relayout, applied }
 
@@ -29,12 +33,20 @@ class LocalComicController extends ChangeNotifier {
       this.canReuse,
       this.registrations,
       this.registrationGeneration,
-      ComicImageLoader? loadImage})
-      : images = ComicImagePreloader(load: loadImage) {
+      ComicImageLoader? loadImage,
+      ComicDiskImageCache? disk})
+      : images = ComicImagePreloader(load: loadImage, disk: disk) {
+    images.onStateChanged = notifyListeners;
+    images.addListener(_checkPrefetch);
     registrations?.addListener(_checkRegistration);
   }
 
   void _checkRegistration() {
+    final pending = _resolving;
+    if (pending != null &&
+        pending.registration != registrationGeneration?.call(pending.book)) {
+      pending.token.cancel();
+    }
     final media = _current;
     if (media == null ||
         _pages.isEmpty ||
@@ -43,6 +55,7 @@ class LocalComicController extends ChangeNotifier {
     }
     _pages = const [];
     _request = null;
+    _clearPrefetch();
     images.invalidate();
     _error = '漫画源不可用或已变更，请检查授权并重新加载';
     onRevoked?.call();
@@ -56,6 +69,9 @@ class LocalComicController extends ChangeNotifier {
   List<ComicPageSource> _pages = const [];
   List<ComicPageSource> get pages => _pages;
   ComicPreferences get settings => store.settings;
+  ComicPageLoadState pageState(int index) => index >= 0 && index < _pages.length
+      ? images.stateOf(_pages[index])
+      : const ComicPageLoadState();
   bool spreadVisible = true;
   List<int> get visiblePages {
     if (_pages.isEmpty) return const [];
@@ -84,12 +100,146 @@ class LocalComicController extends ChangeNotifier {
   ValueChanged<ComicPosition>? onGesture;
   ValueChanged<ComicPositioning>? onPositioning;
 
+  ({ComicBookKey book, int? registration, CancelToken token})? _resolving;
+  ComicMedia? _hint;
+  CancelToken? _prefetch;
+  bool _disablingPrefetch = false;
+  Timer? _expiry;
+  List<ComicPageSource>? _nextPages;
+  ComicNextChapterPrefetchState _prefetchState =
+      ComicNextChapterPrefetchState.idle;
+  ComicNextChapterPrefetchState get nextChapterPrefetchState => _prefetchState;
+  String? get prefetchedNextChapterId =>
+      _prefetchState == ComicNextChapterPrefetchState.ready
+          ? _hint?.position.chapterId
+          : null;
+
+  Future<List<ComicPageSource>> _resolve(
+      ComicMedia media, CancelToken token) async {
+    final loader = loadPages;
+    final pages = loader is _CancelableLoader
+        ? await loader(media, cancelToken: token)
+        : await loader(media);
+    if (token.isCancelled) throw StateError('漫画加载已取消');
+    if (pages.isEmpty ||
+        pages.asMap().entries.any((e) =>
+            e.key != e.value.index ||
+            (e.value.url.startsWith('data:') &&
+                media.book.pluginId != 'mock_comic_demo'))) {
+      throw const FormatException('漫画页表无效');
+    }
+    return List.unmodifiable(pages);
+  }
+
+  void setNextChapterHint(ComicMedia? nextChapter) {
+    if (_closed) return;
+    if (nextChapter != null &&
+        (nextChapter.book != _current?.book ||
+            _current!.sameChapter(nextChapter))) {
+      nextChapter = null;
+    }
+    if (nextChapter != null && _hint?.sameChapter(nextChapter) == true) return;
+    if (_hint == null && nextChapter == null) return;
+    _clearPrefetch();
+    _hint = nextChapter;
+    _checkPrefetch();
+    notifyListeners();
+  }
+
+  void _clearPrefetch({bool promote = false, bool keepHint = false}) {
+    _prefetch?.cancel();
+    _prefetch = null;
+    _expiry?.cancel();
+    _nextPages = null;
+    if (!keepHint) _hint = null;
+    _prefetchState = ComicNextChapterPrefetchState.idle;
+    images.clearNext(promote: promote);
+  }
+
+  void _checkPrefetch() {
+    final next = _hint;
+    if (_closed ||
+        _loading ||
+        next == null ||
+        _disablingPrefetch ||
+        !settings.prefetchNextChapter ||
+        _pages.isEmpty) {
+      return;
+    }
+    final visible = visiblePages;
+    final read = visible.last + 1;
+    final nearEnd = _pages.length <= 3
+        ? read * 4 >= _pages.length * 3
+        : _pages.length - read < 3;
+    if (!nearEnd) {
+      _clearPrefetch(keepHint: true);
+      return;
+    }
+    if (_prefetch == null) {
+      if (!visible.every((i) => pageState(i).isReady)) return;
+      _prefetchState = ComicNextChapterPrefetchState.loading;
+      final token = _prefetch = CancelToken();
+      unawaited(_prefetchPages(next, token));
+      notifyListeners();
+      return;
+    }
+    final pages = _nextPages;
+    if (pages == null) return;
+    final states = pages.take(2).map(images.stateOf);
+    final state = states.every((s) => s.isReady)
+        ? ComicNextChapterPrefetchState.ready
+        : states.any((s) => s.isError || s.phase == ComicPageLoadPhase.idle)
+            ? ComicNextChapterPrefetchState.failed
+            : ComicNextChapterPrefetchState.loading;
+    if (_prefetchState != state) {
+      _prefetchState = state;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _prefetchPages(ComicMedia next, CancelToken token) async {
+    try {
+      if (canReuse != null && !await canReuse!(next)) {
+        throw StateError('漫画源不可用');
+      }
+      if (token.isCancelled) return;
+      final pages = await _resolve(next, token);
+      if (token.isCancelled ||
+          _pageGeneration != registrationGeneration?.call(next.book)) {
+        return;
+      }
+      _nextPages = pages;
+      _expiry = Timer(const Duration(minutes: 10), () {
+        _clearPrefetch(keepHint: true);
+        notifyListeners();
+      });
+      images.warmNext(next, pages);
+      return;
+    } on Exception {
+      if (token.isCancelled) return;
+    } on StateError {
+      if (token.isCancelled) return;
+    }
+    _prefetchState = ComicNextChapterPrefetchState.failed;
+    notifyListeners();
+  }
+
   Future<bool> openChapter(ComicMedia media,
       {bool resume = false,
       bool refresh = false,
       ComicPosition Function()? latestPosition}) async {
     final generation = ++_loadGeneration;
+    _resolving?.token.cancel();
+    _resolving = null;
     _loading = true;
+    if (refresh || resume || _current?.sameChapter(media) != true) {
+      images.stopRequests();
+      if (refresh ||
+          _hint?.sameChapter(media) != true ||
+          prefetchedNextChapterId == null) {
+        _clearPrefetch();
+      }
+    }
     _error = null;
     notifyListeners();
     try {
@@ -98,30 +248,41 @@ class LocalComicController extends ChangeNotifier {
       final saved = store[media.book];
       if (resume && saved != null && saved.started) media = saved.media;
       final registration = registrationGeneration?.call(media.book);
-      final reuse = !refresh &&
+      final same = !refresh &&
           _pages.isNotEmpty &&
           registration == _pageGeneration &&
-          _current?.sameChapter(media) == true &&
-          (canReuse == null || await canReuse!(media));
+          _current?.sameChapter(media) == true;
+      final warmed = !refresh &&
+          registration == _pageGeneration &&
+          settings.prefetchNextChapter &&
+          _hint?.sameChapter(media) == true &&
+          prefetchedNextChapterId != null;
+      final authorized =
+          (same || warmed) && (canReuse == null || await canReuse!(media));
       if (generation != _loadGeneration) return false;
-      final pages = reuse
-          ? _pages
-          : List<ComicPageSource>.unmodifiable(await loadPages(media));
-      if (generation != _loadGeneration) return false;
-      if (pages.isEmpty ||
-          pages.asMap().entries.any((e) =>
-              e.key != e.value.index ||
-              (e.value.url.startsWith('data:') &&
-                  media.book.pluginId != 'mock_comic_demo'))) {
-        throw const FormatException('漫画页表无效');
+      if (registration != registrationGeneration?.call(media.book)) {
+        throw StateError('漫画源已变更');
       }
+      final reuse = same && authorized;
+      final warmPages = warmed && authorized ? _nextPages : null;
+      final token = CancelToken();
+      _resolving = (book: media.book, registration: registration, token: token);
+      var pages = reuse ? _pages : warmPages ?? await _resolve(media, token);
+      if (generation != _loadGeneration) return false;
       if (!reuse && _current != null) {
         await flush();
         if (generation != _loadGeneration) return false;
         if (_error == _saveError) {
           _loading = false;
+          if (_pages.isNotEmpty) images.show(_pages, visiblePages);
           notifyListeners();
           return false;
+        }
+        // The slot can expire or be cleared while saving the previous chapter.
+        if (warmPages != null && !identical(warmPages, _nextPages)) {
+          if (token.isCancelled) throw StateError('漫画源已变更');
+          pages = await _resolve(media, token);
+          if (generation != _loadGeneration) return false;
         }
       }
       if (latestPosition != null) media = media.at(latestPosition());
@@ -131,7 +292,11 @@ class LocalComicController extends ChangeNotifier {
       if (registration != registrationGeneration?.call(media.book)) {
         throw StateError('漫画源已变更');
       }
-      if (!reuse) _visible = null;
+      if (!reuse) {
+        _visible = null;
+        _clearPrefetch(promote: identical(pages, _nextPages));
+        if (refresh) images.invalidate();
+      }
       _pageGeneration = registration;
       _pages = pages;
       _current = media;
@@ -142,29 +307,47 @@ class LocalComicController extends ChangeNotifier {
       if (generation == _loadGeneration) _fail(error);
     } on StateError catch (error) {
       if (generation == _loadGeneration) _fail(error);
+    } finally {
+      if (generation == _loadGeneration) _resolving = null;
     }
     return false;
   }
 
   void _fail(Object error) {
     _loading = false;
+    if (_pages.isNotEmpty) images.show(_pages, visiblePages);
     _error =
         error is FormatException ? '请检查漫画目录、页码或本地记录' : '漫画加载失败，请检查订阅或本地源后重试';
     notifyListeners();
   }
 
   void cancelPending() {
-    _loadGeneration++;
+    final generation = ++_loadGeneration;
+    _resolving?.token.cancel();
+    _resolving = null;
     _loading = false;
-    if (_request != null && _visible != null) _show(_visible!.position);
+    if (_request != null && _visible != null) _current = _visible;
     _request = null;
+    images.stopRequests();
+    if (prefetchedNextChapterId == null || _closed) _clearPrefetch();
+    // Room snapshots synchronously follow cancellation with openChapter.
+    scheduleMicrotask(() {
+      if (_closed || generation != _loadGeneration) return;
+      _clearPrefetch();
+      if (onViewportRequested == null) images.invalidate();
+    });
     if (!_closed) notifyListeners();
   }
 
   void _show(ComicPosition position) {
     RangeError.checkValidIndex(position.pageIndex, _pages);
     _current = _current!.at(position);
+    if (_loading) return;
+    images.configure(preloadAheadPages: settings.preloadAheadPages);
+    images.setChapter(_current!, _pageGeneration,
+        spread: spreadVisible && settings.layout == ComicLayout.spread);
     images.show(_pages, visiblePages);
+    _checkPrefetch();
   }
 
   void positionAt(ComicPosition position) =>
@@ -259,13 +442,21 @@ class LocalComicController extends ChangeNotifier {
   }
 
   Future<void> setPreferences(ComicPreferences preferences) async {
-    await store.setPreferences(preferences);
+    _disablingPrefetch = !preferences.prefetchNextChapter;
+    if (_disablingPrefetch) _clearPrefetch(keepHint: true);
+    try {
+      await store.setPreferences(preferences);
+    } finally {
+      _disablingPrefetch = false;
+    }
     if (_closed) return;
     relayout();
   }
 
   void retryPage(int index) {
-    if (index >= 0 && index < _pages.length) images.retry(_pages[index]);
+    if (!_loading && index >= 0 && index < _pages.length) {
+      images.retry(_pages[index]);
+    }
   }
 
   @override
