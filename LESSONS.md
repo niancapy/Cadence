@@ -12,10 +12,12 @@
 
 ## 活跃条目
 
-### 普通播控保留临时倍速归属，调速保留预定起播
+### 区分用户播控与平台缓冲，调速保留起播和追平意图
 - **证据**：`5ab18d4` 中成员长按加速时房主跳转，`c92944b` 中房主暂停，两次都让成员松手后房主仍以 2× 播放。迟到成员还会因调速取消起播计时，或在解析期间错过暂停后一直等待。
 - **做法**：`PLAY`、`PAUSE`、`SEEK` 保留加速者和基速，松手或失权时恢复。屏障已解除时，迟到的 `CLIENT_READY` 在播放中接收定向 `PLAY_AT`，暂停中接收权威快照。`SPEED` 只改速度，保留[预定起播](client/test/core/sync/sync_session_controller_test.dart)。按 `716480a` 的[双端回环](client/test/e2e_rooms_and_settings_wiring_test.dart)等到下一次 `SYNC_TICK`，核对双方恢复 1.5×、临时速度清空，迟到成员恢复后能反向跳转。
-- **计数**：Seen 1× (2026-12-23) | 状态：active
+- **缓冲与重试**：`a29de55` 把手动暂停当成了卡顿。只对被动缓冲防抖，显式暂停按权限发送一次 `PAUSE` 或 `DETACHED`。[播放页回归](client/test/features/watch_room/watch_buffering_ux_test.dart)还要验证锁屏提示只读、离页取消在途重试。同集远端 `PAUSE`、`SEEK` 接管[已重开的有效流](client/test/core/plugin/plugin_repository_v2_lazy_install_test.dart)时按最新播控执行，避免误调 `stop()`。
+- **主动追平**：`ccdf0f8` 中在途 `SPEED` 抢先清除了 `_awaitingVideoResync`。仅调速时保留标记，用[同步回归](client/test/core/sync/sync_session_buffering_smoothing_test.dart)核对追平回复只生效一次，显式暂停或定位仍可接管。
+- **计数**：播控意图 Seen 2× (2026-12-23, 2026-12-24)，缓冲与重试 Seen 1× (2026-12-24) | 状态：active
 
 ### 原生全屏在请求当帧拦截返回，播放器手势按命中与确认阶段处理
 - **证据**：`92ae19d` 等待原生全屏回调时首次返回弹出了播放页。透明层上的滚轮未命中外层监听器，第二次按下后滑开取消却已向全房发出跳转。
@@ -104,7 +106,8 @@
 ### 写进度或解除起播屏障前先校验视频装载代次
 - **证据**：`92ae19d` 从第一集切到漫画再切第二集后，迟到的旧 `PAUSE` 把新集进度写成 98765 ms 并取消了就绪屏障。客户端消息序号与服务端装载序号独立，同集重载也会换代。
 - **做法**：按 `media_seq` 校验就绪和播控消息，旧连接用有序的 `CLIENT_READY` 确认换片。按[双人和多人回归](server/internal/hub/room_test.go)的 `TestVideoGenerationAcrossComicSwitch` 延迟投递旧暂停，核对屏障仍在、双方收到第二集 1234 ms 的 `PLAY_AT`，重读存档后进度一致。
-- **计数**：Seen 1× (2026-12-23) | 状态：已固化（`5ab18d4`）
+- **后台归队**：`b75c2df` 发出就绪后再次切后台会漏掉起播，`3041ed3` 又让补发起播覆盖了手动暂停。反复恢复时[保留待就绪记录](client/test/core/sync/sync_session_buffering_smoothing_test.dart)直到收到本次装载的有效 `PLAY_AT`。每次装载只接受一次自动起播，[三端回环](client/test/core/plugin/plugin_repository_v2_lazy_install_test.dart)覆盖调速或锁房推高 `seq` 后再投递重复起播。
+- **计数**：Seen 2× (2026-12-23, 2026-12-24) | 状态：已固化（`5ab18d4`、`c7147f4`、`ccdf0f8`）
 
 ### 房间分享、播控和凭证删除都要核对目标房间及操作依据
 - **活动排序**：`a15ab8a` 失焦时重复落盘把旧漫画排到新视频前，`423bc4f` 按摘要返回顺序改写最近情侣房，分享发错房。仅真实活动推进时间，[重建书架](client/test/features/home/mihon_r2_review_regressions_test.dart)和[失焦、主动重读](client/test/features/home/mihon_r3_review_regressions_test.dart)分别验证。被动刷新保留顺序与 `updatedAtMs`，分享前显示目标。[双房回环](client/test/e2e_comic_reader_test.dart)核对只有选定房收到漫画。
@@ -126,7 +129,9 @@
 - **授权范围**：`4fb6de3` 安装仓库 B 的插件会重新启用仓库 A 中已停用的同 ID 源。按 `(repoUrl, pluginId)` 隔离[启停权限](client/test/core/plugin/plugin_repository_v2_lazy_install_test.dart)。各中心共享已提交的开关，选源回调归会话持有，防止第二中心覆盖或释放主中心的选择。
 - **旧坐标**：`55c9671` 在等待授权时可能换了首选仓库。缺 `repo_url` 时在串行区内选源并验权。监听器返回后、发送 `LOAD_MEDIA` 前同步复核来源登记代次，旧坐标再查目录代次和首选源。失效时取消并恢复 `ALL_OFFLINE`。[房间联调](client/test/core/e2e_plugin_sync_wiring_test.dart)覆盖排队刷新、多中心释放、取消及回送解析。
 - **旧停用迁移**：`dc567cc` 把核心无记录当作启用，抢在偏好恢复完成前抹掉旧停用项。按空仓库键、旧 ID 键依次读取显式启用、停用或无记录。仅两者都缺失时沿用旧界面选择，串行复读后再迁移。[三态回归](client/test/core/e2e_plugin_sync_wiring_test.dart)暂停首次读取，并覆盖延迟创建、跨服务改开关和重启。
-- **计数**：授权与缓存 Seen 2× (2026-12-22, 2026-12-23)，旧坐标与迁移各 Seen 1× (2026-12-23) | 状态：已固化（`d3b8d8b`、`3589c05`、`16dab89`、`9b9000b`、`bc7e19e`、`005f62b`）
+- **已装载的流**：`ebe750d` 在平台接收流到控制器提交之间撤权，仍能重播。在 `open()` 前绑定授权，撤权或提交失败立即对本代流调用 `stop()` 卸载。通知会话按装载代次只报一次 `DETACHED`，释放时间基准席位。旧版空 `repo_url` 持续核对实际选中的仓库、插件和登记代次，避免全局 `catalogRevision` 变化误伤普通源。[平台与实服回归](client/test/core/plugin/plugin_repository_v2_lazy_install_test.dart)覆盖开流中撤权、迟到失败、同 ID 重装和时钟移交。
+- **预取生命周期**：`a29de55` 退出阅读器后改设置仍会下载旧页。[非活跃阅读器](client/test/core/comic/comic_next_chapter_prefetch_test.dart)只保存偏好，断言请求数不增、图像缓存不落盘。[视频预解析](client/test/core/player/video_buffer_and_prefetch_test.dart)与漫画页表预取各自透传独立的 Dio `CancelToken`，取消时核对实际 HTTP 已中止、共享客户端的其他请求仍可完成。
+- **计数**：授权与缓存 Seen 3× (2026-12-22, 2026-12-23, 2026-12-24)，旧坐标 Seen 2× (2026-12-23, 2026-12-24)，迁移 Seen 1× (2026-12-23)，预取生命周期 Seen 1× (2026-12-24) | 状态：已固化（`d3b8d8b`、`3589c05`、`16dab89`、`9b9000b`、`bc7e19e`、`005f62b`、`ebe750d`、`f5e9226`、`eac0e3e`）
 
 ### 下行展示数据逐条校验，保留有效房间状态
 - **证据**：`933ac57` 中昵称 `reader.png` 触发全房暂离。`d3b8d8b` 中一条过期气泡仍能阻断有效锚点。
