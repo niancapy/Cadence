@@ -88,3 +88,39 @@ export function encryptedParams({ config, request, json, html, cards, details })
     },
   };
 }
+
+export function miaoqu({ base, html, text, image, headers, config }) {
+  return {
+    async list(mode, page, keyword) {
+      const route = mode === 'search' ? '/search/' + encodeURIComponent(keyword) + '/'
+        : '/category/order/' + (mode === 'popular' ? 'hits' : 'addtime') + '/page/';
+      const doc = await html(route + page);
+      if (await doc.selectFirst('#code-div')) throw Error('Verification required');
+      const rows = [];
+      for (const item of await doc.select('#mangawrap > *')) {
+        const link = await item.selectFirst('a[style]');
+        const cover = link.attr('style').match(/url\(\s*['"]?([^'")]+)/)[1];
+        rows.push({ url: link.attr('href'), title: await text(item, '.manga-name'), cover });
+      }
+      const next = (await doc.selectFirst('#next'))?.attr('href');
+      return { rows, hasNextPage: !!next && next.split('/').pop() !== String(page) };
+    },
+    async detail(path) {
+      const doc = await html(base.replace('//www.', '//m.') + path);
+      const chapters = (await doc.select('ul.list > li a')).map(a => ({ title: a.text(), url: a.attr('href').replace(/^\/index\.php/, '') }));
+      return {
+        title: await text(doc, '.infobox .title'), cover: image(await doc.selectFirst('.infobox img')),
+        desc: await text(doc, '.text'), chapters: chapters.reverse(),
+      };
+    },
+    async pages(path) {
+      // The reader can return the complete document with status 500.
+      const { status, body } = await cadence.http.get(base + path, { headers });
+      if (status !== 200 && status !== 500) throw Error('HTTP ' + status);
+      const key = config.keys[path.match(/(\d)(?:\.html)?$/)[1]];
+      const data = body.match(/var DATA='([^']+)'/)[1].replace(/\s/g, '');
+      const inner = await cadence.crypto.xorBytes({ key, data: data.padEnd(Math.ceil(data.length / 4) * 4, '=') });
+      return JSON.parse(await cadence.crypto.base64UrlDecode(inner)).map(img => img.url);
+    },
+  };
+}
