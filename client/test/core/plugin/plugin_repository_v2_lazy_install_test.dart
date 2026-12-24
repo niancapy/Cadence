@@ -86,6 +86,8 @@ enum _HostReturn {
   revokedBeforeReturn,
   afterPlayAt,
   delayedPlayAt,
+  delayedPlayAtAfterSpeed,
+  delayedPlayAtAfterLock,
   disabled,
 }
 
@@ -250,7 +252,10 @@ void main() {
       storage.values.keys.where((key) => key.startsWith('plugin.script:'));
 
   for (final scenario in _HostReturn.values) {
-    final delayed = scenario == _HostReturn.delayedPlayAt;
+    final changeSpeed = scenario == _HostReturn.delayedPlayAtAfterSpeed;
+    final lockRoom = scenario == _HostReturn.delayedPlayAtAfterLock;
+    final delayed =
+        scenario == _HostReturn.delayedPlayAt || changeSpeed || lockRoom;
     final revoke = scenario != _HostReturn.uninterrupted;
     final interrupted = scenario == _HostReturn.backgroundTwice ||
         scenario == _HostReturn.revokedBeforeReturn;
@@ -454,6 +459,16 @@ void main() {
                         sockets.skip(1).every((s) => s.starts.contains('ep2')));
                 owner.notifyAppLifecycle(inBackground: true);
                 await until('guests playing', () => guests.every(playingNext));
+                if (changeSpeed) {
+                  await sessions[1].localPlayer.setSpeedByUser(1.25);
+                  await until('other guest applied SPEED',
+                      () => players.last.state.rate == 1.25);
+                }
+                if (lockRoom) {
+                  owner.toggleRoomLock();
+                  await until('both guests saw ROOM_LOCK',
+                      () => guests.every((s) => s.isRoomLocked));
+                }
                 await Future<void>.delayed(const Duration(milliseconds: 500));
                 expect(hostSocket.starts, ['ep']);
                 owner.notifyAppLifecycle(inBackground: false);
@@ -472,7 +487,8 @@ void main() {
                     () => hostSocket.starts.length == 3);
                 await Future<void>.delayed(const Duration(milliseconds: 100));
                 expect(hostSocket.starts, ['ep', 'ep2', 'ep2']);
-                expect(hostSocket.startSeqs.skip(1), [4, 4]);
+                expect(hostSocket.startSeqs.skip(1),
+                    [4, changeSpeed || lockRoom ? 5 : 4]);
                 expect(sessions.map((s) => s.localPlayer.isPlaying),
                     [false, false, false]);
                 expect(hostPlayer.plays - plays, 1);

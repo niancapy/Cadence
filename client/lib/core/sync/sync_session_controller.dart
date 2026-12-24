@@ -724,12 +724,11 @@ class SyncSessionController extends ChangeNotifier {
       case 'PLAY_AT':
         final episode = env.payload['ep_id'];
         final last = _lastPlayAtSeq;
-        // A repeated CLIENT_READY can race the barrier. Only an explicit
-        // RESYNC_ME needs another start at the same server sequence.
+        // Speed and lock changes advance the room sequence within one load.
+        // Only RESYNC_ME can request another start for that load.
         if ((episode != null && episode != _roomMedia?.epId) ||
             (env.seq > 0 && env.seq < (_videoSeq ?? 0)) ||
-            (last != null && env.seq < last) ||
-            (env.seq == last && !_awaitingVideoResync)) {
+            (last != null && (!_awaitingVideoResync || env.seq < last))) {
           return;
         }
         _clearOfflinePause();
