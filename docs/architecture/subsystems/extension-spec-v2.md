@@ -153,10 +153,11 @@ interface HttpResponse {
 }
 ```
 - 提供简写 `cadence.http.get(url, options?)`、`cadence.http.post(url, body, options?)`。双参数 POST 将 `{query, page}` 等业务对象完整写入正文。仅兼容同时含 `body` 和至少一个请求选项且无其他字段的旧式选项对象。正文恰与旧式对象同形时，显式传第三参 `{}`。
-- 请求地址、重定向目标和相对资源地址在 URI 解析前拒绝原始 ASCII 控制字符（`0x00–0x1F`、`0x7F`）。影视和漫画封面沿用插件 HTTP 的逐跳校验与跨源去头策略。详情替换封面 URL 时仅同源可继承列表的 `coverHeaders`。图片缓存键包含 URL、请求头与变换参数，下载、变换或解码失败时逐键驱逐，允许原请求重试。
+- 请求地址、重定向目标和相对资源地址在 URI 解析前拒绝原始 ASCII 控制字符（`0x00–0x1F`、`0x7F`）。影视和漫画封面沿用插件 HTTP 的逐跳校验与跨源去头策略。详情替换封面 URL 时仅同源可继承列表的 `coverHeaders` 和 `coverTransform`。图片缓存键包含 URL、请求头与变换参数，下载、变换或解码失败时逐键驱逐，允许原请求重试。
 - **默认请求头**：若插件未显式传入 `User-Agent`，宿主自动填充标准现代浏览器 UA；若 `manifest.baseUrl` 存在且请求目标与 `baseUrl` **同源**，自动补充默认 `Referer: <baseUrl>/`（插件显式指定时可覆盖）。
 - **跨源重定向防泄漏保护（红线 6）**：宿主自行按步处理最多 5 次 `301/302/303/307/308` 重定向，每次跳转均经 `pluginHttpUri` 校验；一旦 `nextUri.origin != currentUri.origin`，宿主强制剥离 `Authorization`、`Cookie`、`Proxy-Authorization`、`X-Api-Key`、`X-Auth-Token` 及带鉴权语义的自定义头后再继续跳转，严禁私有头跨站泄漏。
 - **反盗链与大响应体保护**：拒绝非 `http`/`https` 协议及含 `userInfo` 的地址；响应体截断/拒绝阈值设为 8 MiB，防止大页面冲垮 QuickJS 64 MiB 内存上限。
+- 2xx 响应正文严格按 UTF-8 解码。其他响应以 `U+FFFD` 替换非法 UTF-8 序列，插件仍可读取原始 `status` 并按状态重试。
 
 - **调用失败**。HTTP 状态和宿主 Promise 拒绝仍交给插件处理。只有导出调用失败时，宿主才根据本次请求的 DNS、TLS、连接、超时、HTTP 403/404/429/5xx 或解析错误显示固定中文提示。成功的重试会清除前次请求分类。并发调用无法明确归属的异常使用通用解析提示。界面只接收受控消息，插件抛出的文本、响应内容、请求信息和堆栈留在展示边界之外。脚本拒绝仍为 `StateError`，返回值解析错误仍为 `FormatException`。
 
@@ -164,7 +165,7 @@ interface HttpResponse {
 
 > **零新增 Dart 依赖**：直接复用 [client/pubspec.yaml](../../../client/pubspec.yaml) 已引入的 `package:html ^0.15.5` 与 `xpath_selector_html_parser`，不新增任何第三方包。
 
-转换器为 Jsoup 路径属性值补引号，宿主也兼容旧脚本中的 `a[href*=/details/?kuid=]` 等选择器。宿主支持属性大小写修饰符 `i`、`s` 和按元素兄弟序号计算的 `:nth-child`、`:nth-last-child`，序号支持整数、奇偶和 `an+b`。
+转换器为 Jsoup 路径属性值补引号，宿主也兼容旧脚本中的 `a[href*=/details/?kuid=]` 等选择器。宿主支持属性大小写修饰符 `i`、`s` 和按元素兄弟序号计算的 `:nth-child`、`:nth-last-child`。序号接受十进制整数、`odd`、`even` 和 `An+B`，仅允许在参数两端及偏移量的正负号两侧使用 CSS 空白。带引号或语法非法的参数抛出 `FormatException`。
 
 快看漫画的 Nuxt 数据按受限词法解析。除字面量和参数引用外，可读取有容量上限的 `Array(n)` 及返回语句前对已绑定数组或无原型对象的标量索引写入。越界、原型键、未知绑定及可执行语句均拒绝。
 

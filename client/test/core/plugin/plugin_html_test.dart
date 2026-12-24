@@ -48,6 +48,29 @@ void main() {
     expect(select('$list:nth-child(2) a'), ['2']);
   });
 
+  for (final kind in ['nth-child', 'nth-last-child']) {
+    for (final arg in ['2 n+1', '"odd"', 'o d d', '0x2', '1 2', 'n2', 'blah']) {
+      test('$kind rejects $arg', () {
+        expect(() => select('li:$kind($arg)'), throwsFormatException);
+      });
+    }
+    test('$kind matches decimal positions and An+B in document order', () {
+      for (final (arg, forward, reverse) in [
+        ('1', '1', '4'),
+        ('2', '2', '3'),
+        ('odd', '13', '24'),
+        ('even', '24', '13'),
+        ('2n+1', '13', '24'),
+        ('0', '', ''),
+        ('-1', '', ''),
+        ('-2n + 4', '24', '13'),
+      ]) {
+        final expected = kind == 'nth-child' ? forward : reverse;
+        expect(select('li:$kind($arg)'), expected.split(''), reason: arg);
+      }
+    });
+  }
+
   test('malformed selectors still fail', () {
     for (final css in [
       'a[href*=]',

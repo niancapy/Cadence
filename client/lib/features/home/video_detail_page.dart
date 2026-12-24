@@ -389,6 +389,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                                             coverUrl: widget.item.coverUrl,
                                             coverHeaders:
                                                 widget.item.coverHeaders,
+                                            coverTransform:
+                                                widget.item.coverTransform,
                                           ),
                                         ),
                                       ),
@@ -628,6 +630,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                                       mediaId: widget.item.descriptor.mediaId,
                                       coverUrl: widget.item.coverUrl,
                                       coverHeaders: widget.item.coverHeaders,
+                                      coverTransform:
+                                          widget.item.coverTransform,
                                     ),
                                   ),
                                 ),

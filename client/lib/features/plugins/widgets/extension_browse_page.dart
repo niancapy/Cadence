@@ -286,6 +286,8 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
         coverUrl: detail.cover.isNotEmpty ? detail.cover : item.cover,
         coverHeaders:
             inheritedCoverHeaders(item.cover, detail.cover, item.coverHeaders),
+        coverTransform: inheritedCoverTransform(
+            item.cover, detail.cover, item.coverTransform),
         lines: detail.lines,
       );
       await Navigator.of(context).push(

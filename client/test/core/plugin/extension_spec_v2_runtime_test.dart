@@ -204,6 +204,46 @@ void main() {
       });
     }
 
+    for (final (status, failure) in [
+      (403, PluginFailure.http403),
+      (404, PluginFailure.http404),
+      (429, PluginFailure.http429),
+      (503, PluginFailure.http5xx),
+    ]) {
+      for (final retry in [false, true]) {
+        test('non-UTF-8 HTTP $status preserves status (retry: $retry)',
+            () async {
+          var requests = 0;
+          dio.interceptors
+              .add(InterceptorsWrapper(onRequest: (options, handler) {
+            final code = ++requests == 1 ? status : 200;
+            handler.resolve(Response<ResponseBody>(
+              requestOptions: options,
+              statusCode: code,
+              data: ResponseBody.fromBytes(
+                  code == 200 ? utf8.encode('ok') : [0xC4, 0xE3], code),
+            ));
+          }));
+          await load('''
+            globalThis.getPopular = async () => {
+              const response = await $get;
+              if ($retry && response.status === $status) {
+                const next = await $get;
+                return {items:[],hasNextPage:next.status === 200 && next.body === 'ok'};
+              }
+              throw Error(response.body);
+            };
+          ''');
+          if (retry) {
+            expect((await runtime.getPopular()).hasNextPage, isTrue);
+          } else {
+            await fails(failure.message, failure);
+          }
+          expect(requests, retry ? 2 : 1);
+        });
+      }
+    }
+
     test('selector errors and arbitrary rejection values never reach the UI',
         () async {
       for (final statement in [

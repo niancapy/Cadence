@@ -109,10 +109,12 @@ Future<Map<String, Object?>> pluginRequest(
   }
   final (response, bytes) = await _send(dio, uri, headers,
       method: method, body: params['body'], duration: duration, follow: follow);
+  final status = response.statusCode;
   return {
-    'status': response.statusCode,
+    'status': status,
     'url': response.requestOptions.uri.toString(),
-    'body': utf8.decode(bytes),
+    'body': utf8.decode(bytes,
+        allowMalformed: status != null && (status < 200 || status >= 300)),
     'headers': {
       for (final h in response.headers.map.entries)
         h.key.toLowerCase(): h.value.join(',')

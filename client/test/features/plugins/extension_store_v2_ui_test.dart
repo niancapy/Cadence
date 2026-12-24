@@ -10,6 +10,7 @@ import 'package:cadence_client/features/comic/comic_detail_page.dart';
 import 'package:cadence_client/features/comic/comic_library.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
 import 'package:cadence_client/features/home/video_detail_page.dart';
+import 'package:cadence_client/features/home/widgets/mihon_poster_card.dart';
 import 'package:cadence_client/features/home/widgets/plugin_hub_sheet.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/plugins/widgets/extension_browse_page.dart';
@@ -143,7 +144,9 @@ List<int> _buildV2VideoScript({
   return utf8.encode('''
 globalThis.manifest = ${jsonEncode(meta)};
 globalThis.getPopular = async (page = 1) => ({
-  items: [{ mediaId: 'k1:dmlkMQ', title: '热门剧集影院', cover: 'https://cdn.cadence.test/vid1.jpg', remark: '更新至08集', coverHeaders: { Referer: 'https://video.cadence.test/' } }],
+  items: [{ mediaId: 'k1:dmlkMQ', title: '热门剧集影院', cover: 'https://cdn.cadence.test/vid1.jpg', remark: '更新至08集',
+    coverHeaders: { Referer: 'https://video.cadence.test/' },
+    coverTransform: { type: 'reverseVerticalStrips', count: 2 } }],
   hasNextPage: false
 });
 globalThis.getLatest = async (page = 1) => ({
@@ -842,6 +845,68 @@ void main() {
 
   group('Popular / Latest browse pagination, coverHeaders & detail routing',
       () {
+    for (final (replacement, inherits) in [
+      ('https://cdn.cadence.test/detail.jpg', true),
+      ('https://other.cadence.test/detail.jpg', false),
+    ]) {
+      testWidgets('video cover replacement on mobile: $replacement',
+          (tester) async {
+        await tester.binding.setSurfaceSize(const Size(390, 844));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        const plugin = PluginManifest(
+          id: 'kei.zh.video',
+          name: '浏览影源',
+          version: '1.0.0',
+          type: 'video',
+          repoUrl: _v2RepoUrl,
+          schemaVersion: 2,
+          capabilities: ['popular', 'detail', 'streams'],
+        );
+        final item = MediaSearchItem.fromJson({
+          'mediaId': 'k1:dmlkMQ',
+          'title': '热门剧集影院',
+          'cover': 'https://cdn.cadence.test/vid1.jpg',
+          'coverTransform': {'type': 'reverseVerticalStrips', 'count': 2},
+        });
+        final hub = PluginHubController(
+          onListCatalogPlugins: () async => [plugin],
+          onListInstalledPlugins: () async => [plugin],
+          onBrowsePopular: (_, {int page = 1}) async =>
+              MediaPageResult(items: [item], hasNextPage: false),
+          onGetDetail: (_, __) async => MediaDetail(
+            title: item.title,
+            cover: replacement,
+            desc: '',
+            lines: const [
+              PlayLine(name: '线路', episodes: [
+                EpisodeItem(epId: 'k1:ZXAx', title: '第01集'),
+              ]),
+            ],
+          ),
+        );
+        addTearDown(hub.dispose);
+        await hub.loadSavedRepositories();
+        await tester.pumpWidget(MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: ExtensionBrowsePage(
+            plugin: plugin,
+            pluginHub: hub,
+            onPlayEpisode: (_, __) {},
+          ),
+        ));
+        await tester.pumpAndSettle();
+        final poster = find.byType(VideoPosterArtwork);
+        expect(tester.widget<VideoPosterArtwork>(poster).coverTransform,
+            item.coverTransform);
+        await tester.tap(poster);
+        await tester.pumpAndSettle();
+        expect(find.byType(VideoDetailPage), findsOneWidget);
+        final detail = tester.widget<VideoPosterArtwork>(poster);
+        expect(detail.coverUrl, replacement);
+        expect(detail.coverTransform, inherits ? item.coverTransform : null);
+      });
+    }
+
     testWidgets(
         'browses popular with pagination, switches to latest, passes coverHeaders, routes to ComicDetailPage and VideoDetailPage, and clears on revocation',
         (tester) async {
@@ -1040,6 +1105,9 @@ void main() {
         () => find.text('热门剧集影院').evaluate().isNotEmpty,
       );
       expect(find.text('热门剧集影院'), findsOneWidget);
+      final poster = find.byType(VideoPosterArtwork);
+      final listCover = tester.widget<VideoPosterArtwork>(poster);
+      expect(listCover.coverTransform?.type, 'reverseVerticalStrips');
 
       await tester.tap(
         find.byKey(
@@ -1054,6 +1122,9 @@ void main() {
       expect(find.text('第01集'), findsOneWidget);
       // The final detail frame starts a cover request through Dio.
       await tester.pumpAndSettle();
+      final detailCover = tester.widget<VideoPosterArtwork>(poster);
+      expect(detailCover.coverUrl, listCover.coverUrl);
+      expect(detailCover.coverTransform, listCover.coverTransform);
     });
   });
 

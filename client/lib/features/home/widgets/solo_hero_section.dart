@@ -1,3 +1,4 @@
+import '../../../core/plugin/plugin_image_transform.dart';
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/protocol/ws_models.dart';
 import '../../../theme/cadence_theme.dart';
@@ -32,6 +33,7 @@ class LocalCatalogItem {
   final int updatedAtMs;
   final String coverUrl;
   final Map<String, String> coverHeaders;
+  final PluginImageTransform? coverTransform;
   final List<PlayLine> lines;
 
   const LocalCatalogItem({
@@ -44,6 +46,7 @@ class LocalCatalogItem {
     this.updatedAtMs = 0,
     this.coverUrl = '',
     this.coverHeaders = const {},
+    this.coverTransform,
     required this.lines,
   });
 

@@ -147,7 +147,7 @@ List<Element> _select(Node root, String css) {
       });
       final pattern = kind == 'matches' ? RegExp(value) : null;
       final reverse = kind == 'nth-last-child';
-      final nth = kind == 'nth-child' || reverse ? _nth(value) : null;
+      final nth = kind == 'nth-child' || reverse ? _nth(match[2]!) : null;
       final elements = query('*');
       var marker = 'data-cadence-${markers.length}';
       while (elements.any((e) => e.attributes.containsKey(marker))) {
@@ -190,24 +190,24 @@ List<Element> _select(Node root, String css) {
   }
 }
 
+final _nthExpression = RegExp(r'^[\t\n\f\r ]*(?:(odd|even)|([+-]?\d+)|'
+    r'([+-]?\d*)n(?:[\t\n\f\r ]*([+-])[\t\n\f\r ]*(\d+))?)[\t\n\f\r ]*$');
+
 bool Function(int) _nth(String value) {
-  final expr = value.toLowerCase().replaceAll(RegExp(r'\s+'), '');
-  if (expr == 'odd') return (i) => i.isOdd;
-  if (expr == 'even') return (i) => i.isEven;
-  if (!expr.contains('n')) {
-    final index = int.parse(expr);
+  final match = _nthExpression.firstMatch(value.toLowerCase());
+  if (match == null) throw const FormatException('Invalid nth-child');
+  if (match[1] == 'odd') return (i) => i.isOdd;
+  if (match[1] == 'even') return (i) => i.isEven;
+  if (match[2] != null) {
+    final index = int.parse(match[2]!);
     return (i) => i == index;
   }
-  final parts = expr.split('n');
-  if (parts.length != 2 || !RegExp(r'^(?:[+-]\d+)?$').hasMatch(parts.last)) {
-    throw const FormatException('Invalid nth-child');
-  }
-  final a = switch (parts.first) {
+  final a = switch (match[3]!) {
     '' || '+' => 1,
     '-' => -1,
-    final n => int.parse(n)
+    final n => int.parse(n),
   };
-  final b = parts.last.isEmpty ? 0 : int.parse(parts.last);
+  final b = match[4] == null ? 0 : int.parse('${match[4]}${match[5]}');
   return (i) => a == 0 ? i == b : (i - b) % a == 0 && (i - b) ~/ a >= 0;
 }
 
