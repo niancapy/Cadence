@@ -88,13 +88,15 @@ node scripts/rule-index.mjs for server/internal/hub/room.go
 
 ## 发版与打包
 
-在 GitHub Actions 的 [Release 工作流](.github/workflows/release.yml) 选择 **Run workflow** 预演。下载 `cadence-release` 并解压，用 `sha256sum -c SHA256SUMS.txt` 校验五个包。手动运行即使选中标签也只生成工作流产物。推送 `v*` 标签才会创建 GitHub Release，重跑该标签任务会替换同名附件。
+在 GitHub Actions 的 [Release 工作流](.github/workflows/release.yml) 选择 **Run workflow** 预演，可选填 `version` 覆盖版本号。下载 `cadence-release` 并解压，用 `sha256sum -c SHA256SUMS.txt` 校验五个包。手动运行即使选中标签也只生成工作流产物。推送 `v*` 标签才会创建 GitHub Release，重跑该标签任务会替换同名附件。
+
+所有发布安装包与归档统一采用五段命名 `<安装包名称>-<版本号>-<系统平台>-<架构>.<尾缀>`，由 [release-naming.mjs](scripts/release-naming.mjs) 统一解析与校验。`<版本号>` 统一带 `v` 前缀（例如 `v0.3.0`）：推送 `v*` 标签或基于标签手动运行时使用标签名；在分支上手动预演且未填 `version` 时，自动读取 `client/pubspec.yaml` 的语义化版本号并加 `v` 前缀。
 
 | 产物 | 本地构建入口 |
 | --- | --- |
-| `cadence-server-linux-{amd64,arm64}.tar.gz`、`cadence-server-windows-amd64.zip` | 在 `server/` 运行 `go build ./cmd/cadence-server`，交叉编译参数见工作流 |
-| `cadence-windows-x64.zip` | 在 `client/` 运行 `flutter build windows --release`，打包 `build/windows/x64/runner/Release/` 全部内容 |
-| `cadence-android-universal.apk` | 在 `client/` 运行 `flutter build apk --release`，输出 `build/app/outputs/flutter-apk/app-release.apk` |
+| `cadence-server-<version>-linux-{amd64,arm64}.tar.gz`、`cadence-server-<version>-windows-amd64.zip` | 在根目录运行 `make server-build-linux` 生成 Linux amd64 归档，或在 `server/` 运行 `go build ./cmd/cadence-server`，交叉编译参数见工作流 |
+| `cadence-<version>-windows-x64.zip` | 在 `client/` 运行 `flutter build windows --release`，打包 `build/windows/x64/runner/Release/` 全部内容 |
+| `cadence-<version>-android-universal.apk` | 在 `client/` 运行 `flutter build apk --release`，输出 `build/app/outputs/flutter-apk/app-release.apk` |
 
 Android 正式签名需在仓库 Actions Secrets 同时配置 `ANDROID_KEYSTORE_BASE64`（密钥库文件的 Base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。工作流用 `apksigner` 重新签名并验签。四项全空时保留 [Gradle 的 debug 签名](client/android/app/build.gradle.kts) 并告警，标签构建也适用，此类 APK 仅供测试，跨构建可能无法覆盖安装。部分配置会终止构建。
 

@@ -7,7 +7,13 @@ server-run:
 	cd server && go run ./cmd/cadence-server -addr :8080 -data ./data
 
 server-build-linux:
-	cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o ../dist/cadence-server-linux-amd64 ./cmd/cadence-server
+	@ver=$$(node scripts/release-naming.mjs version "$(VERSION)"); \
+	archive=$$(node scripts/release-naming.mjs filename server-linux-amd64 "$$ver"); \
+	mkdir -p dist && \
+	(cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../dist/cadence-server ./cmd/cadence-server) && \
+	tar -czf "dist/$$archive" -C dist cadence-server && \
+	rm -f dist/cadence-server && \
+	echo "Built dist/$$archive"
 
 client-get:
 	cd client && $(FLUTTER) pub get
@@ -26,6 +32,7 @@ test-plugins: validate-json
 	node --test plugins-repo/test/*.test.js plugins/test/*.test.js
 	node --test tools/keiyoushi-converter/test/*.test.mjs
 	node --test scripts/comic-schema.test.mjs
+	node --test scripts/release-naming.test.mjs
 
 test-client: client-get
 	cd client && $(FLUTTER) analyze --no-pub
