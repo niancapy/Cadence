@@ -86,13 +86,42 @@ export function normalizeVersion(raw) {
 }
 
 export function readPubspecVersion(pubspecPath = DEFAULT_PUBSPEC_PATH) {
-  const content = readFileSync(pubspecPath, 'utf8');
-  const match = content.match(/^\s*version:\s*([^\s#]+)/m);
-  if (!match) {
-    throw new Error(`Unable to find version field in ${pubspecPath}.`);
+  const content = readFileSync(pubspecPath, 'utf8').replace(/^\uFEFF/, '');
+  for (const line of content.split(/\r?\n/)) {
+    const match = /^version:[ \t]*(.*)$/.exec(line);
+    if (!match) {
+      continue;
+    }
+    let raw = match[1].trim();
+    if (raw.startsWith('"') || raw.startsWith("'")) {
+      const quote = raw[0];
+      const closingIndex = raw.indexOf(quote, 1);
+      if (closingIndex === -1) {
+        throw new Error(`Invalid quoted version field in ${pubspecPath}.`);
+      }
+      const afterQuote = raw.slice(closingIndex + 1);
+      if (afterQuote.trim() !== '' && !/^[ \t]+#/.test(afterQuote)) {
+        throw new Error(`Invalid trailing content in version field of ${pubspecPath}.`);
+      }
+      raw = raw.slice(1, closingIndex);
+    } else {
+      raw = raw.replace(/(?:^|[ \t]+)#.*$/, '').trim();
+    }
+    if (!raw || /\s/.test(raw)) {
+      throw new Error(`Invalid version field in ${pubspecPath}.`);
+    }
+    const plusIndex = raw.indexOf('+');
+    let semver = raw;
+    if (plusIndex !== -1) {
+      semver = raw.slice(0, plusIndex);
+      const build = raw.slice(plusIndex + 1);
+      if (!/^[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$/.test(build)) {
+        throw new Error(`Invalid build metadata in version "${raw}" of ${pubspecPath}.`);
+      }
+    }
+    return normalizeVersion(semver);
   }
-  const semver = match[1].split('+')[0];
-  return normalizeVersion(semver);
+  throw new Error(`Unable to find version field in ${pubspecPath}.`);
 }
 
 export function resolveVersion({

@@ -7,8 +7,9 @@ server-run:
 	cd server && go run ./cmd/cadence-server -addr :8080 -data ./data
 
 server-build-linux:
-	@ver=$$(node scripts/release-naming.mjs version "$(VERSION)"); \
-	archive=$$(node scripts/release-naming.mjs filename server-linux-amd64 "$$ver"); \
+	@set -e; \
+	ver=$$(node scripts/release-naming.mjs version "$(VERSION)") && \
+	archive=$$(node scripts/release-naming.mjs filename server-linux-amd64 "$$ver") && \
 	mkdir -p dist && \
 	(cd server && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../dist/cadence-server ./cmd/cadence-server) && \
 	tar -czf "dist/$$archive" -C dist cadence-server && \
