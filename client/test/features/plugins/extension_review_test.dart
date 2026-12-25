@@ -140,7 +140,7 @@ void main() {
         onListCatalogPlugins: () async => [plugin],
         onListInstalledPlugins: () async => [plugin],
         onApplyUpdates: (_) async => video('2'),
-        onBrowsePopular: (p, {int page = 1}) async => MediaPageResult(
+        onBrowsePopular: (p, {int page = 1, cancelToken}) async => MediaPageResult(
             items: [item('Version ${p.version}')], hasNextPage: false));
     addTearDown(hub.dispose);
     await hub.loadSavedRepositories();

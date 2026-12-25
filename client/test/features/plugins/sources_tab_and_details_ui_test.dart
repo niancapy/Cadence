@@ -666,11 +666,11 @@ void main() {
         final hub = PluginHubController(
           onListCatalogPlugins: () async => [comic],
           onListInstalledPlugins: () async => [comic],
-          onBrowsePopular: (p, {int page = 1}) async => MediaPageResult(
+          onBrowsePopular: (p, {int page = 1, cancelToken}) async => MediaPageResult(
             items: [_makeItem('pop_1', '热门第一作')],
             hasNextPage: false,
           ),
-          onBrowseLatest: (p, {int page = 1}) async => MediaPageResult(
+          onBrowseLatest: (p, {int page = 1, cancelToken}) async => MediaPageResult(
             items: [_makeItem('lat_1', '最新第一作')],
             hasNextPage: false,
           ),
@@ -854,7 +854,7 @@ void main() {
             final hub = PluginHubController(
               onListCatalogPlugins: () async => [comic, video],
               onListInstalledPlugins: () async => [comic, video],
-              onBrowsePopular: (p, {int page = 1}) async => MediaPageResult(
+              onBrowsePopular: (p, {int page = 1, cancelToken}) async => MediaPageResult(
                 items: [_makeItem('m1', '测试作品')],
                 hasNextPage: false,
               ),

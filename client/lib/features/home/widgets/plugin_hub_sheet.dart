@@ -1207,8 +1207,9 @@ class _AddSubscriptionDialogState extends State<_AddSubscriptionDialog> {
       final manifests =
           await widget.pluginHub.subscribeRepository(_urlCtrl.text);
       if (!mounted) return;
+      final visibleCount = manifests.where(widget.pluginHub.isVisible).length;
       final isV2 = manifests.any((m) => m.schemaVersion == 2);
-      Navigator.of(context).pop((count: manifests.length, isV2: isV2));
+      Navigator.of(context).pop((count: visibleCount, isV2: isV2));
     } on PluginHubException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } catch (e) {

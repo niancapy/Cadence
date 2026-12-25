@@ -396,7 +396,7 @@ void main() {
           installedMap[key] = update.latest;
           return update.latest;
         },
-        onBrowsePopular: (plugin, {int page = 1}) async => MediaPageResult(
+        onBrowsePopular: (plugin, {int page = 1, cancelToken}) async => MediaPageResult(
           items: [
             MediaSearchItem(
               mediaId: 'pop_${plugin.id}',
@@ -407,7 +407,7 @@ void main() {
           ],
           hasNextPage: false,
         ),
-        onBrowseLatest: (plugin, {int page = 1}) async => MediaPageResult(
+        onBrowseLatest: (plugin, {int page = 1, cancelToken}) async => MediaPageResult(
           items: [
             MediaSearchItem(
               mediaId: 'lat_${plugin.id}',

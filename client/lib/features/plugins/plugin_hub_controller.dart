@@ -262,6 +262,10 @@ typedef PluginUpdateCheckBridge = Future<PluginUpdateCheckResult> Function(
 typedef PluginUpdateApplyBridge = Future<PluginManifest> Function(
   PluginUpdateItem update,
 );
+typedef PluginUpdateApplyCancelBridge = Future<PluginManifest> Function(
+  PluginUpdateItem update, {
+  CancelToken? cancelToken,
+});
 typedef LocalPluginImportBridge = Future<PluginManifest> Function({
   required String id,
   required String name,
@@ -288,6 +292,7 @@ typedef PluginUninstallBridge = Future<void> Function(PluginManifest plugin);
 typedef PluginBrowsePageBridge = Future<MediaPageResult> Function(
   PluginManifest plugin, {
   int page,
+  CancelToken? cancelToken,
 });
 typedef PluginSearchPageBridge = Future<MediaPageResult> Function(
   PluginManifest plugin,
@@ -335,6 +340,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   final RepoUnsubscribeBridge? onUnsubscribeRepo;
   final PluginUpdateCheckBridge? onCheckUpdates;
   final PluginUpdateApplyBridge? onApplyUpdates;
+  final PluginUpdateApplyCancelBridge? onApplyUpdatesWithCancel;
   final LocalPluginImportBridge? onImportLocalPlugin;
   final LocalPluginRemoveBridge? onRemoveLocalPlugin;
   final PluginSearchBridge? onSearchPlugin;
@@ -366,6 +372,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   bool _checkingUpdates = false;
   bool _applyingUpdates = false;
   bool _batchUpdateCancelled = false;
+  CancelToken? _batchUpdateCancelToken;
   bool _loaded = false;
   int _catalogRevision = 0;
   int _visibilityRevision = 0;
@@ -388,6 +395,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     this.onUnsubscribeRepo,
     this.onCheckUpdates,
     this.onApplyUpdates,
+    this.onApplyUpdatesWithCancel,
     this.onImportLocalPlugin,
     this.onRemoveLocalPlugin,
     this.onSearchPlugin,
@@ -727,11 +735,24 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       isVisible(manifest) && !_disabledPlugins.contains(_toggleKey(manifest));
 
   PluginManifest? installedManifestFor(PluginManifest manifest) {
-    if (isBuiltInPlugin(manifest) || isLocalPlugin(manifest)) {
-      return manifest;
+    if (isBuiltInPlugin(manifest)) {
+      return builtInDemoManifest;
+    }
+    if (isLocalPlugin(manifest)) {
+      return _localPlugins
+          .where((item) => item.manifest.id == manifest.id)
+          .firstOrNull
+          ?.manifest;
     }
     if (manifest.schemaVersion != 2) {
-      return manifest;
+      for (final repo in _repositories) {
+        if (repo.repoUrl != manifest.repoUrl) continue;
+        final match = repo.plugins
+            .where((p) => p.id == manifest.id && p.schemaVersion != 2)
+            .firstOrNull;
+        if (match != null) return match;
+      }
+      return null;
     }
     return _installedRemotePlugins[pluginKey(manifest.repoUrl, manifest.id)];
   }
@@ -1632,8 +1653,15 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   /// verifying integrity via core `PluginRepositoryService.installPlugin`.
   /// Never writes dirty state on SHA-256 or manifest validation failure.
   Future<PluginManifest> installPlugin(PluginManifest plugin) async {
-    if (isBuiltInPlugin(plugin) || isLocalPlugin(plugin)) {
+    if (isBuiltInPlugin(plugin)) {
       return plugin;
+    }
+    if (isLocalPlugin(plugin)) {
+      final existing = installedManifestFor(plugin);
+      if (existing == null) {
+        throw const PluginHubException('该本地扩展已被移除，无法安装');
+      }
+      return existing;
     }
     if (!isVisible(plugin)) {
       throw const PluginHubException('当前已隐藏成人内容，无法安装该扩展');
@@ -1896,7 +1924,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       final bridge = latest ? onBrowseLatest : onBrowsePopular;
       final MediaPageResult result;
       if (bridge != null) {
-        result = await bridge(plugin, page: page);
+        result = await bridge(plugin, page: page, cancelToken: cancelToken);
       } else {
         result = latest
             ? await repositoryService.browseLatest(
@@ -2182,6 +2210,10 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   void cancelBatchUpdate() {
     if (_applyingUpdates) {
       _batchUpdateCancelled = true;
+      final token = _batchUpdateCancelToken;
+      if (token != null && !token.isCancelled) {
+        token.cancel('batch_update_cancelled');
+      }
     }
   }
 
@@ -2197,6 +2229,8 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     }
     _applyingUpdates = true;
     _batchUpdateCancelled = false;
+    final batchCancelToken = CancelToken();
+    _batchUpdateCancelToken = batchCancelToken;
     final startVisibility = visibilityRevision;
     final initialRepos = {for (final repo in _repositories) repo.repoUrl};
     final initialInstalledV2 = Set<String>.from(_installedRemotePlugins.keys);
@@ -2212,8 +2246,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     final appliedByKey = <String, PluginManifest>{};
     final v1RefreshedRepos = <String>{};
 
-    bool isStillEligible(PluginUpdateItem item, {PluginManifest? resolved}) {
-      if (_batchUpdateCancelled) return false;
+    bool isStillAuthorized(PluginUpdateItem item, {PluginManifest? resolved}) {
       final candidate = resolved ?? item.latest;
       final isAdult = _isAdultManifest(item.latest) ||
           (item.current != null && _isAdultManifest(item.current!)) ||
@@ -2238,11 +2271,20 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       return true;
     }
 
+    bool isCancellationError(Object error) {
+      if (error is DioException && CancelToken.isCancel(error)) return true;
+      if (error is StateError && error.message == 'Plugin call cancelled') {
+        return true;
+      }
+      return false;
+    }
+
     try {
+      final applyWithCancel = onApplyUpdatesWithCancel;
       final apply = onApplyUpdates;
       for (final item in candidates) {
         final key = pluginKey(item.repoUrl, item.latest.id);
-        if (!isStillEligible(item)) {
+        if (_batchUpdateCancelled || !isStillAuthorized(item)) {
           skippedCount++;
           _actionStates[key] = ExtensionActionState.idle;
           notifyListeners();
@@ -2256,12 +2298,18 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
 
         try {
           final PluginManifest updated;
-          if (apply != null) {
+          if (applyWithCancel != null) {
+            updated = await applyWithCancel(
+              item,
+              cancelToken: batchCancelToken,
+            );
+          } else if (apply != null) {
             updated = await apply(item);
           } else if (item.latest.schemaVersion == 2 && !item.isNewPlugin) {
             updated = await repositoryService.updatePlugin(
               item.latest.id,
               repoUrl: item.repoUrl,
+              cancelToken: batchCancelToken,
             );
           } else {
             // V1 index updates commit via subscribeRepository (no script download
@@ -2277,13 +2325,16 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
                 item.latest;
           }
 
-          if (!isStillEligible(item, resolved: updated)) {
+          if (!isStillAuthorized(item, resolved: updated)) {
             skippedCount++;
             _actionStates[key] = ExtensionActionState.idle;
             notifyListeners();
             continue;
           }
 
+          // Commit in-memory state whenever a legitimate disk update already
+          // succeeded, even if cancelBatchUpdate() arrived right after commit,
+          // so disk and memory never tear. Remaining queued items are skipped.
           if (updated.schemaVersion == 2) {
             _installedRemotePlugins[key] = updated;
             _verifiedRemotePlugins.add(key);
@@ -2306,6 +2357,19 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
           }
           notifyListeners();
         } on Exception catch (error) {
+          if (_batchUpdateCancelled && isCancellationError(error)) {
+            skippedCount++;
+            _actionStates[key] = ExtensionActionState.idle;
+            notifyListeners();
+            continue;
+          }
+          if (!isStillAuthorized(item) &&
+              (isCancellationError(error) || error is PluginDisabledError)) {
+            skippedCount++;
+            _actionStates[key] = ExtensionActionState.idle;
+            notifyListeners();
+            continue;
+          }
           final msg = error is PluginHubException
               ? error.message
               : formatPluginError(error);
@@ -2322,6 +2386,19 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
           }
           notifyListeners();
         } on StateError catch (error) {
+          if (_batchUpdateCancelled && isCancellationError(error)) {
+            skippedCount++;
+            _actionStates[key] = ExtensionActionState.idle;
+            notifyListeners();
+            continue;
+          }
+          if (!isStillAuthorized(item) &&
+              (isCancellationError(error) || error is PluginDisabledError)) {
+            skippedCount++;
+            _actionStates[key] = ExtensionActionState.idle;
+            notifyListeners();
+            continue;
+          }
           final msg = formatPluginError(error);
           failed[key] = msg;
           _actionStates[key] = ExtensionActionState(
@@ -2355,6 +2432,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     } finally {
       _applyingUpdates = false;
       _batchUpdateCancelled = false;
+      _batchUpdateCancelToken = null;
       notifyListeners();
     }
   }
@@ -2994,6 +3072,11 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   @override
   void dispose() {
     _batchUpdateCancelled = true;
+    final batchToken = _batchUpdateCancelToken;
+    if (batchToken != null && !batchToken.isCancelled) {
+      batchToken.cancel('disposed');
+    }
+    _batchUpdateCancelToken = null;
     _sourcePreferences.removeListener(_onSourcePreferencesChanged);
     if (_ownsSourcePreferences) {
       _sourcePreferences.dispose();

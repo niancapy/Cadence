@@ -882,7 +882,7 @@ void main() {
         final hub = PluginHubController(
           onListCatalogPlugins: () async => [plugin],
           onListInstalledPlugins: () async => [plugin],
-          onBrowsePopular: (_, {int page = 1}) async =>
+          onBrowsePopular: (_, {int page = 1, cancelToken}) async =>
               MediaPageResult(items: [item], hasNextPage: false),
           onGetDetail: (_, __) async => MediaDetail(
             title: item.title,
@@ -1195,7 +1195,7 @@ void main() {
         final hub = PluginHubController(
           onListCatalogPlugins: () async => extraCatalog,
           onListInstalledPlugins: () async => [samplePlugin],
-          onBrowsePopular: (_, {int page = 1}) async => const MediaPageResult(
+          onBrowsePopular: (_, {int page = 1, cancelToken}) async => const MediaPageResult(
             items: [
               MediaSearchItem(
                 mediaId: 'k1:bTE',
@@ -1206,7 +1206,7 @@ void main() {
             ],
             hasNextPage: true,
           ),
-          onBrowseLatest: (_, {int page = 1}) async =>
+          onBrowseLatest: (_, {int page = 1, cancelToken}) async =>
               const MediaPageResult(items: [], hasNextPage: false),
         );
         addTearDown(hub.dispose);
@@ -1328,9 +1328,9 @@ void main() {
       final hub = PluginHubController(
         onListCatalogPlugins: () async => [plugin],
         onListInstalledPlugins: () async => [plugin],
-        onBrowsePopular: (_, {int page = 1}) async =>
+        onBrowsePopular: (_, {int page = 1, cancelToken}) async =>
             const MediaPageResult(items: items, hasNextPage: false),
-        onBrowseLatest: (_, {int page = 1}) async =>
+        onBrowseLatest: (_, {int page = 1, cancelToken}) async =>
             const MediaPageResult(items: items, hasNextPage: false),
       );
       addTearDown(() {

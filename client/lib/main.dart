@@ -86,6 +86,12 @@ PluginHubController createPluginHub(
     ),
     onApplyUpdates: (update) =>
         repository.updatePlugin(update.latest.id, repoUrl: update.repoUrl),
+    onApplyUpdatesWithCancel: (update, {cancelToken}) =>
+        repository.updatePlugin(
+      update.latest.id,
+      repoUrl: update.repoUrl,
+      cancelToken: cancelToken,
+    ),
     onGetDetail: (plugin, mediaId) =>
         withRuntime(plugin, (runtime) => runtime.getDetail(mediaId)),
     onResolveStream: repository.resolve,
@@ -99,15 +105,19 @@ PluginHubController createPluginHub(
       repoUrl: plugin.repoUrl,
       pluginId: plugin.id,
     ),
-    onBrowsePopular: (plugin, {int page = 1}) => repository.browsePopular(
+    onBrowsePopular: (plugin, {int page = 1, cancelToken}) =>
+        repository.browsePopular(
       repoUrl: plugin.repoUrl,
       pluginId: plugin.id,
       page: page,
+      cancelToken: cancelToken,
     ),
-    onBrowseLatest: (plugin, {int page = 1}) => repository.browseLatest(
+    onBrowseLatest: (plugin, {int page = 1, cancelToken}) =>
+        repository.browseLatest(
       repoUrl: plugin.repoUrl,
       pluginId: plugin.id,
       page: page,
+      cancelToken: cancelToken,
     ),
     onSearchPluginPage: (plugin, keyword, {int page = 1, cancelToken}) async {
       if (PluginHubController.isBuiltInPlugin(plugin)) {

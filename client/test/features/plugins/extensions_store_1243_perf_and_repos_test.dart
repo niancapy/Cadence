@@ -532,14 +532,24 @@ void main() {
               PluginUpdateItem(repoUrl: repoUrl, current: currentC, latest: latestC),
             ],
           ),
-          onApplyUpdates: (item) async {
+          onApplyUpdatesWithCancel: (item, {cancelToken}) async {
             if (item.latest.id == 'ext_b') {
               if (gateB != null) {
-                return gateB.future;
+                final result = await gateB.future;
+                if (cancelToken?.isCancelled == true) {
+                  throw StateError('Plugin call cancelled');
+                }
+                installed
+                  ..removeWhere((p) => p.id == item.latest.id)
+                  ..add(result);
+                return result;
               }
               if (failB) {
                 throw const PluginHubException('扩展脚本 SHA-256 校验未通过');
               }
+            }
+            if (cancelToken?.isCancelled == true) {
+              throw StateError('Plugin call cancelled');
             }
             installed
               ..removeWhere((p) => p.id == item.latest.id)

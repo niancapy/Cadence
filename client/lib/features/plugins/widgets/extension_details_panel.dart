@@ -82,7 +82,7 @@ class ExtensionDetailsPage extends StatelessWidget {
           listenable: pluginHub,
           builder: (context, _) {
             final resolved = _resolveManifest(pluginHub, plugin);
-            final visible = pluginHub.isVisible(resolved);
+            final visible = resolved != null && pluginHub.isVisible(resolved);
             return Scaffold(
               key: const ValueKey('extension_details_page'),
               appBar: AppBar(
@@ -101,7 +101,7 @@ class ExtensionDetailsPage extends StatelessWidget {
               body: SafeArea(
                 top: false,
                 child: ExtensionDetailsPanel(
-                  plugin: resolved,
+                  plugin: resolved ?? plugin,
                   pluginHub: pluginHub,
                   isSidePane: false,
                   onClose: () => Navigator.of(context).maybePop(),
@@ -118,18 +118,18 @@ class ExtensionDetailsPage extends StatelessWidget {
   }
 }
 
-PluginManifest _resolveManifest(
+PluginManifest? _resolveManifest(
   PluginHubController hub,
-  PluginManifest fallback,
+  PluginManifest target,
 ) {
-  final installed = hub.installedManifestFor(fallback);
+  final installed = hub.installedManifestFor(target);
   if (installed != null) return installed;
   for (final candidate in hub.allPlugins) {
-    if (candidate.repoUrl == fallback.repoUrl && candidate.id == fallback.id) {
+    if (candidate.repoUrl == target.repoUrl && candidate.id == target.id) {
       return candidate;
     }
   }
-  return fallback;
+  return null;
 }
 
 class _ExtensionDetailsBody extends StatefulWidget {
@@ -372,7 +372,7 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
         final active = _resolveManifest(hub, widget.plugin);
         final extraBottom = cadenceExtraBottomClearance(context);
 
-        if (!hub.isVisible(active)) {
+        if (active == null || !hub.isVisible(active)) {
           return Container(
             key: const ValueKey('extension_details_panel'),
             color: widget.isSidePane ? colorScheme.surface : null,
@@ -402,7 +402,7 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        '成人内容开关已关闭或该扩展已撤权，相关详情与操作入口已自动隐藏。',
+                        '该扩展已被移除、撤权或成人内容开关已关闭，相关详情与操作入口已自动隐藏。',
                         style: theme.textTheme.bodySmall,
                         textAlign: TextAlign.center,
                       ),
