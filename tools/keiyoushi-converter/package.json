@@ -1,6 +1,7 @@
 {
   "name": "keiyoushi-converter",
   "version": "1.2.0",
+  "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "type": "module",
   "bin": {

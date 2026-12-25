@@ -109,3 +109,7 @@ Android 正式签名需在仓库 Actions Secrets 同时配置 `ANDROID_KEYSTORE_
 - [协作入口](AGENTS.md) · [规则索引](docs/rules/rule-index.md) · [测试规范](docs/rules/test-standards.md)
 - [架构不变量](docs/architecture/invariants.md) · [子系统索引](docs/architecture/subsystems/README.md) · [开源选型](docs/architecture/oss-references.md)
 - [同步协议](docs/architecture/subsystems/sync-server.md) · [插件 SDK](docs/architecture/subsystems/plugin-sdk.md) · [客户端播放与同步](docs/architecture/subsystems/player-sync-client.md) · [漫画共读](docs/architecture/subsystems/comic-reader-sync.md) · [界面设计](docs/architecture/subsystems/ui-design.md)
+
+## 许可证
+
+本项目采用 [MIT + No Capture License (MITNC-1.1)](LICENSE)（`SPDX-License-Identifier: LicenseRef-MITNC-1.1`），详见根目录 [LICENSE](LICENSE)。
