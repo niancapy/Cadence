@@ -7,6 +7,7 @@ const _sigEocd = 0x06054b50;
 const _sigZip64Locator = 0x07064b50;
 const _sigCentralDir = 0x02014b50;
 const _sigLocalHeader = 0x04034b50;
+const _sigDataDescriptor = 0x08074b50;
 
 const _methodStored = 0;
 const _methodDeflate = 8;
@@ -59,6 +60,7 @@ class _CdEntry {
     required this.rawName,
     required this.parentDir,
     required this.baseName,
+    required this.flags,
     required this.method,
     required this.crc32,
     required this.compressedSize,
@@ -69,6 +71,7 @@ class _CdEntry {
   final String rawName;
   final String parentDir;
   final String baseName;
+  final int flags;
   final int method;
   final int crc32;
   final int compressedSize;
@@ -129,6 +132,7 @@ class GuoappZipReader {
 
     _CdEntry? manifestEntry;
     _CdEntry? mainJsEntry;
+    final seenPaths = <String>{};
 
     var pos = cdOffset;
     final cdEnd = cdOffset + cdSize;
@@ -180,6 +184,10 @@ class GuoappZipReader {
       }
 
       final segments = _validateSafePath(rawName);
+      final normalizedPath = segments.join('/');
+      if (!seenPaths.add(normalizedPath)) {
+        throw const FormatException('Duplicate entry in ZIP archive');
+      }
       final isDirectory = rawName.endsWith('/');
 
       pos = nextPos;
@@ -203,6 +211,7 @@ class GuoappZipReader {
         rawName: rawName,
         parentDir: parentDir,
         baseName: baseName,
+        flags: flags,
         method: method,
         crc32: crc32,
         compressedSize: compressedSize,
@@ -331,11 +340,20 @@ class GuoappZipReader {
       throw const FormatException('ZIP Local File Header method mismatch');
     }
 
-    final hasDataDescriptor = (lfhFlags & 0x0008) != 0;
-    if (!hasDataDescriptor &&
-        (lfhCrc32 != entry.crc32 ||
-            lfhCompSize != entry.compressedSize ||
-            lfhUncompSize != entry.uncompressedSize)) {
+    final lfhHasDataDescriptor = (lfhFlags & 0x0008) != 0;
+    final cdHasDataDescriptor = (entry.flags & 0x0008) != 0;
+    if (lfhHasDataDescriptor != cdHasDataDescriptor) {
+      throw const FormatException('ZIP Local File Header flags mismatch');
+    }
+    if (lfhHasDataDescriptor) {
+      if (lfhCrc32 != 0 || lfhCompSize != 0 || lfhUncompSize != 0) {
+        throw const FormatException(
+          'ZIP Local File Header with bit 3 must zero CRC and sizes',
+        );
+      }
+    } else if (lfhCrc32 != entry.crc32 ||
+        lfhCompSize != entry.compressedSize ||
+        lfhUncompSize != entry.uncompressedSize) {
       throw const FormatException('ZIP Local File Header metadata mismatch');
     }
 
@@ -344,6 +362,30 @@ class GuoappZipReader {
     final dataEnd = dataStart + entry.compressedSize;
     if (dataStart > cdOffset || dataEnd > cdOffset) {
       throw const FormatException('ZIP entry data out of bounds');
+    }
+
+    if (lfhHasDataDescriptor) {
+      if (dataEnd + 12 > cdOffset) {
+        throw const FormatException('Truncated ZIP Data Descriptor');
+      }
+      final int ddCrc32;
+      final int ddCompSize;
+      final int ddUncompSize;
+      if (dataEnd + 16 <= cdOffset &&
+          view.getUint32(dataEnd, Endian.little) == _sigDataDescriptor) {
+        ddCrc32 = view.getUint32(dataEnd + 4, Endian.little);
+        ddCompSize = view.getUint32(dataEnd + 8, Endian.little);
+        ddUncompSize = view.getUint32(dataEnd + 12, Endian.little);
+      } else {
+        ddCrc32 = view.getUint32(dataEnd, Endian.little);
+        ddCompSize = view.getUint32(dataEnd + 4, Endian.little);
+        ddUncompSize = view.getUint32(dataEnd + 8, Endian.little);
+      }
+      if (ddCrc32 != entry.crc32 ||
+          ddCompSize != entry.compressedSize ||
+          ddUncompSize != entry.uncompressedSize) {
+        throw const FormatException('ZIP Data Descriptor metadata mismatch');
+      }
     }
 
     final lfhNameBytes = Uint8List.sublistView(zipBytes, nameStart, nameStart + lfhNameLen);

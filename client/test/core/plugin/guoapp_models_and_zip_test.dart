@@ -101,6 +101,14 @@ Uint8List _buildZip(
     out.add(lfh.buffer.asUint8List());
     out.add(lfhNameBytes);
     out.add(compressed);
+    if ((entry.flags & 0x0008) != 0) {
+      final dd = ByteData(16)
+        ..setUint32(0, 0x08074b50, Endian.little)
+        ..setUint32(4, crc, Endian.little)
+        ..setUint32(8, compressed.length, Endian.little)
+        ..setUint32(12, uncompSize, Endian.little);
+      out.add(dd.buffer.asUint8List());
+    }
 
     final cdh = ByteData(46)
       ..setUint32(0, 0x02014b50, Endian.little)

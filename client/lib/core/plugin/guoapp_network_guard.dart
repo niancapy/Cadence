@@ -356,6 +356,22 @@ class GuoappNetworkGuard {
     }
   }
 
+  /// Validates a final playback stream URL using strict raw-input authority
+  /// checks (rejecting percent-encoded or malformed authorities, userInfo,
+  /// control characters, invalid ports, and private/loopback/DNS-rebinding IPs).
+  Future<Uri> validatePublicStreamUrl(String rawUrl) async {
+    if (_controlOrBackslash.hasMatch(rawUrl)) {
+      throw const FormatException('Invalid stream URL');
+    }
+    _rejectEncodedOrMalformedAuthority(rawUrl);
+    final uri = pluginHttpUri(rawUrl);
+    if (uri.hasPort && (uri.port <= 0 || uri.port > 65535)) {
+      throw const FormatException('Invalid stream port');
+    }
+    await verifyResolvedPublicIp(uri);
+    return uri;
+  }
+
   bool _matchesDiscoverySource(Uri startUri, Uri currentUri) {
     final policy = manifest.dynamicHosts;
     if (manifest.api != 2 || policy == null || !policy.isDiscovered) {

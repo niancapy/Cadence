@@ -101,6 +101,8 @@ class GuoappHostBridge {
   CancelToken? _activeCallCancelToken;
   StreamSubscription<DioException>? _callCancelSub;
   bool _allowNetwork = true;
+  bool _callAborted = false;
+  int _activeWorkerId = 0;
   bool _disposed = false;
   List<String>? _cachedDynamicHosts;
 
@@ -155,13 +157,19 @@ class GuoappHostBridge {
     );
   }
 
-  /// Binds the active call's [CancelToken] and network gate to this bridge.
+  /// Binds the active call's [CancelToken], network gate, and worker ID to this
+  /// bridge.
   void beginCall({
     CancelToken? cancelToken,
     bool allowNetwork = true,
+    int? workerId,
   }) {
     endCall();
     _allowNetwork = allowNetwork;
+    _callAborted = false;
+    if (workerId != null) {
+      _activeWorkerId = workerId;
+    }
     _activeCallCancelToken = cancelToken;
     if (cancelToken != null) {
       if (cancelToken.isCancelled) {
@@ -183,8 +191,11 @@ class GuoappHostBridge {
   }
 
   /// Immediately cancels all in-flight Dio HTTP calls, interrupts active sleeps,
-  /// and tears down all open RPC client sockets.
+  /// invalidates active worker ping checks, and tears down all open RPC client
+  /// sockets.
   void abortActiveCalls() {
+    _callAborted = true;
+    _activeWorkerId = 0;
     final tokens = _inFlightDioTokens.toList(growable: false);
     _inFlightDioTokens.clear();
     for (final token in tokens) {
@@ -427,6 +438,20 @@ class GuoappHostBridge {
           return await _handleRegisterDynamicHosts(params);
         case 'guard.validateStreamUrl':
           return await _handleValidateStreamUrl(params);
+        case 'util.ping':
+          final reqWorkerId = params['workerId'];
+          if (_callAborted ||
+              (reqWorkerId is int &&
+                  _activeWorkerId != 0 &&
+                  reqWorkerId != _activeWorkerId) ||
+              (reqWorkerId is int && _activeWorkerId == 0)) {
+            return {
+              'ok': false,
+              'errorCode':
+                  _isAuthorized?.call() == false ? 'revoked' : 'cancelled',
+            };
+          }
+          return {'ok': true, 'value': true};
         case 'util.sleep':
           return await _handleSleep(params);
         case 'util.log':
@@ -1113,14 +1138,11 @@ class GuoappHostBridge {
   }
 
   /// Validates a final playback stream URL against [GuoappNetworkGuard]
-  /// (scheme/port/userInfo/SSRF + DNS public IP resolution).
+  /// (raw authority / percent-encoding / scheme / port / userInfo / SSRF + DNS
+  /// public IP resolution).
   /// Throws [FormatException] when blocked.
   Future<String> validateStreamUrl(String rawUrl) async {
-    final uri = pluginHttpUri(rawUrl);
-    if (uri.hasPort && (uri.port <= 0 || uri.port > 65535)) {
-      throw const FormatException('Invalid stream port');
-    }
-    await _guard.verifyResolvedPublicIp(uri);
+    final uri = await _guard.validatePublicStreamUrl(rawUrl);
     return uri.toString();
   }
 

@@ -1384,6 +1384,8 @@ class _GuoappImportPanelState extends State<GuoappImportPanel> {
 Future<PluginManifest?> showGuoappImportSheet(
   BuildContext context, {
   required bool showNsfw,
+  Listenable? showNsfwListenable,
+  bool Function()? showNsfwGetter,
   bool enableLocalPathMode = true,
   required GuoappPrepareZipUrlCallback onPrepareZipUrl,
   required GuoappPreparePasteCallback onPreparePaste,
@@ -1394,24 +1396,31 @@ Future<PluginManifest?> showGuoappImportSheet(
     context: context,
     builder: (modalCtx) {
       final isWide = isCadenceDialogViewport(modalCtx);
-      final panel = GuoappImportPanel(
-        showNsfw: showNsfw,
-        enableLocalPathMode: enableLocalPathMode,
-        onPrepareZipUrl: onPrepareZipUrl,
-        onPreparePaste: onPreparePaste,
-        onPrepareLocalPath: onPrepareLocalPath,
-        onCommitImport: onCommitImport,
-        onImported: (manifest) {
-          if (modalCtx.mounted) {
-            Navigator.of(modalCtx).pop(manifest);
-          }
-        },
-        onCancel: () {
-          if (modalCtx.mounted) {
-            Navigator.of(modalCtx).pop();
-          }
-        },
-      );
+      Widget buildPanel(bool effectiveShowNsfw) => GuoappImportPanel(
+            showNsfw: effectiveShowNsfw,
+            enableLocalPathMode: enableLocalPathMode,
+            onPrepareZipUrl: onPrepareZipUrl,
+            onPreparePaste: onPreparePaste,
+            onPrepareLocalPath: onPrepareLocalPath,
+            onCommitImport: onCommitImport,
+            onImported: (manifest) {
+              if (modalCtx.mounted) {
+                Navigator.of(modalCtx).pop(manifest);
+              }
+            },
+            onCancel: () {
+              if (modalCtx.mounted) {
+                Navigator.of(modalCtx).pop();
+              }
+            },
+          );
+
+      final panel = (showNsfwListenable != null && showNsfwGetter != null)
+          ? ListenableBuilder(
+              listenable: showNsfwListenable,
+              builder: (_, __) => buildPanel(showNsfwGetter()),
+            )
+          : buildPanel(showNsfw);
 
       if (!isWide) {
         return SingleChildScrollView(

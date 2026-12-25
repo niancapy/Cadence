@@ -57,12 +57,14 @@ class _CachedDetail {
 
 class _WorkerHandle {
   _WorkerHandle({
+    required this.workerId,
     required this.isolate,
     required this.commandPort,
     required this.exitPort,
     required this.errorPort,
   });
 
+  final int workerId;
   final Isolate isolate;
   final SendPort commandPort;
   final ReceivePort exitPort;
@@ -130,6 +132,8 @@ class GuoappIsolateEngine {
       LinkedHashMap<String, _CachedDetail>();
 
   _WorkerHandle? _worker;
+  Future<void>? _lastWorkerExited;
+  int _nextWorkerId = 0;
   Completer<void>? _serialLock;
   bool _disposed = false;
 
@@ -141,6 +145,10 @@ class GuoappIsolateEngine {
 
   @visibleForTesting
   GuoappHostBridge get debugBridge => _bridge;
+
+  @visibleForTesting
+  Future<void>? get debugLastWorkerExited =>
+      _worker?.exited.future ?? _lastWorkerExited;
 
   /// Verifies bundle syntax & required CommonJS exports in isolated QuickJS
   /// without issuing any network requests.
@@ -340,12 +348,13 @@ class GuoappIsolateEngine {
     }
     _killWorker();
     await _bridge.start();
-    _bridge.beginCall(allowNetwork: allowNetwork);
+    final workerId = ++_nextWorkerId;
+    _bridge.beginCall(allowNetwork: allowNetwork, workerId: workerId);
 
-    return _spawnWorkerWithTestLibSupport();
+    return _spawnWorkerWithTestLibSupport(workerId);
   }
 
-  Future<_WorkerHandle> _spawnWorkerWithTestLibSupport() async {
+  Future<_WorkerHandle> _spawnWorkerWithTestLibSupport(int workerId) async {
     // On Windows, LoadLibrary in worker isolates resolves the already-loaded
     // `quickjs_c_bridge_plugin.dll` in-process without switching cwd (avoiding
     // cross-test DLL locks). On POSIX under `flutter test`, serialize a brief
@@ -355,7 +364,7 @@ class GuoappIsolateEngine {
         Platform.environment['FLUTTER_TEST'] == 'true' &&
         (Platform.environment['LIBQUICKJSC_TEST_PATH']?.isEmpty ?? true);
     if (!needsTestCwd) {
-      return _spawnWorkerRaw();
+      return _spawnWorkerRaw(workerId);
     }
 
     // Serialize worker isolate spawn under `flutter test` only when needed so
@@ -368,12 +377,12 @@ class GuoappIsolateEngine {
     try {
       final libRoot = _findTestQuickJsBuildRoot();
       if (libRoot == null) {
-        return await _spawnWorkerRaw();
+        return await _spawnWorkerRaw(workerId);
       }
       final originalCwd = Directory.current;
       try {
         Directory.current = libRoot;
-        return await _spawnWorkerRaw();
+        return await _spawnWorkerRaw(workerId);
       } finally {
         Directory.current = originalCwd;
       }
@@ -409,7 +418,7 @@ class GuoappIsolateEngine {
     return null;
   }
 
-  Future<_WorkerHandle> _spawnWorkerRaw() async {
+  Future<_WorkerHandle> _spawnWorkerRaw(int workerId) async {
     final initPort = ReceivePort();
     final exitPort = ReceivePort();
     final errorPort = ReceivePort();
@@ -440,10 +449,12 @@ class GuoappIsolateEngine {
           commandPort = msg;
           msg.send({
             'type': 'init',
+            'workerId': workerId,
             'port': _bridge.port,
             'token': _bridge.sessionToken,
             'manifest': _bundle.manifest.toJson(),
             'code': _bundle.code,
+            'timeoutMs': _callTimeout.inMilliseconds,
           });
         } else if (msg is Map) {
           if (!initCompleter.isCompleted) {
@@ -480,10 +491,14 @@ class GuoappIsolateEngine {
         if (errCode == 'host_denied') {
           throw PluginCallError(PluginFailure.guoappHostDenied);
         }
+        if (errCode == 'timeout') {
+          throw PluginCallError(PluginFailure.timeout);
+        }
         throw const FormatException('Guoapp module initialization failed');
       }
 
       final handle = _WorkerHandle(
+        workerId: workerId,
         isolate: isolate,
         commandPort: commandPort!,
         exitPort: exitPort,
@@ -518,7 +533,11 @@ class GuoappIsolateEngine {
     }
 
     _ensureUsable(cancelToken);
-    _bridge.beginCall(cancelToken: cancelToken, allowNetwork: allowNetwork);
+    _bridge.beginCall(
+      cancelToken: cancelToken,
+      allowNetwork: allowNetwork,
+      workerId: handle.workerId,
+    );
 
     final replyPort = ReceivePort();
     final completer = Completer<Map<String, dynamic>>();
@@ -563,6 +582,7 @@ class GuoappIsolateEngine {
         'type': 'call',
         'action': action,
         'args': args,
+        'timeoutMs': _callTimeout.inMilliseconds,
         'replyTo': replyPort.sendPort,
       });
 
@@ -581,6 +601,13 @@ class GuoappIsolateEngine {
 
       if (response['ok'] == true) {
         return response;
+      }
+
+      final errCode = response['errorCode'] as String?;
+      if (errCode == 'timeout' ||
+          errCode == 'cancelled' ||
+          errCode == 'revoked') {
+        killOnCleanup = true;
       }
 
       if (action == 'verifyExports') {
@@ -637,6 +664,7 @@ class GuoappIsolateEngine {
     final handle = _worker;
     _worker = null;
     if (handle == null) return;
+    _lastWorkerExited = handle.exited.future;
     handle.dead = true;
     // Ask the worker to unwind cleanly first (safe when returning from an FFI
     // callback after `_bridge.abortActiveCalls()`), then force-kill if it is
@@ -650,17 +678,23 @@ class GuoappIsolateEngine {
       return;
     }
 
-    final killTimer = Timer(const Duration(milliseconds: 150), () {
+    final killTimer =
+        Zone.root.createTimer(const Duration(milliseconds: 250), () {
       if (!handle.exited.isCompleted) {
         try {
           handle.isolate.kill(priority: Isolate.immediate);
         } catch (_) {}
       }
+    });
+
+    final portCleanupTimer =
+        Zone.root.createTimer(const Duration(seconds: 5), () {
       handle.closePorts();
     });
 
     unawaited(handle.exited.future.then((_) {
       killTimer.cancel();
+      portCleanupTimer.cancel();
       handle.closePorts();
     }));
   }
@@ -1185,14 +1219,20 @@ void _guoappWorkerMain(SendPort mainPort) {
     final type = message['type'];
 
     if (type == 'init') {
+      final workerId = (message['workerId'] as int?) ?? 1;
       bridgePort = message['port'] as int;
       sessionToken = message['token'] as String;
       final manifestMap = Map<String, dynamic>.from(message['manifest'] as Map);
-      final code = message['code'] as String;
+      final rawCode = message['code'] as String;
+      final timeoutMs = (message['timeoutMs'] as int?) ?? 30000;
 
       try {
+        final tickFnName = _generateGuardTickIdentifier();
+        final instrumentedCode = _instrumentGuoappJs(rawCode, tickFnName);
+
         final js = QuickJsRuntime2(
           memoryLimit: 64 * 1024 * 1024,
+          stackSize: 256 * 1024,
           hostPromiseRejectionHandler: (_) {},
         );
         runtime = js;
@@ -1210,15 +1250,17 @@ void _guoappWorkerMain(SendPort mainPort) {
         final bootstrapRes = js.evaluate(_guoappHostBootstrapJs);
         if (bootstrapRes.isError) {
           disposeRuntime();
+          commandPort.close();
           mainPort.send({'ok': false, 'errorCode': 'bootstrap_error'});
           return;
         }
 
         final initCall = js.evaluate(
-          '__guoappInit(${jsonEncode(manifestMap)}, ${jsonEncode(code)})',
+          '__guoappInit(${jsonEncode(manifestMap)}, ${jsonEncode(instrumentedCode)}, ${jsonEncode(tickFnName)}, $workerId, $timeoutMs)',
         );
         if (initCall.isError) {
           disposeRuntime();
+          commandPort.close();
           mainPort.send({'ok': false, 'errorCode': 'init_error'});
           return;
         }
@@ -1227,14 +1269,17 @@ void _guoappWorkerMain(SendPort mainPort) {
         if (initDecoded is Map<String, dynamic>) {
           if (initDecoded['ok'] != true) {
             disposeRuntime();
+            commandPort.close();
           }
           mainPort.send(initDecoded);
         } else {
           disposeRuntime();
+          commandPort.close();
           mainPort.send({'ok': false, 'errorCode': 'init_error'});
         }
       } catch (_) {
         disposeRuntime();
+        commandPort.close();
         mainPort.send({'ok': false, 'errorCode': 'init_error'});
       }
       return;
@@ -1244,6 +1289,7 @@ void _guoappWorkerMain(SendPort mainPort) {
       final replyTo = message['replyTo'] as SendPort;
       final action = message['action'] as String;
       final args = message['args'];
+      final timeoutMs = (message['timeoutMs'] as int?) ?? 30000;
       final js = runtime;
       if (js == null) {
         replyTo.send({'ok': false, 'errorCode': 'script_error'});
@@ -1252,7 +1298,7 @@ void _guoappWorkerMain(SendPort mainPort) {
 
       try {
         final evalRes = js.evaluate(
-          '__guoappInvoke(${jsonEncode(action)}, ${jsonEncode(args)})',
+          '__guoappInvoke(${jsonEncode(action)}, ${jsonEncode(args)}, $timeoutMs)',
         );
         if (evalRes.isError) {
           replyTo.send({'ok': false, 'errorCode': 'script_error'});
@@ -1260,7 +1306,14 @@ void _guoappWorkerMain(SendPort mainPort) {
         }
         final decoded = jsonDecode(evalRes.stringResult);
         if (decoded is Map<String, dynamic>) {
+          final errCode = decoded['errorCode'] as String?;
           replyTo.send(decoded);
+          if (errCode == 'timeout' ||
+              errCode == 'cancelled' ||
+              errCode == 'revoked') {
+            disposeRuntime();
+            commandPort.close();
+          }
         } else {
           replyTo.send({'ok': false, 'errorCode': 'script_error'});
         }
@@ -1751,14 +1804,692 @@ Uint8List _readExactSync(RawSynchronousSocket socket, int count) {
 }
 
 // ============================================================================
+// JS Loop & Function Entry Execution-Budget Instrumentation (Anti-Hang Guard)
+// ============================================================================
+
+String _generateGuardTickIdentifier() {
+  final rng = Random.secure();
+  final buf = StringBuffer('__gt_');
+  for (var i = 0; i < 8; i++) {
+    buf.write(rng.nextInt(256).toRadixString(16).padLeft(2, '0'));
+  }
+  return buf.toString();
+}
+
+enum _JsTokKind { ident, number, string, regex, template, punct }
+
+class _JsTok {
+  const _JsTok(this.kind, this.text, this.start, this.end);
+  final _JsTokKind kind;
+  final String text;
+  final int start;
+  final int end;
+}
+
+const _regexBeforeKeywords = <String>{
+  'return',
+  'case',
+  'throw',
+  'in',
+  'of',
+  'typeof',
+  'void',
+  'delete',
+  'new',
+  'else',
+  'do',
+  'yield',
+  'await',
+  'instanceof',
+};
+
+const _controlParenKeywords = <String>{'if', 'while', 'for', 'with'};
+
+const _nonMethodKeywords = <String>{
+  'if',
+  'for',
+  'while',
+  'switch',
+  'catch',
+  'with',
+  'function',
+  'return',
+  'throw',
+  'typeof',
+  'void',
+  'delete',
+  'new',
+  'in',
+  'of',
+  'instanceof',
+  'yield',
+  'await',
+};
+
+bool _isIdentStart(int c) =>
+    (c >= 0x41 && c <= 0x5a) || // A-Z
+    (c >= 0x61 && c <= 0x7a) || // a-z
+    c == 0x5f || // _
+    c == 0x24 || // $
+    c >= 0x80;
+
+bool _isIdentPart(int c) => _isIdentStart(c) || (c >= 0x30 && c <= 0x39);
+
+bool _isDigit(int c) => c >= 0x30 && c <= 0x39;
+
+bool _isWs(int c) =>
+    c == 0x20 ||
+    c == 0x09 ||
+    c == 0x0a ||
+    c == 0x0d ||
+    c == 0x0c ||
+    c == 0x0b ||
+    c == 0xfeff;
+
+List<_JsTok> _tokenizeJs(String src) {
+  final tokens = <_JsTok>[];
+  final len = src.length;
+  var i = 0;
+  final parenControlStack = <bool>[];
+  var lastCloseParenWasControl = false;
+  final templateBraceStack = <int>[];
+  var braceDepth = 0;
+
+  bool canStartRegex() {
+    if (tokens.isEmpty) return true;
+    final prev = tokens.last;
+    switch (prev.kind) {
+      case _JsTokKind.number:
+      case _JsTokKind.string:
+      case _JsTokKind.regex:
+      case _JsTokKind.template:
+        return false;
+      case _JsTokKind.ident:
+        return _regexBeforeKeywords.contains(prev.text);
+      case _JsTokKind.punct:
+        if (prev.text == ')') return lastCloseParenWasControl;
+        if (prev.text == ']' || prev.text == '++' || prev.text == '--') {
+          return false;
+        }
+        return true;
+    }
+  }
+
+  void scanTemplateSegment(int startPos) {
+    while (i < len) {
+      final c = src.codeUnitAt(i);
+      if (c == 0x5c) {
+        i += (i + 1 < len) ? 2 : 1;
+        continue;
+      }
+      if (c == 0x60) {
+        i++;
+        tokens.add(
+          _JsTok(_JsTokKind.template, src.substring(startPos, i), startPos, i),
+        );
+        return;
+      }
+      if (c == 0x24 && i + 1 < len && src.codeUnitAt(i + 1) == 0x7b) {
+        i += 2;
+        tokens.add(_JsTok(_JsTokKind.punct, r'${', i - 2, i));
+        braceDepth++;
+        templateBraceStack.add(braceDepth);
+        return;
+      }
+      i++;
+    }
+    tokens.add(
+      _JsTok(_JsTokKind.template, src.substring(startPos, i), startPos, i),
+    );
+  }
+
+  while (i < len) {
+    final c = src.codeUnitAt(i);
+    if (_isWs(c)) {
+      i++;
+      continue;
+    }
+
+    if (c == 0x2f && i + 1 < len) {
+      final next = src.codeUnitAt(i + 1);
+      if (next == 0x2f) {
+        i += 2;
+        while (i < len &&
+            src.codeUnitAt(i) != 0x0a &&
+            src.codeUnitAt(i) != 0x0d) {
+          i++;
+        }
+        continue;
+      }
+      if (next == 0x2a) {
+        i += 2;
+        while (i + 1 < len &&
+            !(src.codeUnitAt(i) == 0x2a && src.codeUnitAt(i + 1) == 0x2f)) {
+          i++;
+        }
+        i = (i + 1 < len) ? i + 2 : len;
+        continue;
+      }
+    }
+
+    if (c == 0x2f && canStartRegex()) {
+      final start = i++;
+      var inClass = false;
+      while (i < len) {
+        final ch = src.codeUnitAt(i);
+        if (ch == 0x5c) {
+          i += (i + 1 < len) ? 2 : 1;
+          continue;
+        }
+        if (ch == 0x5b) {
+          inClass = true;
+          i++;
+          continue;
+        }
+        if (ch == 0x5d) {
+          inClass = false;
+          i++;
+          continue;
+        }
+        if (ch == 0x2f && !inClass) {
+          i++;
+          while (i < len && _isIdentPart(src.codeUnitAt(i))) {
+            i++;
+          }
+          break;
+        }
+        if (ch == 0x0a || ch == 0x0d) break;
+        i++;
+      }
+      tokens.add(_JsTok(_JsTokKind.regex, src.substring(start, i), start, i));
+      continue;
+    }
+
+    if (c == 0x27 || c == 0x22) {
+      final quote = c;
+      final start = i++;
+      while (i < len) {
+        final ch = src.codeUnitAt(i);
+        if (ch == 0x5c) {
+          i += (i + 1 < len) ? 2 : 1;
+          continue;
+        }
+        i++;
+        if (ch == quote) break;
+      }
+      tokens.add(_JsTok(_JsTokKind.string, src.substring(start, i), start, i));
+      continue;
+    }
+
+    if (c == 0x60) {
+      final start = i++;
+      scanTemplateSegment(start);
+      continue;
+    }
+
+    if (_isDigit(c) ||
+        (c == 0x2e && i + 1 < len && _isDigit(src.codeUnitAt(i + 1)))) {
+      final start = i++;
+      while (i < len) {
+        final ch = src.codeUnitAt(i);
+        if (_isIdentPart(ch) || ch == 0x2e) {
+          if ((ch == 0x65 || ch == 0x45) &&
+              i + 1 < len &&
+              (src.codeUnitAt(i + 1) == 0x2b ||
+                  src.codeUnitAt(i + 1) == 0x2d)) {
+            i += 2;
+            continue;
+          }
+          i++;
+          continue;
+        }
+        break;
+      }
+      tokens.add(_JsTok(_JsTokKind.number, src.substring(start, i), start, i));
+      continue;
+    }
+
+    if (_isIdentStart(c)) {
+      final start = i++;
+      while (i < len && _isIdentPart(src.codeUnitAt(i))) {
+        i++;
+      }
+      tokens.add(_JsTok(_JsTokKind.ident, src.substring(start, i), start, i));
+      continue;
+    }
+
+    if (c == 0x3d && i + 1 < len && src.codeUnitAt(i + 1) == 0x3e) {
+      tokens.add(_JsTok(_JsTokKind.punct, '=>', i, i + 2));
+      i += 2;
+      continue;
+    }
+    if ((c == 0x2b || c == 0x2d) &&
+        i + 1 < len &&
+        src.codeUnitAt(i + 1) == c) {
+      final p = c == 0x2b ? '++' : '--';
+      tokens.add(_JsTok(_JsTokKind.punct, p, i, i + 2));
+      i += 2;
+      continue;
+    }
+
+    final chStr = String.fromCharCode(c);
+    if (c == 0x28) {
+      var isControl = false;
+      if (tokens.isNotEmpty) {
+        final prev = tokens.last;
+        if (prev.kind == _JsTokKind.ident &&
+            _controlParenKeywords.contains(prev.text)) {
+          isControl = true;
+        } else if (prev.kind == _JsTokKind.ident &&
+            prev.text == 'await' &&
+            tokens.length >= 2 &&
+            tokens[tokens.length - 2].kind == _JsTokKind.ident &&
+            tokens[tokens.length - 2].text == 'for') {
+          isControl = true;
+        }
+      }
+      parenControlStack.add(isControl);
+      tokens.add(_JsTok(_JsTokKind.punct, '(', i, i + 1));
+      i++;
+      continue;
+    }
+    if (c == 0x29) {
+      lastCloseParenWasControl =
+          parenControlStack.isNotEmpty ? parenControlStack.removeLast() : false;
+      tokens.add(_JsTok(_JsTokKind.punct, ')', i, i + 1));
+      i++;
+      continue;
+    }
+    if (c == 0x7b) {
+      braceDepth++;
+      tokens.add(_JsTok(_JsTokKind.punct, '{', i, i + 1));
+      i++;
+      continue;
+    }
+    if (c == 0x7d) {
+      if (templateBraceStack.isNotEmpty &&
+          templateBraceStack.last == braceDepth) {
+        templateBraceStack.removeLast();
+        braceDepth--;
+        tokens.add(_JsTok(_JsTokKind.punct, '}', i, i + 1));
+        final segStart = i++;
+        scanTemplateSegment(segStart);
+        continue;
+      }
+      if (braceDepth > 0) braceDepth--;
+      tokens.add(_JsTok(_JsTokKind.punct, '}', i, i + 1));
+      i++;
+      continue;
+    }
+
+    tokens.add(_JsTok(_JsTokKind.punct, chStr, i, i + 1));
+    i++;
+  }
+
+  return tokens;
+}
+
+int _findMatchingTok(
+  List<_JsTok> tokens,
+  int openIdx,
+  String open,
+  String close,
+) {
+  var depth = 0;
+  for (var i = openIdx; i < tokens.length; i++) {
+    final t = tokens[i];
+    if (t.kind == _JsTokKind.punct) {
+      if (t.text == open) {
+        depth++;
+      } else if (t.text == close) {
+        depth--;
+        if (depth == 0) return i;
+      }
+    }
+  }
+  return -1;
+}
+
+int _findMatchingOpenTok(
+  List<_JsTok> tokens,
+  int closeIdx,
+  String open,
+  String close,
+) {
+  var depth = 0;
+  for (var i = closeIdx; i >= 0; i--) {
+    final t = tokens[i];
+    if (t.kind == _JsTokKind.punct) {
+      if (t.text == close) {
+        depth++;
+      } else if (t.text == open) {
+        depth--;
+        if (depth == 0) return i;
+      }
+    }
+  }
+  return -1;
+}
+
+int _insertPosAfterBlockOpen(List<_JsTok> tokens, int braceIdx) {
+  if (braceIdx + 1 < tokens.length &&
+      tokens[braceIdx + 1].kind == _JsTokKind.string) {
+    final lit = tokens[braceIdx + 1].text;
+    if (lit == "'use strict'" || lit == '"use strict"') {
+      if (braceIdx + 2 < tokens.length &&
+          tokens[braceIdx + 2].kind == _JsTokKind.punct &&
+          tokens[braceIdx + 2].text == ';') {
+        return tokens[braceIdx + 2].end;
+      }
+      return tokens[braceIdx + 1].end;
+    }
+  }
+  return tokens[braceIdx].end;
+}
+
+/// Instruments every JS loop (`while`, `do..while`, `for`, `for..in`, `for..of`)
+/// and function/method body entry with a lightweight execution-budget tick call
+/// so infinite loops and recursive `try/catch` traps reliably unwind out of
+/// QuickJS `JS_Eval` and allow the worker Isolate to exit cleanly.
+String _instrumentGuoappJs(String source, String tickFnName) {
+  if (source.contains(tickFnName)) {
+    throw const FormatException('Reserved guard identifier in guoapp script');
+  }
+  final tokens = _tokenizeJs(source);
+  final edits = <({int start, int end, String text})>[];
+  final instrumentedBraces = <int>{};
+
+  void guardBlockOpen(int braceIdx) {
+    if (!instrumentedBraces.add(braceIdx)) return;
+    final pos = _insertPosAfterBlockOpen(tokens, braceIdx);
+    edits.add((start: pos, end: pos, text: ' $tickFnName();'));
+  }
+
+  bool isPropertyAccess(int idx) =>
+      idx > 0 &&
+      tokens[idx - 1].kind == _JsTokKind.punct &&
+      tokens[idx - 1].text == '.';
+
+  for (var i = 0; i < tokens.length; i++) {
+    final tok = tokens[i];
+
+    // 1. `while (cond)` and `do ... while (cond)`
+    if (tok.kind == _JsTokKind.ident &&
+        tok.text == 'while' &&
+        !isPropertyAccess(i) &&
+        i + 1 < tokens.length &&
+        tokens[i + 1].kind == _JsTokKind.punct &&
+        tokens[i + 1].text == '(') {
+      final openIdx = i + 1;
+      final closeIdx = _findMatchingTok(tokens, openIdx, '(', ')');
+      if (closeIdx > openIdx + 1) {
+        edits.add((
+          start: tokens[openIdx].end,
+          end: tokens[openIdx].end,
+          text: '($tickFnName(), (',
+        ));
+        edits.add((
+          start: tokens[closeIdx].start,
+          end: tokens[closeIdx].start,
+          text: '))',
+        ));
+      }
+      continue;
+    }
+
+    // 2. `for (...)` (C-style, `for..in`, `for..of`, `for await`)
+    if (tok.kind == _JsTokKind.ident &&
+        tok.text == 'for' &&
+        !isPropertyAccess(i)) {
+      var openIdx = i + 1;
+      if (openIdx < tokens.length &&
+          tokens[openIdx].kind == _JsTokKind.ident &&
+          tokens[openIdx].text == 'await') {
+        openIdx++;
+      }
+      if (openIdx < tokens.length &&
+          tokens[openIdx].kind == _JsTokKind.punct &&
+          tokens[openIdx].text == '(') {
+        final closeIdx = _findMatchingTok(tokens, openIdx, '(', ')');
+        if (closeIdx > openIdx) {
+          final semis = <int>[];
+          var depth = 0;
+          for (var j = openIdx + 1; j < closeIdx; j++) {
+            final inner = tokens[j];
+            if (inner.kind == _JsTokKind.punct) {
+              if (inner.text == '(' ||
+                  inner.text == '[' ||
+                  inner.text == '{' ||
+                  inner.text == r'${') {
+                depth++;
+              } else if (inner.text == ')' ||
+                  inner.text == ']' ||
+                  inner.text == '}') {
+                if (depth > 0) depth--;
+              } else if (inner.text == ';' && depth == 0) {
+                semis.add(j);
+              }
+            }
+          }
+          if (semis.length == 2) {
+            final s1 = semis[0];
+            final s2 = semis[1];
+            if (s2 == s1 + 1) {
+              edits.add((
+                start: tokens[s1].end,
+                end: tokens[s1].end,
+                text: ' ($tickFnName(), true)',
+              ));
+            } else {
+              edits.add((
+                start: tokens[s1].end,
+                end: tokens[s1].end,
+                text: ' ($tickFnName(), (',
+              ));
+              edits.add((
+                start: tokens[s2].start,
+                end: tokens[s2].start,
+                text: '))',
+              ));
+            }
+          } else if (closeIdx + 1 < tokens.length) {
+            final bodyStart = tokens[closeIdx + 1];
+            if (bodyStart.kind == _JsTokKind.punct && bodyStart.text == '{') {
+              guardBlockOpen(closeIdx + 1);
+            } else if (bodyStart.kind == _JsTokKind.punct &&
+                bodyStart.text == ';') {
+              edits.add((
+                start: bodyStart.start,
+                end: bodyStart.end,
+                text: '{$tickFnName();}',
+              ));
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    // 3. `function [* ] [name] (...) {`
+    if (tok.kind == _JsTokKind.ident &&
+        tok.text == 'function' &&
+        !isPropertyAccess(i)) {
+      var cursor = i + 1;
+      if (cursor < tokens.length &&
+          tokens[cursor].kind == _JsTokKind.punct &&
+          tokens[cursor].text == '*') {
+        cursor++;
+      }
+      if (cursor < tokens.length && tokens[cursor].kind == _JsTokKind.ident) {
+        cursor++;
+      }
+      if (cursor < tokens.length &&
+          tokens[cursor].kind == _JsTokKind.punct &&
+          tokens[cursor].text == '(') {
+        final closeIdx = _findMatchingTok(tokens, cursor, '(', ')');
+        if (closeIdx > cursor &&
+            closeIdx + 1 < tokens.length &&
+            tokens[closeIdx + 1].kind == _JsTokKind.punct &&
+            tokens[closeIdx + 1].text == '{') {
+          guardBlockOpen(closeIdx + 1);
+        }
+      }
+      continue;
+    }
+
+    // 4. Arrow function block body `=> {`
+    if (tok.kind == _JsTokKind.punct &&
+        tok.text == '=>' &&
+        i + 1 < tokens.length &&
+        tokens[i + 1].kind == _JsTokKind.punct &&
+        tokens[i + 1].text == '{') {
+      guardBlockOpen(i + 1);
+      continue;
+    }
+
+    // 5. Object/class shorthand methods: `foo(...) {` or `[expr](...) {`
+    if (tok.kind == _JsTokKind.punct && tok.text == '(' && i > 0) {
+      final closeIdx = _findMatchingTok(tokens, i, '(', ')');
+      if (closeIdx > i &&
+          closeIdx + 1 < tokens.length &&
+          tokens[closeIdx + 1].kind == _JsTokKind.punct &&
+          tokens[closeIdx + 1].text == '{') {
+        final prev = tokens[i - 1];
+        int? nameStartIdx;
+        if (prev.kind == _JsTokKind.ident &&
+            !_nonMethodKeywords.contains(prev.text)) {
+          nameStartIdx = i - 1;
+        } else if (prev.kind == _JsTokKind.punct && prev.text == ']') {
+          final openBracket = _findMatchingOpenTok(tokens, i - 1, '[', ']');
+          if (openBracket >= 0) nameStartIdx = openBracket;
+        }
+        if (nameStartIdx != null && nameStartIdx > 0) {
+          final beforeName = tokens[nameStartIdx - 1];
+          final isMethodContext = (beforeName.kind == _JsTokKind.punct &&
+                  const {'{', ',', ';', '}', '*'}.contains(beforeName.text)) ||
+              (beforeName.kind == _JsTokKind.ident &&
+                  const {'static', 'get', 'set', 'async'}
+                      .contains(beforeName.text));
+          if (isMethodContext) {
+            guardBlockOpen(closeIdx + 1);
+          }
+        }
+      }
+    }
+  }
+
+  if (edits.isEmpty) return source;
+  edits.sort((a, b) {
+    final cmp = a.start.compareTo(b.start);
+    return cmp != 0 ? cmp : a.end.compareTo(b.end);
+  });
+
+  final out = StringBuffer();
+  var cursor = 0;
+  for (final e in edits) {
+    if (e.start < cursor) continue;
+    out.write(source.substring(cursor, e.start));
+    out.write(e.text);
+    cursor = e.end;
+  }
+  out.write(source.substring(cursor));
+  return out.toString();
+}
+
+// ============================================================================
 // QuickJS Synchronous CommonJS + `host.*` Bootstrap Script
 // ============================================================================
 
 const String _guoappHostBootstrapJs = r'''
 ((__send) => {
+  const __RawFunction = Function;
+  const __disabledCodeGen = function() {
+    throw new Error('Dynamic code execution is disabled in guoapp sandbox');
+  };
   delete globalThis.sendMessage;
   globalThis.console = undefined;
   globalThis.setTimeout = undefined;
+  try {
+    Object.defineProperty(globalThis, 'eval', {
+      value: __disabledCodeGen,
+      writable: false,
+      configurable: false,
+    });
+  } catch (_) {}
+  try {
+    Object.defineProperty(globalThis, 'Function', {
+      value: __disabledCodeGen,
+      writable: false,
+      configurable: false,
+    });
+  } catch (_) {}
+  try {
+    const fnProtos = [Function.prototype];
+    try { fnProtos.push(Object.getPrototypeOf(async function() {})); } catch (_) {}
+    try { fnProtos.push(Object.getPrototypeOf(function*() {})); } catch (_) {}
+    try { fnProtos.push(Object.getPrototypeOf(async function*() {})); } catch (_) {}
+    for (const proto of fnProtos) {
+      if (proto) {
+        Object.defineProperty(proto, 'constructor', {
+          value: __disabledCodeGen,
+          writable: false,
+          configurable: false,
+        });
+      }
+    }
+  } catch (_) {}
+
+  let __workerId = 0;
+  let __tickSteps = 0;
+  let __tickDeadline = 0;
+  let __tickLastProbe = 0;
+  let __tickAborted = false;
+  let __tickAbortReason = null;
+
+  function __beginBudget(timeoutMs) {
+    const now = Date.now();
+    const ms = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : 30000;
+    __tickSteps = 0;
+    __tickDeadline = now + ms;
+    __tickLastProbe = now;
+    __tickAborted = false;
+    __tickAbortReason = null;
+  }
+
+  function __makeAbortError(reason) {
+    const err = new Error('Execution aborted: ' + reason);
+    err.__guoappAbort = true;
+    err.__guoappAbortReason = reason;
+    if (reason === 'cancelled') err.__guoappCancelled = true;
+    if (reason === 'revoked') err.__guoappRevoked = true;
+    return err;
+  }
+
+  function __guardTick() {
+    if (__tickAborted) {
+      throw __makeAbortError(__tickAbortReason || 'timeout');
+    }
+    if ((++__tickSteps & 1023) !== 0) return;
+    const now = Date.now();
+    if (now >= __tickDeadline) {
+      __tickAborted = true;
+      __tickAbortReason = 'timeout';
+      throw __makeAbortError('timeout');
+    }
+    if (now - __tickLastProbe >= 40) {
+      __tickLastProbe = now;
+      try {
+        callSync('util.ping', { workerId: __workerId });
+      } catch (err) {
+        const reason = (err && err.__guoappRevoked)
+          ? 'revoked'
+          : ((err && err.__guoappCancelled) ? 'cancelled' : 'timeout');
+        __tickAborted = true;
+        __tickAbortReason = reason;
+        throw __makeAbortError(reason);
+      }
+    }
+  }
 
   const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const B64_LUT = new Int16Array(128).fill(-1);
@@ -2383,7 +3114,7 @@ const String _guoappHostBootstrapJs = r'''
             return fn(i);
           } catch (err) {
             lastErr = err;
-            if (err && (err.__guoappHostDenied || err.__guoappCancelled || err.__guoappRevoked || err.loginRequired === true)) {
+            if (err && (err.__guoappAbort || err.__guoappHostDenied || err.__guoappCancelled || err.__guoappRevoked || err.loginRequired === true)) {
               throw err;
             }
             if (i + 1 < attempts && delayMs > 0) {
@@ -2406,6 +3137,9 @@ const String _guoappHostBootstrapJs = r'''
   }
 
   function classifyError(err) {
+    if (err && err.__guoappAbort === true) {
+      return { ok: false, errorCode: err.__guoappAbortReason || 'timeout' };
+    }
     if (err && (err.loginRequired === true || err.code === 'LOGIN_REQUIRED')) {
       return { ok: false, errorCode: 'login_required' };
     }
@@ -2478,18 +3212,35 @@ const String _guoappHostBootstrapJs = r'''
   Object.defineProperty(globalThis, '__guoappInit', {
     writable: false,
     configurable: false,
-    value(manifest, code) {
+    value(manifest, code, tickFnName, workerId, timeoutMs) {
       if (__initialized) {
         return JSON.stringify({ ok: false, errorCode: 'already_initialized' });
       }
       __initialized = true;
       try {
+        __workerId = typeof workerId === 'number' ? workerId : 1;
+        __beginBudget(timeoutMs);
         __manifest = manifest;
         __hostObj = createHost(manifest);
         __cachedCategories = null;
         const moduleObj = { exports: {} };
-        const fn = new Function('module', 'exports', 'host', code);
-        fn(moduleObj, moduleObj.exports, __hostObj);
+        const fn = new __RawFunction(
+          'module',
+          'exports',
+          'host',
+          tickFnName,
+          'eval',
+          'Function',
+          code,
+        );
+        fn(
+          moduleObj,
+          moduleObj.exports,
+          __hostObj,
+          __guardTick,
+          __disabledCodeGen,
+          __disabledCodeGen,
+        );
         __modExports = moduleObj.exports;
         if (!__modExports || (typeof __modExports !== 'object' && typeof __modExports !== 'function')) {
           return JSON.stringify({ ok: false, errorCode: 'invalid_exports' });
@@ -2504,8 +3255,9 @@ const String _guoappHostBootstrapJs = r'''
   Object.defineProperty(globalThis, '__guoappInvoke', {
     writable: false,
     configurable: false,
-    value(action, args) {
+    value(action, args, timeoutMs) {
       try {
+        __beginBudget(timeoutMs);
         if (!__modExports) {
           return JSON.stringify({ ok: false, errorCode: 'script_error' });
         }

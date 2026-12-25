@@ -243,6 +243,8 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
     final imported = await showGuoappImportSheet(
       context,
       showNsfw: widget.pluginHub.showNsfw,
+      showNsfwListenable: widget.pluginHub,
+      showNsfwGetter: () => widget.pluginHub.showNsfw,
       enableLocalPathMode: enableLocalPath,
       onPrepareZipUrl: widget.pluginHub.prepareGuoappZipFromUrl,
       onPreparePaste: widget.pluginHub.prepareGuoappFromText,

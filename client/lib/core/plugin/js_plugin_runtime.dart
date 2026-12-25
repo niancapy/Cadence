@@ -68,9 +68,16 @@ class JsPluginRuntime {
               receiveTimeout: const Duration(seconds: 15),
             ));
 
-  Future<PluginManifest> loadPluginScript(String jsCode,
-      {String repoUrl = '', PluginManifest? registration}) async {
+  Future<PluginManifest> loadPluginScript(
+    String jsCode, {
+    String repoUrl = '',
+    PluginManifest? registration,
+    CancelToken? cancelToken,
+  }) async {
     _closeScript();
+    if (cancelToken?.isCancelled == true) {
+      throw StateError('Plugin call cancelled');
+    }
     if (registration != null &&
         !const ['video', 'comic'].contains(registration.type)) {
       throw const FormatException('Reserved extension type');
@@ -81,6 +88,7 @@ class JsPluginRuntime {
         jsCode,
         repoUrl: repoUrl,
         registration: registration,
+        cancelToken: cancelToken,
       );
     }
     final js = QuickJsRuntime2(
@@ -155,7 +163,11 @@ class JsPluginRuntime {
     String encodedBundle, {
     required String repoUrl,
     PluginManifest? registration,
+    CancelToken? cancelToken,
   }) async {
+    if (cancelToken?.isCancelled == true) {
+      throw StateError('Plugin call cancelled');
+    }
     final bundle = GuoappModuleBundle.decode(encodedBundle);
     final effectiveRepoUrl = registration?.repoUrl ?? repoUrl;
     final declared = bundle.manifest.toPluginManifest(
@@ -192,7 +204,10 @@ class JsPluginRuntime {
       callTimeout: _guoappCallTimeout,
     );
     try {
-      await engine.verifyExports();
+      await engine.verifyExports(cancelToken: cancelToken);
+      if (cancelToken?.isCancelled == true) {
+        throw StateError('Plugin call cancelled');
+      }
       _guoappEngine = engine;
       _manifest = effectiveManifest;
       return effectiveManifest;

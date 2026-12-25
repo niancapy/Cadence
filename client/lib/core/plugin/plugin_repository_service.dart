@@ -1006,6 +1006,7 @@ class PluginRepositoryService extends ChangeNotifier {
             encoded,
             repoUrl: PluginManifest.localRepoUrl,
             registration: manifest,
+            cancelToken: token,
           );
           if (loaded.id != manifest.id ||
               loaded.version != manifest.version ||
@@ -1018,6 +1019,9 @@ class PluginRepositoryService extends ChangeNotifier {
           if (token?.isCancelled == true) {
             throw StateError('Plugin call cancelled');
           }
+          if (isAdult && (!showNsfw || visibility != _visibilityRevision)) {
+            throw PluginDisabledError(manifest.id);
+          }
         } finally {
           runtime.dispose();
         }
@@ -1025,25 +1029,46 @@ class PluginRepositoryService extends ChangeNotifier {
     );
 
     await _serialized(() async {
-      if (cancelToken?.isCancelled == true) {
-        throw StateError('Plugin call cancelled');
+      void ensureAllowed() {
+        if (cancelToken?.isCancelled == true) {
+          throw StateError('Plugin call cancelled');
+        }
+        if (isAdult && (!showNsfw || visibility != _visibilityRevision)) {
+          throw PluginDisabledError(manifest.id);
+        }
+        _checkVisibility(manifest);
       }
-      if (isAdult && (!showNsfw || visibility != _visibilityRevision)) {
-        throw PluginDisabledError(manifest.id);
-      }
-      _checkVisibility(manifest);
-      final previous = await _storage.getString('$_localPrefix${manifest.id}');
+
+      ensureAllowed();
+      final localKey = '$_localPrefix${manifest.id}';
+      final previous = await _storage.getString(localKey);
+      // Re-verify atomically after async storage read before writing.
+      ensureAllowed();
       if (previous != null &&
           _localManifest(manifest.id, jsonDecode(previous)).type != 'video') {
         throw const FormatException('Plugin type changed');
       }
       await _storage.setString(
-        '$_localPrefix${manifest.id}',
+        localKey,
         jsonEncode({
           ...manifest.toJson(),
           'source': encoded,
         }),
       );
+      if (cancelToken?.isCancelled == true ||
+          (isAdult && (!showNsfw || visibility != _visibilityRevision))) {
+        try {
+          if (previous == null) {
+            await _storage.remove(localKey);
+          } else {
+            await _storage.setString(localKey, previous);
+          }
+        } catch (_) {}
+        if (cancelToken?.isCancelled == true) {
+          throw StateError('Plugin call cancelled');
+        }
+        throw PluginDisabledError(manifest.id);
+      }
       _changed(PluginManifest.localRepoUrl, manifest.id);
     });
     return manifest;
@@ -1588,21 +1613,64 @@ class PluginRepositoryService extends ChangeNotifier {
       if (firstInstall) {
         final restore =
             canRestore && !await isPluginEnabled(pluginId, repoUrl: repoUrl);
-        final runtime = await _activate(entry, code, jsonDecode(active),
-            update: false, disabledIndex: restore ? active : null);
+        final runtime = await _activate(
+          entry,
+          code,
+          jsonDecode(active),
+          update: false,
+          disabledIndex: restore ? active : null,
+          previousIndex: active,
+          visibility: visibility,
+          cancelToken: cancelToken,
+        );
         if (room) _roomInstalls.add(entry.manifest);
         return runtime;
       }
-      return _load(entry.manifest, code, cacheKey: cached == null ? key : null);
+      return _load(
+        entry.manifest,
+        code,
+        cacheKey: cached == null ? key : null,
+        visibility: visibility,
+        cancelToken: cancelToken,
+      );
     });
+  }
+
+  Future<void> _rollbackScriptCache(String cacheKey) async {
+    try {
+      await _storage.remove(cacheKey);
+    } catch (_) {
+      try {
+        await _storage.setString(cacheKey, '');
+      } catch (_) {}
+    }
   }
 
   // The single index write publishes a pointer to a fresh, validated cache.
   // A failed removal or interrupted update can only leave unreachable bytes.
   Future<JsPluginRuntime> _activate(
-      _Entry entry, String code, Map<String, dynamic> index,
-      {required bool update, String? disabledIndex}) async {
+    _Entry entry,
+    String code,
+    Map<String, dynamic> index, {
+    required bool update,
+    required int visibility,
+    String? disabledIndex,
+    String? previousIndex,
+    CancelToken? cancelToken,
+  }) async {
     final plugin = entry.manifest;
+    final isAdult = _isAdultPlugin(plugin);
+
+    void ensureActiveAndVisible() {
+      if (cancelToken?.isCancelled == true) {
+        throw StateError('Plugin call cancelled');
+      }
+      if (isAdult && (!showNsfw || visibility != _visibilityRevision)) {
+        throw PluginDisabledError(plugin.id);
+      }
+    }
+
+    ensureActiveAndVisible();
     final random = Random.secure();
     final generation =
         base64Url.encode(List.generate(16, (_) => random.nextInt(256)));
@@ -1612,8 +1680,17 @@ class PluginRepositoryService extends ChangeNotifier {
       generation: generation,
       guoappEntry: entry.guoappEntry,
     ));
-    final runtime = await _load(plugin, code, cacheKey: key);
+    final runtime = await _load(
+      plugin,
+      code,
+      cacheKey: key,
+      visibility: visibility,
+      cancelToken: cancelToken,
+    );
     try {
+      // Atomically re-verify NSFW/visibility after async _load/cacheKey write
+      // before committing `_installed` to the index.
+      ensureActiveAndVisible();
       final record = {...plugin.toJson(), 'scriptUrl': entry.script.toString()};
       index['_installed'][plugin.id] = {
         ...record,
@@ -1634,6 +1711,15 @@ class PluginRepositoryService extends ChangeNotifier {
       }
       final indexKey = '$_indexPrefix${plugin.repoUrl}';
       await _storage.setString(indexKey, jsonEncode(index));
+      if (cancelToken?.isCancelled == true ||
+          (isAdult && (!showNsfw || visibility != _visibilityRevision))) {
+        if (previousIndex != null) {
+          try {
+            await _storage.setString(indexKey, previousIndex);
+          } catch (_) {}
+        }
+        ensureActiveAndVisible();
+      }
       if (disabledIndex != null) {
         // Grant only this repository access after the verified registration is durable.
         try {
@@ -1645,6 +1731,7 @@ class PluginRepositoryService extends ChangeNotifier {
       }
     } catch (_) {
       runtime.dispose();
+      await _rollbackScriptCache(key);
       rethrow;
     }
     if (disabledIndex != null) return runtime;
@@ -1657,8 +1744,26 @@ class PluginRepositoryService extends ChangeNotifier {
     return runtime;
   }
 
-  Future<JsPluginRuntime> _load(PluginManifest expected, String code,
-      {String? cacheKey}) async {
+  Future<JsPluginRuntime> _load(
+    PluginManifest expected,
+    String code, {
+    String? cacheKey,
+    int? visibility,
+    CancelToken? cancelToken,
+  }) async {
+    final isAdult = _isAdultPlugin(expected);
+    void ensureLoadVisible() {
+      if (cancelToken?.isCancelled == true) {
+        throw StateError('Plugin call cancelled');
+      }
+      if (visibility != null &&
+          isAdult &&
+          (!showNsfw || visibility != _visibilityRevision)) {
+        throw PluginDisabledError(expected.id);
+      }
+    }
+
+    ensureLoadVisible();
     final generation = registrationGeneration(expected.repoUrl, expected.id);
     final runtime = JsPluginRuntime(
       dio: _dio,
@@ -1674,11 +1779,26 @@ class PluginRepositoryService extends ChangeNotifier {
       guoappCallTimeout: _guoappCallTimeout,
     );
     var installed = false;
+    var cacheWritten = false;
     try {
-      await runtime.loadPluginScript(code, registration: expected);
-      if (cacheKey != null) await _storage.setString(cacheKey, code);
+      await runtime.loadPluginScript(
+        code,
+        registration: expected,
+        cancelToken: cancelToken,
+      );
+      ensureLoadVisible();
+      if (cacheKey != null) {
+        await _storage.setString(cacheKey, code);
+        cacheWritten = true;
+        ensureLoadVisible();
+      }
       installed = true;
       return runtime;
+    } catch (_) {
+      if (cacheWritten && cacheKey != null) {
+        await _rollbackScriptCache(cacheKey);
+      }
+      rethrow;
     } finally {
       if (!installed) runtime.dispose();
     }
@@ -1825,12 +1945,30 @@ class PluginRepositoryService extends ChangeNotifier {
       }
       _checkVisibility(installed);
       if (current.schemaVersion == 2) {
-        (await _activate(latest, code, index, update: true)).dispose();
+        (await _activate(
+          latest,
+          code,
+          index,
+          update: true,
+          previousIndex: raw,
+          visibility: visibility,
+          cancelToken: cancelToken,
+        ))
+            .dispose();
         return;
       }
-      final runtime =
-          await _load(latest.manifest, code, cacheKey: _cacheKey(latest));
+      final runtime = await _load(
+        latest.manifest,
+        code,
+        cacheKey: _cacheKey(latest),
+        visibility: visibility,
+        cancelToken: cancelToken,
+      );
       runtime.dispose();
+      if (isAdult && (!showNsfw || visibility != _visibilityRevision)) {
+        await _rollbackScriptCache(_cacheKey(latest));
+        throw PluginDisabledError(pluginId);
+      }
       item['name'] = latest.manifest.name;
       item['version'] = latest.manifest.version;
       item[item.containsKey('scriptUrl') ? 'scriptUrl' : 'script_url'] =
