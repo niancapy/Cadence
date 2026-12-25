@@ -97,7 +97,32 @@
 - **做法**：先剥离 UTF-8 BOM 再按 `/\r?\n/` 逐行匹配顶层 `^version:[ \t]*`，兼容单双引号与行尾注释，拒绝未闭合引号或尾随垃圾字符，并拆分校验 `+` 后的 build metadata 再归一化 semver。在[命名回归测试](scripts/release-naming.test.mjs)中用 CRLF、BOM、引号、注释、缩进子键与非法 build metadata 覆盖正反例。
 - **计数**：Seen 1× (2026-12-25) | 状态：active
 
+### 撤权或关闭 NSFW 时立即收敛扩展详情侧栏与操作入口
+- **证据**：`c725b3c` 中删仓库、移除本地源或关闭 NSFW 后，`installedManifestFor` 仍回退返回旧清单，导致桌面 Master-Detail 侧栏与移动端 `ExtensionDetailsPage` 滞留可点击的安装与启停按钮（`a7f76d9` 修复）。
+- **做法**：`installedManifestFor` 严格按 `_localPlugins` 与 `_repositories` 实时真源查询，移除后返回 `null` 并拒绝 `installPlugin`；[扩展详情面板](client/lib/features/plugins/widgets/extension_details_panel.dart)将 `_resolveManifest` 设为可空，目标失效或 `!isVisible` 时立即收敛并隐藏或禁用全部操作按钮。在[首轮复审回归](client/test/features/plugins/review_r1_fixes_regression_test.dart)覆盖删 v1/v2 仓库、移本地源与关 NSFW 四种场景。
+- **计数**：Seen 1× (2026-12-25) | 状态：active
+
+### 仓库添加与刷新提示的扩展计数必须按 isVisible 过滤
+- **证据**：`c725b3c` 在顶栏添加订阅弹窗与仓库管理面板中直接展示仓库清单总长度，在 `showNsfw == false` 时将隐藏成人源数量泄漏到提示横幅（`a7f76d9` 修复）。
+- **做法**：[扩展工作台](client/lib/features/home/widgets/plugin_hub_sheet.dart)与[仓库管理面板](client/lib/features/plugins/widgets/extension_repos_sheet.dart)统计添加与刷新结果时统一按 `manifests.where(pluginHub.isVisible).length` 过滤。在[首轮复审回归](client/test/features/plugins/review_r1_fixes_regression_test.dart)用含安全源与 NSFW 源的混合仓库断言仅显示可见数量。
+- **计数**：Seen 1× (2026-12-25) | 状态：active
+
+### createPluginHub 的浏览与搜索桥接必须全链路透传 CancelToken
+- **证据**：`c725b3c` 中 `PluginBrowsePageBridge` 与 `createPluginHub` 的 `onBrowsePopular`、`onBrowseLatest` 漏传 `CancelToken`，切页、换词或关闭 NSFW 时无法及时中止在途 Dio/QuickJS 请求（`a7f76d9` 修复）。
+- **做法**：[应用入口](client/lib/main.dart)的 `createPluginHub` 与[扩展控制器](client/lib/features/plugins/plugin_hub_controller.dart)在 `browsePopular`、`browseLatest`、`searchPluginPage` 三条链路均透传 `CancelToken` 直达 Dio 与 QuickJS 宿主。在[首轮复审回归](client/test/features/plugins/review_r1_fixes_regression_test.dart)核对取消后即时中止且底层 Dio 收到取消信号。
+- **计数**：Seen 1× (2026-12-25) | 状态：active
+
+### 批量更新取消须透传 CancelToken 并在落盘后同步内存态
+- **证据**：`c725b3c` 取消批量更新仅打标退出循环，未取消底层 `updatePlugin` 网络请求，且已落盘项未及时同步至控制器内存，导致磁盘版本与 `PluginHubController` 状态撕裂并在二次更新时触发过期错误（`a7f76d9` 修复）。
+- **做法**：[扩展控制器](client/lib/features/plugins/plugin_hub_controller.dart)与[应用入口](client/lib/main.dart)通过 `onApplyUpdatesWithCancel` 向底层逐项透传 `_batchUpdateCancelToken`；网络挂起期取消直接中止传输，对已提交落盘的合法非撤权项立即同步回写内存态并跳过剩余队列。在[首轮复审回归](client/test/features/plugins/review_r1_fixes_regression_test.dart)覆盖下载前取消与首项落盘后取消接续再更新。
+- **计数**：Seen 1× (2026-12-25) | 状态：active
+
 ## 已固化的 P0 回归（移出活跃清单）
+
+### 成人插件安装、更新与预装须在入口与写盘临界区双重原子核验可见性并中止在途传输
+- **证据**：`c725b3c` 在 `PluginRepositoryService` 下载脚本期间切换 `showNsfw: true -> false -> true` 或在 `showNsfw == false` 时触发 `ensureInstalled`，在途成人源仍能继续下载或写盘落库，首页详情异步返回后也可能越过关闭态（`a7f76d9` 修复）。
+- **做法**：[仓库服务](client/lib/core/plugin/plugin_repository_service.dart)的 `installPlugin`、`ensureInstalled`、`_install`、`checkForUpdates`、`updatePlugin` 均在入口与 `_serialized` 写盘临界区内原子核验 `showNsfw` 与 `visibilityRevision`，并登记 `_adultTransferTokens` 在关闭 NSFW 时立即中止在途成人传输且零误伤安全源；[首页](client/lib/features/home/home_hub_page.dart)在 `getDetail` 返回后复核 `catalogRevision`/`visibilityRevision`/`isVisible`。在[首轮复审回归](client/test/features/plugins/review_r1_fixes_regression_test.dart)覆盖并发安装切换 NSFW、隐态预装拦截与写盘前代次跳变零落盘。
+- **计数**：Seen 1× (2026-12-25) | 状态：已固化（`a7f76d9`）
 
 ### 从转换到外发都要保留用户授权条件与请求头作用域
 - **证据**：`3d3f1cd` 用[退订回归](client/test/core/e2e_plugin_sync_wiring_test.dart)阻止迟到索引写回。`f8e8a82` 切页后仍会外发收藏词并接受旧漫画结果，`fb2f185` 撤权后仍能点击旧命中。
