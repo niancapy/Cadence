@@ -32,7 +32,10 @@ void main() {
   runApp(const ProviderScope(child: CadenceApp()));
 }
 
-PluginHubController createPluginHub(PluginRepositoryService repository) {
+PluginHubController createPluginHub(
+  PluginRepositoryService repository, {
+  LocalComicController? localComic,
+}) {
   Future<T> withRuntime<T>(
     PluginManifest plugin,
     Future<T> Function(JsPluginRuntime) operation,
@@ -105,6 +108,18 @@ PluginHubController createPluginHub(PluginRepositoryService repository) {
       pluginId: plugin.id,
       page: page,
     ),
+    onSearchPluginPage: (plugin, keyword, {int page = 1, cancelToken}) =>
+        repository.searchPluginPage(
+      repoUrl: plugin.repoUrl,
+      pluginId: plugin.id,
+      keyword: keyword,
+      page: page,
+      cancelToken: cancelToken,
+    ),
+    onListRepoMetadata: repository.listRepositoryMetadata,
+    onClearSourceCache: localComic == null
+        ? null
+        : (plugin) => localComic.clearSourceCache(plugin.repoUrl, plugin.id),
   );
 }
 
@@ -150,8 +165,8 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
     unawaited(_videoPreferences.load());
     unawaited(_roomPreferences.load());
     _pluginRepository = PluginRepositoryService();
-    _pluginHub = createPluginHub(_pluginRepository);
     _localComic = createLocalComic(_pluginRepository);
+    _pluginHub = createPluginHub(_pluginRepository, localComic: _localComic);
     _comicHub = createComicHub(_pluginRepository, _localComic);
     unawaited(_initializeLibrary());
 

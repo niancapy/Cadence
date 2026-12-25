@@ -1,7 +1,26 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show immutable;
+
 import '../comic/comic_models.dart' show comicId, comicText;
 import 'plugin_image_transform.dart';
+
+/// Compares dotted numeric plugin versions (e.g. `1.2.10` > `1.2.2`).
+/// Returns `true` strictly when [latest] is newer than [current].
+bool isNewerPluginVersion(String latest, String current) {
+  final numericVersion = RegExp(r'^\d+(?:\.\d+)*$');
+  if (!numericVersion.hasMatch(latest) || !numericVersion.hasMatch(current)) {
+    return false;
+  }
+  final next = latest.split('.');
+  final previous = current.split('.');
+  for (var i = 0; i < next.length || i < previous.length; i++) {
+    final a = i < next.length ? BigInt.parse(next[i]) : BigInt.zero;
+    final b = i < previous.length ? BigInt.parse(previous[i]) : BigInt.zero;
+    if (a != b) return a > b;
+  }
+  return false;
+}
 
 Uri pluginHttpUri(Object? value, {Uri? base, bool trim = false}) {
   if (value is! String || RegExp(r'[\x00-\x1f\x7f\\]').hasMatch(value)) {
@@ -643,4 +662,174 @@ class PlayStreamSource {
 
   Map<String, dynamic> toJson() =>
       {'url': url, 'format': format, 'headers': headers};
+}
+
+/// Lightweight repository metadata extracted from `index.v2.json` (`repo` object)
+/// or synthesized for v1 repositories.
+@immutable
+class RepoMetadata {
+  final String repoUrl;
+  final int schemaVersion;
+  final String id;
+  final String name;
+  final String shortName;
+  final String website;
+  final String iconUrl;
+  final String updatedAt;
+  final int pluginCount;
+  final int lastRefreshedAtMs;
+  final String? lastSyncError;
+
+  const RepoMetadata({
+    required this.repoUrl,
+    this.schemaVersion = 1,
+    this.id = '',
+    this.name = '',
+    this.shortName = '',
+    this.website = '',
+    this.iconUrl = '',
+    this.updatedAt = '',
+    this.pluginCount = 0,
+    this.lastRefreshedAtMs = 0,
+    this.lastSyncError,
+  });
+
+  String get displayName {
+    if (name.trim().isNotEmpty) return name.trim();
+    final uri = Uri.tryParse(repoUrl);
+    return (uri != null && uri.host.isNotEmpty) ? uri.host : repoUrl;
+  }
+
+  RepoMetadata copyWith({
+    int? schemaVersion,
+    String? id,
+    String? name,
+    String? shortName,
+    String? website,
+    String? iconUrl,
+    String? updatedAt,
+    int? pluginCount,
+    int? lastRefreshedAtMs,
+    String? lastSyncError,
+    bool clearSyncError = false,
+  }) =>
+      RepoMetadata(
+        repoUrl: repoUrl,
+        schemaVersion: schemaVersion ?? this.schemaVersion,
+        id: id ?? this.id,
+        name: name ?? this.name,
+        shortName: shortName ?? this.shortName,
+        website: website ?? this.website,
+        iconUrl: iconUrl ?? this.iconUrl,
+        updatedAt: updatedAt ?? this.updatedAt,
+        pluginCount: pluginCount ?? this.pluginCount,
+        lastRefreshedAtMs: lastRefreshedAtMs ?? this.lastRefreshedAtMs,
+        lastSyncError:
+            clearSyncError ? null : (lastSyncError ?? this.lastSyncError),
+      );
+
+  factory RepoMetadata.fromJson(Map<String, dynamic> json, {String? repoUrl}) {
+    final resolvedRepoUrl = repoUrl ??
+        (json['repoUrl'] as String?) ??
+        (json['repo_url'] as String?) ??
+        '';
+    final rawSchema = json['schemaVersion'] ?? json['schema_version'];
+    final schemaVersion = rawSchema is int && (rawSchema == 1 || rawSchema == 2)
+        ? rawSchema
+        : 1;
+    final rawCount = json['pluginCount'] ?? json['plugin_count'];
+    final rawRefreshed =
+        json['lastRefreshedAtMs'] ?? json['last_refreshed_at_ms'];
+    return RepoMetadata(
+      repoUrl: resolvedRepoUrl,
+      schemaVersion: schemaVersion,
+      id: json['id'] is String ? json['id'] as String : '',
+      name: json['name'] is String ? json['name'] as String : '',
+      shortName: json['shortName'] is String
+          ? json['shortName'] as String
+          : (json['short_name'] is String ? json['short_name'] as String : ''),
+      website: json['website'] is String ? json['website'] as String : '',
+      iconUrl: json['iconUrl'] is String
+          ? json['iconUrl'] as String
+          : (json['icon_url'] is String ? json['icon_url'] as String : ''),
+      updatedAt: json['updatedAt'] is String
+          ? json['updatedAt'] as String
+          : (json['updated_at'] is String ? json['updated_at'] as String : ''),
+      pluginCount: rawCount is num ? rawCount.toInt() : 0,
+      lastRefreshedAtMs: rawRefreshed is num ? rawRefreshed.toInt() : 0,
+      lastSyncError: json['lastSyncError'] is String
+          ? json['lastSyncError'] as String
+          : (json['last_sync_error'] is String
+              ? json['last_sync_error'] as String
+              : null),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'repoUrl': repoUrl,
+        'schemaVersion': schemaVersion,
+        'id': id,
+        'name': name,
+        'shortName': shortName,
+        'website': website,
+        'iconUrl': iconUrl,
+        'updatedAt': updatedAt,
+        'pluginCount': pluginCount,
+        'lastRefreshedAtMs': lastRefreshedAtMs,
+        if (lastSyncError != null) 'lastSyncError': lastSyncError,
+      };
+}
+
+enum ExtensionActionPhase {
+  idle,
+  queued,
+  downloading,
+  verifying,
+  succeeded,
+  failed,
+}
+
+/// Per-extension inline install / update / uninstall progress state.
+@immutable
+class ExtensionActionState {
+  final ExtensionActionPhase phase;
+  final String? errorMessage;
+
+  const ExtensionActionState({
+    this.phase = ExtensionActionPhase.idle,
+    this.errorMessage,
+  });
+
+  static const idle = ExtensionActionState();
+
+  bool get isBusy =>
+      phase == ExtensionActionPhase.queued ||
+      phase == ExtensionActionPhase.downloading ||
+      phase == ExtensionActionPhase.verifying;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionActionState &&
+          other.phase == phase &&
+          other.errorMessage == errorMessage;
+
+  @override
+  int get hashCode => Object.hash(phase, errorMessage);
+}
+
+/// Summary returned by [PluginHubController.updateAllAvailable].
+@immutable
+class BatchUpdateResult {
+  final List<PluginManifest> updated;
+  final Map<String, String> failed;
+  final int skippedCount;
+
+  const BatchUpdateResult({
+    this.updated = const [],
+    this.failed = const {},
+    this.skippedCount = 0,
+  });
+
+  bool get hasFailures => failed.isNotEmpty;
 }

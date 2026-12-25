@@ -470,6 +470,18 @@ class LocalComicController extends ChangeNotifier {
     }
   }
 
+  /// Clears cached images and active prefetch belonging only to
+  /// `(repoUrl, pluginId)` without touching other sources or authorization.
+  Future<void> clearSourceCache(String repoUrl, String pluginId) async {
+    if (_hint != null &&
+        _hint!.book.repoUrl == repoUrl &&
+        _hint!.book.pluginId == pluginId) {
+      _clearPrefetch(keepHint: true);
+    }
+    await images.clearSourceCache(repoUrl, pluginId);
+    if (!_closed) notifyListeners();
+  }
+
   @override
   void dispose() {
     registrations?.removeListener(_checkRegistration);

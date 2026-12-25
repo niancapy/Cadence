@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
@@ -407,6 +408,43 @@ class ComicImagePreloader extends ChangeNotifier {
     };
     stream.addListener(listener);
     return first.future;
+  }
+
+  /// Clears Tier-1 decoded images, Tier-2a encoded bytes, and Tier-2b disk
+  /// partition belonging to `(repoUrl, pluginId)`. Cancels active requests for
+  /// that source if currently loaded; never touches other sources or auth state.
+  Future<void> clearSourceCache(String repoUrl, String pluginId) async {
+    final partition = sha256
+        .convert(utf8.encode(jsonEncode([repoUrl, pluginId])))
+        .toString();
+    final encodedKeys = _encoded.keys
+        .where((key) => key.partition == partition)
+        .toList();
+    for (final key in encodedKeys) {
+      _removeEncoded(key);
+    }
+    var touchedActive = false;
+    if (_chapter != null &&
+        _chapter!.book.repoUrl == repoUrl &&
+        _chapter!.book.pluginId == pluginId) {
+      for (final page in _window.toList()) {
+        _forget(page);
+      }
+      touchedActive = true;
+    }
+    if (_nextChapter != null &&
+        _nextChapter!.book.repoUrl == repoUrl &&
+        _nextChapter!.book.pluginId == pluginId) {
+      for (final page in _next.toList()) {
+        _forget(page);
+      }
+      touchedActive = true;
+    }
+    await _disk.clearPartition(partition);
+    if (touchedActive || encodedKeys.isNotEmpty) {
+      onStateChanged?.call();
+      notifyListeners();
+    }
   }
 
   void invalidate() {
