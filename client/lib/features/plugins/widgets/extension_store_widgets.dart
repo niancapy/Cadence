@@ -1,6 +1,8 @@
 import '../../../core/plugin/plugin_models.dart';
+import '../../../core/plugin/source_preferences.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
+import 'plugin_network_image.dart';
 
 /// Media category filter for the Extension Store & Installed views.
 enum ExtensionMediaFilter {
@@ -177,8 +179,8 @@ class ExtensionAvatar extends StatelessWidget {
       child: SizedBox(
         width: size,
         height: size,
-        child: Image.network(
-          iconUrl,
+        child: Image(
+          image: PluginNetworkImage(iconUrl, const {}),
           fit: BoxFit.cover,
           errorBuilder: (_, __, ___) => fallback,
           loadingBuilder: (context, child, progress) {
@@ -187,6 +189,195 @@ class ExtensionAvatar extends StatelessWidget {
           },
         ),
       ),
+    );
+  }
+}
+
+/// Restrained tonal micro-badge describing an extension capability
+/// (`popular`, `latest`, `search`, `detail`, `pages`, `streams`).
+class ExtensionCapabilityBadge extends StatelessWidget {
+  final String capability;
+
+  const ExtensionCapabilityBadge({
+    super.key,
+    required this.capability,
+  });
+
+  static String labelFor(String capability) => switch (capability) {
+        'popular' => '热门',
+        'latest' => '最新',
+        'search' => '搜索',
+        'detail' => '详情',
+        'pages' => '漫画页',
+        'streams' => '视频流',
+        _ => capability,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        labelFor(capability),
+        style: theme.textTheme.labelSmall?.copyWith(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w500,
+          color: cs.onSurfaceVariant,
+          height: 1.2,
+        ),
+      ),
+    );
+  }
+}
+
+/// Formats a Unix millisecond timestamp into a concise Chinese relative label
+/// for repository synchronization status.
+String formatRelativeSyncTime(int timestampMs, {int? nowMs}) {
+  if (timestampMs <= 0) return '尚未刷新';
+  final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+  final diffMs = now - timestampMs;
+  if (diffMs < 60 * 1000) return '刚刚刷新';
+  final minutes = diffMs ~/ (60 * 1000);
+  if (minutes < 60) return '$minutes 分钟前';
+  final hours = minutes ~/ 60;
+  if (hours < 24) return '$hours 小时前';
+  final days = hours ~/ 24;
+  return '$days 天前';
+}
+
+/// Restrained tonal status capsule for repository sync state.
+class ExtensionSyncStatusCapsule extends StatelessWidget {
+  final bool syncing;
+  final String? errorMessage;
+
+  const ExtensionSyncStatusCapsule({
+    super.key,
+    this.syncing = false,
+    this.errorMessage,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final tokens = context.cadence;
+    final hasError = !syncing && errorMessage != null && errorMessage!.isNotEmpty;
+
+    final Color bg;
+    final Color fg;
+    final String label;
+    if (syncing) {
+      bg = cs.primaryContainer;
+      fg = cs.onPrimaryContainer;
+      label = '同步中';
+    } else if (hasError) {
+      bg = cs.errorContainer;
+      fg = cs.onErrorContainer;
+      label = '同步异常';
+    } else {
+      bg = cs.surfaceContainerHigh;
+      fg = tokens.semanticSuccess;
+      label = '已同步';
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (syncing) ...[
+            SizedBox(
+              width: 10,
+              height: 10,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.6,
+                color: fg,
+              ),
+            ),
+            const SizedBox(width: 5),
+          ] else ...[
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: fg,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 5),
+          ],
+          Text(
+            label,
+            style: theme.textTheme.labelSmall?.copyWith(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              color: hasError ? fg : cs.onSurfaceVariant,
+              height: 1.2,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Concise summary chip displaying the persisted multi-select language state
+/// and opening the Language Filter sheet on tap.
+class ExtensionLanguageSummaryChip extends StatelessWidget {
+  final Set<String> enabledLanguageKeys;
+  final bool isAllLanguagesEnabled;
+  final VoidCallback onPressed;
+
+  const ExtensionLanguageSummaryChip({
+    super.key,
+    required this.enabledLanguageKeys,
+    required this.isAllLanguagesEnabled,
+    required this.onPressed,
+  });
+
+  String _summaryLabel() {
+    if (isAllLanguagesEnabled) return '语言：全部';
+    if (enabledLanguageKeys.isEmpty) return '语言：未选择';
+    final sorted = enabledLanguageKeys.toList()
+      ..sort(ExtensionLanguageCatalog.compareLangs);
+    if (sorted.length <= 2) {
+      return '语言：${sorted.map(ExtensionLanguageCatalog.shortBadgeLabel).join(' · ')}';
+    }
+    return '语言：${ExtensionLanguageCatalog.shortBadgeLabel(sorted.first)} 等 ${sorted.length} 项';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final active = !isAllLanguagesEnabled;
+    return ActionChip(
+      key: const ValueKey('store_lang_filter_sheet_btn'),
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      backgroundColor: active ? cs.secondaryContainer : cs.surfaceContainer,
+      avatar: Icon(
+        Icons.translate_rounded,
+        size: 15,
+        color: active ? cs.onSecondaryContainer : cs.onSurfaceVariant,
+      ),
+      label: Text(
+        _summaryLabel(),
+        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+              color: active ? cs.onSecondaryContainer : cs.onSurface,
+              fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+            ),
+      ),
+      onPressed: onPressed,
     );
   }
 }
@@ -431,6 +622,10 @@ class ExtensionCatalogTile extends StatelessWidget {
   final VoidCallback? onUpdate;
   final VoidCallback? onUninstall;
   final VoidCallback? onBrowse;
+  final VoidCallback? onTap;
+  final bool selected;
+  final ExtensionActionState actionState;
+  final String? updateFromVersion;
 
   const ExtensionCatalogTile({
     super.key,
@@ -445,6 +640,10 @@ class ExtensionCatalogTile extends StatelessWidget {
     this.onUpdate,
     this.onUninstall,
     this.onBrowse,
+    this.onTap,
+    this.selected = false,
+    this.actionState = ExtensionActionState.idle,
+    this.updateFromVersion,
   });
 
   bool get _isReservedType =>
@@ -455,6 +654,7 @@ class ExtensionCatalogTile extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final activeManifest = installedManifest ?? plugin;
+    final effectiveBusy = isInstalling || isUninstalling || actionState.isBusy;
     final canBrowse = isInstalled &&
         isEnabled &&
         onBrowse != null &&
@@ -476,16 +676,39 @@ class ExtensionCatalogTile extends StatelessWidget {
           ),
         );
       }
-      if (isInstalling || isUninstalling) {
+      if (effectiveBusy) {
+        final isQueued =
+            actionState.phase == ExtensionActionPhase.queued && !isInstalling;
         return SizedBox(
           key: ValueKey('store_installing_${plugin.repoUrl}_${plugin.id}'),
-          width: 48,
           height: 36,
-          child: const Center(
-            child: SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isQueued)
+                  Icon(
+                    Icons.schedule_rounded,
+                    size: 16,
+                    color: colorScheme.onSurfaceVariant,
+                  )
+                else
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                if (isQueued) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    '排队中',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
         );
@@ -511,7 +734,9 @@ class ExtensionCatalogTile extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 14),
             visualDensity: VisualDensity.compact,
           ),
-          child: const Text('更新'),
+          child: Text(
+            actionState.phase == ExtensionActionPhase.failed ? '重试' : '更新',
+          ),
         );
       }
       return Row(
@@ -560,16 +785,21 @@ class ExtensionCatalogTile extends StatelessWidget {
       );
     }
 
-    return Padding(
-      key: ValueKey('store_ext_tile_${plugin.repoUrl}::${plugin.id}'),
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(14),
-        clipBehavior: Clip.antiAlias,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-          child: Row(
+    final versionText =
+        (updateFromVersion != null && updateFromVersion!.isNotEmpty)
+            ? 'v$updateFromVersion → v${plugin.version}'
+            : 'v${activeManifest.version}';
+    final actionError = actionState.phase == ExtensionActionPhase.failed
+        ? actionState.errorMessage
+        : null;
+
+    final rowContent = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               ExtensionAvatar(
@@ -622,7 +852,7 @@ class ExtensionCatalogTile extends StatelessWidget {
                         if (plugin.nsfw || plugin.contentWarning == 'nsfw')
                           ExtensionMicroBadge.nsfw(context),
                         Text(
-                          'v${activeManifest.version}',
+                          versionText,
                           style: CadenceTypography.tabular(
                             theme.textTheme.bodySmall ?? const TextStyle(),
                           ),
@@ -643,7 +873,40 @@ class ExtensionCatalogTile extends StatelessWidget {
               buildPrimaryAction(),
             ],
           ),
-        ),
+          if (actionError != null && actionError.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Padding(
+              padding: const EdgeInsets.only(left: 52),
+              child: Text(
+                actionError,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colorScheme.error,
+                  fontSize: 11.5,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+
+    return Padding(
+      key: ValueKey('store_ext_tile_${plugin.repoUrl}::${plugin.id}'),
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: selected
+            ? colorScheme.secondaryContainer.withValues(alpha: 0.45)
+            : colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        clipBehavior: Clip.antiAlias,
+        child: onTap != null
+            ? InkWell(
+                onTap: onTap,
+                child: rowContent,
+              )
+            : rowContent,
       ),
     );
   }
@@ -663,6 +926,9 @@ class ExtensionInstalledTile extends StatelessWidget {
   final VoidCallback? onBrowse;
   final VoidCallback? onUpdate;
   final VoidCallback? onUninstall;
+  final VoidCallback? onTap;
+  final bool selected;
+  final ExtensionActionState actionState;
 
   const ExtensionInstalledTile({
     super.key,
@@ -677,17 +943,25 @@ class ExtensionInstalledTile extends StatelessWidget {
     this.onBrowse,
     this.onUpdate,
     this.onUninstall,
+    this.onTap,
+    this.selected = false,
+    this.actionState = ExtensionActionState.idle,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final effectiveBusy = isBusy || actionState.isBusy;
+    final actionError = actionState.phase == ExtensionActionPhase.failed
+        ? actionState.errorMessage
+        : null;
     final canBrowse = enabled &&
         onBrowse != null &&
         (plugin.supportsPopular || plugin.supportsLatest);
-    final hasExtraActions =
-        canBrowse || (hasUpdate && onUpdate != null) || (canUninstall && onUninstall != null);
+    final hasExtraActions = canBrowse ||
+        (hasUpdate && onUpdate != null) ||
+        (canUninstall && onUninstall != null);
 
     Widget buildActionStrip({required bool compact}) {
       if (compact) {
@@ -711,7 +985,7 @@ class ExtensionInstalledTile extends StatelessWidget {
                 avatar: const Icon(Icons.system_update_alt_rounded, size: 15),
                 label: const Text('更新'),
                 visualDensity: VisualDensity.compact,
-                onPressed: isBusy ? null : onUpdate,
+                onPressed: effectiveBusy ? null : onUpdate,
               ),
             if (canUninstall && onUninstall != null)
               ActionChip(
@@ -720,7 +994,7 @@ class ExtensionInstalledTile extends StatelessWidget {
                 avatar: const Icon(Icons.delete_outline_rounded, size: 15),
                 label: Text(isLocal ? '移除' : '卸载'),
                 visualDensity: VisualDensity.compact,
-                onPressed: isBusy ? null : onUninstall,
+                onPressed: effectiveBusy ? null : onUninstall,
               ),
           ],
         );
@@ -746,7 +1020,7 @@ class ExtensionInstalledTile extends StatelessWidget {
             TextButton(
               key: ValueKey(
                   'plugin_update_btn_${plugin.repoUrl}_${plugin.id}'),
-              onPressed: isBusy ? null : onUpdate,
+              onPressed: effectiveBusy ? null : onUpdate,
               style: TextButton.styleFrom(
                 minimumSize: const Size(44, 40),
                 padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -757,7 +1031,7 @@ class ExtensionInstalledTile extends StatelessWidget {
           Switch(
             key: ValueKey('plugin_switch_${plugin.repoUrl}_${plugin.id}'),
             value: enabled,
-            onChanged: isBusy ? null : onToggle,
+            onChanged: effectiveBusy ? null : onToggle,
           ),
           if (canUninstall && onUninstall != null)
             IconButton(
@@ -765,7 +1039,7 @@ class ExtensionInstalledTile extends StatelessWidget {
                   'plugin_uninstall_btn_${plugin.repoUrl}_${plugin.id}'),
               tooltip: isLocal ? '移除本地扩展' : '卸载扩展',
               constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-              onPressed: isBusy ? null : onUninstall,
+              onPressed: effectiveBusy ? null : onUninstall,
               icon: const Icon(Icons.delete_outline_rounded, size: 18),
             ),
         ],
@@ -775,7 +1049,7 @@ class ExtensionInstalledTile extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final narrow = constraints.maxWidth < 460;
-        return Padding(
+        final content = Padding(
           key: tileKey,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
           child: Column(
@@ -854,12 +1128,27 @@ class ExtensionInstalledTile extends StatelessWidget {
                         'plugin_switch_${plugin.repoUrl}_${plugin.id}',
                       ),
                       value: enabled,
-                      onChanged: isBusy ? null : onToggle,
+                      onChanged: effectiveBusy ? null : onToggle,
                     )
                   else
                     buildActionStrip(compact: false),
                 ],
               ),
+              if (actionError != null && actionError.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Padding(
+                  padding: const EdgeInsets.only(left: 50),
+                  child: Text(
+                    actionError,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colorScheme.error,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                ),
+              ],
               if (narrow && hasExtraActions) ...[
                 const SizedBox(height: 6),
                 Padding(
@@ -869,6 +1158,14 @@ class ExtensionInstalledTile extends StatelessWidget {
               ],
             ],
           ),
+        );
+
+        if (onTap == null && !selected) return content;
+        return Material(
+          color: selected
+              ? colorScheme.secondaryContainer.withValues(alpha: 0.45)
+              : Colors.transparent,
+          child: onTap != null ? InkWell(onTap: onTap, child: content) : content,
         );
       },
     );
