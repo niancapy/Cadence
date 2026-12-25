@@ -758,8 +758,10 @@ void main() {
 
       expect(find.byKey(const ValueKey('home_catalog_card_bbb_demo')), findsOneWidget);
 
-      // Go to 片源 -> disable built-in demo source
+      // Go to 扩展 -> 扩展段 -> disable built-in demo source
       await tester.tap(find.text('扩展'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_extensions')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('plugin_switch__mock_vod_demo')));
       await tester.pumpAndSettle();

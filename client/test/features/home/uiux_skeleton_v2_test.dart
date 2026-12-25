@@ -107,10 +107,14 @@ void main() {
           );
         }
 
-        // Also verify Extensions -> 探索与搜索 sub-tab has zero 片源 copy
+        // Also verify Extensions -> 扩展 & 全局搜索 have zero 片源 copy
         await tester.tap(find.text('扩展').last);
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+        await tester.tap(find.byKey(const ValueKey('plugin_tab_extensions')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('片源'), findsNothing, reason: 'size=$size');
+        await tester
+            .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
         await tester.pumpAndSettle();
         expect(find.textContaining('片源'), findsNothing, reason: 'size=$size');
 
@@ -333,6 +337,16 @@ void main() {
               ),
             ];
           }
+          if (plugin.id == 'mock_comic_demo') {
+            return const [
+              MediaSearchItem(
+                mediaId: 'river',
+                title: '沿河',
+                cover: '',
+                remark: '更新至 2 话',
+              ),
+            ];
+          }
           return const [];
         },
       );
@@ -342,6 +356,13 @@ void main() {
         code:
             "globalThis.manifest = { id: 'ext_vid', name: '测试视频扩展', version: '1.0.0', type: 'video' };\n"
             'async function search(){} async function getDetail(){} async function getPlayUrl(){}',
+      );
+      await pluginHub.importLocalPlugin(
+        name: '离线漫画演示源',
+        id: 'mock_comic_demo',
+        code:
+            "globalThis.manifest = { id: 'mock_comic_demo', name: '离线漫画演示源', version: '1.0.0', type: 'comic' };\n"
+            'async function search(){} async function getDetail(){} async function getChapterPages(){}',
       );
       addTearDown(() async {
         pluginHub.dispose();
@@ -366,7 +387,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Switch to「扩展」->「探索与搜索」
+      // Switch to「扩展」-> open Global Search
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationRail),
@@ -374,36 +395,45 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
       await tester.pumpAndSettle();
 
-      // Search comic title「沿河」-> renders comic extension hit & opens ComicDetailPage
+      // Search comic title「沿河」-> renders video & comic extension carousels & opens ComicDetailPage
       await tester.enterText(
         find.byKey(const ValueKey('plugin_hub_search_input')),
         '沿河',
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
 
       expect(
-        find.byKey(const ValueKey('plugin_hub_comic_results')),
+        find.byKey(
+          const ValueKey('global_search_card_local://custom::ext_vid::ext_m1'),
+        ),
         findsOneWidget,
       );
       expect(
         find.byKey(
-          const ValueKey('plugin_comic_hit_local://custom::mock_comic_demo::river'),
+          const ValueKey(
+            'global_search_card_local://custom::mock_comic_demo::river',
+          ),
         ),
         findsOneWidget,
       );
 
       await tester.ensureVisible(
         find.byKey(
-          const ValueKey('plugin_comic_hit_local://custom::mock_comic_demo::river'),
+          const ValueKey(
+            'global_search_card_local://custom::mock_comic_demo::river',
+          ),
         ),
       );
       await tester.tap(
         find.byKey(
-          const ValueKey('plugin_comic_hit_local://custom::mock_comic_demo::river'),
+          const ValueKey(
+            'global_search_card_local://custom::mock_comic_demo::river',
+          ),
         ),
       );
       await tester.pumpAndSettle();
@@ -525,9 +555,14 @@ void main() {
         tester.view.resetDevicePixelRatio();
       });
 
-      final comicGate = Completer<ComicSearchResult>();
+      final comicGate = Completer<List<MediaSearchItem>>();
       final pluginHub = PluginHubController(
-        onSearchPlugin: (plugin, keyword) async => const [],
+        onSearchPlugin: (plugin, keyword) async {
+          if (plugin.id == 'remote_comic_ext') {
+            return comicGate.future;
+          }
+          return const [];
+        },
       );
       await pluginHub.importLocalPlugin(
         name: '远端漫画扩展',
@@ -537,11 +572,7 @@ void main() {
             'async function search(){} async function getDetail(){} async function getChapterPages(){}',
       );
 
-      // Empty local bookshelf; remote comic resolves AFTER video returns empty.
-      final comicHub = ComicHubController(
-        initialComics: const [],
-        onSearchComicsDetailed: (query) => comicGate.future,
-      );
+      final comicHub = ComicHubController(initialComics: const []);
       addTearDown(() {
         comicHub.dispose();
         pluginHub.dispose();
@@ -561,47 +592,41 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
       await tester.pumpAndSettle();
 
       await tester.enterText(
         find.byKey(const ValueKey('plugin_hub_search_input')),
         '星夜',
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
 
-      // Video already returned empty, comic is still in-flight -> MUST NOT show empty state
-      expect(find.byKey(const ValueKey('plugin_hub_empty_search')), findsNothing);
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      // Video already returned empty, comic is still in-flight -> progress bar visible
+      expect(
+        find.byKey(const ValueKey('global_search_progress_bar')),
+        findsOneWidget,
+      );
 
       // Delayed remote comic resolves -> immediately renders hit
       comicGate.complete(
-        const ComicSearchResult(
-          items: [
-            ComicShelfEntry(
-              pluginId: 'remote_comic_ext',
-              repoUrl: 'local://custom',
-              mediaId: 'star_train',
-              title: '星夜列车',
-              sourceLabel: '远端漫画扩展',
-              isFavorited: false,
-            ),
-          ],
-        ),
+        const [
+          MediaSearchItem(
+            mediaId: 'star_train',
+            title: '星夜列车',
+            cover: '',
+            remark: '连载中',
+          ),
+        ],
       );
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey('plugin_hub_empty_search')), findsNothing);
-      expect(
-        find.byKey(const ValueKey('plugin_hub_comic_results')),
-        findsOneWidget,
-      );
       expect(
         find.byKey(
           const ValueKey(
-            'plugin_comic_hit_local://custom::remote_comic_ext::star_train',
+            'global_search_card_local://custom::remote_comic_ext::star_train',
           ),
         ),
         findsOneWidget,
@@ -609,17 +634,14 @@ void main() {
       expect(find.text('星夜列车'), findsOneWidget);
 
       // Disable all video extensions leaving ONLY the comic extension enabled ->
-      // MUST NOT show「暂无已启用的扩展」
+      // MUST NOT show「暂无已启用的扩展」or「暂无已启用的图源」
       await pluginHub.setPluginEnabled(
         PluginHubController.builtInDemoManifest,
         false,
       );
       await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('plugin_hub_no_enabled_sources')),
-        findsNothing,
-      );
       expect(find.text('暂无已启用的扩展'), findsNothing);
+      expect(find.text('暂无已启用的图源'), findsNothing);
       expect(find.text('星夜列车'), findsOneWidget);
     });
 
@@ -730,20 +752,26 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       );
       await tester.pumpAndSettle();
 
-      // Search in 探索与搜索 -> finds 星夜列车
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      // Search in Global Search -> finds 星夜列车
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('plugin_hub_search_input')),
         '星夜',
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pump();
-      await settleQuickJsSearch(tester, comicHub);
+      for (var i = 0; i < 60 && find.text('星夜列车').evaluate().isEmpty; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 15)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
       expect(find.text('星夜列车'), findsOneWidget);
 
-      // Go back to 已安装扩展 -> start update check (suspended) -> unsubscribe repo
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_installed')));
+      // Go back -> start update check (suspended) -> unsubscribe repo
+      await tester.tap(find.byTooltip('返回'));
       await tester.pumpAndSettle();
 
       await tester.runAsync(() async {
@@ -758,13 +786,20 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       await restoreComicLibrary(comicHub, localComic.store, repo);
       await tester.pumpAndSettle();
 
-      // Return to 探索与搜索 -> stale hit MUST be 0
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      // Re-open Global Search -> stale hit MUST be 0
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        '星夜',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
       expect(find.text('星夜列车'), findsNothing);
       expect(
         find.byKey(
-          const ValueKey('plugin_comic_hit_$repoUrl::star_comic::star_01'),
+          const ValueKey('global_search_card_$repoUrl::star_comic::star_01'),
         ),
         findsNothing,
       );
@@ -848,7 +883,7 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       );
       await tester.pumpAndSettle();
 
-      // Open Extensions -> 探索与搜索 -> search「沿河」-> hit visible
+      // Open Extensions -> Global Search -> search「沿河」-> hit visible
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationRail),
@@ -856,19 +891,33 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('plugin_hub_search_input')),
         '沿河',
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pump();
-      await settleQuickJsSearch(tester, comicHub);
+      for (var i = 0;
+          i < 60 &&
+              find
+                  .byKey(const ValueKey(
+                    'global_search_card_local://custom::mock_comic_demo::river',
+                  ))
+                  .evaluate()
+                  .isEmpty;
+          i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 15)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
       expect(
         find.byKey(
           const ValueKey(
-            'plugin_comic_hit_local://custom::mock_comic_demo::river',
+            'global_search_card_local://custom::mock_comic_demo::river',
           ),
         ),
         findsOneWidget,
@@ -876,7 +925,9 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
 
       // 1) Disable local comic extension while SharedPreferences.setStringList returns false
       prefsStore.failSetStringList = true;
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_installed')));
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_extensions')));
       await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(const ValueKey('plugin_switch_local://custom_mock_comic_demo')),
@@ -888,18 +939,26 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       await tester.pumpAndSettle();
       prefsStore.failSetStringList = false;
 
-      // Return to 探索与搜索 -> even though 'river' is favorited, disabled source MUST NOT appear in Extensions hits
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
-      await tester.pump();
-      await settleQuickJsSearch(tester, comicHub);
+      // Return to Global Search -> even though 'river' is favorited, disabled source MUST NOT appear
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        '沿河',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
       expect(
         find.byKey(
           const ValueKey(
-            'plugin_comic_hit_local://custom::mock_comic_demo::river',
+            'global_search_card_local://custom::mock_comic_demo::river',
           ),
         ),
         findsNothing,
       );
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
 
       // User's favorite in 发现 -> 收藏 MUST still be preserved!
       await tester.tap(
@@ -915,7 +974,7 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('comic_shelf_card_river')), findsOneWidget);
 
-      // 2) Re-enable, search again, then remove local comic extension directly -> hit cleared
+      // 2) Re-enable, search again, then remove local comic extension directly -> hit cleared immediately
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationRail),
@@ -930,19 +989,33 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
         );
       });
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('plugin_hub_search_input')),
         '沿河',
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pump();
-      await settleQuickJsSearch(tester, comicHub);
+      for (var i = 0;
+          i < 60 &&
+              find
+                  .byKey(const ValueKey(
+                    'global_search_card_local://custom::mock_comic_demo::river',
+                  ))
+                  .evaluate()
+                  .isEmpty;
+          i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 15)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
       expect(
         find.byKey(
           const ValueKey(
-            'plugin_comic_hit_local://custom::mock_comic_demo::river',
+            'global_search_card_local://custom::mock_comic_demo::river',
           ),
         ),
         findsOneWidget,
@@ -951,12 +1024,11 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       await tester.runAsync(() async {
         await pluginHub.removeLocalPlugin('mock_comic_demo');
       });
-      await tester.pump();
-      await settleQuickJsSearch(tester, comicHub);
+      await tester.pumpAndSettle();
       expect(
         find.byKey(
           const ValueKey(
-            'plugin_comic_hit_local://custom::mock_comic_demo::river',
+            'global_search_card_local://custom::mock_comic_demo::river',
           ),
         ),
         findsNothing,
@@ -973,7 +1045,46 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
         tester.view.resetDevicePixelRatio();
       });
 
-      final pluginHub = PluginHubController();
+      var mode = 0; // 0: broken fails; 1: healthy hits + broken fails; 2: both healthy
+      final pluginHub = PluginHubController(
+        onSearchPlugin: (plugin, keyword) async {
+          if (PluginHubController.isBuiltInPlugin(plugin)) {
+            return const [
+              MediaSearchItem(
+                mediaId: 'bbb_demo',
+                title: 'Big Buck Bunny 开源测试片',
+                cover: '',
+                remark: '1080P',
+              ),
+            ];
+          }
+          if (plugin.id == 'broken_comic') {
+            if (mode < 2) {
+              throw StateError('请检查漫画扩展授权与网络连接');
+            }
+            return const [
+              MediaSearchItem(
+                mediaId: 'broken_recovered',
+                title: 'Bunny 恢复番外',
+                cover: '',
+                remark: '第1话',
+              ),
+            ];
+          }
+          if (plugin.id == 'healthy_comic') {
+            if (mode == 0) return const [];
+            return const [
+              MediaSearchItem(
+                mediaId: 'bunny_comic',
+                title: 'Bunny 番外漫',
+                cover: '',
+                remark: '第2话',
+              ),
+            ];
+          }
+          return const [];
+        },
+      );
       await pluginHub.importLocalPlugin(
         name: '健康漫画源',
         id: 'healthy_comic',
@@ -989,47 +1100,7 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
             'async function search(){} async function getDetail(){} async function getChapterPages(){}',
       );
 
-      var mode = 0; // 0: single comic fails; 1: healthy comic hits + other fails; 2: recovered
-      final comicHub = ComicHubController(
-        initialComics: const [],
-        onSearchComicsDetailed: (query) async {
-          if (mode == 0) {
-            return const ComicSearchResult(
-              items: [],
-              failureCount: 1,
-              errorMessage: '请检查漫画扩展授权与网络连接',
-            );
-          }
-          if (mode == 1) {
-            return const ComicSearchResult(
-              items: [
-                ComicShelfEntry(
-                  pluginId: 'healthy_comic',
-                  repoUrl: 'local://custom',
-                  mediaId: 'bunny_comic',
-                  title: 'Bunny 番外漫',
-                  sourceLabel: '健康漫画源',
-                  isFavorited: false,
-                ),
-              ],
-              failureCount: 1,
-            );
-          }
-          return const ComicSearchResult(
-            items: [
-              ComicShelfEntry(
-                pluginId: 'healthy_comic',
-                repoUrl: 'local://custom',
-                mediaId: 'bunny_comic',
-                title: 'Bunny 番外漫',
-                sourceLabel: '健康漫画源',
-                isFavorited: false,
-              ),
-            ],
-            failureCount: 0,
-          );
-        },
-      );
+      final comicHub = ComicHubController(initialComics: const []);
       addTearDown(() {
         comicHub.dispose();
         pluginHub.dispose();
@@ -1049,58 +1120,73 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
       await tester.pumpAndSettle();
 
-      // Scenario A: video hits (Bunny) + comic failure -> partial banner shown & video hit preserved
+      // Scenario A: video hits (Bunny) + comic failure -> sanitized per-source error + retry & video hit preserved
       await tester.enterText(
         find.byKey(const ValueKey('plugin_hub_search_input')),
         'Bunny',
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
 
       expect(
-        find.byKey(const ValueKey('partial_search_failure_banner')),
+        find.byKey(
+          const ValueKey('global_search_source_retry_local://custom::broken_comic'),
+        ),
         findsOneWidget,
       );
-      expect(find.text('部分扩展暂不可用'), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
+        find.byKey(
+          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+        ),
         findsOneWidget,
       );
 
-      // Scenario B: video hits + healthy comic hits + another comic fails -> banner + BOTH healthy results visible
+      // Scenario B: video hits + healthy comic hits + broken comic fails -> BOTH healthy results visible
       mode = 1;
-      await tester.tap(find.byKey(const ValueKey('partial_search_retry_btn')));
+      await tester.tap(find.byTooltip('立即搜索'));
       await tester.pumpAndSettle();
 
       expect(
-        find.byKey(const ValueKey('partial_search_failure_banner')),
+        find.byKey(
+          const ValueKey('global_search_source_retry_local://custom::broken_comic'),
+        ),
         findsOneWidget,
       );
       expect(
-        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
+        find.byKey(
+          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+        ),
         findsOneWidget,
       );
       expect(
         find.byKey(
           const ValueKey(
-            'plugin_comic_hit_local://custom::healthy_comic::bunny_comic',
+            'global_search_card_local://custom::healthy_comic::bunny_comic',
           ),
         ),
         findsOneWidget,
       );
 
-      // Retry after recovery -> banner clears cleanly
+      // Single-source retry after recovery -> broken_comic clears error without touching healthy hits
       mode = 2;
-      await tester.tap(find.byKey(const ValueKey('partial_search_retry_btn')));
+      await tester.tap(
+        find.byKey(
+          const ValueKey('global_search_source_retry_local://custom::broken_comic'),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('partial_search_failure_banner')),
+        find.byKey(
+          const ValueKey('global_search_source_retry_local://custom::broken_comic'),
+        ),
         findsNothing,
       );
       expect(find.text('Bunny 番外漫'), findsOneWidget);
+      expect(find.text('Bunny 恢复番外'), findsOneWidget);
     });
 
     testWidgets(
@@ -1156,21 +1242,41 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('plugin_hub_search_input')),
         '沿河',
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pump();
-      await settleQuickJsSearch(tester, comicHub);
+      for (var i = 0;
+          i < 60 &&
+              (find
+                      .byKey(const ValueKey(
+                        'global_search_card_local://custom::mock_comic_demo::river',
+                      ))
+                      .evaluate()
+                      .isEmpty ||
+                  find
+                      .byKey(const ValueKey(
+                        'global_search_card_local://custom::mock_comic_demo_alt::river',
+                      ))
+                      .evaluate()
+                      .isEmpty);
+          i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 15)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
 
       expect(tester.takeException(), isNull);
       expect(
         find.byKey(
           const ValueKey(
-            'plugin_comic_hit_local://custom::mock_comic_demo::river',
+            'global_search_card_local://custom::mock_comic_demo::river',
           ),
         ),
         findsOneWidget,
@@ -1178,7 +1284,7 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       expect(
         find.byKey(
           const ValueKey(
-            'plugin_comic_hit_local://custom::mock_comic_demo_alt::river',
+            'global_search_card_local://custom::mock_comic_demo_alt::river',
           ),
         ),
         findsOneWidget,
@@ -1353,38 +1459,45 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      final altManifest = pluginHub.localPlugins.single.manifest;
+      await pluginHub.togglePluginPin(altManifest);
+
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('plugin_hub_search_input')),
         'Bunny',
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
 
       final builtIn = PluginHubController.builtInDemoManifest;
       final builtInBunnyKey = ValueKey(
-        'plugin_search_hit_${builtIn.repoUrl}::${builtIn.id}::bbb_demo',
+        'global_search_card_${builtIn.repoUrl}::${builtIn.id}::bbb_demo',
       );
       const altBunnyKey = ValueKey(
-        'plugin_search_hit_local://custom::alt_video::alt_bunny',
+        'global_search_card_local://custom::alt_video::alt_bunny',
       );
       expect(find.byKey(builtInBunnyKey), findsOneWidget);
       expect(find.byKey(altBunnyKey), findsOneWidget);
 
-      // Switch to single-source alt_video while its search is suspended
+      // Switch scope to pinned-only (alt_video) while its search is suspended
       altSearchGate = Completer<void>();
       await tester.tap(
-        find.byKey(const ValueKey('plugin_source_chip_local://custom_alt_video')),
+        find.byKey(const ValueKey('global_search_scope_pinned')),
       );
       await tester.pump();
 
-      // While in-flight, stale built-in Bunny row MUST NOT be visible or clickable
+      // While in-flight, stale built-in Bunny card MUST NOT be visible or clickable
       expect(find.byKey(builtInBunnyKey), findsNothing);
       expect(find.byKey(altBunnyKey), findsNothing);
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('global_search_progress_bar')),
+        findsOneWidget,
+      );
 
-      // Release suspended single-source search -> only alt_video result renders
+      // Release suspended pinned-only search -> only alt_video result renders
       altSearchGate.complete();
       await tester.pumpAndSettle();
       expect(find.byKey(builtInBunnyKey), findsNothing);
@@ -1466,21 +1579,22 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('plugin_hub_search_input')),
         'Bunny',
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
 
       final builtIn = PluginHubController.builtInDemoManifest;
       final builtInBunnyKey = ValueKey(
-        'plugin_search_hit_${builtIn.repoUrl}::${builtIn.id}::bbb_demo',
+        'global_search_card_${builtIn.repoUrl}::${builtIn.id}::bbb_demo',
       );
       const altSintelKey = ValueKey(
-        'plugin_search_hit_local://custom::alt_video::alt_sintel',
+        'global_search_card_local://custom::alt_video::alt_sintel',
       );
       expect(find.byKey(builtInBunnyKey), findsOneWidget);
 
@@ -1490,13 +1604,16 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
         find.byKey(const ValueKey('plugin_hub_search_input')),
         'Sintel',
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pump();
 
-      // While in-flight, old Bunny row MUST be cleared (0 clickable hits)
+      // While in-flight, old Bunny card MUST be cleared (0 clickable hits)
       expect(find.byKey(builtInBunnyKey), findsNothing);
       expect(find.byKey(altSintelKey), findsNothing);
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('global_search_progress_bar')),
+        findsOneWidget,
+      );
 
       // Release suspended search -> only Sintel hits render
       sintelGate.complete();
@@ -1602,7 +1719,7 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       await settleQuickJsSearch(tester, comicHub);
       expect(find.text('星夜之舟'), findsOneWidget);
 
-      // Switch to 扩展 → 已安装扩展 and disable unrelated built-in video extension
+      // Switch to 扩展 → 扩展段 and disable unrelated built-in video extension
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationRail),
@@ -1610,7 +1727,7 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_installed')));
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_extensions')));
       await tester.pumpAndSettle();
       final builtIn = PluginHubController.builtInDemoManifest;
       await tester.tap(

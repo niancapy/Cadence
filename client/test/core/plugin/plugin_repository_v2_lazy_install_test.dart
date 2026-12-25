@@ -1273,7 +1273,7 @@ void main() {
           return original(key);
         };
       ''');
-      final initial = createPluginHub(service);
+      final initial = createPluginHub(service)..showNsfw = true;
       await initial
           .installPlugin((await initial.subscribeRepository(repo)).single);
       initial.dispose();

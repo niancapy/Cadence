@@ -237,20 +237,25 @@ class JsPluginRuntime {
 
   bool get _v2 => _manifest?.schemaVersion == 2;
 
-  Future<List<MediaSearchItem>> search(String keyword, {int page = 1}) async =>
-      (await searchPage(keyword, page: page)).items;
+  Future<List<MediaSearchItem>> search(String keyword,
+          {int page = 1, CancelToken? cancelToken}) async =>
+      (await searchPage(keyword, page: page, cancelToken: cancelToken)).items;
 
   Future<MediaPageResult> searchPage(String keyword,
-          {int page = 1, Map<String, Object?> filters = const {}}) =>
-      _page('search', page, [keyword, page, if (_v2) filters]);
+          {int page = 1,
+          Map<String, Object?> filters = const {},
+          CancelToken? cancelToken}) =>
+      _page('search', page, [keyword, page, if (_v2) filters],
+          cancelToken: cancelToken);
 
-  Future<MediaPageResult> getPopular({int page = 1}) =>
-      _page('getPopular', page, [page]);
-  Future<MediaPageResult> getLatest({int page = 1}) =>
-      _page('getLatest', page, [page]);
+  Future<MediaPageResult> getPopular({int page = 1, CancelToken? cancelToken}) =>
+      _page('getPopular', page, [page], cancelToken: cancelToken);
+  Future<MediaPageResult> getLatest({int page = 1, CancelToken? cancelToken}) =>
+      _page('getLatest', page, [page], cancelToken: cancelToken);
 
   Future<MediaPageResult> _page(
-      String method, int page, List<Object> args) async {
+      String method, int page, List<Object> args,
+      {CancelToken? cancelToken}) async {
     if (page < 1) throw const FormatException('Invalid page');
     if ((method == 'getPopular' && _manifest?.supportsPopular != true) ||
         (method == 'getLatest' && _manifest?.supportsLatest != true)) {
@@ -275,7 +280,7 @@ class JsPluginRuntime {
       return MediaPageResult(
           items: items,
           hasNextPage: legacy ? false : data['hasNextPage'] as bool);
-    });
+    }, cancelToken: cancelToken);
   }
 
   Future<ComicDetail> getComicDetail(String comicId) async {
@@ -365,9 +370,23 @@ class JsPluginRuntime {
           catch { return false; }
         })()
       ''');
-      final raw = await (result.rawResult as Future)
-          .timeout(const Duration(seconds: 30));
-      if (_js != context || isAuthorized?.call() == false) {
+      final evalFuture =
+          (result.rawResult as Future).timeout(const Duration(seconds: 30));
+      final dynamic raw;
+      if (cancelToken == null) {
+        raw = await evalFuture;
+      } else {
+        unawaited(evalFuture.then<void>((_) {}, onError: (_, __) {}));
+        raw = await Future.any<dynamic>([
+          evalFuture,
+          cancelToken.whenCancel.then<dynamic>((_) {
+            throw StateError('Plugin call cancelled');
+          }),
+        ]);
+      }
+      if (_js != context ||
+          isAuthorized?.call() == false ||
+          cancelToken?.isCancelled == true) {
         throw StateError('Plugin revoked');
       }
       if (raw == false) {

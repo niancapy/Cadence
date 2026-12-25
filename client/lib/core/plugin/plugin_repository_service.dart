@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' show Random, max;
+import 'dart:math' show Random, max, min;
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -35,20 +35,8 @@ String _cacheKey(_Entry entry) {
   return 'plugin.script:${jsonEncode(identity)}';
 }
 
-bool _isNewer(String latest, String current) {
-  final numericVersion = RegExp(r'^\d+(?:\.\d+)*$');
-  if (!numericVersion.hasMatch(latest) || !numericVersion.hasMatch(current)) {
-    return false;
-  }
-  final next = latest.split('.');
-  final previous = current.split('.');
-  for (var i = 0; i < next.length || i < previous.length; i++) {
-    final a = i < next.length ? BigInt.parse(next[i]) : BigInt.zero;
-    final b = i < previous.length ? BigInt.parse(previous[i]) : BigInt.zero;
-    if (a != b) return a > b;
-  }
-  return false;
-}
+bool _isNewer(String latest, String current) =>
+    isNewerPluginVersion(latest, current);
 
 class RepositoryNotSubscribedError extends StateError {
   RepositoryNotSubscribedError() : super('Repository not subscribed');
@@ -88,9 +76,11 @@ class PluginRepositoryService extends ChangeNotifier {
 
   static const _indexPrefix = 'plugin.index:';
   static const _localPrefix = 'plugin.local:';
+  static const int maxConcurrentSearches = 4;
   static Completer<void>? _pendingChange;
   static int _nextGeneration = 0;
   static final _pendingSubscriptions = <Uri, int>{};
+  final _refreshedAtMs = <String, int>{};
   bool _subscriptionsBlocked = false;
   final _roomInstalls = StreamController<PluginManifest>.broadcast(sync: true);
   Stream<PluginManifest> get roomInstalls => _roomInstalls.stream;
@@ -101,9 +91,13 @@ class PluginRepositoryService extends ChangeNotifier {
 
   bool _showNsfw = false;
   final _adultSources = <(String, String)>{};
+  final _adultTransferTokens = <CancelToken>{};
   int _visibilityRevision = 0;
   bool get showNsfw => _showNsfw;
   int get visibilityRevision => _visibilityRevision;
+
+  static bool _isAdultPlugin(PluginManifest plugin) =>
+      plugin.nsfw || plugin.contentWarning == 'nsfw';
 
   set showNsfw(bool value) {
     if (_showNsfw == value) return;
@@ -114,8 +108,42 @@ class PluginRepositoryService extends ChangeNotifier {
         _revisions[source] = ++_nextGeneration;
       }
       _adultSources.clear();
+      final tokens = _adultTransferTokens.toList();
+      _adultTransferTokens.clear();
+      for (final token in tokens) {
+        if (!token.isCancelled) {
+          token.cancel('nsfw_disabled');
+        }
+      }
     }
     notifyListeners();
+  }
+
+  Future<T> _runWithTransferCancelToken<T>(
+    bool isAdult,
+    CancelToken? externalToken,
+    Future<T> Function(CancelToken? token) action,
+  ) async {
+    if (externalToken?.isCancelled == true) {
+      throw StateError('Plugin call cancelled');
+    }
+    if (!isAdult) {
+      return action(externalToken);
+    }
+    final linked = CancelToken();
+    _adultTransferTokens.add(linked);
+    if (externalToken != null) {
+      unawaited(externalToken.whenCancel.then((_) {
+        if (!linked.isCancelled) {
+          linked.cancel('external_cancelled');
+        }
+      }));
+    }
+    try {
+      return await action(linked);
+    } finally {
+      _adultTransferTokens.remove(linked);
+    }
   }
 
   final Dio _dio;
@@ -131,9 +159,13 @@ class PluginRepositoryService extends ChangeNotifier {
         _ownsDio = dio == null,
         _storage = storage ?? SharedPreferencesAsync();
 
-  Future<String> _fetch(Uri url) async {
+  Future<String> _fetch(Uri url, {CancelToken? cancelToken}) async {
+    if (cancelToken?.isCancelled == true) {
+      throw StateError('Plugin call cancelled');
+    }
     final response = await _dio
         .getUri<String>(url,
+            cancelToken: cancelToken,
             options: Options(
               responseType: ResponseType.plain,
               followRedirects: false,
@@ -145,10 +177,16 @@ class PluginRepositoryService extends ChangeNotifier {
     return response.data!;
   }
 
-  Future<String> _download(_Entry entry) async {
-    if (entry.manifest.schemaVersion == 1) return _fetch(entry.script);
+  Future<String> _download(_Entry entry, {CancelToken? cancelToken}) async {
+    if (cancelToken?.isCancelled == true) {
+      throw StateError('Plugin call cancelled');
+    }
+    if (entry.manifest.schemaVersion == 1) {
+      return _fetch(entry.script, cancelToken: cancelToken);
+    }
     final response = await _dio
         .getUri<dynamic>(entry.script,
+            cancelToken: cancelToken,
             options: Options(
               responseType: ResponseType.bytes,
               followRedirects: false,
@@ -349,6 +387,7 @@ class PluginRepositoryService extends ChangeNotifier {
           data['_installed'] = installed;
         }
         await _storage.setString(key, v2 ? jsonEncode(data) : index);
+        _refreshedAtMs[repo.toString()] = DateTime.now().millisecondsSinceEpoch;
         _changed(repo.toString(), null);
       });
       if (_pendingSubscriptions[repo] != generation) {
@@ -367,6 +406,7 @@ class PluginRepositoryService extends ChangeNotifier {
     _pendingSubscriptions.remove(repo);
     await _serialized(() async {
       await _storage.remove('$_indexPrefix$repo');
+      _refreshedAtMs.remove(repo.toString());
       _changed(repo.toString(), null);
       for (final key in await _scriptKeys(repo)) {
         await _storage.remove(key);
@@ -598,6 +638,82 @@ class PluginRepositoryService extends ChangeNotifier {
           if (key.startsWith(_indexPrefix)) key.substring(_indexPrefix.length),
       };
 
+  RepoMetadata _extractMetadata(Uri repo, String index) {
+    final entries = _parse(repo, index);
+    final data = jsonDecode(index) as Map<String, dynamic>;
+    final schema =
+        data.containsKey('schemaVersion') ? data['schemaVersion'] as int : 1;
+    final meta = data['repo'] is Map
+        ? Map<String, dynamic>.from(data['repo'] as Map)
+        : const <String, dynamic>{};
+    var iconUrl = '';
+    final rawIcon = meta['iconUrl'];
+    if (rawIcon is String &&
+        rawIcon.trim().isNotEmpty &&
+        !rawIcon.startsWith('//') &&
+        !RegExp(r'[\s\\]|^[^:]+://@').hasMatch(rawIcon)) {
+      try {
+        final uri = pluginHttpUri(rawIcon, base: repo);
+        if (uri.scheme == 'https' && !uri.hasFragment) {
+          iconUrl = uri.toString();
+        }
+      } on FormatException {
+        iconUrl = '';
+      }
+    }
+    var website = '';
+    final rawWebsite = meta['website'];
+    if (rawWebsite is String && rawWebsite.trim().isNotEmpty) {
+      try {
+        final uri = pluginHttpUri(rawWebsite, trim: true);
+        if (!uri.hasFragment) website = uri.toString();
+      } on FormatException {
+        website = '';
+      }
+    }
+    final visibleCount = entries.values
+        .where((e) => _showNsfw || !e.manifest.nsfw)
+        .length;
+    return RepoMetadata(
+      repoUrl: repo.toString(),
+      schemaVersion: schema,
+      id: meta['id'] is String ? (meta['id'] as String).trim() : '',
+      name: meta['name'] is String ? (meta['name'] as String).trim() : '',
+      shortName: meta['shortName'] is String
+          ? (meta['shortName'] as String).trim()
+          : '',
+      website: website,
+      iconUrl: iconUrl,
+      updatedAt: meta['updatedAt'] is String
+          ? (meta['updatedAt'] as String).trim()
+          : '',
+      pluginCount: visibleCount,
+      lastRefreshedAtMs: _refreshedAtMs[repo.toString()] ?? 0,
+    );
+  }
+
+  Future<List<RepoMetadata>> listRepositoryMetadata() async {
+    if (_subscriptionsBlocked) return const [];
+    final results = <RepoMetadata>[];
+    final keys = (await _storage.getKeys()).toList()..sort();
+    for (final key in keys) {
+      if (!key.startsWith(_indexPrefix)) continue;
+      final repo = pluginHttpUri(key.substring(_indexPrefix.length));
+      final index = await _storage.getString(key);
+      if (index == null) continue;
+      results.add(_extractMetadata(repo, index));
+    }
+    return results;
+  }
+
+  Future<RepoMetadata?> repositoryMetadata(String repoUrl) async {
+    if (_subscriptionsBlocked) return null;
+    final repo = pluginHttpUri(repoUrl);
+    final index = await _storage.getString('$_indexPrefix$repo');
+    if (index == null) return null;
+    return _extractMetadata(repo, index);
+  }
+
   Future<String> localSource(String id) async =>
       (await _localRegistration(id))['source'] as String;
 
@@ -698,7 +814,7 @@ class PluginRepositoryService extends ChangeNotifier {
 
   void _checkVisibility(PluginManifest plugin) {
     final source = (_repoKey(plugin.repoUrl), plugin.id);
-    if (plugin.nsfw) {
+    if (_isAdultPlugin(plugin)) {
       if (!showNsfw) throw PluginDisabledError(plugin.id);
       _adultSources.add(source);
     } else {
@@ -720,16 +836,33 @@ class PluginRepositoryService extends ChangeNotifier {
   Future<bool> isExtensionInstalled(String repoUrl, String pluginId) =>
       isPluginInstalled(repoUrl, pluginId);
 
-  Future<PluginManifest> installPlugin(
-      {required String repoUrl, required String pluginId}) async {
-    final runtime = await _install(repoUrl, pluginId, explicit: true);
+  Future<PluginManifest> installPlugin({
+    required String repoUrl,
+    required String pluginId,
+    CancelToken? cancelToken,
+  }) async {
+    final runtime = await _install(
+      repoUrl,
+      pluginId,
+      explicit: true,
+      checkVisibility: true,
+      cancelToken: cancelToken,
+    );
     final plugin = runtime.manifest!;
     runtime.dispose();
     return plugin;
   }
 
-  Future<PluginManifest> installExtension(String repoUrl, String pluginId) =>
-      installPlugin(repoUrl: repoUrl, pluginId: pluginId);
+  Future<PluginManifest> installExtension(
+    String repoUrl,
+    String pluginId, {
+    CancelToken? cancelToken,
+  }) =>
+      installPlugin(
+        repoUrl: repoUrl,
+        pluginId: pluginId,
+        cancelToken: cancelToken,
+      );
 
   Future<void> uninstallPlugin(
       {required String repoUrl, required String pluginId}) {
@@ -760,19 +893,34 @@ class PluginRepositoryService extends ChangeNotifier {
   Future<void> uninstallExtension(String repoUrl, String pluginId) =>
       uninstallPlugin(repoUrl: repoUrl, pluginId: pluginId);
 
-  Future<PluginManifest> updateExtension(String repoUrl, String pluginId) =>
-      updatePlugin(pluginId, repoUrl: repoUrl);
+  Future<PluginManifest> updateExtension(
+    String repoUrl,
+    String pluginId, {
+    CancelToken? cancelToken,
+  }) =>
+      updatePlugin(pluginId, repoUrl: repoUrl, cancelToken: cancelToken);
 
   /// The caller owns the returned runtime and must dispose it.
-  Future<JsPluginRuntime> ensureInstalled(
-          {required String repoUrl, required String pluginId}) =>
-      _install(repoUrl, pluginId);
+  Future<JsPluginRuntime> ensureInstalled({
+    required String repoUrl,
+    required String pluginId,
+    CancelToken? cancelToken,
+  }) =>
+      _install(
+        repoUrl,
+        pluginId,
+        checkVisibility: true,
+        cancelToken: cancelToken,
+      );
 
   Future<JsPluginRuntime> _install(String repoUrl, String pluginId,
       {String? type,
       bool explicit = false,
       bool room = false,
+      bool checkVisibility = true,
+      CancelToken? cancelToken,
       SharedMediaDescriptor? media}) async {
+    final visibility = _visibilityRevision;
     void checkType(PluginManifest plugin) {
       if (!const ['video', 'comic'].contains(plugin.type)) {
         throw const FormatException('Reserved extension type');
@@ -784,11 +932,23 @@ class PluginRepositoryService extends ChangeNotifier {
       if (type != null && plugin.type != type) {
         throw StateError('Expected $type plugin');
       }
-      if (type != null) _checkVisibility(plugin);
+      if (type != null || checkVisibility) {
+        _checkVisibility(plugin);
+        if (_isAdultPlugin(plugin) && visibility != _visibilityRevision) {
+          throw PluginDisabledError(plugin.id);
+        }
+      }
+    }
+
+    if (cancelToken?.isCancelled == true) {
+      throw StateError('Plugin call cancelled');
     }
 
     if (repoUrl == PluginManifest.localRepoUrl) {
       return _serialized(() async {
+        if (cancelToken?.isCancelled == true) {
+          throw StateError('Plugin call cancelled');
+        }
         await _requireEnabled(repoUrl, pluginId);
         final data = await _localRegistration(pluginId);
         final manifest = _localManifest(pluginId, data);
@@ -815,8 +975,18 @@ class PluginRepositoryService extends ChangeNotifier {
             entry.manifest.sha256) {
       throw const FormatException('Cached script SHA-256 mismatch');
     }
-    final code = cached ?? await _download(entry);
+    final isAdult = _isAdultPlugin(entry.manifest);
+    final String code = cached ??
+        await _runWithTransferCancelToken<String>(
+          isAdult,
+          cancelToken,
+          (token) => _download(entry, cancelToken: token),
+        );
     return _serialized(() async {
+      if (cancelToken?.isCancelled == true) {
+        throw StateError('Plugin call cancelled');
+      }
+      checkType(entry.manifest);
       if (!canRestore) await _requireEnabled(repoUrl, pluginId);
       final active = await _subscribedIndex(repo);
       if (generation != registrationGeneration(repoUrl, pluginId)) {
@@ -825,9 +995,11 @@ class PluginRepositoryService extends ChangeNotifier {
       if (active != index) {
         final current = _subscribedPlugin(repo, active, pluginId,
             explicit: explicit, room: room);
+        checkType(current.manifest);
         if (_cacheKey(current) != key ||
             current.manifest.name != entry.manifest.name ||
-            current.manifest.type != entry.manifest.type) {
+            current.manifest.type != entry.manifest.type ||
+            current.manifest.nsfw != entry.manifest.nsfw) {
           throw StateError('Plugin changed during install');
         }
       }
@@ -910,6 +1082,7 @@ class PluginRepositoryService extends ChangeNotifier {
   Future<List<PluginUpdateInfo>> checkForUpdates() async {
     if (_subscriptionsBlocked) throw RepositoryNotSubscribedError();
     final generation = _nextGeneration;
+    final visibility = _visibilityRevision;
     final keys = await _storage.getKeys();
     final updates = <PluginUpdateInfo>[];
     for (final key in keys.where((key) => key.startsWith(_indexPrefix))) {
@@ -919,7 +1092,8 @@ class PluginRepositoryService extends ChangeNotifier {
       final entries = _parse(repo, index, installedOnly: true);
       final installed = <_Entry>[
         for (final entry in entries.values)
-          if ((entry.manifest.schemaVersion == 2 ||
+          if ((!_isAdultPlugin(entry.manifest) || _showNsfw) &&
+              (entry.manifest.schemaVersion == 2 ||
                   (keys.contains(_cacheKey(entry)) &&
                       await _cachedScript(_cacheKey(entry)) != null)) &&
               await isPluginEnabled(entry.manifest.id,
@@ -932,6 +1106,7 @@ class PluginRepositoryService extends ChangeNotifier {
         final current = entry.manifest;
         final next = latest[current.id]?.manifest;
         if (next != null &&
+            (!_isAdultPlugin(current) && !_isAdultPlugin(next) || _showNsfw) &&
             next.type == current.type &&
             next.schemaVersion == current.schemaVersion &&
             _isNewer(next.version, current.version)) {
@@ -943,6 +1118,11 @@ class PluginRepositoryService extends ChangeNotifier {
       final valid = <PluginUpdateInfo>[];
       for (final update in updates) {
         final plugin = update.current;
+        final isAdult =
+            _isAdultPlugin(plugin) || _isAdultPlugin(update.latest);
+        if (isAdult && (!_showNsfw || visibility != _visibilityRevision)) {
+          continue;
+        }
         if (registrationGeneration(plugin.repoUrl, plugin.id) > generation ||
             !await isPluginEnabled(plugin.id, repoUrl: plugin.repoUrl)) {
           continue;
@@ -961,8 +1141,15 @@ class PluginRepositoryService extends ChangeNotifier {
     });
   }
 
-  Future<PluginManifest> updatePlugin(String pluginId,
-      {String? repoUrl}) async {
+  Future<PluginManifest> updatePlugin(
+    String pluginId, {
+    String? repoUrl,
+    CancelToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled == true) {
+      throw StateError('Plugin call cancelled');
+    }
+    final visibility = _visibilityRevision;
     final matches = (await listPlugins()).where((plugin) =>
         !plugin.isLocalCustom &&
         plugin.id == pluginId &&
@@ -972,10 +1159,16 @@ class PluginRepositoryService extends ChangeNotifier {
     }
     if (matches.length > 1) throw StateError('多个仓库包含该插件，请指定仓库地址');
     final current = matches.single;
+    _checkVisibility(current);
     await _requireEnabled(current.repoUrl, pluginId);
     final generation = registrationGeneration(current.repoUrl, pluginId);
     final repo = pluginHttpUri(current.repoUrl);
-    final latest = _parse(repo, await _fetch(repo))[pluginId];
+    final rawIndex = await _runWithTransferCancelToken(
+      _isAdultPlugin(current),
+      cancelToken,
+      (token) => _fetch(repo, cancelToken: token),
+    );
+    final latest = _parse(repo, rawIndex)[pluginId];
     if (latest == null) {
       throw ObsoletePluginUpdateError('远端索引已移除该插件，请重新检查更新');
     }
@@ -983,14 +1176,31 @@ class PluginRepositoryService extends ChangeNotifier {
         latest.manifest.schemaVersion != current.schemaVersion) {
       throw const FormatException('Plugin type changed');
     }
+    _checkVisibility(latest.manifest);
+    final isAdult = _isAdultPlugin(current) || _isAdultPlugin(latest.manifest);
+    if (isAdult && (!showNsfw || visibility != _visibilityRevision)) {
+      throw PluginDisabledError(pluginId);
+    }
     if (!_isNewer(latest.manifest.version, current.version)) {
       throw ObsoletePluginUpdateError(
           '远端版本 ${latest.manifest.version} 不高于已安装版本 ${current.version}，请重新检查更新');
     }
-    final code = await _download(latest);
+    final code = await _runWithTransferCancelToken(
+      isAdult,
+      cancelToken,
+      (token) => _download(latest, cancelToken: token),
+    );
 
     // Publish just the verified entry, leaving other plugins pinned.
     await _serialized(() async {
+      if (cancelToken?.isCancelled == true) {
+        throw StateError('Plugin call cancelled');
+      }
+      _checkVisibility(current);
+      _checkVisibility(latest.manifest);
+      if (isAdult && (!showNsfw || visibility != _visibilityRevision)) {
+        throw PluginDisabledError(pluginId);
+      }
       await _requireEnabled(current.repoUrl, pluginId);
       final raw = await _subscribedIndex(repo);
       final index = jsonDecode(raw);
@@ -1000,11 +1210,13 @@ class PluginRepositoryService extends ChangeNotifier {
           .singleWhere((p) => p['id'] == pluginId, orElse: () => null);
       if (generation != registrationGeneration(current.repoUrl, pluginId) ||
           item == null ||
-          installed?.version != current.version ||
-          installed?.type != current.type ||
-          installed?.sha256 != current.sha256) {
+          installed == null ||
+          installed.version != current.version ||
+          installed.type != current.type ||
+          installed.sha256 != current.sha256) {
         throw ObsoletePluginUpdateError('升级期间插件已变更，请重新检查更新');
       }
+      _checkVisibility(installed);
       if (current.schemaVersion == 2) {
         (await _activate(latest, code, index, update: true)).dispose();
         return;
@@ -1024,19 +1236,31 @@ class PluginRepositoryService extends ChangeNotifier {
 
   Future<T> _withPlugin<T>(String repoUrl, String pluginId, String? type,
       Future<T> Function(JsPluginRuntime) action,
-      {bool room = false, SharedMediaDescriptor? media}) async {
+      {bool room = false,
+      SharedMediaDescriptor? media,
+      CancelToken? cancelToken}) async {
+    if (cancelToken?.isCancelled == true) {
+      throw StateError('Plugin call cancelled');
+    }
     final generation = registrationGeneration(repoUrl, pluginId);
-    final runtime =
-        await _install(repoUrl, pluginId, type: type, room: room, media: media);
+    final runtime = await _install(repoUrl, pluginId,
+        type: type, room: room, checkVisibility: true, media: media);
     try {
+      if (cancelToken?.isCancelled == true) {
+        throw StateError('Plugin call cancelled');
+      }
       final result = await action(runtime);
+      if (cancelToken?.isCancelled == true) {
+        throw StateError('Plugin call cancelled');
+      }
       await _authorization(repoUrl, pluginId, runtime.manifest!.type);
       if (generation != registrationGeneration(repoUrl, pluginId)) {
         throw StateError('Plugin changed during request');
       }
       return result;
     } on StateError {
-      if (generation != registrationGeneration(repoUrl, pluginId)) {
+      if (cancelToken?.isCancelled != true &&
+          generation != registrationGeneration(repoUrl, pluginId)) {
         await _authorization(repoUrl, pluginId, runtime.manifest!.type);
       }
       rethrow;
@@ -1045,32 +1269,81 @@ class PluginRepositoryService extends ChangeNotifier {
     }
   }
 
-  Future<MediaPageResult> browsePopular(
-          {required String repoUrl, required String pluginId, int page = 1}) =>
+  Future<MediaPageResult> searchPluginPage({
+    required String repoUrl,
+    required String pluginId,
+    required String keyword,
+    int page = 1,
+    CancelToken? cancelToken,
+  }) =>
       _withPlugin(
-          repoUrl, pluginId, null, (runtime) => runtime.getPopular(page: page));
+        repoUrl,
+        pluginId,
+        null,
+        (runtime) =>
+            runtime.searchPage(keyword, page: page, cancelToken: cancelToken),
+        cancelToken: cancelToken,
+      );
 
-  Future<MediaPageResult> browseLatest(
-          {required String repoUrl, required String pluginId, int page = 1}) =>
+  Future<MediaPageResult> browsePopular({
+    required String repoUrl,
+    required String pluginId,
+    int page = 1,
+    CancelToken? cancelToken,
+  }) =>
       _withPlugin(
-          repoUrl, pluginId, null, (runtime) => runtime.getLatest(page: page));
+        repoUrl,
+        pluginId,
+        null,
+        (runtime) => runtime.getPopular(page: page, cancelToken: cancelToken),
+        cancelToken: cancelToken,
+      );
+
+  Future<MediaPageResult> browseLatest({
+    required String repoUrl,
+    required String pluginId,
+    int page = 1,
+    CancelToken? cancelToken,
+  }) =>
+      _withPlugin(
+        repoUrl,
+        pluginId,
+        null,
+        (runtime) => runtime.getLatest(page: page, cancelToken: cancelToken),
+        cancelToken: cancelToken,
+      );
 
   Future<MediaPageResult> getPopular(String repoUrl, String pluginId,
-          {int page = 1}) =>
-      browsePopular(repoUrl: repoUrl, pluginId: pluginId, page: page);
+          {int page = 1, CancelToken? cancelToken}) =>
+      browsePopular(
+          repoUrl: repoUrl,
+          pluginId: pluginId,
+          page: page,
+          cancelToken: cancelToken);
 
   Future<MediaPageResult> getLatest(String repoUrl, String pluginId,
-          {int page = 1}) =>
-      browseLatest(repoUrl: repoUrl, pluginId: pluginId, page: page);
+          {int page = 1, CancelToken? cancelToken}) =>
+      browseLatest(
+          repoUrl: repoUrl,
+          pluginId: pluginId,
+          page: page,
+          cancelToken: cancelToken);
 
   Future<List<MediaSearchItem>> searchComics({
     required String repoUrl,
     required String pluginId,
     required String keyword,
     int page = 1,
+    CancelToken? cancelToken,
   }) =>
-      _withPlugin(repoUrl, pluginId, 'comic',
-          (runtime) => runtime.search(keyword, page: page));
+      _withPlugin(
+        repoUrl,
+        pluginId,
+        'comic',
+        (runtime) =>
+            runtime.search(keyword, page: page, cancelToken: cancelToken),
+        cancelToken: cancelToken,
+      );
 
   Future<ComicDetail> getComicDetail({
     required String repoUrl,
@@ -1114,37 +1387,91 @@ class PluginRepositoryService extends ChangeNotifier {
     bool current(PluginManifest p) =>
         visibility == _visibilityRevision &&
         registrationGeneration(p.repoUrl, p.id) <= generation;
-    final plugins = (await listPlugins()).where((plugin) =>
-        plugin.type == type && (_showNsfw || !plugin.nsfw) && current(plugin));
-    final results = await Future.wait(plugins.map((plugin) async {
-      PluginSearchResult failure(Object error) => PluginSearchResult(
-          items: const [],
-          failures: [PluginSearchFailure(plugin: plugin, error: error)]);
-      try {
-        final items = await _withPlugin(
+    final plugins = (await listPlugins())
+        .where((plugin) =>
+            plugin.type == type &&
+            (_showNsfw || !plugin.nsfw) &&
+            current(plugin))
+        .toList();
+    if (plugins.isEmpty) {
+      return const PluginSearchResult(items: [], failures: []);
+    }
+
+    final results = List<PluginSearchResult?>.filled(plugins.length, null);
+    final activeTokens = <int, ({PluginManifest plugin, CancelToken token})>{};
+    void onRegistryChanged() {
+      for (final entry in activeTokens.values) {
+        if (!current(entry.plugin) && !entry.token.isCancelled) {
+          entry.token.cancel('revoked');
+        }
+      }
+    }
+
+    addListener(onRegistryChanged);
+    var cursor = 0;
+
+    Future<void> worker() async {
+      while (true) {
+        if (cursor >= plugins.length) return;
+        final index = cursor++;
+        final plugin = plugins[index];
+        if (!current(plugin)) {
+          results[index] = const PluginSearchResult(items: [], failures: []);
+          continue;
+        }
+        final token = CancelToken();
+        activeTokens[index] = (plugin: plugin, token: token);
+        PluginSearchResult failure(Object error) => PluginSearchResult(
+            items: const [],
+            failures: [PluginSearchFailure(plugin: plugin, error: error)]);
+        try {
+          final items = await _withPlugin(
             plugin.repoUrl,
             plugin.id,
             type,
             (runtime) async => current(plugin)
-                ? await runtime.search(keyword, page: page)
-                : const <MediaSearchItem>[]);
-        return PluginSearchResult(
-            items: [for (final item in items) (plugin: plugin, item: item)],
-            failures: const []);
-      } on PluginDisabledError {
-        return const PluginSearchResult(items: [], failures: []);
-      } on StateError catch (error) {
-        return failure(error);
-      } on Exception catch (error) {
-        return failure(error);
+                ? await runtime.search(keyword, page: page, cancelToken: token)
+                : const <MediaSearchItem>[],
+            cancelToken: token,
+          );
+          results[index] = PluginSearchResult(
+              items: [for (final item in items) (plugin: plugin, item: item)],
+              failures: const []);
+        } on PluginDisabledError {
+          results[index] = const PluginSearchResult(items: [], failures: []);
+        } on StateError catch (error) {
+          results[index] = token.isCancelled || !current(plugin)
+              ? const PluginSearchResult(items: [], failures: [])
+              : failure(error);
+        } on Exception catch (error) {
+          results[index] = token.isCancelled || !current(plugin)
+              ? const PluginSearchResult(items: [], failures: [])
+              : failure(error);
+        } finally {
+          activeTokens.remove(index);
+        }
       }
-    }));
+    }
+
+    try {
+      final concurrency = min(maxConcurrentSearches, plugins.length);
+      await Future.wait([for (var i = 0; i < concurrency; i++) worker()]);
+    } finally {
+      removeListener(onRegistryChanged);
+      for (final entry in activeTokens.values) {
+        if (!entry.token.isCancelled) entry.token.cancel('disposed');
+      }
+      activeTokens.clear();
+    }
+
     return PluginSearchResult(
       items: results
+          .whereType<PluginSearchResult>()
           .expand((result) => result.items)
           .where((hit) => current(hit.plugin))
           .toList(),
       failures: results
+          .whereType<PluginSearchResult>()
           .expand((result) => result.failures)
           .where((failure) => current(failure.plugin))
           .toList(),

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
+
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/protocol/ws_models.dart';
 import '../../../theme/cadence_theme.dart';
@@ -15,7 +17,8 @@ import 'extension_store_widgets.dart';
 
 enum ExtensionBrowseMode {
   popular('热门'),
-  latest('最新');
+  latest('最新'),
+  search('搜索');
 
   final String label;
   const ExtensionBrowseMode(this.label);
@@ -26,12 +29,13 @@ typedef OpenPluginVideoCallback = Future<void> Function(
   MediaSearchItem item,
 );
 
-/// Mihon-grade Popular / Latest browse page for Spec v2 extensions:
-/// - Segmented `热门 / 最新` toggle based on `plugin.capabilities`
+/// Mihon-grade Popular / Latest / In-Source Search browse page for extensions:
+/// - Segmented `热门 / 最新 / 搜索` toggle based on `plugin.capabilities`
+/// - Expandable in-source search bar + `initialQuery` handoff from Global Search
+/// - Records `lastUsedSource` via `pluginHub.recordSourceUsed` when authorized
+/// - Propagates `CancelToken` on mode/query switch, revocation, and dispose
 /// - Virtualized `SliverGrid.builder` + `MihonPosterCard` with `coverHeaders`
-/// - Infinite scroll + explicit "加载更多" pagination (`hasNextPage`, `page + 1`)
-/// - Immediate Wave 4/5 revocation guard if the extension is disabled or uninstalled
-/// - Direct routing into `ComicDetailPage` (comic) or `VideoDetailPage` (video)
+/// - Immediate revocation guard if the extension is disabled, uninstalled, or NSFW closed
 class ExtensionBrowsePage extends StatefulWidget {
   final PluginManifest plugin;
   final PluginHubController pluginHub;
@@ -40,6 +44,7 @@ class ExtensionBrowsePage extends StatefulWidget {
   final OpenPluginVideoCallback? onOpenVideoDetail;
   final CadenceGridDensity gridDensity;
   final ExtensionBrowseMode? initialMode;
+  final String initialQuery;
 
   const ExtensionBrowsePage({
     super.key,
@@ -50,6 +55,7 @@ class ExtensionBrowsePage extends StatefulWidget {
     this.onOpenVideoDetail,
     this.gridDensity = CadenceGridDensity.comfortable,
     this.initialMode,
+    this.initialQuery = '',
   });
 
   @override
@@ -57,10 +63,17 @@ class ExtensionBrowsePage extends StatefulWidget {
 }
 
 class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
+  static const Duration _searchDebounceDuration = Duration(milliseconds: 250);
+
   final ScrollController _scrollCtrl = ScrollController();
+  late final TextEditingController _searchCtrl;
+  final FocusNode _searchFocusNode = FocusNode();
 
   late ExtensionBrowseMode _mode;
+  late ExtensionBrowseMode _lastNonSearchMode;
   late PluginManifest _plugin;
+  late bool _searchBarOpen;
+  late String _activeQuery;
   final List<MediaSearchItem> _items = <MediaSearchItem>[];
   final Set<String> _seenMediaIds = <String>{};
   int _page = 1;
@@ -72,6 +85,8 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
   int _loadGeneration = 0;
   int _lastCatalogRevision = 0;
   bool _openingDetail = false;
+  CancelToken? _activeCancelToken;
+  Timer? _searchDebounce;
 
   @override
   void initState() {
@@ -79,21 +94,68 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
     _lastCatalogRevision = widget.pluginHub.catalogRevision;
     _plugin =
         widget.pluginHub.installedManifestFor(widget.plugin) ?? widget.plugin;
-    _mode = widget.initialMode ??
-        (_plugin.supportsPopular
-            ? ExtensionBrowseMode.popular
-            : ExtensionBrowseMode.latest);
+    _activeQuery = widget.initialQuery.trim();
+    _searchCtrl = TextEditingController(text: _activeQuery);
+    _lastNonSearchMode = _plugin.supportsPopular
+        ? ExtensionBrowseMode.popular
+        : (_plugin.supportsLatest
+            ? ExtensionBrowseMode.latest
+            : ExtensionBrowseMode.search);
+
+    if (_activeQuery.isNotEmpty) {
+      _mode = ExtensionBrowseMode.search;
+      _searchBarOpen = true;
+    } else if (widget.initialMode != null &&
+        _supportsMode(_plugin, widget.initialMode!)) {
+      _mode = widget.initialMode!;
+      _searchBarOpen = _mode == ExtensionBrowseMode.search;
+      if (_mode != ExtensionBrowseMode.search) {
+        _lastNonSearchMode = _mode;
+      }
+    } else {
+      _mode = _lastNonSearchMode;
+      _searchBarOpen = _mode == ExtensionBrowseMode.search;
+    }
+
     _scrollCtrl.addListener(_onScroll);
     widget.pluginHub.addListener(_onHubChanged);
+    _scheduleRecordSourceUsed();
     unawaited(_loadPage(reset: true));
+  }
+
+  void _scheduleRecordSourceUsed() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_isAuthorized) return;
+      unawaited(widget.pluginHub.recordSourceUsed(_plugin));
+    });
   }
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
+    _cancelInFlight('disposed');
     widget.pluginHub.removeListener(_onHubChanged);
     _scrollCtrl.removeListener(_onScroll);
     _scrollCtrl.dispose();
+    _searchCtrl.dispose();
+    _searchFocusNode.dispose();
     super.dispose();
+  }
+
+  bool _supportsMode(PluginManifest manifest, ExtensionBrowseMode mode) {
+    return switch (mode) {
+      ExtensionBrowseMode.popular => manifest.supportsPopular,
+      ExtensionBrowseMode.latest => manifest.supportsLatest,
+      ExtensionBrowseMode.search => true,
+    };
+  }
+
+  void _cancelInFlight(String reason) {
+    final token = _activeCancelToken;
+    _activeCancelToken = null;
+    if (token != null && !token.isCancelled) {
+      token.cancel(reason);
+    }
   }
 
   bool get _isAuthorized {
@@ -114,13 +176,25 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
         (pinned.version != _plugin.version || pinned.sha256 != _plugin.sha256);
     if (changed) {
       _plugin = pinned;
-      if (!_plugin.supportsPopular || !_plugin.supportsLatest) {
+      if (!_supportsMode(_plugin, _mode)) {
         _mode = _plugin.supportsPopular
             ? ExtensionBrowseMode.popular
-            : ExtensionBrowseMode.latest;
+            : (_plugin.supportsLatest
+                ? ExtensionBrowseMode.latest
+                : ExtensionBrowseMode.search);
+        _searchBarOpen = _mode == ExtensionBrowseMode.search;
+      }
+      if (!_supportsMode(_plugin, _lastNonSearchMode)) {
+        _lastNonSearchMode = _plugin.supportsPopular
+            ? ExtensionBrowseMode.popular
+            : (_plugin.supportsLatest
+                ? ExtensionBrowseMode.latest
+                : ExtensionBrowseMode.search);
       }
     }
     if (!_isAuthorized) {
+      _searchDebounce?.cancel();
+      _cancelInFlight('revoked');
       _loadGeneration++;
       setState(() {
         _revoked = true;
@@ -133,6 +207,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
       });
     } else if (_revoked || changed) {
       setState(() => _revoked = false);
+      _scheduleRecordSourceUsed();
       unawaited(_loadPage(reset: true));
     }
   }
@@ -149,6 +224,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
 
   Future<void> _loadPage({required bool reset}) async {
     if (!_isAuthorized) {
+      _cancelInFlight('revoked');
       if (mounted) {
         setState(() {
           _revoked = true;
@@ -162,8 +238,32 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
     }
     if (!reset && (_loading || _loadingMore || !_hasNextPage)) return;
 
+    if (_mode == ExtensionBrowseMode.search && _activeQuery.isEmpty) {
+      _cancelInFlight('empty_query');
+      _loadGeneration++;
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _loadingMore = false;
+          _hasNextPage = false;
+          _error = null;
+          _items.clear();
+          _seenMediaIds.clear();
+        });
+      }
+      return;
+    }
+
+    if (reset) {
+      _cancelInFlight('superseded');
+    }
+    final token = CancelToken();
+    _activeCancelToken = token;
     final generation = reset ? ++_loadGeneration : _loadGeneration;
     final targetPage = reset ? 1 : _page + 1;
+    final querySnapshot = _activeQuery;
+    final modeSnapshot = _mode;
+
     setState(() {
       if (reset) {
         _loading = true;
@@ -180,16 +280,34 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
     });
 
     try {
-      final result = _mode == ExtensionBrowseMode.popular
-          ? await widget.pluginHub.browsePopular(
-              _plugin,
-              page: targetPage,
-            )
-          : await widget.pluginHub.browseLatest(
-              _plugin,
-              page: targetPage,
-            );
-      if (!mounted || generation != _loadGeneration || !_isAuthorized) return;
+      final MediaPageResult result;
+      switch (modeSnapshot) {
+        case ExtensionBrowseMode.popular:
+          result = await widget.pluginHub.browsePopular(
+            _plugin,
+            page: targetPage,
+            cancelToken: token,
+          );
+        case ExtensionBrowseMode.latest:
+          result = await widget.pluginHub.browseLatest(
+            _plugin,
+            page: targetPage,
+            cancelToken: token,
+          );
+        case ExtensionBrowseMode.search:
+          result = await widget.pluginHub.searchPluginPage(
+            _plugin,
+            querySnapshot,
+            page: targetPage,
+            cancelToken: token,
+          );
+      }
+      if (!mounted ||
+          token.isCancelled ||
+          generation != _loadGeneration ||
+          !_isAuthorized) {
+        return;
+      }
       setState(() {
         _page = targetPage;
         _hasNextPage = result.hasNextPage;
@@ -203,25 +321,129 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
         _error = null;
       });
     } on PluginHubException catch (e) {
-      if (!mounted || generation != _loadGeneration) return;
+      if (!mounted || token.isCancelled || generation != _loadGeneration) {
+        return;
+      }
       setState(() {
         _loading = false;
         _loadingMore = false;
         _error = e.message;
       });
     } catch (e) {
-      if (!mounted || generation != _loadGeneration) return;
+      if (!mounted ||
+          token.isCancelled ||
+          generation != _loadGeneration ||
+          (e is DioException && CancelToken.isCancel(e)) ||
+          (e is StateError && e.message == 'Plugin call cancelled')) {
+        return;
+      }
       setState(() {
         _loading = false;
         _loadingMore = false;
         _error = PluginHubController.formatPluginError(e);
       });
+    } finally {
+      if (identical(_activeCancelToken, token)) {
+        _activeCancelToken = null;
+      }
     }
   }
 
   void _switchMode(ExtensionBrowseMode next) {
     if (_mode == next) return;
-    setState(() => _mode = next);
+    _searchDebounce?.cancel();
+    setState(() {
+      _mode = next;
+      if (next == ExtensionBrowseMode.search) {
+        _searchBarOpen = true;
+      } else {
+        _lastNonSearchMode = next;
+      }
+    });
+    if (next == ExtensionBrowseMode.search && _activeQuery.isEmpty) {
+      _cancelInFlight('mode_search_idle');
+      _loadGeneration++;
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+        _hasNextPage = false;
+        _error = null;
+        _items.clear();
+        _seenMediaIds.clear();
+      });
+      _searchFocusNode.requestFocus();
+      return;
+    }
+    unawaited(_loadPage(reset: true));
+  }
+
+  void _toggleSearchBar() {
+    if (_revoked) return;
+    if (_searchBarOpen) {
+      _searchDebounce?.cancel();
+      final hadText = _searchCtrl.text.isNotEmpty;
+      _searchCtrl.clear();
+      _activeQuery = '';
+      if (_lastNonSearchMode != ExtensionBrowseMode.search &&
+          _supportsMode(_plugin, _lastNonSearchMode)) {
+        setState(() {
+          _searchBarOpen = false;
+          _mode = _lastNonSearchMode;
+        });
+        unawaited(_loadPage(reset: true));
+      } else if (hadText) {
+        unawaited(_loadPage(reset: true));
+      } else {
+        setState(() => _searchBarOpen = false);
+      }
+      return;
+    }
+    setState(() {
+      _searchBarOpen = true;
+      _mode = ExtensionBrowseMode.search;
+    });
+    if (_activeQuery.isEmpty) {
+      _cancelInFlight('open_search_idle');
+      _loadGeneration++;
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+        _hasNextPage = false;
+        _error = null;
+        _items.clear();
+        _seenMediaIds.clear();
+      });
+    }
+    _searchFocusNode.requestFocus();
+  }
+
+  void _onSearchChanged(String raw) {
+    final trimmed = raw.trim();
+    _searchDebounce?.cancel();
+    if (_mode != ExtensionBrowseMode.search) {
+      setState(() => _mode = ExtensionBrowseMode.search);
+    }
+    if (trimmed.isEmpty) {
+      _activeQuery = '';
+      unawaited(_loadPage(reset: true));
+      return;
+    }
+    _searchDebounce = Timer(_searchDebounceDuration, () {
+      if (!mounted || _revoked) return;
+      _activeQuery = trimmed;
+      unawaited(_loadPage(reset: true));
+    });
+    setState(() {});
+  }
+
+  void _onSearchSubmitted(String raw) {
+    _searchDebounce?.cancel();
+    final trimmed = raw.trim();
+    setState(() {
+      _mode = ExtensionBrowseMode.search;
+      _searchBarOpen = true;
+      _activeQuery = trimmed;
+    });
     unawaited(_loadPage(reset: true));
   }
 
@@ -313,6 +535,41 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
     }
   }
 
+  List<ButtonSegment<ExtensionBrowseMode>> _buildModeSegments({
+    required bool compact,
+  }) {
+    return [
+      if (_plugin.supportsPopular)
+        ButtonSegment(
+          value: ExtensionBrowseMode.popular,
+          icon: compact
+              ? null
+              : const Icon(Icons.local_fire_department_outlined, size: 17),
+          label: const Text(
+            '热门',
+            key: ValueKey('extension_browse_tab_popular'),
+          ),
+        ),
+      if (_plugin.supportsLatest)
+        ButtonSegment(
+          value: ExtensionBrowseMode.latest,
+          icon: compact ? null : const Icon(Icons.schedule_rounded, size: 17),
+          label: const Text(
+            '最新',
+            key: ValueKey('extension_browse_tab_latest'),
+          ),
+        ),
+      ButtonSegment(
+        value: ExtensionBrowseMode.search,
+        icon: compact ? null : const Icon(Icons.search_rounded, size: 17),
+        label: const Text(
+          '搜索',
+          key: ValueKey('extension_browse_tab_search'),
+        ),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
         builder: (context, constraints) =>
@@ -325,7 +582,6 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final extraBottom = cadenceExtraBottomClearance(context);
-    final supportsBoth = _plugin.supportsPopular && _plugin.supportsLatest;
 
     return Scaffold(
       key: const ValueKey('extension_browse_page'),
@@ -350,6 +606,15 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
           ],
         ),
         actions: [
+          if (!_revoked)
+            IconButton(
+              key: const ValueKey('extension_browse_search_toggle_btn'),
+              tooltip: _searchBarOpen ? '收起源内搜索' : '源内搜索',
+              onPressed: _toggleSearchBar,
+              icon: Icon(
+                _searchBarOpen ? Icons.search_off_rounded : Icons.search_rounded,
+              ),
+            ),
           IconButton(
             key: const ValueKey('extension_browse_refresh_btn'),
             tooltip: '刷新',
@@ -375,6 +640,10 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
             density: widget.gridDensity,
           );
           final gap = usableWidth >= 820 ? 14.0 : 10.0;
+          final compactSegments = constraints.maxWidth < 400;
+          final segments = _buildModeSegments(compact: compactSegments);
+          final showSearchInput =
+              _searchBarOpen || _mode == ExtensionBrowseMode.search;
 
           if (_revoked) {
             return SafeArea(
@@ -402,7 +671,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                         Text('该扩展已卸载或停用', style: theme.textTheme.titleSmall),
                         const SizedBox(height: 4),
                         Text(
-                          '已清空当前浏览缓存，请返回扩展商店重新安装或启用。',
+                          '已清空当前浏览缓存，请返回扩展页重新安装或启用。',
                           style: theme.textTheme.bodySmall,
                           textAlign: TextAlign.center,
                         ),
@@ -423,9 +692,14 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                 controller: _scrollCtrl,
                 physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
-                  if (supportsBoth)
+                  if (segments.length >= 2)
                     SliverPadding(
-                      padding: EdgeInsets.fromLTRB(sidePad, 12, sidePad, 12),
+                      padding: EdgeInsets.fromLTRB(
+                        sidePad,
+                        12,
+                        sidePad,
+                        showSearchInput ? 10 : 12,
+                      ),
                       sliver: SliverToBoxAdapter(
                         child: SegmentedButton<ExtensionBrowseMode>(
                           key:
@@ -434,25 +708,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                           style: const ButtonStyle(
                             visualDensity: VisualDensity.compact,
                           ),
-                          segments: const [
-                            ButtonSegment(
-                              value: ExtensionBrowseMode.popular,
-                              icon: Icon(Icons.local_fire_department_outlined,
-                                  size: 17),
-                              label: Text(
-                                '热门',
-                                key: ValueKey('extension_browse_tab_popular'),
-                              ),
-                            ),
-                            ButtonSegment(
-                              value: ExtensionBrowseMode.latest,
-                              icon: Icon(Icons.schedule_rounded, size: 17),
-                              label: Text(
-                                '最新',
-                                key: ValueKey('extension_browse_tab_latest'),
-                              ),
-                            ),
-                          ],
+                          segments: segments,
                           selected: {_mode},
                           onSelectionChanged: (sel) => _switchMode(sel.first),
                         ),
@@ -460,7 +716,86 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                     )
                   else
                     const SliverToBoxAdapter(child: SizedBox(height: 12)),
-                  if (_loading && _items.isEmpty)
+                  if (showSearchInput)
+                    SliverPadding(
+                      padding: EdgeInsets.fromLTRB(sidePad, 0, sidePad, 12),
+                      sliver: SliverToBoxAdapter(
+                        child: TextField(
+                          key: const ValueKey('extension_browse_search_input'),
+                          controller: _searchCtrl,
+                          focusNode: _searchFocusNode,
+                          textInputAction: TextInputAction.search,
+                          onChanged: _onSearchChanged,
+                          onSubmitted: _onSearchSubmitted,
+                          decoration: InputDecoration(
+                            hintText: '在「${_plugin.name}」内搜索作品…',
+                            filled: true,
+                            fillColor: colorScheme.surfaceContainer,
+                            prefixIcon:
+                                const Icon(Icons.search_rounded, size: 19),
+                            suffixIcon: _searchCtrl.text.isNotEmpty
+                                ? IconButton(
+                                    key: const ValueKey(
+                                      'extension_browse_search_clear_btn',
+                                    ),
+                                    tooltip: '清空搜索',
+                                    onPressed: () {
+                                      _searchCtrl.clear();
+                                      _onSearchChanged('');
+                                    },
+                                    icon: const Icon(
+                                      Icons.close_rounded,
+                                      size: 18,
+                                    ),
+                                  )
+                                : null,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(999),
+                              borderSide: BorderSide.none,
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(999),
+                              borderSide: BorderSide.none,
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(999),
+                              borderSide: BorderSide(
+                                color: colorScheme.primary,
+                                width: 1.5,
+                              ),
+                            ),
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 11,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (_mode == ExtensionBrowseMode.search &&
+                      _activeQuery.isEmpty &&
+                      !_loading)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            sidePad,
+                            16,
+                            sidePad,
+                            24 + extraBottom,
+                          ),
+                          child: Text(
+                            '输入关键词以在当前图源内搜索',
+                            key: const ValueKey('extension_browse_search_idle'),
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  else if (_loading && _items.isEmpty)
                     const SliverFillRemaining(
                       hasScrollBody: false,
                       child: Center(
@@ -513,7 +848,9 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                       hasScrollBody: false,
                       child: Center(
                         child: Text(
-                          '暂无${_mode.label}内容',
+                          _mode == ExtensionBrowseMode.search
+                              ? '未找到与「$_activeQuery」相关的作品'
+                              : '暂无${_mode.label}内容',
                           key: const ValueKey('extension_browse_empty'),
                           style: theme.textTheme.bodyMedium?.copyWith(
                             color: colorScheme.onSurfaceVariant,

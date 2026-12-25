@@ -184,14 +184,24 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('订阅成功，已加载 2 个扩展'), findsOneWidget);
+      expect(find.text('通用影视模板源'), findsWidgets);
+      expect(hub.repositories.length, 1);
+      expect(hub.repositories.first.plugins.length, 2);
+
+      // Verify repository card inside dedicated Repositories Manager sheet
+      await tester.tap(find.byKey(const ValueKey('plugin_open_repos_btn')));
+      await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('plugin_repo_card_$repoUrl')),
         findsOneWidget,
       );
-      expect(find.text('plugins.cadence.test'), findsOneWidget);
-      expect(find.text('通用影视模板源'), findsWidgets);
-      expect(hub.repositories.length, 1);
-      expect(hub.repositories.first.plugins.length, 2);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('plugin_repo_card_$repoUrl')),
+          matching: find.textContaining('plugins.cadence.test'),
+        ),
+        findsAtLeastNWidgets(1),
+      );
     });
 
     testWidgets(
@@ -233,56 +243,62 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Switch to 聚合搜索 segment inside Mihon-style Sources view
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      // Open Mihon Global Search page
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
       await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('global_search_page')), findsOneWidget);
 
-      // Unmatched keyword renders clean empty search state
+      // Unmatched keyword renders clean empty result inside source section
       await tester.enterText(
         find.byKey(const ValueKey('plugin_hub_search_input')),
         '不存在的剧集XYZ',
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('plugin_hub_empty_search')),
-        findsOneWidget,
+        find.byKey(const ValueKey('global_search_card_::mock_vod_demo::bbb_demo')),
+        findsNothing,
       );
-      expect(find.text('未搜索到匹配内容'), findsOneWidget);
+      expect(find.textContaining('未找到匹配结果'), findsOneWidget);
 
-      // Search Big Buck Bunny -> open detail -> switch play line -> tap episode
+      // Search Big Buck Bunny -> open VideoDetailPage -> switch play line -> tap episode
       await tester.enterText(
         find.byKey(const ValueKey('plugin_hub_search_input')),
         'Big Buck',
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
+        find.byKey(
+          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+        ),
         findsOneWidget,
       );
 
       await tester.ensureVisible(
-        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
+        find.byKey(
+          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+        ),
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')));
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('plugin_hub_detail_panel')),
-        findsOneWidget,
+      await tester.tap(
+        find.byKey(
+          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+        ),
       );
-
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('plugin_detail_line_1')),
-      );
-      await tester.tap(find.byKey(const ValueKey('plugin_detail_line_1')));
       await tester.pumpAndSettle();
 
       await tester.ensureVisible(
-        find.byKey(const ValueKey('plugin_detail_ep_bbb_backup_720p')),
+        find.byKey(const ValueKey('video_detail_line_chip_1')),
+      );
+      await tester.tap(find.byKey(const ValueKey('video_detail_line_chip_1')));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('video_episode_row_bbb_backup_720p')),
       );
       await tester
-          .tap(find.byKey(const ValueKey('plugin_detail_ep_bbb_backup_720p')));
+          .tap(find.byKey(const ValueKey('video_episode_row_bbb_backup_720p')));
       await tester.pumpAndSettle();
 
       expect(playedDescriptor, isNotNull);
@@ -320,16 +336,27 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Switch to 聚合搜索 -> built-in movies are listed in search results
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      // Open Global Search -> built-in movies are returned
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        'Big Buck',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
+        find.byKey(
+          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+        ),
         findsOneWidget,
       );
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
 
-      // Switch back to 已安装片源 and toggle built-in demo Switch OFF
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_installed')));
+      // Switch to 扩展 tab and toggle built-in demo Switch OFF
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_extensions')));
       await tester.pumpAndSettle();
       final toggleFinder = find.byKey(
         const ValueKey('plugin_switch__mock_vod_demo'),
@@ -342,26 +369,40 @@ void main() {
         hub.isPluginEnabled(PluginHubController.builtInDemoManifest),
         isFalse,
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        'Big Buck',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
+        find.byKey(
+          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+        ),
         findsNothing,
       );
-      expect(
-        find.byKey(const ValueKey('plugin_hub_no_enabled_sources')),
-        findsOneWidget,
-      );
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
 
       // Toggle back ON -> results immediately restored
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_installed')));
-      await tester.pumpAndSettle();
       await tester.tap(toggleFinder);
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        'Big Buck',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
+        find.byKey(
+          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+        ),
         findsOneWidget,
       );
     });
@@ -504,53 +545,56 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('plugin_hub_search_input')),
+        '星际',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
 
-      // Healthy result renders normally; no full-page error; soft banner visible
+      // Healthy source carousel renders normally; failing source shows sanitized error + per-source retry
       expect(
-        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
+        find.byKey(
+          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+        ),
         findsOneWidget,
       );
       expect(
-        find.byKey(const ValueKey('plugin_hub_search_error')),
-        findsNothing,
-      );
-      expect(
-        find.byKey(const ValueKey('partial_search_failure_banner')),
-        findsOneWidget,
-      );
-      expect(find.text('部分扩展暂不可用'), findsOneWidget);
-
-      // Dismiss hides the banner without losing healthy hits
-      await tester.tap(find.byKey(const ValueKey('partial_search_dismiss_btn')));
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('partial_search_failure_banner')),
-        findsNothing,
-      );
-      expect(
-        find.byKey(const ValueKey('plugin_search_hit_::mock_vod_demo::bbb_demo')),
+        find.byKey(
+          const ValueKey('global_search_source_retry_local://custom::flaky_local'),
+        ),
         findsOneWidget,
       );
 
-      // Trigger search again -> banner returns -> retry after source recovers
-      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('partial_search_failure_banner')),
-        findsOneWidget,
-      );
-
+      // Retry single failed source after recovery without affecting healthy source
       failSecondary = false;
-      await tester.tap(find.byKey(const ValueKey('partial_search_retry_btn')));
+      await tester.tap(
+        find.byKey(
+          const ValueKey('global_search_source_retry_local://custom::flaky_local'),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('partial_search_failure_banner')),
+        find.byKey(
+          const ValueKey('global_search_source_retry_local://custom::flaky_local'),
+        ),
         findsNothing,
       );
       expect(
-        find.byKey(const ValueKey('plugin_search_hit_local://custom::flaky_local::remote_99')),
+        find.byKey(
+          const ValueKey(
+            'global_search_card_local://custom::flaky_local::remote_99',
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(
+          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+        ),
         findsOneWidget,
       );
     });

@@ -199,9 +199,13 @@ class _HomeHubPageState extends State<HomeHubPage> {
     if (widget.pluginHub != null) {
       _pluginHub = widget.pluginHub!;
     } else {
+      final localComic = widget.syncSession.localComic;
       _ownedPluginHub = PluginHubController(
         repositoryService: widget.pluginRepositoryService ??
             widget.syncSession.pluginRepository,
+        onClearSourceCache: localComic == null
+            ? null
+            : (plugin) => localComic.clearSourceCache(plugin.repoUrl, plugin.id),
       );
       _pluginHub = _ownedPluginHub!;
       unawaited(_pluginHub.loadSavedRepositories());
@@ -597,9 +601,23 @@ class _HomeHubPageState extends State<HomeHubPage> {
     PluginManifest plugin,
     MediaSearchItem item,
   ) async {
+    if (!_pluginHub.isPluginInstalled(plugin) ||
+        !_pluginHub.isPluginEnabled(plugin) ||
+        !_pluginHub.isVisible(plugin)) {
+      return;
+    }
+    final startCatalogRev = _pluginHub.catalogRevision;
+    final startVisibilityRev = _pluginHub.visibilityRevision;
     try {
       final detail = await _pluginHub.getDetail(plugin, item.mediaId);
-      if (!mounted) return;
+      if (!mounted ||
+          startCatalogRev != _pluginHub.catalogRevision ||
+          startVisibilityRev != _pluginHub.visibilityRevision ||
+          !_pluginHub.isPluginInstalled(plugin) ||
+          !_pluginHub.isPluginEnabled(plugin) ||
+          !_pluginHub.isVisible(plugin)) {
+        return;
+      }
       if (detail.lines.isEmpty || detail.lines.first.episodes.isEmpty) {
         _showSnack('该影片暂无可播线路或剧集');
         return;

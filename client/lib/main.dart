@@ -22,6 +22,7 @@ import 'core/sync/space_api_client.dart';
 import 'core/sync/space_credentials_store.dart';
 import 'core/sync/sync_session_controller.dart';
 import 'features/home/home_hub_page.dart';
+import 'features/home/widgets/solo_hero_section.dart';
 import 'features/plugins/plugin_hub_controller.dart';
 import 'theme/cadence_theme.dart';
 import 'theme/material_compat.dart';
@@ -32,7 +33,10 @@ void main() {
   runApp(const ProviderScope(child: CadenceApp()));
 }
 
-PluginHubController createPluginHub(PluginRepositoryService repository) {
+PluginHubController createPluginHub(
+  PluginRepositoryService repository, {
+  LocalComicController? localComic,
+}) {
   Future<T> withRuntime<T>(
     PluginManifest plugin,
     Future<T> Function(JsPluginRuntime) operation,
@@ -82,6 +86,12 @@ PluginHubController createPluginHub(PluginRepositoryService repository) {
     ),
     onApplyUpdates: (update) =>
         repository.updatePlugin(update.latest.id, repoUrl: update.repoUrl),
+    onApplyUpdatesWithCancel: (update, {cancelToken}) =>
+        repository.updatePlugin(
+      update.latest.id,
+      repoUrl: update.repoUrl,
+      cancelToken: cancelToken,
+    ),
     onGetDetail: (plugin, mediaId) =>
         withRuntime(plugin, (runtime) => runtime.getDetail(mediaId)),
     onResolveStream: repository.resolve,
@@ -95,16 +105,39 @@ PluginHubController createPluginHub(PluginRepositoryService repository) {
       repoUrl: plugin.repoUrl,
       pluginId: plugin.id,
     ),
-    onBrowsePopular: (plugin, {int page = 1}) => repository.browsePopular(
+    onBrowsePopular: (plugin, {int page = 1, cancelToken}) =>
+        repository.browsePopular(
       repoUrl: plugin.repoUrl,
       pluginId: plugin.id,
       page: page,
+      cancelToken: cancelToken,
     ),
-    onBrowseLatest: (plugin, {int page = 1}) => repository.browseLatest(
+    onBrowseLatest: (plugin, {int page = 1, cancelToken}) =>
+        repository.browseLatest(
       repoUrl: plugin.repoUrl,
       pluginId: plugin.id,
       page: page,
+      cancelToken: cancelToken,
     ),
+    onSearchPluginPage: (plugin, keyword, {int page = 1, cancelToken}) async {
+      if (PluginHubController.isBuiltInPlugin(plugin)) {
+        return MediaPageResult(
+          items: page == 1 ? LocalCatalogItem.searchBuiltIn(keyword) : const [],
+          hasNextPage: false,
+        );
+      }
+      return repository.searchPluginPage(
+        repoUrl: plugin.repoUrl,
+        pluginId: plugin.id,
+        keyword: keyword,
+        page: page,
+        cancelToken: cancelToken,
+      );
+    },
+    onListRepoMetadata: repository.listRepositoryMetadata,
+    onClearSourceCache: localComic == null
+        ? null
+        : (plugin) => localComic.clearSourceCache(plugin.repoUrl, plugin.id),
   );
 }
 
@@ -150,8 +183,8 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
     unawaited(_videoPreferences.load());
     unawaited(_roomPreferences.load());
     _pluginRepository = PluginRepositoryService();
-    _pluginHub = createPluginHub(_pluginRepository);
     _localComic = createLocalComic(_pluginRepository);
+    _pluginHub = createPluginHub(_pluginRepository, localComic: _localComic);
     _comicHub = createComicHub(_pluginRepository, _localComic);
     unawaited(_initializeLibrary());
 

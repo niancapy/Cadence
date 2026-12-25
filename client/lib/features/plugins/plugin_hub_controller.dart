@@ -9,6 +9,7 @@ import '../../core/plugin/js_plugin_runtime.dart';
 import '../../core/plugin/plugin_http.dart';
 import '../../core/plugin/plugin_models.dart';
 import '../../core/plugin/plugin_repository_service.dart';
+import '../../core/plugin/source_preferences.dart';
 import '../../core/protocol/ws_models.dart';
 import '../home/widgets/solo_hero_section.dart';
 
@@ -261,6 +262,10 @@ typedef PluginUpdateCheckBridge = Future<PluginUpdateCheckResult> Function(
 typedef PluginUpdateApplyBridge = Future<PluginManifest> Function(
   PluginUpdateItem update,
 );
+typedef PluginUpdateApplyCancelBridge = Future<PluginManifest> Function(
+  PluginUpdateItem update, {
+  CancelToken? cancelToken,
+});
 typedef LocalPluginImportBridge = Future<PluginManifest> Function({
   required String id,
   required String name,
@@ -287,7 +292,18 @@ typedef PluginUninstallBridge = Future<void> Function(PluginManifest plugin);
 typedef PluginBrowsePageBridge = Future<MediaPageResult> Function(
   PluginManifest plugin, {
   int page,
+  CancelToken? cancelToken,
 });
+typedef PluginSearchPageBridge = Future<MediaPageResult> Function(
+  PluginManifest plugin,
+  String keyword, {
+  int page,
+  CancelToken? cancelToken,
+});
+typedef PluginClearSourceCacheBridge = Future<void> Function(
+  PluginManifest plugin,
+);
+typedef RepoMetadataListBridge = Future<List<RepoMetadata>> Function();
 
 /// Feature-layer coordinator bridging `PluginRepositoryService`, built-in
 /// offline demo catalog, UI search/detail panels, local script imports,
@@ -297,6 +313,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   static const String _disabledPluginsStorageKey =
       'cadence_disabled_plugins_v1';
   static const String _localPluginsStorageKey = 'cadence_local_plugins_v1';
+  static const String _repoMetaStorageKey = 'cadence_repo_meta_v1';
 
   /// Canonical namespace for user-imported standalone JS scripts, aligned with
   /// the core plugin runtime convention.
@@ -312,6 +329,8 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
 
   PluginRepositoryService? _repositoryService;
   bool _ownsRepositoryService = false;
+  final SourcePreferencesController _sourcePreferences;
+  final bool _ownsSourcePreferences;
   final Dio? _readOnlyDio;
   final Future<SharedPreferences> Function() _prefsProvider;
   final ValueNotifier<MediaResolveState> resolveState =
@@ -321,9 +340,11 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   final RepoUnsubscribeBridge? onUnsubscribeRepo;
   final PluginUpdateCheckBridge? onCheckUpdates;
   final PluginUpdateApplyBridge? onApplyUpdates;
+  final PluginUpdateApplyCancelBridge? onApplyUpdatesWithCancel;
   final LocalPluginImportBridge? onImportLocalPlugin;
   final LocalPluginRemoveBridge? onRemoveLocalPlugin;
   final PluginSearchBridge? onSearchPlugin;
+  final PluginSearchPageBridge? onSearchPluginPage;
   final PluginDetailBridge? onGetDetail;
   final PluginResolveBridge? onResolveStream;
   final PluginCatalogListBridge? onListCatalogPlugins;
@@ -332,9 +353,14 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   final PluginUninstallBridge? onUninstallPlugin;
   final PluginBrowsePageBridge? onBrowsePopular;
   final PluginBrowsePageBridge? onBrowseLatest;
+  final PluginClearSourceCacheBridge? onClearSourceCache;
+  final RepoMetadataListBridge? onListRepoMetadata;
 
   List<SubscribedRepoRecord> _repositories = const [];
   List<LocalPluginRecord> _localPlugins = const [];
+  final Map<String, RepoMetadata> _repoMetadata = <String, RepoMetadata>{};
+  final Map<String, ExtensionActionState> _actionStates =
+      <String, ExtensionActionState>{};
   final Set<String> _disabledPlugins = <String>{};
   final Set<String> _verifiedRemotePlugins = <String>{};
   final Map<String, PluginManifest> _installedRemotePlugins =
@@ -345,8 +371,12 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   final _subscribing = <String>{};
   bool _checkingUpdates = false;
   bool _applyingUpdates = false;
+  bool _batchUpdateCancelled = false;
+  CancelToken? _batchUpdateCancelToken;
   bool _loaded = false;
   int _catalogRevision = 0;
+  int _visibilityRevision = 0;
+  int _lastServiceVisibilityRevision = 0;
   StreamSubscription<PluginManifest>? _roomInstalls;
   StreamSubscription<PluginEnablementChange>? _enablementChanges;
   bool _showNsfw = false;
@@ -358,15 +388,18 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
 
   PluginHubController({
     PluginRepositoryService? repositoryService,
+    SourcePreferencesController? sourcePreferences,
     Dio? readOnlyHttpClient,
     Future<SharedPreferences> Function()? prefsProvider,
     this.onPluginToggle,
     this.onUnsubscribeRepo,
     this.onCheckUpdates,
     this.onApplyUpdates,
+    this.onApplyUpdatesWithCancel,
     this.onImportLocalPlugin,
     this.onRemoveLocalPlugin,
     this.onSearchPlugin,
+    this.onSearchPluginPage,
     this.onGetDetail,
     this.onResolveStream,
     this.onListCatalogPlugins,
@@ -375,15 +408,43 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     this.onUninstallPlugin,
     this.onBrowsePopular,
     this.onBrowseLatest,
+    this.onClearSourceCache,
+    this.onListRepoMetadata,
   })  : _repositoryService = repositoryService,
         _readOnlyDio = readOnlyHttpClient,
-        _prefsProvider = prefsProvider ?? SharedPreferences.getInstance {
+        _prefsProvider = prefsProvider ?? SharedPreferences.getInstance,
+        _ownsSourcePreferences = sourcePreferences == null,
+        _sourcePreferences = sourcePreferences ??
+            SourcePreferencesController(
+              prefsProvider: prefsProvider ?? SharedPreferences.getInstance,
+            ) {
+    _sourcePreferences.addListener(_onSourcePreferencesChanged);
     if (repositoryService != null) _listenToRepository(repositoryService);
   }
 
+  void _onSourcePreferencesChanged() {
+    notifyListeners();
+  }
+
   void _listenToRepository(PluginRepositoryService service) {
+    _lastServiceVisibilityRevision = service.visibilityRevision;
+    service.addListener(_onRepositoryServiceChanged);
     _roomInstalls = service.roomInstalls.listen(_onRoomInstall);
     _enablementChanges = service.enablementChanges.listen(_onEnablementChange);
+  }
+
+  void _onRepositoryServiceChanged() {
+    final service = _repositoryService;
+    if (service == null) return;
+    if (service.visibilityRevision != _lastServiceVisibilityRevision) {
+      _lastServiceVisibilityRevision = service.visibilityRevision;
+      _showNsfw = service.showNsfw;
+      if (!service.showNsfw) {
+        unawaited(_clearAdultLastUsed());
+      }
+      _bumpCatalogRevision();
+      notifyListeners();
+    }
   }
 
   void _onEnablementChange(PluginEnablementChange change) {
@@ -417,6 +478,8 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     return created;
   }
 
+  SourcePreferencesController get sourcePreferences => _sourcePreferences;
+
   List<SubscribedRepoRecord> get repositories =>
       List.unmodifiable(_repositories);
 
@@ -425,6 +488,8 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   List<PluginUpdateItem> get availableUpdates =>
       List.unmodifiable(_availableUpdates.where((u) =>
           isVisible(u.latest) && (u.current == null || isVisible(u.current!))));
+
+  int get pendingUpdateCount => availableUpdates.length;
 
   bool get hasAvailableUpdates => availableUpdates.isNotEmpty;
 
@@ -440,18 +505,155 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   @override
   int get catalogRevision => _catalogRevision;
 
+  int get visibilityRevision =>
+      _visibilityRevision + (_repositoryService?.visibilityRevision ?? 0);
+
   bool get showNsfw => _repositoryService?.showNsfw ?? _showNsfw;
 
   set showNsfw(bool value) {
     if (showNsfw == value) return;
     _showNsfw = value;
-    _repositoryService?.showNsfw = value;
+    _visibilityRevision++;
+    final service = _repositoryService;
+    if (service != null) {
+      service.showNsfw = value;
+      _lastServiceVisibilityRevision = service.visibilityRevision;
+    }
+    if (!value) {
+      unawaited(_clearAdultLastUsed());
+    }
     _bumpCatalogRevision();
     notifyListeners();
   }
 
-  bool isVisible(PluginManifest plugin) =>
-      showNsfw || (!plugin.nsfw && plugin.contentWarning != 'nsfw');
+  static bool _isAdultManifest(PluginManifest plugin) =>
+      plugin.nsfw || plugin.contentWarning == 'nsfw';
+
+  bool isVisible(PluginManifest plugin) => showNsfw || !_isAdultManifest(plugin);
+
+  Future<void> _clearAdultLastUsed() => _sourcePreferences.clearLastUsedIf(
+        (record) {
+          final match = allPlugins
+              .where((p) =>
+                  p.repoUrl == record.repoUrl && p.id == record.pluginId)
+              .firstOrNull;
+          return match != null && _isAdultManifest(match);
+        },
+      );
+
+  RepoMetadata metadataForRepo(String repoUrl) {
+    final stored = _repoMetadata[repoUrl];
+    final record =
+        _repositories.where((r) => r.repoUrl == repoUrl).firstOrNull;
+    final visibleCount = record == null
+        ? (stored?.pluginCount ?? 0)
+        : record.plugins.where(isVisible).length;
+    if (stored != null) {
+      return stored.copyWith(pluginCount: visibleCount);
+    }
+    return RepoMetadata(
+      repoUrl: repoUrl,
+      schemaVersion: record != null && isV2Repository(record) ? 2 : 1,
+      pluginCount: visibleCount,
+      lastRefreshedAtMs: record?.subscribedAtMs ?? 0,
+    );
+  }
+
+  ExtensionActionState actionStateFor(PluginManifest plugin) =>
+      _actionStates[pluginKey(plugin.repoUrl, plugin.id)] ??
+      ExtensionActionState.idle;
+
+  bool isPluginPinned(PluginManifest plugin) =>
+      isVisible(plugin) &&
+      _sourcePreferences.isPinned(plugin.repoUrl, plugin.id);
+
+  PluginManifest? get lastUsedVisibleSource {
+    final record = _sourcePreferences.lastUsedSource;
+    if (record == null) return null;
+    for (final plugin in installedPlugins) {
+      if (plugin.repoUrl == record.repoUrl && plugin.id == record.pluginId) {
+        if (isPluginInstalled(plugin) &&
+            isPluginEnabled(plugin) &&
+            isVisible(plugin)) {
+          return plugin;
+        }
+        return null;
+      }
+    }
+    return null;
+  }
+
+  Future<void> togglePluginPin(PluginManifest plugin) async {
+    if (!isVisible(plugin)) return;
+    await _sourcePreferences.togglePin(plugin.repoUrl, plugin.id);
+  }
+
+  Future<void> recordSourceUsed(PluginManifest plugin) async {
+    if (!isVisible(plugin) ||
+        !isPluginInstalled(plugin) ||
+        !isPluginEnabled(plugin)) {
+      return;
+    }
+    await _sourcePreferences.recordLastUsed(plugin.repoUrl, plugin.id);
+  }
+
+  Future<void> clearSourceCache(PluginManifest plugin) async {
+    if (onClearSourceCache == null) return;
+    await onClearSourceCache!(plugin);
+  }
+
+  String buildSanitizedDiagnostics(PluginManifest plugin) {
+    final normalizedLang = ExtensionLanguageCatalog.normalizeTag(plugin.lang);
+    final langLabel = ExtensionLanguageCatalog.displayName(normalizedLang);
+    final repoLine = isBuiltInPlugin(plugin)
+        ? '内置演示源'
+        : isLocalPlugin(plugin)
+            ? '本地自定义脚本'
+            : () {
+                final meta = metadataForRepo(plugin.repoUrl);
+                final host = Uri.tryParse(plugin.repoUrl)?.host ?? '';
+                return host.isEmpty || host == meta.displayName
+                    ? meta.displayName
+                    : '${meta.displayName} ($host)';
+              }();
+    final statusParts = <String>[
+      isPluginInstalled(plugin) ? '已安装' : '未安装',
+      isPluginEnabled(plugin) ? '已启用' : '已停用',
+      if (isPluginPinned(plugin)) '已置顶',
+    ];
+    final lines = <String>[
+      '扩展名称：${plugin.name}',
+      '扩展 ID：${plugin.id}',
+      '版本：v${plugin.version} (Spec v${plugin.schemaVersion})',
+      '类型：${plugin.type == 'comic' ? '漫画' : '影视'}',
+      '语言：$langLabel ($normalizedLang)',
+      '分级：${_isAdultManifest(plugin) ? 'nsfw' : plugin.contentWarning}',
+      '所属仓库：$repoLine',
+      '状态：${statusParts.join(' / ')}',
+      '能力：${plugin.capabilities.join(', ')}',
+      'SHA-256：${plugin.sha256.isEmpty ? '无' : plugin.sha256}',
+    ];
+    final origin = plugin.origin;
+    if (origin != null) {
+      final safeFields = <String>[];
+      for (final key in const ['provider', 'pkg', 'theme']) {
+        final v = origin[key];
+        if (v is String && v.trim().isNotEmpty && !v.contains('://')) {
+          safeFields.add('$key=${v.trim()}');
+        }
+      }
+      final commit = origin['commit'];
+      if (commit is String && commit.trim().isNotEmpty) {
+        final shortCommit =
+            commit.trim().length > 8 ? commit.trim().substring(0, 8) : commit.trim();
+        safeFields.add('commit=$shortCommit');
+      }
+      if (safeFields.isNotEmpty) {
+        lines.add('溯源：${safeFields.join(', ')}');
+      }
+    }
+    return lines.join('\n');
+  }
 
   bool get hasCorruptedLocalPluginsStorage => _localPluginsStorageCorrupted;
 
@@ -533,24 +735,47 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       isVisible(manifest) && !_disabledPlugins.contains(_toggleKey(manifest));
 
   PluginManifest? installedManifestFor(PluginManifest manifest) {
-    if (isBuiltInPlugin(manifest) || isLocalPlugin(manifest)) {
-      return manifest;
+    if (isBuiltInPlugin(manifest)) {
+      return builtInDemoManifest;
+    }
+    if (isLocalPlugin(manifest)) {
+      return _localPlugins
+          .where((item) => item.manifest.id == manifest.id)
+          .firstOrNull
+          ?.manifest;
     }
     if (manifest.schemaVersion != 2) {
-      return manifest;
+      for (final repo in _repositories) {
+        if (repo.repoUrl != manifest.repoUrl) continue;
+        final match = repo.plugins
+            .where((p) => p.id == manifest.id && p.schemaVersion != 2)
+            .firstOrNull;
+        if (match != null) return match;
+      }
+      return null;
     }
     return _installedRemotePlugins[pluginKey(manifest.repoUrl, manifest.id)];
   }
 
   bool isPluginInstalled(PluginManifest manifest) {
-    if (isBuiltInPlugin(manifest) || isLocalPlugin(manifest)) {
+    if (isBuiltInPlugin(manifest)) {
       return true;
+    }
+    if (isLocalPlugin(manifest)) {
+      return _localPlugins.any((item) => item.manifest.id == manifest.id);
     }
     final key = pluginKey(manifest.repoUrl, manifest.id);
     if (manifest.schemaVersion == 2) {
       return _installedRemotePlugins.containsKey(key);
     }
-    return _verifiedRemotePlugins.contains(key);
+    if (_verifiedRemotePlugins.contains(key)) {
+      return true;
+    }
+    return _repositories.any(
+      (repo) =>
+          repo.repoUrl == manifest.repoUrl &&
+          repo.plugins.any((p) => p.id == manifest.id && p.schemaVersion != 2),
+    );
   }
 
   void _bumpCatalogRevision() {
@@ -635,10 +860,14 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       _disabledPlugins.addAll(rawDisabled);
     }
 
+    _loadStoredRepoMetadata(prefs);
+    await _sourcePreferences.load();
+
     if (_repositoryService != null ||
         _repositories.isNotEmpty ||
         onListCatalogPlugins != null ||
-        onListInstalledPlugins != null) {
+        onListInstalledPlugins != null ||
+        onListRepoMetadata != null) {
       final before = jsonEncode(_repositories);
       String localManifests() =>
           jsonEncode(_localPlugins.map((p) => p.manifest.toJson()).toList());
@@ -666,9 +895,94 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
         _localPluginsStorageError = formatPluginError(error);
       }
     }
+    if (!showNsfw) {
+      await _clearAdultLastUsed();
+    }
     _loaded = true;
     _bumpCatalogRevision();
     notifyListeners();
+  }
+
+  void _loadStoredRepoMetadata(SharedPreferences prefs) {
+    _repoMetadata.clear();
+    final raw = prefs.getString(_repoMetaStorageKey);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      for (final entry in decoded.entries) {
+        if (entry.key is! String || entry.value is! Map) continue;
+        final repoUrl = entry.key as String;
+        final meta = RepoMetadata.fromJson(
+          Map<String, dynamic>.from(entry.value as Map),
+          repoUrl: repoUrl,
+        );
+        _repoMetadata[repoUrl] = meta;
+      }
+    } catch (_) {
+      _repoMetadata.clear();
+    }
+  }
+
+  Future<void> _persistRepoMetadata() async {
+    try {
+      final prefs = await _prefsProvider();
+      final payload = <String, dynamic>{
+        for (final entry in _repoMetadata.entries)
+          entry.key: entry.value.toJson(),
+      };
+      await prefs.setString(_repoMetaStorageKey, jsonEncode(payload));
+    } catch (_) {
+      // Non-authoritative metadata cache; never block core authorization writes.
+    }
+  }
+
+  Future<void> _syncRepoMetadataFromCore({String? onlyRepoUrl}) async {
+    final List<RepoMetadata> fetched;
+    try {
+      if (onListRepoMetadata != null) {
+        fetched = await onListRepoMetadata!();
+      } else if (_repositoryService != null) {
+        if (onlyRepoUrl != null) {
+          final single = await repositoryService.repositoryMetadata(onlyRepoUrl);
+          fetched = single == null ? const [] : [single];
+        } else {
+          fetched = await repositoryService.listRepositoryMetadata();
+        }
+      } else {
+        fetched = const [];
+      }
+    } catch (_) {
+      return;
+    }
+
+    var changed = false;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final meta in fetched) {
+      if (onlyRepoUrl != null && meta.repoUrl != onlyRepoUrl) continue;
+      final existing = _repoMetadata[meta.repoUrl];
+      final refreshedAt = meta.lastRefreshedAtMs > 0
+          ? meta.lastRefreshedAtMs
+          : (existing?.lastRefreshedAtMs ??
+              (onlyRepoUrl != null ? now : 0));
+      final merged = meta.copyWith(
+        lastRefreshedAtMs: refreshedAt,
+        clearSyncError: onlyRepoUrl != null,
+      );
+      _repoMetadata[meta.repoUrl] = merged;
+      changed = true;
+    }
+
+    if (onlyRepoUrl == null) {
+      final activeUrls = {for (final repo in _repositories) repo.repoUrl};
+      final beforeLen = _repoMetadata.length;
+      _repoMetadata.removeWhere((url, _) => !activeUrls.contains(url));
+      if (_repoMetadata.length != beforeLen) changed = true;
+    }
+
+    if (changed) {
+      await _persistRepoMetadata();
+    }
   }
 
   Future<void> _syncInstalledFromCore() async {
@@ -764,6 +1078,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       ];
     }
     await _syncEnablement(allPlugins);
+    await _syncRepoMetadataFromCore();
     _availableUpdates = _availableUpdates
         .where((item) =>
             isPluginEnabled(item.latest) &&
@@ -1150,6 +1465,9 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     _disabledPlugins.remove(
       pluginKey(target.manifest.repoUrl, target.manifest.id),
     );
+    _actionStates.remove(
+      pluginKey(target.manifest.repoUrl, target.manifest.id),
+    );
     try {
       await _persistLocalPlugins();
       await _persistDisabledPlugins();
@@ -1163,6 +1481,12 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       throw PluginHubException(formatPluginError(e));
     }
 
+    unawaited(
+      _sourcePreferences.removeBySource(
+        target.manifest.repoUrl,
+        target.manifest.id,
+      ),
+    );
     _bumpCatalogRevision();
     notifyListeners();
   }
@@ -1209,6 +1533,22 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       await _syncEnablement(manifests);
       await _persistRepositories();
       if (!_repositories.contains(record)) throw RepositoryNotSubscribedError();
+      await _syncRepoMetadataFromCore(onlyRepoUrl: normalizedUrl);
+      if (!_repoMetadata.containsKey(normalizedUrl)) {
+        _repoMetadata[normalizedUrl] = RepoMetadata(
+          repoUrl: normalizedUrl,
+          schemaVersion: isV2Repository(record) ? 2 : 1,
+          pluginCount: manifests.where(isVisible).length,
+          lastRefreshedAtMs: record.subscribedAtMs,
+        );
+        await _persistRepoMetadata();
+      } else {
+        _repoMetadata[normalizedUrl] = _repoMetadata[normalizedUrl]!.copyWith(
+          lastRefreshedAtMs: record.subscribedAtMs,
+          clearSyncError: true,
+        );
+        await _persistRepoMetadata();
+      }
       return manifests;
     } catch (e) {
       // Revoking a refresh would also delete the existing script cache.
@@ -1219,6 +1559,11 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
         } finally {
           _repositories = _repositories.where((item) => item != record).toList();
         }
+      } else if (!isNew && _repositories.any((r) => r.repoUrl == normalizedUrl)) {
+        final msg = e is PluginHubException ? e.message : formatPluginError(e);
+        _repoMetadata[normalizedUrl] = metadataForRepo(normalizedUrl).copyWith(
+          lastSyncError: msg,
+        );
       }
       if (e is PluginHubException) rethrow;
       throw PluginHubException(formatPluginError(e));
@@ -1255,6 +1600,8 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     _verifiedRemotePlugins.removeWhere((k) => k.startsWith('$repoUrl::'));
     _installedRemotePlugins.removeWhere((k, _) => k.startsWith('$repoUrl::'));
     _disabledPlugins.removeWhere((k) => k.startsWith('$repoUrl::'));
+    _actionStates.removeWhere((k, _) => k.startsWith('$repoUrl::'));
+    _repoMetadata.remove(repoUrl);
     _availableUpdates =
         _availableUpdates.where((item) => item.repoUrl != repoUrl).toList();
     try {
@@ -1264,6 +1611,8 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       await _catalogWriteFailed(e);
     }
 
+    unawaited(_sourcePreferences.removeByRepo(repoUrl));
+    unawaited(_persistRepoMetadata());
     _bumpCatalogRevision();
     notifyListeners();
     if (cleanupError != null) {
@@ -1272,17 +1621,60 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     }
   }
 
+  /// Refreshes all subscribed repositories sequentially without downloading
+  /// any extension scripts (Spec v2 lazy install invariant). A single failing
+  /// repository never blocks refreshing the remaining ones.
+  Future<({int succeeded, List<String> failedRepos})>
+      refreshAllRepositories() async {
+    _requireHealthyRepos();
+    final urls = [for (final repo in _repositories) repo.repoUrl];
+    var succeeded = 0;
+    final failedRepos = <String>[];
+    for (final url in urls) {
+      if (!_repositories.any((r) => r.repoUrl == url)) continue;
+      try {
+        await subscribeRepository(url);
+        succeeded++;
+      } catch (e) {
+        failedRepos.add(url);
+        final msg = e is PluginHubException ? e.message : formatPluginError(e);
+        if (_repositories.any((r) => r.repoUrl == url)) {
+          _repoMetadata[url] = metadataForRepo(url).copyWith(
+            lastSyncError: msg,
+          );
+          notifyListeners();
+        }
+      }
+    }
+    return (succeeded: succeeded, failedRepos: failedRepos);
+  }
+
   /// Explicitly installs a subscribed Spec v2 (or v1) extension on demand,
   /// verifying integrity via core `PluginRepositoryService.installPlugin`.
   /// Never writes dirty state on SHA-256 or manifest validation failure.
   Future<PluginManifest> installPlugin(PluginManifest plugin) async {
-    if (isBuiltInPlugin(plugin) || isLocalPlugin(plugin)) {
+    if (isBuiltInPlugin(plugin)) {
       return plugin;
+    }
+    if (isLocalPlugin(plugin)) {
+      final existing = installedManifestFor(plugin);
+      if (existing == null) {
+        throw const PluginHubException('该本地扩展已被移除，无法安装');
+      }
+      return existing;
+    }
+    if (!isVisible(plugin)) {
+      throw const PluginHubException('当前已隐藏成人内容，无法安装该扩展');
     }
     final key = pluginKey(plugin.repoUrl, plugin.id);
     if (!_installingPluginKeys.add(key)) {
       throw const PluginHubException('该扩展正在安装中，请稍候');
     }
+    final startVisibility = visibilityRevision;
+    final isAdult = _isAdultManifest(plugin);
+    _actionStates[key] = const ExtensionActionState(
+      phase: ExtensionActionPhase.downloading,
+    );
     notifyListeners();
     try {
       final installed = onInstallPlugin != null
@@ -1291,15 +1683,41 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
               repoUrl: plugin.repoUrl,
               pluginId: plugin.id,
             );
+      final installedAdult = isAdult || _isAdultManifest(installed);
+      if (installedAdult &&
+          (!isVisible(installed) || visibilityRevision != startVisibility)) {
+        try {
+          if (onUninstallPlugin != null) {
+            await onUninstallPlugin!(installed);
+          } else if (_repositoryService != null) {
+            await repositoryService.uninstallPlugin(
+              repoUrl: installed.repoUrl,
+              pluginId: installed.id,
+            );
+          }
+        } catch (_) {}
+        _actionStates[key] = ExtensionActionState.idle;
+        throw const PluginHubException('安装期间成人内容开关已变更，操作已取消');
+      }
       _installedRemotePlugins[key] = installed;
       _verifiedRemotePlugins.add(key);
+      _actionStates[key] = const ExtensionActionState(
+        phase: ExtensionActionPhase.succeeded,
+      );
       if (_repositoryService != null) await _readEnablement(installed);
       _bumpCatalogRevision();
       notifyListeners();
       return installed;
     } catch (e) {
+      final msg = e is PluginHubException ? e.message : formatPluginError(e);
+      if (_actionStates[key] != ExtensionActionState.idle) {
+        _actionStates[key] = ExtensionActionState(
+          phase: ExtensionActionPhase.failed,
+          errorMessage: msg,
+        );
+      }
       if (e is PluginHubException) rethrow;
-      throw PluginHubException(formatPluginError(e));
+      throw PluginHubException(msg);
     } finally {
       _installingPluginKeys.remove(key);
       notifyListeners();
@@ -1348,12 +1766,14 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       }
       _installedRemotePlugins.remove(key);
       _verifiedRemotePlugins.remove(key);
+      _actionStates.remove(key);
       _availableUpdates = _availableUpdates
           .where((item) =>
               !(item.repoUrl == plugin.repoUrl &&
                   (item.current?.id == plugin.id ||
                       item.latest.id == plugin.id)))
           .toList();
+      unawaited(_sourcePreferences.removeBySource(plugin.repoUrl, plugin.id));
       _bumpCatalogRevision();
       notifyListeners();
       if (cleanupError != null) {
@@ -1370,7 +1790,12 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   /// Updates a single installed extension to its latest verified release.
   Future<PluginManifest> updatePlugin(PluginManifest plugin) async {
     _requireHealthyRepos();
+    if (!isVisible(plugin)) {
+      throw const PluginHubException('当前已隐藏成人内容，无法更新该扩展');
+    }
     final key = pluginKey(plugin.repoUrl, plugin.id);
+    final startVisibility = visibilityRevision;
+    final isAdult = _isAdultManifest(plugin);
     final matchingUpdate = _availableUpdates
         .where((u) =>
             u.repoUrl == plugin.repoUrl &&
@@ -1382,6 +1807,10 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
           current: installedManifestFor(plugin) ?? plugin,
           latest: plugin,
         );
+    _actionStates[key] = const ExtensionActionState(
+      phase: ExtensionActionPhase.downloading,
+    );
+    notifyListeners();
     try {
       final updated = onApplyUpdates != null
           ? await onApplyUpdates!(item)
@@ -1389,10 +1818,19 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
               plugin.id,
               repoUrl: plugin.repoUrl,
             );
+      if ((isAdult || _isAdultManifest(updated)) &&
+          (!isVisible(updated) || visibilityRevision != startVisibility)) {
+        _actionStates[key] = ExtensionActionState.idle;
+        notifyListeners();
+        throw const PluginHubException('更新期间成人内容开关已变更，操作已取消');
+      }
       if (updated.schemaVersion == 2) {
         _installedRemotePlugins[key] = updated;
         _verifiedRemotePlugins.add(key);
       }
+      _actionStates[key] = const ExtensionActionState(
+        phase: ExtensionActionPhase.succeeded,
+      );
       _availableUpdates = _availableUpdates
           .where((u) =>
               !(u.repoUrl == plugin.repoUrl && u.latest.id == plugin.id))
@@ -1411,24 +1849,37 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       notifyListeners();
       return updated;
     } on Exception catch (error) {
+      final msg =
+          error is PluginHubException ? error.message : formatPluginError(error);
+      if (_actionStates[key] != ExtensionActionState.idle) {
+        _actionStates[key] = ExtensionActionState(
+          phase: ExtensionActionPhase.failed,
+          errorMessage: msg,
+        );
+      }
       if (error is ObsoletePluginUpdateError) {
         _availableUpdates = _availableUpdates
             .where((u) =>
                 !(u.repoUrl == plugin.repoUrl && u.latest.id == plugin.id))
             .toList();
-        notifyListeners();
       }
+      notifyListeners();
       if (error is PluginHubException) rethrow;
-      throw PluginHubException(formatPluginError(error));
+      throw PluginHubException(msg);
     } on StateError catch (error) {
+      final msg = formatPluginError(error);
+      _actionStates[key] = ExtensionActionState(
+        phase: ExtensionActionPhase.failed,
+        errorMessage: msg,
+      );
       if (error is ObsoletePluginUpdateError) {
         _availableUpdates = _availableUpdates
             .where((u) =>
                 !(u.repoUrl == plugin.repoUrl && u.latest.id == plugin.id))
             .toList();
-        notifyListeners();
       }
-      throw PluginHubException(formatPluginError(error));
+      notifyListeners();
+      throw PluginHubException(msg);
     }
   }
 
@@ -1436,23 +1887,31 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   Future<MediaPageResult> browsePopular(
     PluginManifest plugin, {
     int page = 1,
+    CancelToken? cancelToken,
   }) =>
-      _browseExtension(plugin, page: page, latest: false);
+      _browseExtension(plugin, page: page, latest: false, cancelToken: cancelToken);
 
   /// Browses latest items from an installed & enabled Spec v2 extension.
   Future<MediaPageResult> browseLatest(
     PluginManifest plugin, {
     int page = 1,
+    CancelToken? cancelToken,
   }) =>
-      _browseExtension(plugin, page: page, latest: true);
+      _browseExtension(plugin, page: page, latest: true, cancelToken: cancelToken);
 
   Future<MediaPageResult> _browseExtension(
     PluginManifest plugin, {
     required int page,
     required bool latest,
+    CancelToken? cancelToken,
   }) async {
-    if (!isPluginInstalled(plugin) || !isPluginEnabled(plugin)) {
-      throw const PluginHubException('该扩展未安装或已停用，无法浏览');
+    if (cancelToken?.isCancelled == true) {
+      throw StateError('Plugin call cancelled');
+    }
+    if (!isPluginInstalled(plugin) ||
+        !isPluginEnabled(plugin) ||
+        !isVisible(plugin)) {
+      throw const PluginHubException('该扩展未安装、已停用或不可见，无法浏览');
     }
     if (latest && !plugin.supportsLatest) {
       throw const PluginHubException('该扩展不支持「最新」浏览');
@@ -1460,24 +1919,138 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     if (!latest && !plugin.supportsPopular) {
       throw const PluginHubException('该扩展不支持「热门」浏览');
     }
+    final revision = _searchRevision;
     try {
       final bridge = latest ? onBrowseLatest : onBrowsePopular;
+      final MediaPageResult result;
       if (bridge != null) {
-        return await bridge(plugin, page: page);
+        result = await bridge(plugin, page: page, cancelToken: cancelToken);
+      } else {
+        result = latest
+            ? await repositoryService.browseLatest(
+                repoUrl: plugin.repoUrl,
+                pluginId: plugin.id,
+                page: page,
+                cancelToken: cancelToken,
+              )
+            : await repositoryService.browsePopular(
+                repoUrl: plugin.repoUrl,
+                pluginId: plugin.id,
+                page: page,
+                cancelToken: cancelToken,
+              );
       }
-      return latest
-          ? await repositoryService.browseLatest(
-              repoUrl: plugin.repoUrl,
-              pluginId: plugin.id,
-              page: page,
-            )
-          : await repositoryService.browsePopular(
-              repoUrl: plugin.repoUrl,
-              pluginId: plugin.id,
-              page: page,
-            );
+      if (cancelToken?.isCancelled == true) {
+        throw StateError('Plugin call cancelled');
+      }
+      if (revision != _searchRevision ||
+          !isPluginEnabled(plugin) ||
+          !isVisible(plugin)) {
+        throw StateError('Plugin revoked');
+      }
+      return result;
     } catch (e) {
+      if (cancelToken?.isCancelled == true ||
+          (e is DioException && CancelToken.isCancel(e))) {
+        throw StateError('Plugin call cancelled');
+      }
       if (e is PluginHubException) rethrow;
+      if (e is StateError && e.message == 'Plugin revoked') rethrow;
+      throw PluginHubException(formatPluginError(e));
+    }
+  }
+
+  /// Searches a single installed & enabled plugin with pagination and
+  /// [CancelToken] propagation.
+  Future<MediaPageResult> searchPluginPage(
+    PluginManifest plugin,
+    String keyword, {
+    int page = 1,
+    CancelToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled == true) {
+      throw StateError('Plugin call cancelled');
+    }
+    if (!isPluginInstalled(plugin) ||
+        !isPluginEnabled(plugin) ||
+        !isVisible(plugin)) {
+      throw const PluginHubException('该扩展未安装、已停用或不可见，无法搜索');
+    }
+    final revision = _searchRevision;
+    final trimmed = keyword.trim();
+    try {
+      final MediaPageResult result;
+      if (onSearchPluginPage != null) {
+        result = await onSearchPluginPage!(
+          plugin,
+          trimmed,
+          page: page,
+          cancelToken: cancelToken,
+        );
+      } else if (onSearchPlugin != null) {
+        final items = await onSearchPlugin!(plugin, trimmed);
+        result = MediaPageResult(items: items, hasNextPage: false);
+      } else if (isBuiltInPlugin(plugin)) {
+        result = MediaPageResult(
+          items: page == 1 ? LocalCatalogItem.searchBuiltIn(trimmed) : const [],
+          hasNextPage: false,
+        );
+      } else if (isLocalPlugin(plugin) && onImportLocalPlugin == null) {
+        final record = _localPlugins
+            .where((item) => item.manifest.id == plugin.id)
+            .firstOrNull;
+        if (record == null) {
+          throw const PluginHubException('未找到该本地扩展脚本');
+        }
+        final runtime = JsPluginRuntime();
+        try {
+          final loaded = await runtime.loadPluginScript(
+            record.code,
+            repoUrl: localPluginRepoUrl,
+          );
+          if (loaded.id != plugin.id) {
+            throw const PluginHubException('本地脚本声明标识与已安装记录不一致，已拒绝执行');
+          }
+          if (cancelToken?.isCancelled == true) {
+            throw StateError('Plugin call cancelled');
+          }
+          if (revision != _searchRevision || !isPluginEnabled(loaded)) {
+            throw StateError('Plugin revoked');
+          }
+          result = await runtime.searchPage(
+            trimmed,
+            page: page,
+            cancelToken: cancelToken,
+          );
+        } finally {
+          runtime.dispose();
+        }
+      } else {
+        result = await repositoryService.searchPluginPage(
+          repoUrl: plugin.repoUrl,
+          pluginId: plugin.id,
+          keyword: trimmed,
+          page: page,
+          cancelToken: cancelToken,
+        );
+      }
+      if (cancelToken?.isCancelled == true) {
+        throw StateError('Plugin call cancelled');
+      }
+      if (revision != _searchRevision ||
+          !isPluginEnabled(plugin) ||
+          !isVisible(plugin)) {
+        throw StateError('Plugin revoked');
+      }
+      _markInstalled(plugin);
+      return result;
+    } catch (e) {
+      if (cancelToken?.isCancelled == true ||
+          (e is DioException && CancelToken.isCancel(e))) {
+        throw StateError('Plugin call cancelled');
+      }
+      if (e is PluginHubException) rethrow;
+      if (e is StateError && e.message == 'Plugin revoked') rethrow;
       throw PluginHubException(formatPluginError(e));
     }
   }
@@ -1499,9 +2072,18 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
         if (revision != _catalogRevision) {
           return PluginUpdateCheckResult(updates: _availableUpdates);
         }
-        _availableUpdates = List.unmodifiable(result.updates);
+        final filtered = result.updates
+            .where((u) =>
+                isVisible(u.latest) &&
+                (u.current == null || isVisible(u.current!)) &&
+                isPluginEnabled(u.latest))
+            .toList();
+        _availableUpdates = List.unmodifiable(filtered);
         notifyListeners();
-        return result;
+        return PluginUpdateCheckResult(
+          updates: filtered,
+          failedRepos: result.failedRepos,
+        );
       }
 
       if (_repositories.isEmpty) {
@@ -1538,9 +2120,11 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
             };
             for (final latest in latestManifests) {
               if (isV2 && !currentById.containsKey(latest.id)) continue;
-              if (!isPluginEnabled(latest)) continue;
+              if (!isVisible(latest) || !isPluginEnabled(latest)) continue;
               final current = currentById[latest.id];
-              if (current == null || current.version != latest.version) {
+              if (current != null && !isVisible(current)) continue;
+              if (current == null ||
+                  isNewerPluginVersion(latest.version, current.version)) {
                 foundUpdates.add(
                   PluginUpdateItem(
                     repoUrl: repo.repoUrl,
@@ -1623,77 +2207,251 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     return manifests;
   }
 
-  /// Applies pending updates discovered by [checkForUpdates] only after explicit
-  /// user confirmation.
-  Future<int> applyAvailableUpdates() async {
+  void cancelBatchUpdate() {
+    if (_applyingUpdates) {
+      _batchUpdateCancelled = true;
+      final token = _batchUpdateCancelToken;
+      if (token != null && !token.isCancelled) {
+        token.cancel('batch_update_cancelled');
+      }
+    }
+  }
+
+  /// Updates all visible pending extensions sequentially with per-item
+  /// [ExtensionActionState] transitions, re-checking visibility/NSFW and
+  /// subscription state before and after every `await`. A single failing item
+  /// rolls back cleanly without blocking the remaining updates.
+  Future<BatchUpdateResult> updateAllAvailable() async {
     _requireHealthyRepos();
-    final candidates = availableUpdates;
-    if (candidates.isEmpty || _applyingUpdates) return 0;
+    final candidates = List<PluginUpdateItem>.from(availableUpdates);
+    if (candidates.isEmpty || _applyingUpdates) {
+      return const BatchUpdateResult();
+    }
     _applyingUpdates = true;
+    _batchUpdateCancelled = false;
+    final batchCancelToken = CancelToken();
+    _batchUpdateCancelToken = batchCancelToken;
+    final startVisibility = visibilityRevision;
+    final initialRepos = {for (final repo in _repositories) repo.repoUrl};
+    final initialInstalledV2 = Set<String>.from(_installedRemotePlugins.keys);
+    for (final item in candidates) {
+      _actionStates[pluginKey(item.repoUrl, item.latest.id)] =
+          const ExtensionActionState(phase: ExtensionActionPhase.queued);
+    }
     notifyListeners();
 
-    try {
-      final apply = onApplyUpdates;
-      if (apply == null) {
-        for (final url in candidates.map((item) => item.repoUrl).toSet()) {
-          await subscribeRepository(url);
-        }
-        return candidates.length;
-      }
+    final updatedList = <PluginManifest>[];
+    final failed = <String, String>{};
+    var skippedCount = 0;
+    final appliedByKey = <String, PluginManifest>{};
+    final v1RefreshedRepos = <String>{};
 
-      final installed = <String, PluginManifest>{};
-      final completed = <PluginUpdateItem>{};
-      final failures = <String>[];
+    bool isStillAuthorized(PluginUpdateItem item, {PluginManifest? resolved}) {
+      final candidate = resolved ?? item.latest;
+      final isAdult = _isAdultManifest(item.latest) ||
+          (item.current != null && _isAdultManifest(item.current!)) ||
+          _isAdultManifest(candidate);
+      if (isAdult &&
+          (!isVisible(candidate) || visibilityRevision != startVisibility)) {
+        return false;
+      }
+      if (!isVisible(candidate) || !isPluginEnabled(candidate)) {
+        return false;
+      }
+      if (initialRepos.contains(item.repoUrl) &&
+          !_repositories.any((r) => r.repoUrl == item.repoUrl)) {
+        return false;
+      }
+      final key = pluginKey(item.repoUrl, item.latest.id);
+      if (item.latest.schemaVersion == 2 &&
+          initialInstalledV2.contains(key) &&
+          !_installedRemotePlugins.containsKey(key)) {
+        return false;
+      }
+      return true;
+    }
+
+    bool isCancellationError(Object error) {
+      if (error is DioException && CancelToken.isCancel(error)) return true;
+      if (error is StateError && error.message == 'Plugin call cancelled') {
+        return true;
+      }
+      return false;
+    }
+
+    try {
+      final applyWithCancel = onApplyUpdatesWithCancel;
+      final apply = onApplyUpdates;
       for (final item in candidates) {
         final key = pluginKey(item.repoUrl, item.latest.id);
+        if (_batchUpdateCancelled || !isStillAuthorized(item)) {
+          skippedCount++;
+          _actionStates[key] = ExtensionActionState.idle;
+          notifyListeners();
+          continue;
+        }
+
+        _actionStates[key] = const ExtensionActionState(
+          phase: ExtensionActionPhase.downloading,
+        );
+        notifyListeners();
+
         try {
-          installed[key] = await apply(item);
-          completed.add(item);
+          final PluginManifest updated;
+          if (applyWithCancel != null) {
+            updated = await applyWithCancel(
+              item,
+              cancelToken: batchCancelToken,
+            );
+          } else if (apply != null) {
+            updated = await apply(item);
+          } else if (item.latest.schemaVersion == 2 && !item.isNewPlugin) {
+            updated = await repositoryService.updatePlugin(
+              item.latest.id,
+              repoUrl: item.repoUrl,
+              cancelToken: batchCancelToken,
+            );
+          } else {
+            // V1 index updates commit via subscribeRepository (no script download
+            // for uncached video entries, keeping legacy tests compatible).
+            if (v1RefreshedRepos.add(item.repoUrl)) {
+              await subscribeRepository(item.repoUrl);
+            }
+            updated = _repositories
+                    .where((r) => r.repoUrl == item.repoUrl)
+                    .expand((r) => r.plugins)
+                    .where((p) => p.id == item.latest.id)
+                    .firstOrNull ??
+                item.latest;
+          }
+
+          if (!isStillAuthorized(item, resolved: updated)) {
+            skippedCount++;
+            _actionStates[key] = ExtensionActionState.idle;
+            notifyListeners();
+            continue;
+          }
+
+          // Commit in-memory state whenever a legitimate disk update already
+          // succeeded, even if cancelBatchUpdate() arrived right after commit,
+          // so disk and memory never tear. Remaining queued items are skipped.
+          if (updated.schemaVersion == 2) {
+            _installedRemotePlugins[key] = updated;
+            _verifiedRemotePlugins.add(key);
+          }
+          appliedByKey[key] = updated;
+          updatedList.add(updated);
+          _availableUpdates = _availableUpdates
+              .where((u) =>
+                  !(u.repoUrl == item.repoUrl && u.latest.id == item.latest.id))
+              .toList();
+          _actionStates[key] = const ExtensionActionState(
+            phase: ExtensionActionPhase.succeeded,
+          );
+          final repoChanged = _syncRepositoryPlugins((repo) => [
+                for (final plugin in repo.plugins)
+                  appliedByKey[pluginKey(repo.repoUrl, plugin.id)] ?? plugin,
+              ]);
+          if (repoChanged || updated.schemaVersion == 2) {
+            _bumpCatalogRevision();
+          }
+          notifyListeners();
         } on Exception catch (error) {
-          failures.add('${item.latest.id}：${formatPluginError(error)}');
+          if (_batchUpdateCancelled && isCancellationError(error)) {
+            skippedCount++;
+            _actionStates[key] = ExtensionActionState.idle;
+            notifyListeners();
+            continue;
+          }
+          if (!isStillAuthorized(item) &&
+              (isCancellationError(error) || error is PluginDisabledError)) {
+            skippedCount++;
+            _actionStates[key] = ExtensionActionState.idle;
+            notifyListeners();
+            continue;
+          }
+          final msg = error is PluginHubException
+              ? error.message
+              : formatPluginError(error);
+          failed[key] = msg;
+          _actionStates[key] = ExtensionActionState(
+            phase: ExtensionActionPhase.failed,
+            errorMessage: msg,
+          );
+          if (error is ObsoletePluginUpdateError) {
+            _availableUpdates = _availableUpdates
+                .where((u) => !(u.repoUrl == item.repoUrl &&
+                    u.latest.id == item.latest.id))
+                .toList();
+          }
+          notifyListeners();
         } on StateError catch (error) {
-          if (error is ObsoletePluginUpdateError) completed.add(item);
-          failures.add('${item.latest.id}：${formatPluginError(error)}');
+          if (_batchUpdateCancelled && isCancellationError(error)) {
+            skippedCount++;
+            _actionStates[key] = ExtensionActionState.idle;
+            notifyListeners();
+            continue;
+          }
+          if (!isStillAuthorized(item) &&
+              (isCancellationError(error) || error is PluginDisabledError)) {
+            skippedCount++;
+            _actionStates[key] = ExtensionActionState.idle;
+            notifyListeners();
+            continue;
+          }
+          final msg = formatPluginError(error);
+          failed[key] = msg;
+          _actionStates[key] = ExtensionActionState(
+            phase: ExtensionActionPhase.failed,
+            errorMessage: msg,
+          );
+          if (error is ObsoletePluginUpdateError) {
+            _availableUpdates = _availableUpdates
+                .where((u) => !(u.repoUrl == item.repoUrl &&
+                    u.latest.id == item.latest.id))
+                .toList();
+          }
+          notifyListeners();
         }
       }
 
-      _availableUpdates =
-          _availableUpdates.where((item) => !completed.contains(item)).toList();
-      if (installed.isNotEmpty) {
-        var v2Updated = false;
-        for (final entry in installed.entries) {
-          if (entry.value.schemaVersion == 2) {
-            _installedRemotePlugins[entry.key] = entry.value;
-            _verifiedRemotePlugins.add(entry.key);
-            v2Updated = true;
-          }
-        }
-        final repoChanged = _syncRepositoryPlugins((repo) => [
-              for (final plugin in repo.plugins)
-                installed[pluginKey(repo.repoUrl, plugin.id)] ?? plugin,
-            ]);
-        if (repoChanged || v2Updated) {
-          _bumpCatalogRevision();
-        }
-        if (repoChanged) {
+      if (appliedByKey.isNotEmpty) {
+        final hasMatchingRepo = _repositories.any((repo) => repo.plugins.any(
+            (plugin) =>
+                appliedByKey.containsKey(pluginKey(repo.repoUrl, plugin.id))));
+        if (hasMatchingRepo && v1RefreshedRepos.isEmpty) {
           await _persistRepositories();
         }
       }
-      if (failures.isNotEmpty) {
-        throw PluginHubException([
-          for (final p in installed.values) '已更新 ${p.id} 至 v${p.version}',
-          for (final failure in failures) '更新失败 $failure',
-        ].join('\n'));
-      }
-      return installed.length;
+
+      return BatchUpdateResult(
+        updated: List.unmodifiable(updatedList),
+        failed: Map.unmodifiable(failed),
+        skippedCount: skippedCount,
+      );
     } finally {
       _applyingUpdates = false;
+      _batchUpdateCancelled = false;
+      _batchUpdateCancelToken = null;
       notifyListeners();
     }
   }
 
-  (int, int) get _searchRevision =>
-      (_catalogRevision, _repositoryService?.visibilityRevision ?? 0);
+  /// Applies pending updates discovered by [checkForUpdates] only after explicit
+  /// user confirmation.
+  Future<int> applyAvailableUpdates() async {
+    final result = await updateAllAvailable();
+    if (result.hasFailures) {
+      throw PluginHubException([
+        for (final p in result.updated) '已更新 ${p.id} 至 v${p.version}',
+        for (final entry in result.failed.entries)
+          '更新失败 ${entry.key.split('::').last}：${entry.value}',
+      ].join('\n'));
+    }
+    return result.updated.length;
+  }
+
+  (int, int) get _searchRevision => (_catalogRevision, visibilityRevision);
 
   /// Searches across all enabled plugins (or a specific [onlyPlugin] if enabled)
   /// without letting a failing source abort healthy ones.
@@ -2313,6 +3071,17 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
 
   @override
   void dispose() {
+    _batchUpdateCancelled = true;
+    final batchToken = _batchUpdateCancelToken;
+    if (batchToken != null && !batchToken.isCancelled) {
+      batchToken.cancel('disposed');
+    }
+    _batchUpdateCancelToken = null;
+    _sourcePreferences.removeListener(_onSourcePreferencesChanged);
+    if (_ownsSourcePreferences) {
+      _sourcePreferences.dispose();
+    }
+    _repositoryService?.removeListener(_onRepositoryServiceChanged);
     _roomInstalls?.cancel();
     _enablementChanges?.cancel();
     if (_ownsRepositoryService) {

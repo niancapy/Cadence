@@ -28,8 +28,15 @@ MediaSearchItem item(String title) =>
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
   testWidgets(
-      'review P0-2 installed, store, browse and search respect NSFW opt-in',
+      'review P0-2 sources, extensions, details, language count, browse and search respect NSFW opt-in',
       (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
     final plugin = video('1', adult: true);
     final lateResult = Completer<List<MediaSearchItem>>();
     var calls = 0;
@@ -55,28 +62,74 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
     }
 
+    // 1. Default NSFW OFF: hidden in Sources, Global Search, Extensions, and Language Filter counts.
     expect(find.text(plugin.name), findsNothing);
-    await tap('plugin_tab_search');
+    await tap('plugin_open_lang_filter_btn');
+    expect(find.byKey(const ValueKey('language_toggle_en')), findsNothing);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+
+    await tap('plugin_open_global_search_btn');
+    await tester.enterText(
+      find.byKey(const ValueKey('plugin_hub_search_input')),
+      'query',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
     expect(find.text(plugin.name), findsNothing);
     expect(calls, 0);
-    await tap('plugin_tab_store');
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+
+    // 2. Toggle NSFW ON in Extensions -> visible in Extensions, Sources, Master-Detail & Global Search.
+    await tap('plugin_tab_extensions');
     expect(find.text(plugin.name), findsNothing);
     await tap('store_show_nsfw_toggle');
-    await tap('plugin_tab_search');
-    expect(find.byKey(ValueKey('explore_browse_chip_${repo}_${plugin.id}')),
-        findsOneWidget);
+    expect(find.text(plugin.name), findsOneWidget);
+
+    // Open desktop Master-Detail pane & record lastUsed on the adult source.
+    await tester.tap(find.text(plugin.name));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('plugin_master_detail_pane')), findsOneWidget);
+    expect(find.byKey(const ValueKey('extension_details_panel')), findsOneWidget);
+    await hub.recordSourceUsed(plugin);
+    await tester.pumpAndSettle();
+    expect(hub.lastUsedVisibleSource?.id, plugin.id);
+
+    // Run global search #1 (completes) and #2 (suspended late result).
+    await tap('plugin_open_global_search_btn');
+    await tester.enterText(
+      find.byKey(const ValueKey('plugin_hub_search_input')),
+      'first',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.text('previous'), findsOneWidget);
     expect(calls, 1);
-    await tap('plugin_source_chip_${repo}_${plugin.id}');
+
+    await tester.enterText(
+      find.byKey(const ValueKey('plugin_hub_search_input')),
+      'second',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
     expect(calls, 2);
-    await tap('plugin_tab_store');
-    await tap('store_show_nsfw_toggle');
+
+    // 3. Close NSFW while second search is suspended -> clears search, late result, lastUsed & detail pane.
+    hub.showNsfw = false;
+    await tester.pump();
     lateResult.complete([item('late result')]);
-    await tap('plugin_tab_search');
     await tester.pumpAndSettle();
     expect(find.text(plugin.name), findsNothing);
     expect(find.text('previous'), findsNothing);
     expect(find.text('late result'), findsNothing);
     expect(calls, 2);
+
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    expect(hub.lastUsedVisibleSource, isNull);
+    expect(find.byKey(const ValueKey('plugin_master_detail_pane')), findsNothing);
+    expect(find.text(plugin.name), findsNothing);
   });
 
   final plugin = video('1');
@@ -87,7 +140,7 @@ void main() {
         onListCatalogPlugins: () async => [plugin],
         onListInstalledPlugins: () async => [plugin],
         onApplyUpdates: (_) async => video('2'),
-        onBrowsePopular: (p, {int page = 1}) async => MediaPageResult(
+        onBrowsePopular: (p, {int page = 1, cancelToken}) async => MediaPageResult(
             items: [item('Version ${p.version}')], hasNextPage: false));
     addTearDown(hub.dispose);
     await hub.loadSavedRepositories();
