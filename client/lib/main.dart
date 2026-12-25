@@ -22,6 +22,7 @@ import 'core/sync/space_api_client.dart';
 import 'core/sync/space_credentials_store.dart';
 import 'core/sync/sync_session_controller.dart';
 import 'features/home/home_hub_page.dart';
+import 'features/home/widgets/solo_hero_section.dart';
 import 'features/plugins/plugin_hub_controller.dart';
 import 'theme/cadence_theme.dart';
 import 'theme/material_compat.dart';
@@ -108,14 +109,21 @@ PluginHubController createPluginHub(
       pluginId: plugin.id,
       page: page,
     ),
-    onSearchPluginPage: (plugin, keyword, {int page = 1, cancelToken}) =>
-        repository.searchPluginPage(
-      repoUrl: plugin.repoUrl,
-      pluginId: plugin.id,
-      keyword: keyword,
-      page: page,
-      cancelToken: cancelToken,
-    ),
+    onSearchPluginPage: (plugin, keyword, {int page = 1, cancelToken}) async {
+      if (PluginHubController.isBuiltInPlugin(plugin)) {
+        return MediaPageResult(
+          items: page == 1 ? LocalCatalogItem.searchBuiltIn(keyword) : const [],
+          hasNextPage: false,
+        );
+      }
+      return repository.searchPluginPage(
+        repoUrl: plugin.repoUrl,
+        pluginId: plugin.id,
+        keyword: keyword,
+        page: page,
+        cancelToken: cancelToken,
+      );
+    },
     onListRepoMetadata: repository.listRepositoryMetadata,
     onClearSourceCache: localComic == null
         ? null

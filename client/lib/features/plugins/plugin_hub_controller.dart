@@ -737,14 +737,24 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   }
 
   bool isPluginInstalled(PluginManifest manifest) {
-    if (isBuiltInPlugin(manifest) || isLocalPlugin(manifest)) {
+    if (isBuiltInPlugin(manifest)) {
       return true;
+    }
+    if (isLocalPlugin(manifest)) {
+      return _localPlugins.any((item) => item.manifest.id == manifest.id);
     }
     final key = pluginKey(manifest.repoUrl, manifest.id);
     if (manifest.schemaVersion == 2) {
       return _installedRemotePlugins.containsKey(key);
     }
-    return _verifiedRemotePlugins.contains(key);
+    if (_verifiedRemotePlugins.contains(key)) {
+      return true;
+    }
+    return _repositories.any(
+      (repo) =>
+          repo.repoUrl == manifest.repoUrl &&
+          repo.plugins.any((p) => p.id == manifest.id && p.schemaVersion != 2),
+    );
   }
 
   void _bumpCatalogRevision() {
@@ -1870,8 +1880,10 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     if (cancelToken?.isCancelled == true) {
       throw StateError('Plugin call cancelled');
     }
-    if (!isPluginInstalled(plugin) || !isPluginEnabled(plugin)) {
-      throw const PluginHubException('该扩展未安装或已停用，无法浏览');
+    if (!isPluginInstalled(plugin) ||
+        !isPluginEnabled(plugin) ||
+        !isVisible(plugin)) {
+      throw const PluginHubException('该扩展未安装、已停用或不可见，无法浏览');
     }
     if (latest && !plugin.supportsLatest) {
       throw const PluginHubException('该扩展不支持「最新」浏览');
@@ -1903,7 +1915,9 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       if (cancelToken?.isCancelled == true) {
         throw StateError('Plugin call cancelled');
       }
-      if (revision != _searchRevision || !isPluginEnabled(plugin)) {
+      if (revision != _searchRevision ||
+          !isPluginEnabled(plugin) ||
+          !isVisible(plugin)) {
         throw StateError('Plugin revoked');
       }
       return result;
@@ -1929,8 +1943,10 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     if (cancelToken?.isCancelled == true) {
       throw StateError('Plugin call cancelled');
     }
-    if (!isPluginInstalled(plugin) || !isPluginEnabled(plugin)) {
-      throw const PluginHubException('该扩展未安装或已停用，无法搜索');
+    if (!isPluginInstalled(plugin) ||
+        !isPluginEnabled(plugin) ||
+        !isVisible(plugin)) {
+      throw const PluginHubException('该扩展未安装、已停用或不可见，无法搜索');
     }
     final revision = _searchRevision;
     final trimmed = keyword.trim();
@@ -1993,7 +2009,9 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       if (cancelToken?.isCancelled == true) {
         throw StateError('Plugin call cancelled');
       }
-      if (revision != _searchRevision || !isPluginEnabled(plugin)) {
+      if (revision != _searchRevision ||
+          !isPluginEnabled(plugin) ||
+          !isVisible(plugin)) {
         throw StateError('Plugin revoked');
       }
       _markInstalled(plugin);

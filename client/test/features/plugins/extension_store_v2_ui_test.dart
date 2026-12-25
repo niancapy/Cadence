@@ -348,11 +348,15 @@ void main() {
       );
       expect(builtTiles.evaluate().length, lessThan(40));
 
-      // Default hides the 2 NSFW entries -> 258 / 260
-      expect(find.text('258 / 260'), findsOneWidget);
+      // Default hides the 2 NSFW entries (denominator strictly excludes hidden NSFW!)
+      // and applies default common languages {zh, all, en, ja}, hiding the 1 'ko' entry.
+      // 258 visible v2 + 1 built-in demo = 259 total visible; 257 matched v2 + 1 built-in = 258.
+      expect(find.byKey(const ValueKey('store_filtered_count')), findsOneWidget);
+      expect(find.text('258 / 259'), findsOneWidget);
       expect(find.text('成人限定漫画'), findsNothing);
+      expect(find.text('韩漫精选'), findsNothing);
 
-      // Chinese sources are prioritized at the top of the list
+      // Chinese sources are prioritized at the top of the available catalog
       expect(find.text('漫画屋中文站'), findsOneWidget);
       expect(find.text('繁中漫画精选'), findsOneWidget);
       expect(find.text('极光中文影视'), findsOneWidget);
@@ -360,67 +364,75 @@ void main() {
       expect(find.textContaining('片源'), findsNothing);
       expect(find.textContaining('同看'), findsNothing);
 
-      // Language filter: 中文 -> matches zh, zh-Hans, zh-Hant (3 safe items)
-      await tester.tap(find.byKey(const ValueKey('store_lang_filter_zh')));
+      // Persistent multi-select Language Filter: 仅中文 -> shows zh, zh-Hans, zh-Hant (3 safe v2 + 1 built-in installed)
+      await tester.tap(find.byKey(const ValueKey('store_lang_filter_sheet_btn')));
       await tester.pumpAndSettle();
-      expect(find.text('3 / 260'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('language_preset_zh_only')));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(find.text('4 / 259'), findsOneWidget);
       expect(find.text('漫画屋中文站'), findsOneWidget);
       expect(find.text('繁中漫画精选'), findsOneWidget);
       expect(find.text('极光中文影视'), findsOneWidget);
       expect(find.text('成人限定漫画'), findsNothing);
 
       // Toggle NSFW ON -> reveals the hidden Chinese NSFW extension with NSFW badge
+      // (denominator now includes the 2 NSFW items -> 261)
       await tester.tap(find.byKey(const ValueKey('store_show_nsfw_toggle')));
       await tester.pumpAndSettle();
-      expect(find.text('4 / 260'), findsOneWidget);
+      expect(find.text('5 / 261'), findsOneWidget);
       expect(find.text('成人限定漫画'), findsOneWidget);
       expect(find.text('NSFW'), findsOneWidget);
 
-      // Toggle NSFW back OFF
+      // Toggle NSFW back OFF -> hidden NSFW immediately removed from list & denominator
       await tester.tap(find.byKey(const ValueKey('store_show_nsfw_toggle')));
       await tester.pumpAndSettle();
-      expect(find.text('3 / 260'), findsOneWidget);
+      expect(find.text('4 / 259'), findsOneWidget);
       expect(find.text('成人限定漫画'), findsNothing);
 
-      // Media filter: 影视 + 中文 -> only 极光中文影视
+      // Media filter: 影视 + 仅中文 -> 极光中文影视 + built-in demo video
       await tester.tap(find.byKey(const ValueKey('store_media_filter_video')));
       await tester.pumpAndSettle();
-      expect(find.text('1 / 260'), findsOneWidget);
+      expect(find.text('2 / 259'), findsOneWidget);
       expect(find.text('极光中文影视'), findsOneWidget);
       expect(find.text('漫画屋中文站'), findsNothing);
 
-      // Reset media filter to 全部, test 日文 (51 safe ja items: 50 bulk + 日文原版漫库)
+      // Reset media filter to 全部, enable 全部语言 -> reveals 韩漫精选 ('ko')
       await tester.tap(find.byKey(const ValueKey('store_media_filter_all')));
-      await tester.tap(find.byKey(const ValueKey('store_lang_filter_ja')));
       await tester.pumpAndSettle();
-      expect(find.text('51 / 260'), findsOneWidget);
-      // Narrow via local filter input inside 日文 to verify 日文原版漫库 is included
+      await tester.tap(find.byKey(const ValueKey('store_lang_filter_sheet_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('language_preset_all')));
+      await tester.pumpAndSettle();
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(find.text('共 259 个'), findsOneWidget);
+
+      // Local name filter input (200ms debounce) filters catalog without EVER invoking remote search
       await tester.enterText(
         find.byKey(const ValueKey('extension_store_filter_input')),
-        '日文原版',
+        '韩漫精选',
       );
+      await tester.pump(const Duration(milliseconds: 250));
       await tester.pumpAndSettle();
-      expect(find.text('1 / 260'), findsOneWidget);
-      expect(find.text('日文原版漫库'), findsOneWidget);
+      expect(find.text('1 / 259'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('store_ext_tile_$_v2RepoUrl::kei.ko.toon')),
+        findsOneWidget,
+      );
+
       await tester.tap(
         find.byKey(const ValueKey('extension_store_filter_clear_btn')),
       );
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.byKey(const ValueKey('store_lang_filter_other')));
-      await tester.pumpAndSettle();
-      expect(find.text('1 / 260'), findsOneWidget);
-      expect(find.text('韩漫精选'), findsOneWidget);
-
-      // Local name filter input filters catalog without EVER invoking remote search
-      await tester.tap(find.byKey(const ValueKey('store_lang_filter_all')));
       await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('extension_store_filter_input')),
         'Bulk Source #240',
       );
+      await tester.pump(const Duration(milliseconds: 250));
       await tester.pumpAndSettle();
-      expect(find.text('1 / 260'), findsOneWidget);
+      expect(find.text('1 / 259'), findsOneWidget);
       expect(
         find.byKey(const ValueKey('store_ext_tile_$_v2RepoUrl::kei.en.bulk_240')),
         findsOneWidget,
@@ -542,8 +554,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Switch to Store tab
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_store')));
+      // Switch to Extensions tab
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_extensions')));
       await tester.pumpAndSettle();
 
       // 1. Tampered SHA-256 extension fails cleanly with friendly message & 0 dirty state
@@ -555,7 +567,13 @@ void main() {
         find.byKey(const ValueKey('plugin_repo_error_banner')),
         findsOneWidget,
       );
-      expect(find.textContaining('SHA-256'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('plugin_repo_error_banner')),
+          matching: find.textContaining('SHA-256'),
+        ),
+        findsOneWidget,
+      );
       expect(await repoService.isPluginInstalled(_v2RepoUrl, badId), isFalse);
       expect(
         hub.installedPlugins.any((p) => p.id == badId),
@@ -582,7 +600,7 @@ void main() {
       expect(await repoService.isPluginInstalled(_v2RepoUrl, goodId), isTrue);
       expect(hub.enabledComicPlugins.map((p) => p.id), contains(goodId));
 
-      // 3. Publish v2.0.0 -> Check updates -> Single-plugin update from Installed tab
+      // 3. Publish v2.0.0 -> Check updates -> Single-plugin update inside Extensions Updates section
       goodVersion = '2.0.0';
       goodBytes = _buildV2ComicScript(
         id: goodId,
@@ -590,15 +608,14 @@ void main() {
         version: goodVersion,
       );
       await tester.runAsync(() => hub.checkForUpdates());
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_installed')));
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('plugin_update_btn_${_v2RepoUrl}_$goodId')),
+        find.byKey(const ValueKey('store_update_btn_${_v2RepoUrl}_$goodId')),
         findsOneWidget,
       );
 
       await tester.tap(
-        find.byKey(const ValueKey('plugin_update_btn_${_v2RepoUrl}_$goodId')),
+        find.byKey(const ValueKey('store_update_btn_${_v2RepoUrl}_$goodId')),
       );
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 50)),
@@ -747,44 +764,38 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Search in Explore -> wait for initial empty search to settle, then search '星河'
-      await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
-      await _pumpUntil(
-        tester,
-        () {
-          final btnFinder = find.byKey(const ValueKey('plugin_hub_search_btn'));
-          if (btnFinder.evaluate().isEmpty) return false;
-          return tester.widget<FilledButton>(btnFinder).onPressed != null;
-        },
-      );
+      // Open Global Search -> search '星河'
+      await tester
+          .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.byKey(const ValueKey('plugin_hub_search_input')),
         '星河',
       );
-      await tester.tap(find.byKey(const ValueKey('plugin_hub_search_btn')));
+      await tester.testTextInput.receiveAction(TextInputAction.search);
       await _pumpUntil(
         tester,
         () =>
             find
                 .byKey(const ValueKey(
-                    'plugin_search_hit_$_v2RepoUrl::$videoId::k1:dmlkMQ'))
+                    'global_search_card_$_v2RepoUrl::$videoId::k1:dmlkMQ'))
                 .evaluate()
                 .isNotEmpty &&
             find
                 .byKey(const ValueKey(
-                    'plugin_comic_hit_$_v2RepoUrl::$comicId::k1:c2VhcmNoMQ'))
+                    'global_search_card_$_v2RepoUrl::$comicId::k1:c2VhcmNoMQ'))
                 .evaluate()
                 .isNotEmpty,
       );
 
       expect(
         find.byKey(const ValueKey(
-            'plugin_search_hit_$_v2RepoUrl::$videoId::k1:dmlkMQ')),
+            'global_search_card_$_v2RepoUrl::$videoId::k1:dmlkMQ')),
         findsOneWidget,
       );
       expect(
         find.byKey(const ValueKey(
-            'plugin_comic_hit_$_v2RepoUrl::$comicId::k1:c2VhcmNoMQ')),
+            'global_search_card_$_v2RepoUrl::$comicId::k1:c2VhcmNoMQ')),
         findsOneWidget,
       );
 
@@ -801,19 +812,19 @@ void main() {
         tester,
         () => find
             .byKey(const ValueKey(
-                'plugin_search_hit_$_v2RepoUrl::$videoId::k1:dmlkMQ'))
+                'global_search_card_$_v2RepoUrl::$videoId::k1:dmlkMQ'))
             .evaluate()
             .isEmpty,
       );
 
       expect(
         find.byKey(const ValueKey(
-            'plugin_search_hit_$_v2RepoUrl::$videoId::k1:dmlkMQ')),
+            'global_search_card_$_v2RepoUrl::$videoId::k1:dmlkMQ')),
         findsNothing,
       );
       expect(
         find.byKey(const ValueKey(
-            'plugin_comic_hit_$_v2RepoUrl::$comicId::k1:c2VhcmNoMQ')),
+            'global_search_card_$_v2RepoUrl::$comicId::k1:c2VhcmNoMQ')),
         findsNothing,
       );
 
@@ -1228,10 +1239,13 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Check Installed tab -> Store tab -> Search tab -> Browse page
-        await tester.tap(find.byKey(const ValueKey('plugin_tab_store')));
+        // Check Sources tab -> Extensions tab -> Global Search -> Browse page
+        await tester.tap(find.byKey(const ValueKey('plugin_tab_extensions')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('plugin_tab_search')));
+        await tester.tap(find.byKey(const ValueKey('plugin_tab_sources')));
+        await tester.pumpAndSettle();
+        await tester
+            .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
         await tester.pumpAndSettle();
 
         // Push ExtensionBrowsePage and check zero overflow there too

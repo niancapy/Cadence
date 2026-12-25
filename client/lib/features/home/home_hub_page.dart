@@ -199,9 +199,13 @@ class _HomeHubPageState extends State<HomeHubPage> {
     if (widget.pluginHub != null) {
       _pluginHub = widget.pluginHub!;
     } else {
+      final localComic = widget.syncSession.localComic;
       _ownedPluginHub = PluginHubController(
         repositoryService: widget.pluginRepositoryService ??
             widget.syncSession.pluginRepository,
+        onClearSourceCache: localComic == null
+            ? null
+            : (plugin) => localComic.clearSourceCache(plugin.repoUrl, plugin.id),
       );
       _pluginHub = _ownedPluginHub!;
       unawaited(_pluginHub.loadSavedRepositories());

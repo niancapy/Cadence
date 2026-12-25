@@ -305,4 +305,5 @@ Spec v2 对标 Mihon 扩展商店模型，在保持 `repo_url` 以 `.json` 结�
 
 - **共看缺源对齐（v2 仓库）**：房间 `LOAD_MEDIA` 仅可补装已订阅仓库中未停用且未主动卸载的扩展。通过同源下载、`sha256` 与 QuickJS 校验并登记后，影视和漫画均立即同步商店已安装记录并递增 `catalogRevision`。未订阅仓库抛出 `RepositoryNotSubscribedError`。
 - **主动重装**：停用后卸载保留按仓库地址与插件 ID 隔离的禁用标记。用户主动重新安装时，宿主重新下载并验证脚本，在登记成功后仅恢复该仓库内的扩展。自动对齐和后台调用始终受禁用标记约束。
-- **与 Wave 4/5 撤权防回归一致**：任何 `unsubscribe`、`uninstallPlugin`、`setPluginEnabled(..., false)` 或 `updatePlugin` 均在串行区内先提交核心授权变更并递增 `registrationGeneration`，再清理缓存与通知 UI；UI 层收到 `catalogRevision` 变更后立即作废旧影视/漫画查询、清空旧详情与未授权命中。
+- **与 Wave 4/5 撤权防回归一致**：任何 `unsubscribe`、`uninstallPlugin`、`setPluginEnabled(..., false)`、`removeLocalPlugin` 或 `updatePlugin` 均在串行区内先提交核心授权变更并递增 `registrationGeneration`，再清理缓存与通知 UI；UI 层收到 `catalogRevision` 或 `visibilityRevision` 变更后立即取消在途浏览/全局搜索/批量更新 `CancelToken`、作废旧影视/漫画查询、清空旧详情与未授权命中；单源缓存清理（`clearSourceCache(repoUrl, pluginId)`）仅移除该源分区图片缓存，不影响授权状态或其他仓库同 ID 扩展。
+- **元数据、有界并发与批量更新**：仓库列表通过 `listRepositoryMetadata()` 读取并展示 `index.v2.json` 的真实 `repo` 元数据（隐藏 NSFW 不计入 `pluginCount`）；跨源搜索固定最大并发 `4` 并透传逐源 `CancelToken`；`updateAllAvailable()` 逐项核对 `isVisible` 与 `catalogRevision`，单项验签或网络失败时自动回滚并保留旧已安装版本，不阻塞其余扩展更新。
