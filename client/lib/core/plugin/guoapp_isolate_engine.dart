@@ -1232,7 +1232,7 @@ void _guoappWorkerMain(SendPort mainPort) {
 
         final js = QuickJsRuntime2(
           memoryLimit: 64 * 1024 * 1024,
-          stackSize: 256 * 1024,
+          stackSize: 128 * 1024,
           hostPromiseRejectionHandler: (_) {},
         );
         runtime = js;
@@ -2187,22 +2187,200 @@ int _insertPosAfterBlockOpen(List<_JsTok> tokens, int braceIdx) {
   return tokens[braceIdx].end;
 }
 
-/// Instruments every JS loop (`while`, `do..while`, `for`, `for..in`, `for..of`)
-/// and function/method body entry with a lightweight execution-budget tick call
-/// so infinite loops and recursive `try/catch` traps reliably unwind out of
-/// QuickJS `JS_Eval` and allow the worker Isolate to exit cleanly.
+const _exprPrevContinuesPunct = <String>{
+  '+',
+  '-',
+  '*',
+  '/',
+  '%',
+  '=',
+  '!',
+  '~',
+  '&',
+  '|',
+  '^',
+  '<',
+  '>',
+  '?',
+  ':',
+  '.',
+  '=>',
+};
+
+const _exprPrevContinuesKeywords = <String>{
+  'typeof',
+  'void',
+  'delete',
+  'new',
+  'in',
+  'instanceof',
+  'await',
+  'yield',
+  'return',
+  'throw',
+  'else',
+  'case',
+};
+
+const _exprCurrContinuesPunct = <String>{
+  '.',
+  '?',
+  ':',
+  '=',
+  '&',
+  '|',
+  '^',
+  '*',
+  '/',
+  '%',
+  '<',
+  '>',
+  '=>',
+  '+',
+  '-',
+  '(',
+  '[',
+  r'${',
+};
+
+const _exprCurrContinuesKeywords = <String>{'in', 'instanceof'};
+
+class _JsEdit {
+  const _JsEdit(this.start, this.end, this.priority, this.text);
+  final int start;
+  final int end;
+  final int priority;
+  final String text;
+}
+
+bool _hasNewlineBetween(String source, _JsTok prev, _JsTok curr) {
+  final start = prev.end;
+  final end = curr.start;
+  if (start >= end) return false;
+  for (var idx = start; idx < end; idx++) {
+    final c = source.codeUnitAt(idx);
+    if (c == 0x0a || c == 0x0d) return true;
+  }
+  return false;
+}
+
+bool _isTernaryQuestion(List<_JsTok> tokens, int idx) {
+  final tok = tokens[idx];
+  // Optional chaining `?.`
+  if (idx + 1 < tokens.length &&
+      tokens[idx + 1].kind == _JsTokKind.punct &&
+      tokens[idx + 1].text == '.' &&
+      tok.end == tokens[idx + 1].start) {
+    return false;
+  }
+  // Nullish coalescing `??` / `??=` (either `?` of the pair)
+  if (idx + 1 < tokens.length &&
+      tokens[idx + 1].kind == _JsTokKind.punct &&
+      tokens[idx + 1].text == '?' &&
+      tok.end == tokens[idx + 1].start) {
+    return false;
+  }
+  if (idx > 0 &&
+      tokens[idx - 1].kind == _JsTokKind.punct &&
+      tokens[idx - 1].text == '?' &&
+      tokens[idx - 1].end == tok.start) {
+    return false;
+  }
+  return true;
+}
+
+int _findArrowExprEnd(String source, List<_JsTok> tokens, int exprStart) {
+  var depth = 0;
+  var ternaryDepth = 0;
+  for (var j = exprStart; j < tokens.length; j++) {
+    final curr = tokens[j];
+    if (depth == 0) {
+      if (curr.kind == _JsTokKind.punct) {
+        if (curr.text == ',' ||
+            curr.text == ';' ||
+            curr.text == ')' ||
+            curr.text == ']' ||
+            curr.text == '}') {
+          return j - 1;
+        }
+        if (curr.text == ':' && ternaryDepth == 0) {
+          return j - 1;
+        }
+      }
+      if (j > exprStart) {
+        final prev = tokens[j - 1];
+        final isProp =
+            prev.kind == _JsTokKind.punct && prev.text == '.';
+        if (!isProp &&
+            curr.kind == _JsTokKind.ident &&
+            curr.text == 'else') {
+          return j - 1;
+        }
+        if (_hasNewlineBetween(source, prev, curr)) {
+          final prevContinues = (prev.kind == _JsTokKind.punct &&
+                  _exprPrevContinuesPunct.contains(prev.text)) ||
+              (prev.kind == _JsTokKind.ident &&
+                  _exprPrevContinuesKeywords.contains(prev.text));
+          if (!prevContinues) {
+            final isTemplateCont = curr.kind == _JsTokKind.template ||
+                (curr.kind == _JsTokKind.punct && curr.text == r'${');
+            final isNotEq = curr.kind == _JsTokKind.punct &&
+                curr.text == '!' &&
+                j + 1 < tokens.length &&
+                tokens[j + 1].kind == _JsTokKind.punct &&
+                tokens[j + 1].text == '=' &&
+                curr.end == tokens[j + 1].start;
+            final currContinues = isTemplateCont ||
+                isNotEq ||
+                (curr.kind == _JsTokKind.punct &&
+                    _exprCurrContinuesPunct.contains(curr.text)) ||
+                (curr.kind == _JsTokKind.ident &&
+                    _exprCurrContinuesKeywords.contains(curr.text));
+            if (!currContinues) {
+              return j - 1;
+            }
+          }
+        }
+      }
+    }
+
+    if (curr.kind == _JsTokKind.punct) {
+      if (curr.text == '(' ||
+          curr.text == '[' ||
+          curr.text == '{' ||
+          curr.text == r'${') {
+        depth++;
+      } else if (curr.text == ')' || curr.text == ']' || curr.text == '}') {
+        if (depth > 0) depth--;
+      } else if (depth == 0 && curr.text == '?') {
+        if (_isTernaryQuestion(tokens, j)) {
+          ternaryDepth++;
+        }
+      } else if (depth == 0 && curr.text == ':' && ternaryDepth > 0) {
+        ternaryDepth--;
+      }
+    }
+  }
+  return tokens.length - 1;
+}
+
+/// Instruments every JS loop (`while`, `do..while`, `for`, `for..in`, `for..of`,
+/// `for await..of`) and function/arrow/method entry with a lightweight
+/// execution-budget tick call so infinite loops, unbraced iterators, and
+/// recursive `try/catch` traps reliably unwind out of QuickJS `JS_Eval` and
+/// allow the worker Isolate to exit cleanly.
 String _instrumentGuoappJs(String source, String tickFnName) {
   if (source.contains(tickFnName)) {
     throw const FormatException('Reserved guard identifier in guoapp script');
   }
   final tokens = _tokenizeJs(source);
-  final edits = <({int start, int end, String text})>[];
+  final edits = <_JsEdit>[];
   final instrumentedBraces = <int>{};
 
   void guardBlockOpen(int braceIdx) {
     if (!instrumentedBraces.add(braceIdx)) return;
     final pos = _insertPosAfterBlockOpen(tokens, braceIdx);
-    edits.add((start: pos, end: pos, text: ' $tickFnName();'));
+    edits.add(_JsEdit(pos, pos, 0, ' $tickFnName();'));
   }
 
   bool isPropertyAccess(int idx) =>
@@ -2223,21 +2401,15 @@ String _instrumentGuoappJs(String source, String tickFnName) {
       final openIdx = i + 1;
       final closeIdx = _findMatchingTok(tokens, openIdx, '(', ')');
       if (closeIdx > openIdx + 1) {
-        edits.add((
-          start: tokens[openIdx].end,
-          end: tokens[openIdx].end,
-          text: '($tickFnName(), (',
-        ));
-        edits.add((
-          start: tokens[closeIdx].start,
-          end: tokens[closeIdx].start,
-          text: '))',
-        ));
+        final openPos = tokens[openIdx].end;
+        final closePos = tokens[closeIdx].start;
+        edits.add(_JsEdit(openPos, openPos, 1 + openPos, '($tickFnName(), ('));
+        edits.add(_JsEdit(closePos, closePos, -openPos, '))'));
       }
       continue;
     }
 
-    // 2. `for (...)` (C-style, `for..in`, `for..of`, `for await`)
+    // 2. `for (...)` (C-style, `for..in`, `for..of`, `for await..of`)
     if (tok.kind == _JsTokKind.ident &&
         tok.text == 'for' &&
         !isPropertyAccess(i)) {
@@ -2253,6 +2425,8 @@ String _instrumentGuoappJs(String source, String tickFnName) {
         final closeIdx = _findMatchingTok(tokens, openIdx, '(', ')');
         if (closeIdx > openIdx) {
           final semis = <int>[];
+          int? ofIdx;
+          int? inIdx;
           var depth = 0;
           for (var j = openIdx + 1; j < closeIdx; j++) {
             final inner = tokens[j];
@@ -2269,40 +2443,54 @@ String _instrumentGuoappJs(String source, String tickFnName) {
               } else if (inner.text == ';' && depth == 0) {
                 semis.add(j);
               }
+            } else if (depth == 0 &&
+                inner.kind == _JsTokKind.ident &&
+                !isPropertyAccess(j)) {
+              if (inner.text == 'of') {
+                ofIdx = j;
+              } else if (inner.text == 'in' && inIdx == null) {
+                inIdx = j;
+              }
             }
           }
           if (semis.length == 2) {
             final s1 = semis[0];
             final s2 = semis[1];
             if (s2 == s1 + 1) {
-              edits.add((
-                start: tokens[s1].end,
-                end: tokens[s1].end,
-                text: ' ($tickFnName(), true)',
-              ));
+              final pos = tokens[s1].end;
+              edits.add(_JsEdit(pos, pos, 0, ' ($tickFnName(), true)'));
             } else {
-              edits.add((
-                start: tokens[s1].end,
-                end: tokens[s1].end,
-                text: ' ($tickFnName(), (',
-              ));
-              edits.add((
-                start: tokens[s2].start,
-                end: tokens[s2].start,
-                text: '))',
-              ));
+              final openPos = tokens[s1].end;
+              final closePos = tokens[s2].start;
+              edits.add(
+                _JsEdit(openPos, openPos, 1 + openPos, ' ($tickFnName(), ('),
+              );
+              edits.add(_JsEdit(closePos, closePos, -openPos, '))'));
             }
-          } else if (closeIdx + 1 < tokens.length) {
-            final bodyStart = tokens[closeIdx + 1];
-            if (bodyStart.kind == _JsTokKind.punct && bodyStart.text == '{') {
-              guardBlockOpen(closeIdx + 1);
-            } else if (bodyStart.kind == _JsTokKind.punct &&
-                bodyStart.text == ';') {
-              edits.add((
-                start: bodyStart.start,
-                end: bodyStart.end,
-                text: '{$tickFnName();}',
-              ));
+          } else {
+            // Guard the iterable/object in the header for both braced and
+            // unbraced single-statement `for..of` / `for await..of` / `for..in`.
+            final sepIdx = ofIdx ?? inIdx;
+            if (sepIdx != null && sepIdx + 1 < closeIdx) {
+              final wrapFn =
+                  ofIdx != null ? '${tickFnName}_i' : '${tickFnName}_n';
+              final openPos = tokens[sepIdx].end;
+              final closePos = tokens[closeIdx].start;
+              edits.add(
+                _JsEdit(openPos, openPos, 1 + openPos, ' $wrapFn(('),
+              );
+              edits.add(_JsEdit(closePos, closePos, -openPos, '))'));
+            }
+            if (closeIdx + 1 < tokens.length) {
+              final bodyStart = tokens[closeIdx + 1];
+              if (bodyStart.kind == _JsTokKind.punct && bodyStart.text == '{') {
+                guardBlockOpen(closeIdx + 1);
+              } else if (bodyStart.kind == _JsTokKind.punct &&
+                  bodyStart.text == ';') {
+                edits.add(
+                  _JsEdit(bodyStart.start, bodyStart.end, 0, '{$tickFnName();}'),
+                );
+              }
             }
           }
         }
@@ -2337,17 +2525,29 @@ String _instrumentGuoappJs(String source, String tickFnName) {
       continue;
     }
 
-    // 4. Arrow function block body `=> {`
+    // 4. Arrow function block body `=> {` AND expression body `=> <expr>`
     if (tok.kind == _JsTokKind.punct &&
         tok.text == '=>' &&
-        i + 1 < tokens.length &&
-        tokens[i + 1].kind == _JsTokKind.punct &&
-        tokens[i + 1].text == '{') {
-      guardBlockOpen(i + 1);
+        i + 1 < tokens.length) {
+      if (tokens[i + 1].kind == _JsTokKind.punct &&
+          tokens[i + 1].text == '{') {
+        guardBlockOpen(i + 1);
+      } else {
+        final exprStart = i + 1;
+        final exprEndIdx = _findArrowExprEnd(source, tokens, exprStart);
+        if (exprEndIdx >= exprStart) {
+          final openPos = tok.end;
+          final closePos = tokens[exprEndIdx].end;
+          edits.add(
+            _JsEdit(openPos, openPos, 1 + openPos, ' ($tickFnName(), ('),
+          );
+          edits.add(_JsEdit(closePos, closePos, -openPos, '))'));
+        }
+      }
       continue;
     }
 
-    // 5. Object/class shorthand methods: `foo(...) {` or `[expr](...) {`
+    // 5. Object/class shorthand methods: `foo(...) {`, `'foo'(...) {`, `0(...) {`, or `[expr](...) {`
     if (tok.kind == _JsTokKind.punct && tok.text == '(' && i > 0) {
       final closeIdx = _findMatchingTok(tokens, i, '(', ')');
       if (closeIdx > i &&
@@ -2359,6 +2559,9 @@ String _instrumentGuoappJs(String source, String tickFnName) {
         if (prev.kind == _JsTokKind.ident &&
             !_nonMethodKeywords.contains(prev.text)) {
           nameStartIdx = i - 1;
+        } else if (prev.kind == _JsTokKind.string ||
+            prev.kind == _JsTokKind.number) {
+          nameStartIdx = i - 1;
         } else if (prev.kind == _JsTokKind.punct && prev.text == ']') {
           final openBracket = _findMatchingOpenTok(tokens, i - 1, '[', ']');
           if (openBracket >= 0) nameStartIdx = openBracket;
@@ -2366,7 +2569,8 @@ String _instrumentGuoappJs(String source, String tickFnName) {
         if (nameStartIdx != null && nameStartIdx > 0) {
           final beforeName = tokens[nameStartIdx - 1];
           final isMethodContext = (beforeName.kind == _JsTokKind.punct &&
-                  const {'{', ',', ';', '}', '*'}.contains(beforeName.text)) ||
+                  const {'{', ',', ';', '}', '*', '#'}
+                      .contains(beforeName.text)) ||
               (beforeName.kind == _JsTokKind.ident &&
                   const {'static', 'get', 'set', 'async'}
                       .contains(beforeName.text));
@@ -2381,7 +2585,10 @@ String _instrumentGuoappJs(String source, String tickFnName) {
   if (edits.isEmpty) return source;
   edits.sort((a, b) {
     final cmp = a.start.compareTo(b.start);
-    return cmp != 0 ? cmp : a.end.compareTo(b.end);
+    if (cmp != 0) return cmp;
+    final pCmp = a.priority.compareTo(b.priority);
+    if (pCmp != 0) return pCmp;
+    return a.end.compareTo(b.end);
   });
 
   final out = StringBuffer();
@@ -2403,42 +2610,69 @@ String _instrumentGuoappJs(String source, String tickFnName) {
 const String _guoappHostBootstrapJs = r'''
 ((__send) => {
   const __RawFunction = Function;
+  const __Error = Error;
+  const __dateNow = Date.now;
+  const __jsonStringify = JSON.stringify;
+  const __jsonParse = JSON.parse;
+  const __Object = Object;
+  const __defineProperty = Object.defineProperty;
+  const __getPrototypeOf = Object.getPrototypeOf;
+  const __Proxy = Proxy;
+  const __ReflectApply = Reflect.apply;
+  const __ReflectOwnKeys = Reflect.ownKeys;
+  const __ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
+  const __ReflectGetPrototypeOf = Reflect.getPrototypeOf;
+  const __ReflectIsExtensible = Reflect.isExtensible;
+  const __SymbolIterator = Symbol.iterator;
+  const __SymbolAsyncIterator = Symbol.asyncIterator;
+
   const __disabledCodeGen = function() {
-    throw new Error('Dynamic code execution is disabled in guoapp sandbox');
+    throw new __Error('Dynamic code execution is disabled in guoapp sandbox');
   };
   delete globalThis.sendMessage;
   globalThis.console = undefined;
   globalThis.setTimeout = undefined;
+
+  // Freeze all native function prototype constructors BEFORE overwriting
+  // globalThis.Function so __RawFunction.prototype is the real native prototype.
   try {
-    Object.defineProperty(globalThis, 'eval', {
-      value: __disabledCodeGen,
-      writable: false,
-      configurable: false,
-    });
-  } catch (_) {}
-  try {
-    Object.defineProperty(globalThis, 'Function', {
-      value: __disabledCodeGen,
-      writable: false,
-      configurable: false,
-    });
-  } catch (_) {}
-  try {
-    const fnProtos = [Function.prototype];
-    try { fnProtos.push(Object.getPrototypeOf(async function() {})); } catch (_) {}
-    try { fnProtos.push(Object.getPrototypeOf(function*() {})); } catch (_) {}
-    try { fnProtos.push(Object.getPrototypeOf(async function*() {})); } catch (_) {}
-    for (const proto of fnProtos) {
+    const fnProtos = [];
+    try { fnProtos.push(__RawFunction.prototype); } catch (_) {}
+    try { fnProtos.push(__getPrototypeOf(function() {})); } catch (_) {}
+    try { fnProtos.push(__getPrototypeOf(() => {})); } catch (_) {}
+    try { fnProtos.push(__getPrototypeOf(async function() {})); } catch (_) {}
+    try { fnProtos.push(__getPrototypeOf(function*() {})); } catch (_) {}
+    try { fnProtos.push(__getPrototypeOf(async function*() {})); } catch (_) {}
+    for (let i = 0; i < fnProtos.length; i++) {
+      const proto = fnProtos[i];
       if (proto) {
-        Object.defineProperty(proto, 'constructor', {
-          value: __disabledCodeGen,
-          writable: false,
-          configurable: false,
-        });
+        try {
+          __defineProperty(proto, 'constructor', {
+            value: __disabledCodeGen,
+            writable: false,
+            configurable: false,
+          });
+        } catch (_) {}
       }
     }
   } catch (_) {}
 
+  try {
+    __defineProperty(globalThis, 'eval', {
+      value: __disabledCodeGen,
+      writable: false,
+      configurable: false,
+    });
+  } catch (_) {}
+  try {
+    __defineProperty(globalThis, 'Function', {
+      value: __disabledCodeGen,
+      writable: false,
+      configurable: false,
+    });
+  } catch (_) {}
+
+  const __MAX_TICK_STEPS = 200000000;
   let __workerId = 0;
   let __tickSteps = 0;
   let __tickDeadline = 0;
@@ -2447,7 +2681,7 @@ const String _guoappHostBootstrapJs = r'''
   let __tickAbortReason = null;
 
   function __beginBudget(timeoutMs) {
-    const now = Date.now();
+    const now = __dateNow();
     const ms = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : 30000;
     __tickSteps = 0;
     __tickDeadline = now + ms;
@@ -2457,7 +2691,7 @@ const String _guoappHostBootstrapJs = r'''
   }
 
   function __makeAbortError(reason) {
-    const err = new Error('Execution aborted: ' + reason);
+    const err = new __Error('Execution aborted: ' + reason);
     err.__guoappAbort = true;
     err.__guoappAbortReason = reason;
     if (reason === 'cancelled') err.__guoappCancelled = true;
@@ -2465,30 +2699,121 @@ const String _guoappHostBootstrapJs = r'''
     return err;
   }
 
+  function __pingHost() {
+    const raw = __send('guoapp_sync', '{"op":"util.ping","params":{"workerId":' + __workerId + '}}');
+    const res = __jsonParse(raw);
+    if (res && res.ok) return;
+    const code = res && res.errorCode ? res.errorCode : 'timeout';
+    const reason = code === 'revoked'
+      ? 'revoked'
+      : (code === 'cancelled' ? 'cancelled' : 'timeout');
+    __tickAborted = true;
+    __tickAbortReason = reason;
+    throw __makeAbortError(reason);
+  }
+
   function __guardTick() {
     if (__tickAborted) {
       throw __makeAbortError(__tickAbortReason || 'timeout');
     }
-    if ((++__tickSteps & 1023) !== 0) return;
-    const now = Date.now();
-    if (now >= __tickDeadline) {
+    const steps = ++__tickSteps;
+    if ((steps & 1023) !== 0) return;
+    const now = __dateNow();
+    if (now >= __tickDeadline || steps >= __MAX_TICK_STEPS) {
       __tickAborted = true;
       __tickAbortReason = 'timeout';
       throw __makeAbortError('timeout');
     }
-    if (now - __tickLastProbe >= 40) {
+    if (now - __tickLastProbe >= 40 || now < __tickLastProbe || (steps & 131071) === 0) {
       __tickLastProbe = now;
-      try {
-        callSync('util.ping', { workerId: __workerId });
-      } catch (err) {
-        const reason = (err && err.__guoappRevoked)
-          ? 'revoked'
-          : ((err && err.__guoappCancelled) ? 'cancelled' : 'timeout');
-        __tickAborted = true;
-        __tickAbortReason = reason;
-        throw __makeAbortError(reason);
-      }
+      __pingHost();
     }
+  }
+
+  function __wrapIter(iterable) {
+    __guardTick();
+    if (iterable == null) return iterable;
+    const syncIt = iterable[__SymbolIterator];
+    const asyncIt = iterable[__SymbolAsyncIterator];
+    if (typeof syncIt !== 'function' && typeof asyncIt !== 'function') {
+      return iterable;
+    }
+    function wrapFactory(method) {
+      return function() {
+        __guardTick();
+        const inner = __ReflectApply(method, iterable, []);
+        if (!inner || typeof inner.next !== 'function') return inner;
+        const innerNext = inner.next;
+        const wrapped = {
+          next(v) {
+            __guardTick();
+            return arguments.length
+              ? __ReflectApply(innerNext, inner, [v])
+              : __ReflectApply(innerNext, inner, []);
+          },
+        };
+        if (typeof inner.return === 'function') {
+          const innerReturn = inner.return;
+          wrapped.return = function(v) {
+            __guardTick();
+            return arguments.length
+              ? __ReflectApply(innerReturn, inner, [v])
+              : __ReflectApply(innerReturn, inner, []);
+          };
+        }
+        if (typeof inner.throw === 'function') {
+          const innerThrow = inner.throw;
+          wrapped.throw = function(e) {
+            __guardTick();
+            return __ReflectApply(innerThrow, inner, [e]);
+          };
+        }
+        return wrapped;
+      };
+    }
+    const out = {};
+    if (typeof syncIt === 'function') {
+      out[__SymbolIterator] = wrapFactory(syncIt);
+    }
+    if (typeof asyncIt === 'function') {
+      out[__SymbolAsyncIterator] = wrapFactory(asyncIt);
+    }
+    return out;
+  }
+
+  function __wrapIn(target) {
+    __guardTick();
+    if (target == null) return target;
+    const obj = (typeof target === 'object' || typeof target === 'function')
+      ? target
+      : __Object(target);
+    return new __Proxy(obj, {
+      ownKeys(t) {
+        __guardTick();
+        return __ReflectOwnKeys(t);
+      },
+      getOwnPropertyDescriptor(t, prop) {
+        __guardTick();
+        return __ReflectGetOwnPropertyDescriptor(t, prop);
+      },
+      getPrototypeOf(t) {
+        __guardTick();
+        const proto = __ReflectGetPrototypeOf(t);
+        if (proto == null) return null;
+        return __ReflectIsExtensible(t) ? __wrapIn(proto) : proto;
+      },
+    });
+  }
+
+  function __encodeErrorJson(errObj) {
+    let out = '{"ok":false,"errorCode":' + __jsonStringify(errObj.errorCode || 'script_error');
+    if (typeof errObj.failure === 'string') {
+      out += ',"failure":' + __jsonStringify(errObj.failure);
+    }
+    if (typeof errObj.missing === 'string') {
+      out += ',"missing":' + __jsonStringify(errObj.missing);
+    }
+    return out + '}';
   }
 
   const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -2545,10 +2870,10 @@ const String _guoappHostBootstrapJs = r'''
   }
 
   function callSync(op, params) {
-    const raw = __send('guoapp_sync', JSON.stringify({ op, params: params || {} }));
-    const res = JSON.parse(raw);
+    const raw = __send('guoapp_sync', __jsonStringify({ op, params: params || {} }));
+    const res = __jsonParse(raw);
     if (res && res.ok) return res.value;
-    const err = new Error(op + ' failed');
+    const err = new __Error(op + ' failed');
     err.__guoappErrorCode = res && res.errorCode ? res.errorCode : 'script_error';
     if (res && res.failure) err.__guoappFailure = res.failure;
     if (err.__guoappErrorCode === 'host_denied') err.__guoappHostDenied = true;
@@ -3209,12 +3534,12 @@ const String _guoappHostBootstrapJs = r'''
     };
   }
 
-  Object.defineProperty(globalThis, '__guoappInit', {
+  __defineProperty(globalThis, '__guoappInit', {
     writable: false,
     configurable: false,
     value(manifest, code, tickFnName, workerId, timeoutMs) {
       if (__initialized) {
-        return JSON.stringify({ ok: false, errorCode: 'already_initialized' });
+        return '{"ok":false,"errorCode":"already_initialized"}';
       }
       __initialized = true;
       try {
@@ -3224,42 +3549,44 @@ const String _guoappHostBootstrapJs = r'''
         __hostObj = createHost(manifest);
         __cachedCategories = null;
         const moduleObj = { exports: {} };
-        const fn = new __RawFunction(
-          'module',
-          'exports',
-          'host',
-          tickFnName,
-          'eval',
-          'Function',
-          code,
+        const wrapIterName = tickFnName + '_i';
+        const wrapInName = tickFnName + '_n';
+        const p0 = tickFnName + '_p0';
+        const p1 = tickFnName + '_p1';
+        const p2 = tickFnName + '_p2';
+        const factory = new __RawFunction(
+          p0,
+          p1,
+          p2,
+          'const ' +
+            tickFnName + ' = ' + p0 + ', ' +
+            wrapIterName + ' = ' + p1 + ', ' +
+            wrapInName + ' = ' + p2 + ';\n' +
+            'return function(module, exports, host) {\n' +
+            code +
+            '\n};',
         );
-        fn(
-          moduleObj,
-          moduleObj.exports,
-          __hostObj,
-          __guardTick,
-          __disabledCodeGen,
-          __disabledCodeGen,
-        );
+        const fn = factory(__guardTick, __wrapIter, __wrapIn);
+        fn(moduleObj, moduleObj.exports, __hostObj);
         __modExports = moduleObj.exports;
         if (!__modExports || (typeof __modExports !== 'object' && typeof __modExports !== 'function')) {
-          return JSON.stringify({ ok: false, errorCode: 'invalid_exports' });
+          return '{"ok":false,"errorCode":"invalid_exports"}';
         }
-        return JSON.stringify({ ok: true });
+        return '{"ok":true}';
       } catch (err) {
-        return JSON.stringify(classifyError(err));
+        return __encodeErrorJson(classifyError(err));
       }
     },
   });
 
-  Object.defineProperty(globalThis, '__guoappInvoke', {
+  __defineProperty(globalThis, '__guoappInvoke', {
     writable: false,
     configurable: false,
     value(action, args, timeoutMs) {
       try {
         __beginBudget(timeoutMs);
         if (!__modExports) {
-          return JSON.stringify({ ok: false, errorCode: 'script_error' });
+          return '{"ok":false,"errorCode":"script_error"}';
         }
         if (action === 'verifyExports') {
           const required = ['categories', 'catalogPage', 'detail', 'resolveMedia'];
@@ -3267,10 +3594,10 @@ const String _guoappHostBootstrapJs = r'''
           if (caps.includes('search')) required.push('search');
           for (const name of required) {
             if (typeof __modExports[name] !== 'function') {
-              return JSON.stringify({ ok: false, errorCode: 'missing_export', missing: name });
+              return __encodeErrorJson({ errorCode: 'missing_export', missing: name });
             }
           }
-          return JSON.stringify({ ok: true });
+          return '{"ok":true}';
         }
 
         if (action === 'getPopular') {
@@ -3280,45 +3607,45 @@ const String _guoappHostBootstrapJs = r'''
           if (page === 1 && res.items.length === 0 && fallback != null && fallback !== primary) {
             res = normalizeCatalogResult(assertSyncValue(__modExports.catalogPage(page, fallback)));
           }
-          return JSON.stringify({ ok: true, data: res });
+          return __jsonStringify({ ok: true, data: res });
         }
 
         if (action === 'getLatest') {
           const page = args.page || 1;
           const cat = selectLatestCategory();
           const res = normalizeCatalogResult(assertSyncValue(__modExports.catalogPage(page, cat)));
-          return JSON.stringify({ ok: true, data: res });
+          return __jsonStringify({ ok: true, data: res });
         }
 
         if (action === 'search') {
           const page = args.page || 1;
           const keyword = String(args.keyword == null ? '' : args.keyword);
           if (typeof __modExports.search !== 'function') {
-            return JSON.stringify({ ok: true, data: { items: [], hasMore: false } });
+            return '{"ok":true,"data":{"items":[],"hasMore":false}}';
           }
           const res = normalizeCatalogResult(assertSyncValue(__modExports.search(page, keyword)));
-          return JSON.stringify({ ok: true, data: res });
+          return __jsonStringify({ ok: true, data: res });
         }
 
         if (action === 'getDetail') {
           const res = assertSyncValue(__modExports.detail(String(args.sourceId)));
           if (!res || typeof res !== 'object') {
-            return JSON.stringify({ ok: false, errorCode: 'script_error' });
+            return '{"ok":false,"errorCode":"script_error"}';
           }
-          return JSON.stringify({ ok: true, data: res });
+          return __jsonStringify({ ok: true, data: res });
         }
 
         if (action === 'resolveMedia') {
           const res = assertSyncValue(__modExports.resolveMedia(args.task));
           if (!res || typeof res !== 'object') {
-            return JSON.stringify({ ok: false, errorCode: 'script_error' });
+            return '{"ok":false,"errorCode":"script_error"}';
           }
-          return JSON.stringify({ ok: true, data: res });
+          return __jsonStringify({ ok: true, data: res });
         }
 
-        return JSON.stringify({ ok: false, errorCode: 'unsupported_action' });
+        return '{"ok":false,"errorCode":"unsupported_action"}';
       } catch (err) {
-        return JSON.stringify(classifyError(err));
+        return __encodeErrorJson(classifyError(err));
       }
     },
   });
