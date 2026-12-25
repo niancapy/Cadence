@@ -15,7 +15,6 @@ import 'core/player/local_history_store.dart';
 import 'core/player/local_player_controller.dart';
 import 'core/player/video_buffer_config.dart';
 import 'core/player/video_preferences.dart';
-import 'core/plugin/js_plugin_runtime.dart';
 import 'core/plugin/plugin_models.dart';
 import 'core/plugin/plugin_repository_service.dart';
 import 'core/sync/space_api_client.dart';
@@ -24,6 +23,8 @@ import 'core/sync/sync_session_controller.dart';
 import 'features/home/home_hub_page.dart';
 import 'features/home/widgets/solo_hero_section.dart';
 import 'features/plugins/plugin_hub_controller.dart';
+import 'features/plugins/widgets/guoapp_import_sheet.dart'
+    show GuoappImportPreview;
 import 'theme/cadence_theme.dart';
 import 'theme/material_compat.dart';
 
@@ -37,21 +38,6 @@ PluginHubController createPluginHub(
   PluginRepositoryService repository, {
   LocalComicController? localComic,
 }) {
-  Future<T> withRuntime<T>(
-    PluginManifest plugin,
-    Future<T> Function(JsPluginRuntime) operation,
-  ) async {
-    final runtime = await repository.ensureInstalled(
-      repoUrl: plugin.repoUrl,
-      pluginId: plugin.id,
-    );
-    try {
-      return await operation(runtime);
-    } finally {
-      runtime.dispose();
-    }
-  }
-
   return PluginHubController(
     repositoryService: repository,
     onPluginToggle: (plugin, enabled) =>
@@ -92,8 +78,11 @@ PluginHubController createPluginHub(
       repoUrl: update.repoUrl,
       cancelToken: cancelToken,
     ),
-    onGetDetail: (plugin, mediaId) =>
-        withRuntime(plugin, (runtime) => runtime.getDetail(mediaId)),
+    onGetDetail: (plugin, mediaId) => repository.getDetail(
+      repoUrl: plugin.repoUrl,
+      pluginId: plugin.id,
+      mediaId: mediaId,
+    ),
     onResolveStream: repository.resolve,
     onListCatalogPlugins: repository.listCatalogPlugins,
     onListInstalledPlugins: repository.listInstalledPlugins,
@@ -135,9 +124,52 @@ PluginHubController createPluginHub(
       );
     },
     onListRepoMetadata: repository.listRepositoryMetadata,
-    onClearSourceCache: localComic == null
-        ? null
-        : (plugin) => localComic.clearSourceCache(plugin.repoUrl, plugin.id),
+    onPrepareGuoappZipUrl: (url) async {
+      final prepared = await repository.prepareGuoappZipFromUrl(url);
+      return GuoappImportPreview(
+        bundle: prepared.bundle,
+        sourceHint: prepared.sourceHint,
+        willOverwriteExisting: prepared.willOverwriteExisting,
+        existingVersion: prepared.existingVersion,
+      );
+    },
+    onPrepareGuoappZipFile: (path) async {
+      final prepared = await repository.prepareGuoappZipFromFile(path);
+      return GuoappImportPreview(
+        bundle: prepared.bundle,
+        sourceHint: prepared.sourceHint,
+        willOverwriteExisting: prepared.willOverwriteExisting,
+        existingVersion: prepared.existingVersion,
+      );
+    },
+    onPrepareGuoappPaste: ({required manifestJson, required mainJs}) async {
+      final prepared = await repository.prepareGuoappFromText(
+        manifestJson: manifestJson,
+        mainJs: mainJs,
+      );
+      return GuoappImportPreview(
+        bundle: prepared.bundle,
+        sourceHint: prepared.sourceHint,
+        willOverwriteExisting: prepared.willOverwriteExisting,
+        existingVersion: prepared.existingVersion,
+      );
+    },
+    onImportLocalGuoapp: (bundle) => repository.importLocalGuoappModule(bundle),
+    onReadGuoappManifest: (plugin) => repository.readGuoappManifest(
+      repoUrl: plugin.repoUrl,
+      pluginId: plugin.id,
+    ),
+    onClearSourceCache: (plugin) async {
+      if (localComic != null) {
+        await localComic.clearSourceCache(plugin.repoUrl, plugin.id);
+      }
+      if (plugin.isGuoapp) {
+        await repository.clearGuoappSourceState(
+          repoUrl: plugin.repoUrl,
+          pluginId: plugin.id,
+        );
+      }
+    },
   );
 }
 

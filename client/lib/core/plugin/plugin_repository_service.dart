@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show File, FileSystemEntity, FileSystemException, InternetAddress;
 import 'dart:math' show Random, max, min;
 
 import 'package:crypto/crypto.dart';
@@ -10,11 +11,36 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../comic/comic_models.dart' as comic;
 import '../protocol/ws_models.dart';
 import 'comic_demo.dart';
+import 'guoapp_host_bridge.dart';
+import 'guoapp_models.dart';
+import 'guoapp_network_guard.dart';
+import 'guoapp_zip_reader.dart';
 import 'js_plugin_runtime.dart';
 import 'plugin_models.dart';
 
-typedef _Entry = ({PluginManifest manifest, Uri script, String? generation});
+typedef _Entry = ({
+  PluginManifest manifest,
+  Uri script,
+  String? generation,
+  GuoappIndexEntry? guoappEntry,
+});
 typedef PluginEnablementChange = ({String? repoUrl, String id, bool enabled});
+
+/// Parsed local `guoapp` module preview prepared prior to explicit commit.
+@immutable
+class GuoappPreparedImport {
+  final GuoappModuleBundle bundle;
+  final String sourceHint;
+  final bool willOverwriteExisting;
+  final String? existingVersion;
+
+  const GuoappPreparedImport({
+    required this.bundle,
+    required this.sourceHint,
+    this.willOverwriteExisting = false,
+    this.existingVersion,
+  });
+}
 
 /// The playing hub owns its source order, even when several hubs share storage.
 abstract interface class LegacyVideoCatalog {
@@ -149,15 +175,26 @@ class PluginRepositoryService extends ChangeNotifier {
   final Dio _dio;
   final SharedPreferencesAsync _storage;
   final bool _ownsDio;
+  final GuoappHostLookup? _guoappHostLookup;
+  final bool _allowGuoappLoopbackForTest;
+  final Duration _guoappCallTimeout;
 
-  PluginRepositoryService({Dio? dio, SharedPreferencesAsync? storage})
-      : _dio = dio ??
+  PluginRepositoryService({
+    Dio? dio,
+    SharedPreferencesAsync? storage,
+    GuoappHostLookup? guoappHostLookup,
+    @visibleForTesting bool allowGuoappLoopbackForTest = false,
+    @visibleForTesting Duration guoappCallTimeout = const Duration(seconds: 30),
+  })  : _dio = dio ??
             Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 10),
               receiveTimeout: const Duration(seconds: 15),
             )),
         _ownsDio = dio == null,
-        _storage = storage ?? SharedPreferencesAsync();
+        _storage = storage ?? SharedPreferencesAsync(),
+        _guoappHostLookup = guoappHostLookup,
+        _allowGuoappLoopbackForTest = allowGuoappLoopbackForTest,
+        _guoappCallTimeout = guoappCallTimeout;
 
   Future<String> _fetch(Uri url, {CancelToken? cancelToken}) async {
     if (cancelToken?.isCancelled == true) {
@@ -177,9 +214,142 @@ class PluginRepositoryService extends ChangeNotifier {
     return response.data!;
   }
 
+  Future<Uint8List> _downloadBytes(
+    Uri url, {
+    required int maxBytes,
+    CancelToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled == true) {
+      throw StateError('Plugin call cancelled');
+    }
+    final linked = CancelToken();
+    var oversized = false;
+    if (cancelToken != null) {
+      unawaited(cancelToken.whenCancel.then((_) {
+        if (!linked.isCancelled) linked.cancel('external_cancelled');
+      }));
+    }
+    try {
+      final response = await _dio
+          .getUri<dynamic>(
+            url,
+            cancelToken: linked,
+            options: Options(
+              responseType: ResponseType.bytes,
+              followRedirects: false,
+            ),
+            onReceiveProgress: (received, total) {
+              if (received > maxBytes || (total > 0 && total > maxBytes)) {
+                oversized = true;
+                if (!linked.isCancelled) linked.cancel('size_limit_exceeded');
+              }
+            },
+          )
+          .timeout(const Duration(seconds: 30));
+      final data = response.data;
+      if (response.statusCode != 200 || data == null) {
+        throw StateError('Plugin repository HTTP ${response.statusCode}');
+      }
+      final Uint8List bytes;
+      if (data is Uint8List) {
+        bytes = data;
+      } else if (data is List<int>) {
+        bytes = Uint8List.fromList(data);
+      } else if (data is String) {
+        bytes = Uint8List.fromList(utf8.encode(data));
+      } else {
+        throw const FormatException('Unexpected download payload');
+      }
+      if (bytes.isEmpty || bytes.length > maxBytes) {
+        throw const FormatException('Downloaded file exceeds size limit');
+      }
+      return bytes;
+    } on DioException catch (error) {
+      if (oversized) {
+        throw const FormatException('Downloaded file exceeds size limit');
+      }
+      if (CancelToken.isCancel(error) && cancelToken?.isCancelled == true) {
+        throw StateError('Plugin call cancelled');
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _verifyPublicHttpsHost(Uri uri) async {
+    var host = uri.host.toLowerCase();
+    if (host.startsWith('[') && host.endsWith(']')) {
+      host = host.substring(1, host.length - 1);
+    }
+    if (host.endsWith('.')) {
+      host = host.substring(0, host.length - 1);
+    }
+    if (_allowGuoappLoopbackForTest && (host == '127.0.0.1' || host == '::1')) {
+      return;
+    }
+    if (GuoappNetworkGuard.isBlockedHostname(host)) {
+      throw const FormatException('URL host blocked by SSRF policy');
+    }
+    final literal = InternetAddress.tryParse(host);
+    if (literal != null) {
+      if (!GuoappNetworkGuard.isPublicIpAddress(literal)) {
+        throw const FormatException('Target IP is not public');
+      }
+      return;
+    }
+    final lookup = _guoappHostLookup ?? InternetAddress.lookup;
+    final addresses = await lookup(host);
+    if (addresses.isEmpty) {
+      throw const FormatException('DNS lookup returned no addresses');
+    }
+    for (final addr in addresses) {
+      if (!GuoappNetworkGuard.isPublicIpAddress(addr)) {
+        throw const FormatException('Host resolved to non-public IP address');
+      }
+    }
+  }
+
   Future<String> _download(_Entry entry, {CancelToken? cancelToken}) async {
     if (cancelToken?.isCancelled == true) {
       throw StateError('Plugin call cancelled');
+    }
+    if (entry.manifest.isGuoapp) {
+      final ge = entry.guoappEntry;
+      if (ge == null) {
+        throw const FormatException('Missing guoapp index metadata');
+      }
+      final indexUri = pluginHttpUri(entry.manifest.repoUrl);
+      final manifestUri = ge.resolveFileUri(indexUri, 'manifest.json');
+      final mainJsUri = ge.resolveFileUri(indexUri, 'main.js');
+      final manifestBytes = await _downloadBytes(
+        manifestUri,
+        maxBytes: GuoappZipReader.maxManifestBytes,
+        cancelToken: cancelToken,
+      );
+      final mainJsBytes = await _downloadBytes(
+        mainJsUri,
+        maxBytes: GuoappZipReader.maxMainJsBytes,
+        cancelToken: cancelToken,
+      );
+      final bundle = GuoappModuleBundle.fromRawPair(
+        manifestBytes: manifestBytes,
+        codeBytes: mainJsBytes,
+        expectedManifestSha256: ge.manifestSha256,
+        expectedMainJsSha256: ge.mainJsSha256,
+      );
+      final declared = bundle.manifest.toPluginManifest(
+        repoUrl: entry.manifest.repoUrl,
+        mainJsSha256: bundle.mainJsSha256,
+      );
+      if (bundle.manifest.id != ge.id ||
+          bundle.manifest.version != ge.version ||
+          bundle.manifest.api != ge.api ||
+          bundle.manifest.adult != ge.adult ||
+          bundle.manifest.adult != entry.manifest.nsfw ||
+          (declared.name != entry.manifest.name &&
+              bundle.manifest.name != ge.name)) {
+        throw const FormatException('Plugin manifest differs from index');
+      }
+      return bundle.encode();
     }
     if (entry.manifest.schemaVersion == 1) {
       return _fetch(entry.script, cancelToken: cancelToken);
@@ -210,7 +380,86 @@ class PluginRepositoryService extends ChangeNotifier {
         : code;
   }
 
-  _Entry _entry(Uri repo, dynamic item, int schema, {String? generation}) {
+  GuoappIndexEntry _guoappEntryFromStored(Map<String, dynamic> map) {
+    final id = map['id'];
+    final name = map['name'];
+    final version = map['version'];
+    final description = map['description'] ?? '';
+    final api = map['api'];
+    final adult = map['adult'];
+    final repo = map['repo'];
+    final tag = map['tag'];
+    final manifestSha256 = map['manifestSha256'];
+    final mainJsSha256 = map['mainJsSha256'];
+    if (id is! String ||
+        name is! String ||
+        version is! String ||
+        description is! String ||
+        api is! int ||
+        adult is! bool ||
+        repo is! String ||
+        tag is! String ||
+        manifestSha256 is! String ||
+        mainJsSha256 is! String) {
+      throw const FormatException('Invalid stored guoapp index entry');
+    }
+    return GuoappIndexEntry(
+      id: id,
+      name: name,
+      version: version,
+      description: description,
+      api: api,
+      adult: adult,
+      repo: repo,
+      tag: tag,
+      manifestSha256: manifestSha256,
+      mainJsSha256: mainJsSha256,
+    );
+  }
+
+  Map<String, dynamic> _normalizeIndexPayload(Uri repo, String rawIndex) {
+    final decoded = jsonDecode(rawIndex);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('Invalid plugin index');
+    }
+    if (GuoappIndexParser.isGuoappIndex(decoded)) {
+      if (repo.scheme != 'https' ||
+          repo.hasFragment ||
+          !repo.path.endsWith('.json') ||
+          repo.hasQuery) {
+        throw const FormatException('Invalid extension repository');
+      }
+      final guoappEntries = GuoappIndexParser.parse(rawIndex);
+      return <String, dynamic>{
+        'schemaVersion': 2,
+        'repoFormat': 'guoapp',
+        'repo': <String, dynamic>{
+          'id': 'guoapp.${repo.host.toLowerCase()}',
+          'name': repo.host,
+          'shortName': 'guoapp',
+        },
+        'plugins': [
+          for (final ge in guoappEntries)
+            <String, dynamic>{
+              ...ge.toPluginManifest(repoUrl: repo.toString()).toJson(),
+              'scriptUrl': ge.resolveFileUri(repo, 'main.js').toString(),
+            },
+        ],
+        '_guoappEntries': {
+          for (final ge in guoappEntries) ge.id: ge.toJson(),
+        },
+      };
+    }
+    return decoded;
+  }
+
+  _Entry _entry(
+    Uri repo,
+    dynamic item,
+    int schema, {
+    String? generation,
+    GuoappIndexEntry? guoappEntry,
+  }) {
     if (item is! Map<String, dynamic>) {
       throw const FormatException('Invalid plugin entry');
     }
@@ -232,19 +481,34 @@ class PluginRepositoryService extends ChangeNotifier {
         script.hasFragment) {
       throw const FormatException('Invalid script URL');
     }
-    return (manifest: manifest, script: script, generation: generation);
+    return (
+      manifest: manifest,
+      script: script,
+      generation: generation,
+      guoappEntry: guoappEntry,
+    );
   }
 
   Map<String, _Entry> _parse(Uri repo, String index,
       {bool installedOnly = false}) {
-    final data = jsonDecode(index);
-    if (data is! Map || data['plugins'] is! List) {
+    final data = _normalizeIndexPayload(repo, index);
+    if (data['plugins'] is! List) {
       throw const FormatException('Invalid plugin index');
     }
     final schema =
         data.containsKey('schemaVersion') ? data['schemaVersion'] : 1;
     if (schema is! int || (schema != 1 && schema != 2)) {
       throw const FormatException('Unsupported index version');
+    }
+    final storedGuoapp = <String, GuoappIndexEntry>{};
+    if (data['_guoappEntries'] is Map) {
+      for (final pair in (data['_guoappEntries'] as Map).entries) {
+        if (pair.key is String && pair.value is Map) {
+          storedGuoapp[pair.key as String] = _guoappEntryFromStored(
+            Map<String, dynamic>.from(pair.value as Map),
+          );
+        }
+      }
     }
     if (schema == 2) {
       final meta = data['repo'];
@@ -266,15 +530,34 @@ class PluginRepositoryService extends ChangeNotifier {
               record['_generation'] is! String) {
             throw const FormatException('Invalid extension registration');
           }
-          registrations[pair.key] =
-              _entry(repo, record, 2, generation: record['_generation']);
+          GuoappIndexEntry? ge;
+          if (record['_guoappEntry'] is Map) {
+            ge = _guoappEntryFromStored(
+              Map<String, dynamic>.from(record['_guoappEntry'] as Map),
+            );
+          } else {
+            ge = storedGuoapp[pair.key];
+          }
+          registrations[pair.key] = _entry(
+            repo,
+            record,
+            2,
+            generation: record['_generation'],
+            guoappEntry: ge,
+          );
         }
         return registrations;
       }
     }
     final entries = <String, _Entry>{};
     for (final item in data['plugins']) {
-      final entry = _entry(repo, item, schema);
+      final id = item is Map ? item['id'] : null;
+      final entry = _entry(
+        repo,
+        item,
+        schema,
+        guoappEntry: id is String ? storedGuoapp[id] : null,
+      );
       if (entries.containsKey(entry.manifest.id)) {
         throw const FormatException('Duplicate plugin ID');
       }
@@ -317,19 +600,26 @@ class PluginRepositoryService extends ChangeNotifier {
     try {
       final index = await _fetch(repo);
       final entries = _parse(repo, index);
-      final data = jsonDecode(index) as Map<String, dynamic>;
+      final data = _normalizeIndexPayload(repo, index);
       final v2 = data['schemaVersion'] == 2;
+      final repoFormat =
+          data['repoFormat'] == 'guoapp' ? 'guoapp' : 'cadence';
       final key = '$_indexPrefix$repo';
       final previous = await _storage.getString(key);
       final replacements = <_Entry, String>{};
       if (previous != null) {
-        if ((jsonDecode(previous)['schemaVersion'] == 2) != v2) {
+        final prevData = jsonDecode(previous) as Map<String, dynamic>;
+        final prevFormat =
+            prevData['repoFormat'] == 'guoapp' ? 'guoapp' : 'cadence';
+        if ((prevData['schemaVersion'] == 2) != v2 ||
+            prevFormat != repoFormat) {
           throw const FormatException('Repository schema changed');
         }
         for (final old in _parse(repo, previous).values) {
           final next = entries[old.manifest.id];
           if (next == null) continue;
-          if (old.manifest.type != next.manifest.type) {
+          if (old.manifest.type != next.manifest.type ||
+              old.manifest.engine != next.manifest.engine) {
             throw const FormatException('Plugin type changed');
           }
           // Keep installed comics readable offline until the replacement validates.
@@ -401,6 +691,30 @@ class PluginRepositoryService extends ChangeNotifier {
     }
   }
 
+  Future<void> _clearGuoappRepoData(String repoUrl) async {
+    final encodedRepo = jsonEncode(repoUrl);
+    final statePrefix = '${GuoappHostBridge.stateKeyPrefix}[$encodedRepo,';
+    final dynPrefix = '${GuoappHostBridge.dynamicHostsKeyPrefix}[$encodedRepo,';
+    final keys = await _storage.getKeys();
+    for (final key in keys) {
+      if (key.startsWith(statePrefix) || key.startsWith(dynPrefix)) {
+        await _storage.remove(key);
+      }
+    }
+  }
+
+  /// Clears persisted `guoapp.state:*` and `guoapp.dynhosts:*` for a single
+  /// `(repoUrl, pluginId)` source without affecting authorization.
+  Future<void> clearGuoappSourceState({
+    required String repoUrl,
+    required String pluginId,
+  }) =>
+      GuoappHostBridge.clearPersistedData(
+        _storage,
+        repoUrl: _repoKey(repoUrl),
+        pluginId: pluginId,
+      );
+
   Future<void> unsubscribe(String repoUrl) async {
     final repo = pluginHttpUri(repoUrl);
     _pendingSubscriptions.remove(repo);
@@ -411,6 +725,7 @@ class PluginRepositoryService extends ChangeNotifier {
       for (final key in await _scriptKeys(repo)) {
         await _storage.remove(key);
       }
+      await _clearGuoappRepoData(repo.toString());
     });
   }
 
@@ -432,6 +747,11 @@ class PluginRepositoryService extends ChangeNotifier {
   Future<void> removeLocalPlugin(String pluginId) => _serialized(() async {
         await _storage.remove('$_localPrefix$pluginId');
         _changed(PluginManifest.localRepoUrl, pluginId);
+        await GuoappHostBridge.clearPersistedData(
+          _storage,
+          repoUrl: PluginManifest.localRepoUrl,
+          pluginId: pluginId,
+        );
       });
 
   // Legacy booleans remain the default for every repository without an override.
@@ -529,6 +849,247 @@ class PluginRepositoryService extends ChangeNotifier {
     required String sourceCode,
   }) =>
       _importLocal(id, name, version, sourceCode, 'comic');
+
+  Future<GuoappPreparedImport> _buildPreparedGuoapp(
+    GuoappModuleBundle bundle, {
+    required String sourceHint,
+  }) async {
+    final id = bundle.manifest.id;
+    if (id == PluginManifest.builtInDemoId) {
+      throw const FormatException('Invalid guoapp module id');
+    }
+    var willOverwrite = false;
+    String? existingVersion;
+    final raw = await _storage.getString('$_localPrefix$id');
+    if (raw != null) {
+      final existing = _localManifest(id, jsonDecode(raw));
+      if (existing.type != 'video') {
+        throw const FormatException('Plugin type changed');
+      }
+      willOverwrite = true;
+      existingVersion = existing.version;
+    }
+    return GuoappPreparedImport(
+      bundle: bundle,
+      sourceHint: sourceHint,
+      willOverwriteExisting: willOverwrite,
+      existingVersion: existingVersion,
+    );
+  }
+
+  /// Downloads and safely unpacks a `guoapp` `.zip` module from a strict HTTPS
+  /// URL for user security preview without persisting anything to disk.
+  Future<GuoappPreparedImport> prepareGuoappZipFromUrl(
+    String httpsUrl, {
+    CancelToken? cancelToken,
+  }) async {
+    final uri = GuoappNetworkGuard.validateStrictHttpsUrl(
+      httpsUrl.trim(),
+      // Forwarded strictly from test-only constructors (defaults to false).
+      // ignore: invalid_use_of_visible_for_testing_member
+      allowLoopbackForTest: _allowGuoappLoopbackForTest,
+    );
+    await _verifyPublicHttpsHost(uri);
+    final zipBytes = await _downloadBytes(
+      uri,
+      maxBytes: GuoappZipReader.maxArchiveBytes,
+      cancelToken: cancelToken,
+    );
+    final extracted = GuoappZipReader.extractModule(zipBytes);
+    final bundle = GuoappModuleBundle.fromRawPair(
+      manifestBytes: extracted.manifestBytes,
+      codeBytes: extracted.mainJsBytes,
+    );
+    return _buildPreparedGuoapp(bundle, sourceHint: uri.host);
+  }
+
+  /// Reads and safely unpacks a desktop local `.zip` `guoapp` module file for
+  /// user security preview without persisting anything to disk.
+  Future<GuoappPreparedImport> prepareGuoappZipFromFile(String filePath) async {
+    var normalized = filePath.trim();
+    if (normalized.length >= 2) {
+      final first = normalized.codeUnitAt(0);
+      final last = normalized.codeUnitAt(normalized.length - 1);
+      if ((first == 0x22 && last == 0x22) ||
+          (first == 0x27 && last == 0x27)) {
+        normalized = normalized.substring(1, normalized.length - 1).trim();
+      }
+    }
+    if (normalized.isEmpty || RegExp(r'[\x00-\x1f\x7f]').hasMatch(normalized)) {
+      throw const FormatException('Invalid local zip path');
+    }
+    final lower = normalized.toLowerCase();
+    if (lower.startsWith('http://') ||
+        lower.startsWith('https://') ||
+        !lower.endsWith('.zip')) {
+      throw const FormatException('Expected local .zip file path');
+    }
+    final file = File(normalized);
+    if (!await file.exists() || !FileSystemEntity.isFileSync(normalized)) {
+      throw FileSystemException('Local zip file not found', 'archive.zip');
+    }
+    final stat = await file.stat();
+    if (stat.size <= 0 || stat.size > GuoappZipReader.maxArchiveBytes) {
+      throw const FormatException('Zip archive exceeds 8 MiB limit');
+    }
+    final bytes = await file.readAsBytes();
+    if (bytes.length > GuoappZipReader.maxArchiveBytes) {
+      throw const FormatException('Zip archive exceeds 8 MiB limit');
+    }
+    final extracted = GuoappZipReader.extractModule(bytes);
+    final bundle = GuoappModuleBundle.fromRawPair(
+      manifestBytes: extracted.manifestBytes,
+      codeBytes: extracted.mainJsBytes,
+    );
+    final segments = normalized.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty);
+    final basename = segments.isEmpty ? 'module.zip' : segments.last;
+    return _buildPreparedGuoapp(bundle, sourceHint: basename);
+  }
+
+  /// Validates pasted `manifest.json` and `main.js` source for user security
+  /// preview without persisting anything to disk.
+  Future<GuoappPreparedImport> prepareGuoappFromText({
+    required String manifestJson,
+    required String mainJs,
+  }) async {
+    final manifestBytes = Uint8List.fromList(utf8.encode(manifestJson));
+    final codeBytes = Uint8List.fromList(utf8.encode(mainJs));
+    final bundle = GuoappModuleBundle.fromRawPair(
+      manifestBytes: manifestBytes,
+      codeBytes: codeBytes,
+    );
+    return _buildPreparedGuoapp(bundle, sourceHint: '手动粘贴源码');
+  }
+
+  /// Verifies and persists a local `guoapp` video module bundle with atomic
+  /// NSFW/visibility enforcement and zero-network QuickJS export verification.
+  Future<PluginManifest> importLocalGuoappModule(
+    GuoappModuleBundle bundle, {
+    CancelToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled == true) {
+      throw StateError('Plugin call cancelled');
+    }
+    final visibility = _visibilityRevision;
+    final manifest = bundle.manifest.toPluginManifest(
+      repoUrl: PluginManifest.localRepoUrl,
+      mainJsSha256: bundle.mainJsSha256,
+    );
+    if (manifest.id == PluginManifest.builtInDemoId) {
+      throw const FormatException('Invalid guoapp module id');
+    }
+    final isAdult = _isAdultPlugin(manifest) || bundle.manifest.adult;
+    if (isAdult && !showNsfw) {
+      throw PluginDisabledError(manifest.id);
+    }
+    final encoded = bundle.encode();
+    // Ensure canonical round-trip integrity before running QuickJS.
+    GuoappModuleBundle.decode(encoded);
+
+    await _runWithTransferCancelToken<void>(
+      isAdult,
+      cancelToken,
+      (token) async {
+        final runtime = JsPluginRuntime(
+          dio: _dio,
+          storage: _storage,
+          guoappHostLookup: _guoappHostLookup,
+          // Forwarded strictly from test-only constructors (defaults to false).
+          // ignore: invalid_use_of_visible_for_testing_member
+          allowGuoappLoopbackForTest: _allowGuoappLoopbackForTest,
+          // Forwarded strictly from test-only constructors (defaults to false).
+          // ignore: invalid_use_of_visible_for_testing_member
+          guoappCallTimeout: _guoappCallTimeout,
+        );
+        try {
+          final loaded = await runtime.loadPluginScript(
+            encoded,
+            repoUrl: PluginManifest.localRepoUrl,
+            registration: manifest,
+          );
+          if (loaded.id != manifest.id ||
+              loaded.version != manifest.version ||
+              loaded.nsfw != manifest.nsfw ||
+              !loaded.isGuoapp) {
+            throw const FormatException(
+              'Plugin manifest differs from local registration',
+            );
+          }
+          if (token?.isCancelled == true) {
+            throw StateError('Plugin call cancelled');
+          }
+        } finally {
+          runtime.dispose();
+        }
+      },
+    );
+
+    await _serialized(() async {
+      if (cancelToken?.isCancelled == true) {
+        throw StateError('Plugin call cancelled');
+      }
+      if (isAdult && (!showNsfw || visibility != _visibilityRevision)) {
+        throw PluginDisabledError(manifest.id);
+      }
+      _checkVisibility(manifest);
+      final previous = await _storage.getString('$_localPrefix${manifest.id}');
+      if (previous != null &&
+          _localManifest(manifest.id, jsonDecode(previous)).type != 'video') {
+        throw const FormatException('Plugin type changed');
+      }
+      await _storage.setString(
+        '$_localPrefix${manifest.id}',
+        jsonEncode({
+          ...manifest.toJson(),
+          'source': encoded,
+        }),
+      );
+      _changed(PluginManifest.localRepoUrl, manifest.id);
+    });
+    return manifest;
+  }
+
+  /// Reads the parsed read-only [GuoappManifest] for an installed local or
+  /// remote `guoapp` extension without executing any script. Returns `null` if
+  /// not installed, not a `guoapp` module, or hidden by `showNsfw == false`.
+  Future<GuoappManifest?> readGuoappManifest({
+    required String repoUrl,
+    required String pluginId,
+  }) async {
+    try {
+      String? rawBundle;
+      if (repoUrl == PluginManifest.localRepoUrl) {
+        final raw = await _storage.getString('$_localPrefix$pluginId');
+        if (raw == null) return null;
+        final data = jsonDecode(raw) as Map<String, dynamic>;
+        final manifest = _localManifest(pluginId, data);
+        if (!manifest.isGuoapp || (_isAdultPlugin(manifest) && !showNsfw)) {
+          return null;
+        }
+        rawBundle = data['source'] as String?;
+      } else {
+        if (_subscriptionsBlocked) return null;
+        final repo = pluginHttpUri(repoUrl);
+        final index = await _storage.getString('$_indexPrefix$repo');
+        if (index == null) return null;
+        final entry = _parse(repo, index, installedOnly: true)[pluginId];
+        if (entry == null ||
+            !entry.manifest.isGuoapp ||
+            (_isAdultPlugin(entry.manifest) && !showNsfw)) {
+          return null;
+        }
+        rawBundle = await _cachedScript(_cacheKey(entry));
+      }
+      if (rawBundle == null || !GuoappModuleBundle.isEncodedBundle(rawBundle)) {
+        return null;
+      }
+      final bundle = GuoappModuleBundle.decode(rawBundle);
+      if (bundle.manifest.adult && !showNsfw) return null;
+      return bundle.manifest;
+    } catch (_) {
+      return null;
+    }
+  }
 
   Future<PluginManifest> importComicDemo() => importLocalComicPlugin(
         id: 'mock_comic_demo',
@@ -689,6 +1250,7 @@ class PluginRepositoryService extends ChangeNotifier {
           : '',
       pluginCount: visibleCount,
       lastRefreshedAtMs: _refreshedAtMs[repo.toString()] ?? 0,
+      repoFormat: data['repoFormat'] == 'guoapp' ? 'guoapp' : 'cadence',
     );
   }
 
@@ -887,6 +1449,11 @@ class PluginRepositoryService extends ChangeNotifier {
           in (await _scriptKeys(repo)).where((key) => key.startsWith(prefix))) {
         await _storage.remove(key);
       }
+      await GuoappHostBridge.clearPersistedData(
+        _storage,
+        repoUrl: repo.toString(),
+        pluginId: pluginId,
+      );
     });
   }
 
@@ -969,11 +1536,21 @@ class PluginRepositoryService extends ChangeNotifier {
     final canRestore = explicit && firstInstall;
     if (explicit && !canRestore) await _requireEnabled(repoUrl, pluginId);
     final cached = firstInstall ? null : await _cachedScript(key);
-    if (cached != null &&
-        entry.manifest.schemaVersion == 2 &&
-        sha256.convert(utf8.encode(cached)).toString() !=
-            entry.manifest.sha256) {
-      throw const FormatException('Cached script SHA-256 mismatch');
+    if (cached != null && entry.manifest.schemaVersion == 2) {
+      if (entry.manifest.isGuoapp) {
+        final bundle = GuoappModuleBundle.decode(cached);
+        final ge = entry.guoappEntry;
+        if (bundle.mainJsSha256 != entry.manifest.sha256 ||
+            bundle.manifest.adult != entry.manifest.nsfw ||
+            (ge != null &&
+                (bundle.manifestSha256 != ge.manifestSha256 ||
+                    bundle.mainJsSha256 != ge.mainJsSha256))) {
+          throw const FormatException('Cached script SHA-256 mismatch');
+        }
+      } else if (sha256.convert(utf8.encode(cached)).toString() !=
+          entry.manifest.sha256) {
+        throw const FormatException('Cached script SHA-256 mismatch');
+      }
     }
     final isAdult = _isAdultPlugin(entry.manifest);
     final String code = cached ??
@@ -999,7 +1576,12 @@ class PluginRepositoryService extends ChangeNotifier {
         if (_cacheKey(current) != key ||
             current.manifest.name != entry.manifest.name ||
             current.manifest.type != entry.manifest.type ||
-            current.manifest.nsfw != entry.manifest.nsfw) {
+            current.manifest.nsfw != entry.manifest.nsfw ||
+            current.manifest.engine != entry.manifest.engine ||
+            current.guoappEntry?.manifestSha256 !=
+                entry.guoappEntry?.manifestSha256 ||
+            current.guoappEntry?.mainJsSha256 !=
+                entry.guoappEntry?.mainJsSha256) {
           throw StateError('Plugin changed during install');
         }
       }
@@ -1024,15 +1606,31 @@ class PluginRepositoryService extends ChangeNotifier {
     final random = Random.secure();
     final generation =
         base64Url.encode(List.generate(16, (_) => random.nextInt(256)));
-    final key = _cacheKey(
-        (manifest: plugin, script: entry.script, generation: generation));
+    final key = _cacheKey((
+      manifest: plugin,
+      script: entry.script,
+      generation: generation,
+      guoappEntry: entry.guoappEntry,
+    ));
     final runtime = await _load(plugin, code, cacheKey: key);
     try {
       final record = {...plugin.toJson(), 'scriptUrl': entry.script.toString()};
-      index['_installed'][plugin.id] = {...record, '_generation': generation};
+      index['_installed'][plugin.id] = {
+        ...record,
+        '_generation': generation,
+        if (entry.guoappEntry != null)
+          '_guoappEntry': entry.guoappEntry!.toJson(),
+      };
       if (update) {
         final entries = index['plugins'] as List;
         entries[entries.indexWhere((item) => item['id'] == plugin.id)] = record;
+        if (entry.guoappEntry != null) {
+          final geMap = index['_guoappEntries'] is Map
+              ? Map<String, dynamic>.from(index['_guoappEntries'] as Map)
+              : <String, dynamic>{};
+          geMap[plugin.id] = entry.guoappEntry!.toJson();
+          index['_guoappEntries'] = geMap;
+        }
       }
       final indexKey = '$_indexPrefix${plugin.repoUrl}';
       await _storage.setString(indexKey, jsonEncode(index));
@@ -1063,11 +1661,18 @@ class PluginRepositoryService extends ChangeNotifier {
       {String? cacheKey}) async {
     final generation = registrationGeneration(expected.repoUrl, expected.id);
     final runtime = JsPluginRuntime(
-        dio: _dio,
-        storage: _storage,
-        isAuthorized: () =>
-            registrationGeneration(expected.repoUrl, expected.id) ==
-            generation);
+      dio: _dio,
+      storage: _storage,
+      isAuthorized: () =>
+          registrationGeneration(expected.repoUrl, expected.id) == generation,
+      guoappHostLookup: _guoappHostLookup,
+      // Forwarded strictly from test-only constructors (defaults to false).
+      // ignore: invalid_use_of_visible_for_testing_member
+      allowGuoappLoopbackForTest: _allowGuoappLoopbackForTest,
+      // Forwarded strictly from test-only constructors (defaults to false).
+      // ignore: invalid_use_of_visible_for_testing_member
+      guoappCallTimeout: _guoappCallTimeout,
+    );
     var installed = false;
     try {
       await runtime.loadPluginScript(code, registration: expected);
@@ -1109,6 +1714,7 @@ class PluginRepositoryService extends ChangeNotifier {
             (!_isAdultPlugin(current) && !_isAdultPlugin(next) || _showNsfw) &&
             next.type == current.type &&
             next.schemaVersion == current.schemaVersion &&
+            next.engine == current.engine &&
             _isNewer(next.version, current.version)) {
           updates.add(PluginUpdateInfo(current: current, latest: next));
         }
@@ -1173,7 +1779,8 @@ class PluginRepositoryService extends ChangeNotifier {
       throw ObsoletePluginUpdateError('远端索引已移除该插件，请重新检查更新');
     }
     if (latest.manifest.type != current.type ||
-        latest.manifest.schemaVersion != current.schemaVersion) {
+        latest.manifest.schemaVersion != current.schemaVersion ||
+        latest.manifest.engine != current.engine) {
       throw const FormatException('Plugin type changed');
     }
     _checkVisibility(latest.manifest);
@@ -1234,22 +1841,60 @@ class PluginRepositoryService extends ChangeNotifier {
     return latest.manifest;
   }
 
-  Future<T> _withPlugin<T>(String repoUrl, String pluginId, String? type,
-      Future<T> Function(JsPluginRuntime) action,
-      {bool room = false,
-      SharedMediaDescriptor? media,
-      CancelToken? cancelToken}) async {
+  Future<T> _withPlugin<T>(
+    String repoUrl,
+    String pluginId,
+    String? type,
+    Future<T> Function(JsPluginRuntime, CancelToken?) action, {
+    bool room = false,
+    SharedMediaDescriptor? media,
+    CancelToken? cancelToken,
+  }) async {
     if (cancelToken?.isCancelled == true) {
       throw StateError('Plugin call cancelled');
     }
     final generation = registrationGeneration(repoUrl, pluginId);
-    final runtime = await _install(repoUrl, pluginId,
-        type: type, room: room, checkVisibility: true, media: media);
+    final runtime = await _install(
+      repoUrl,
+      pluginId,
+      type: type,
+      room: room,
+      checkVisibility: true,
+      cancelToken: cancelToken,
+      media: media,
+    );
+    final isGuoapp = runtime.manifest?.isGuoapp == true;
+    final CancelToken? callToken = isGuoapp ? CancelToken() : cancelToken;
+    if (isGuoapp && cancelToken != null) {
+      if (cancelToken.isCancelled) {
+        callToken!.cancel('external_cancelled');
+      } else {
+        unawaited(cancelToken.whenCancel.then((_) {
+          if (!callToken!.isCancelled) callToken.cancel('external_cancelled');
+        }));
+      }
+    }
+    void onGuoappRevocation() {
+      if (registrationGeneration(repoUrl, pluginId) != generation) {
+        if (callToken != null && !callToken.isCancelled) {
+          callToken.cancel('revoked');
+        }
+        runtime.dispose();
+      }
+    }
+
+    if (isGuoapp) {
+      addListener(onGuoappRevocation);
+    }
     try {
       if (cancelToken?.isCancelled == true) {
         throw StateError('Plugin call cancelled');
       }
-      final result = await action(runtime);
+      if (isGuoapp && registrationGeneration(repoUrl, pluginId) != generation) {
+        await _authorization(repoUrl, pluginId, runtime.manifest!.type);
+        throw StateError('Plugin changed during request');
+      }
+      final result = await action(runtime, callToken);
       if (cancelToken?.isCancelled == true) {
         throw StateError('Plugin call cancelled');
       }
@@ -1258,6 +1903,14 @@ class PluginRepositoryService extends ChangeNotifier {
         throw StateError('Plugin changed during request');
       }
       return result;
+    } on DioException catch (error) {
+      if (CancelToken.isCancel(error) &&
+          cancelToken?.isCancelled != true &&
+          generation != registrationGeneration(repoUrl, pluginId)) {
+        await _authorization(repoUrl, pluginId, runtime.manifest!.type);
+        throw StateError('Plugin changed during request');
+      }
+      rethrow;
     } on StateError {
       if (cancelToken?.isCancelled != true &&
           generation != registrationGeneration(repoUrl, pluginId)) {
@@ -1265,6 +1918,9 @@ class PluginRepositoryService extends ChangeNotifier {
       }
       rethrow;
     } finally {
+      if (isGuoapp) {
+        removeListener(onGuoappRevocation);
+      }
       runtime.dispose();
     }
   }
@@ -1280,8 +1936,8 @@ class PluginRepositoryService extends ChangeNotifier {
         repoUrl,
         pluginId,
         null,
-        (runtime) =>
-            runtime.searchPage(keyword, page: page, cancelToken: cancelToken),
+        (runtime, token) =>
+            runtime.searchPage(keyword, page: page, cancelToken: token),
         cancelToken: cancelToken,
       );
 
@@ -1295,7 +1951,7 @@ class PluginRepositoryService extends ChangeNotifier {
         repoUrl,
         pluginId,
         null,
-        (runtime) => runtime.getPopular(page: page, cancelToken: cancelToken),
+        (runtime, token) => runtime.getPopular(page: page, cancelToken: token),
         cancelToken: cancelToken,
       );
 
@@ -1309,7 +1965,21 @@ class PluginRepositoryService extends ChangeNotifier {
         repoUrl,
         pluginId,
         null,
-        (runtime) => runtime.getLatest(page: page, cancelToken: cancelToken),
+        (runtime, token) => runtime.getLatest(page: page, cancelToken: token),
+        cancelToken: cancelToken,
+      );
+
+  Future<MediaDetail> getDetail({
+    required String repoUrl,
+    required String pluginId,
+    required String mediaId,
+    CancelToken? cancelToken,
+  }) =>
+      _withPlugin(
+        repoUrl,
+        pluginId,
+        'video',
+        (runtime, token) => runtime.getDetail(mediaId, cancelToken: token),
         cancelToken: cancelToken,
       );
 
@@ -1340,8 +2010,8 @@ class PluginRepositoryService extends ChangeNotifier {
         repoUrl,
         pluginId,
         'comic',
-        (runtime) =>
-            runtime.search(keyword, page: page, cancelToken: cancelToken),
+        (runtime, token) =>
+            runtime.search(keyword, page: page, cancelToken: token),
         cancelToken: cancelToken,
       );
 
@@ -1351,7 +2021,7 @@ class PluginRepositoryService extends ChangeNotifier {
     required String comicId,
   }) =>
       _withPlugin(repoUrl, pluginId, 'comic',
-          (runtime) => runtime.getComicDetail(comicId));
+          (runtime, _) => runtime.getComicDetail(comicId));
 
   Future<List<ComicPage>> resolveComicChapterPages({
     required String repoUrl,
@@ -1368,9 +2038,10 @@ class PluginRepositoryService extends ChangeNotifier {
         repoUrl,
         pluginId,
         'comic',
-        (runtime) => runtime.getChapterPages(comicId, chapterId,
-            cancelToken: cancelToken),
-        room: true);
+        (runtime, token) => runtime.getChapterPages(comicId, chapterId,
+            cancelToken: token),
+        room: true,
+        cancelToken: cancelToken);
   }
 
   Future<PluginSearchResult> searchAcrossEnabledPlugins(String keyword) =>
@@ -1429,8 +2100,8 @@ class PluginRepositoryService extends ChangeNotifier {
             plugin.repoUrl,
             plugin.id,
             type,
-            (runtime) async => current(plugin)
-                ? await runtime.search(keyword, page: page, cancelToken: token)
+            (runtime, linked) async => current(plugin)
+                ? await runtime.search(keyword, page: page, cancelToken: linked)
                 : const <MediaSearchItem>[],
             cancelToken: token,
           );
@@ -1478,14 +2149,27 @@ class PluginRepositoryService extends ChangeNotifier {
     );
   }
 
-  Future<PlayStreamSource> resolve(SharedMediaDescriptor media) async {
+  Future<PlayStreamSource> resolve(
+    SharedMediaDescriptor media, {
+    CancelToken? cancelToken,
+  }) async {
     if (!media.hasLogicalIds) {
       throw const FormatException('Expected logical media identifiers');
     }
     logicalEpisodeId(media.epId);
-    return _withPlugin(media.repoUrl, media.pluginId, 'video',
-        (runtime) => runtime.getPlayUrl(media.epId, mediaId: media.mediaId),
-        room: true, media: media);
+    return _withPlugin(
+      media.repoUrl,
+      media.pluginId,
+      'video',
+      (runtime, token) => runtime.getPlayUrl(
+        media.epId,
+        mediaId: media.mediaId,
+        cancelToken: token,
+      ),
+      room: true,
+      media: media,
+      cancelToken: cancelToken,
+    );
   }
 
   @override

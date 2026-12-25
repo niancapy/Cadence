@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
 
 import '../../../core/plugin/plugin_models.dart';
@@ -8,6 +10,7 @@ import '../../../theme/material_compat.dart';
 import '../../home/widgets/space_cards.dart' show isCadenceDialogViewport;
 import '../plugin_hub_controller.dart';
 import 'extension_store_widgets.dart';
+import 'guoapp_import_sheet.dart';
 import 'plugin_network_image.dart';
 
 /// Opens the independent Extension Repositories Manager as a centered Material 3
@@ -229,6 +232,28 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
     await Clipboard.setData(ClipboardData(text: repoUrl));
     if (mounted) {
       _report('已复制仓库地址');
+    }
+  }
+
+  Future<void> _openGuoappImport() async {
+    final enableLocalPath = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.windows ||
+            defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.linux);
+    final imported = await showGuoappImportSheet(
+      context,
+      showNsfw: widget.pluginHub.showNsfw,
+      enableLocalPathMode: enableLocalPath,
+      onPrepareZipUrl: widget.pluginHub.prepareGuoappZipFromUrl,
+      onPreparePaste: widget.pluginHub.prepareGuoappFromText,
+      onPrepareLocalPath:
+          enableLocalPath ? widget.pluginHub.prepareGuoappZipFromFile : null,
+      onCommitImport: widget.pluginHub.importLocalGuoappModule,
+    );
+    if (imported != null && mounted) {
+      if (widget.pluginHub.isVisible(imported)) {
+        _report('已导入小果影视源「${imported.name}」');
+      }
     }
   }
 
@@ -474,6 +499,41 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
                             ),
                           ],
                         ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '支持 Spec v1/v2 与小果 (guoapp) HTTPS 索引',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: cs.onSurfaceVariant,
+                              ),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          TextButton.icon(
+                            key: const ValueKey(
+                              'extension_repos_import_guoapp_btn',
+                            ),
+                            onPressed: hub.hasCorruptedLocalPluginsStorage
+                                ? null
+                                : () => unawaited(_openGuoappImport()),
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(0, 36),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 10),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            icon: const Icon(
+                              Icons.video_library_outlined,
+                              size: 16,
+                            ),
+                            label: const Text('导入小果影视源'),
+                          ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
@@ -551,7 +611,7 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
                         Text('尚未订阅任何扩展仓库', style: theme.textTheme.titleSmall),
                         const SizedBox(height: 4),
                         Text(
-                          '仅支持 HTTPS 仓库地址；订阅 Spec v2 仓库时不会自动下载任何扩展脚本',
+                          '仅支持 HTTPS 仓库地址；订阅 Spec v2 或小果影视源仓库时不会自动下载任何扩展脚本',
                           style: theme.textTheme.bodySmall,
                           textAlign: TextAlign.center,
                         ),
@@ -671,11 +731,23 @@ class _RepoMetadataCard extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(width: 6),
-                        ExtensionMicroBadge(
-                          label: metadata.schemaVersion == 2 ? 'Spec v2' : 'v1',
-                          background: cs.surfaceContainerHigh,
-                          foreground: cs.onSurfaceVariant,
-                        ),
+                        if (metadata.isGuoapp)
+                          ExtensionMicroBadge(
+                            key: ValueKey(
+                              'extension_repo_badge_guoapp_${repo.repoUrl}',
+                            ),
+                            label: '小果源',
+                            background: cs.tertiaryContainer,
+                            foreground: cs.onTertiaryContainer,
+                          )
+                        else
+                          ExtensionMicroBadge(
+                            label: metadata.schemaVersion == 2
+                                ? 'Spec v2'
+                                : 'v1',
+                            background: cs.surfaceContainerHigh,
+                            foreground: cs.onSurfaceVariant,
+                          ),
                       ],
                     ),
                     const SizedBox(height: 3),

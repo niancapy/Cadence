@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
 
 import '../../../core/plugin/plugin_models.dart';
@@ -15,6 +17,7 @@ import '../../plugins/widgets/extension_details_panel.dart';
 import '../../plugins/widgets/extension_repos_sheet.dart';
 import '../../plugins/widgets/extensions_tab_view.dart';
 import '../../plugins/widgets/global_search_page.dart';
+import '../../plugins/widgets/guoapp_import_sheet.dart';
 import '../../plugins/widgets/language_filter_sheet.dart';
 import '../../plugins/widgets/sources_tab_view.dart';
 import 'space_cards.dart';
@@ -432,7 +435,9 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
       setState(() {
         _statusIsError = false;
         _statusNotice = widget.pluginHub.isVisible(imported)
-            ? '已导入本地扩展「${imported.name}」'
+            ? (imported.isGuoapp
+                ? '已导入小果影视源「${imported.name}」'
+                : '已导入本地扩展「${imported.name}」')
             : null;
       });
     }
@@ -1243,6 +1248,7 @@ class _AddSubscriptionDialogState extends State<_AddSubscriptionDialog> {
           decoration: const InputDecoration(
             labelText: '仓库地址',
             hintText: 'https://example.com/plugins/index.v2.json',
+            helperText: '支持 Cadence Spec v1/v2 与小果 (guoapp) HTTPS 索引',
           ),
         ),
         if (_error != null) ...[
@@ -1323,8 +1329,17 @@ class _AddSubscriptionDialogState extends State<_AddSubscriptionDialog> {
   }
 }
 
-/// Progressive-disclosure dialog for importing a local JS plugin script with
-/// lightweight syntax/export validation and restrained security hint.
+enum _LocalImportTab { cadence, guoapp }
+
+bool _supportsGuoappLocalZipPath() =>
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.linux);
+
+/// Progressive-disclosure dialog for importing a local JS plugin script or a
+/// `guoapp` video source module with syntax/export validation and restrained
+/// security preview.
 class _ImportLocalPluginDialog extends StatefulWidget {
   final PluginHubController pluginHub;
 
@@ -1339,6 +1354,7 @@ class _ImportLocalPluginDialogState extends State<_ImportLocalPluginDialog> {
   final _nameCtrl = TextEditingController();
   final _idCtrl = TextEditingController();
   final _codeCtrl = TextEditingController();
+  _LocalImportTab _tab = _LocalImportTab.cadence;
   bool _importing = false;
   String? _error;
 
@@ -1376,18 +1392,60 @@ class _ImportLocalPluginDialogState extends State<_ImportLocalPluginDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final mqSize = MediaQuery.sizeOf(context);
+    if (mqSize.width < 260 || mqSize.height < 120) {
+      return const SizedBox.shrink();
+    }
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isWide = isCadenceDialogViewport(context);
+    final enableLocalPath = _supportsGuoappLocalZipPath();
 
-    final body = Column(
+    final modeSwitcher = SizedBox(
+      width: double.infinity,
+      child: SegmentedButton<_LocalImportTab>(
+        key: const ValueKey('local_import_mode_segmented'),
+        showSelectedIcon: false,
+        style: const ButtonStyle(visualDensity: VisualDensity.compact),
+        segments: const [
+          ButtonSegment<_LocalImportTab>(
+            value: _LocalImportTab.cadence,
+            label: Text(
+              'Cadence 脚本',
+              key: ValueKey('local_import_tab_cadence'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          ButtonSegment<_LocalImportTab>(
+            value: _LocalImportTab.guoapp,
+            label: Text(
+              '小果影视源',
+              key: ValueKey('local_import_tab_guoapp'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+        selected: {_tab},
+        onSelectionChanged: _importing
+            ? null
+            : (selected) {
+                final next = selected.first;
+                if (next != _tab) {
+                  setState(() {
+                    _tab = next;
+                    _error = null;
+                  });
+                }
+              },
+      ),
+    );
+
+    final cadenceBody = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (!isWide) ...[
-          Text('导入本地扩展', style: theme.textTheme.titleLarge),
-          const SizedBox(height: 16),
-        ],
         TextField(
           key: const ValueKey('local_plugin_name_input'),
           controller: _nameCtrl,
@@ -1497,31 +1555,68 @@ class _ImportLocalPluginDialogState extends State<_ImportLocalPluginDialog> {
       ],
     );
 
+    final guoappBody = ListenableBuilder(
+      listenable: widget.pluginHub,
+      builder: (context, _) => GuoappImportPanel(
+        showNsfw: widget.pluginHub.showNsfw,
+        enableLocalPathMode: enableLocalPath,
+        onPrepareZipUrl: widget.pluginHub.prepareGuoappZipFromUrl,
+        onPreparePaste: widget.pluginHub.prepareGuoappFromText,
+        onPrepareLocalPath: enableLocalPath
+            ? widget.pluginHub.prepareGuoappZipFromFile
+            : null,
+        onCommitImport: widget.pluginHub.importLocalGuoappModule,
+        onImported: (manifest) {
+          if (mounted) Navigator.of(context).pop(manifest);
+        },
+        onCancel: () {
+          if (mounted) Navigator.of(context).pop();
+        },
+      ),
+    );
+
+    final body = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!isWide) ...[
+          Text('导入本地扩展', style: theme.textTheme.titleLarge),
+          const SizedBox(height: 14),
+        ],
+        modeSwitcher,
+        const SizedBox(height: 14),
+        if (_tab == _LocalImportTab.cadence) cadenceBody else guoappBody,
+      ],
+    );
+
     if (!isWide) return SingleChildScrollView(child: body);
 
     return AlertDialog(
       title: const Text('导入本地扩展'),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 480),
+      content: SizedBox(
+        width: 480,
         child: SingleChildScrollView(child: body),
       ),
-      actions: [
-        TextButton(
-          onPressed: _importing ? null : () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          key: const ValueKey('local_plugin_import_submit_btn'),
-          onPressed: _importing ? null : _submit,
-          child: _importing
-              ? const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Text('导入'),
-        ),
-      ],
+      actions: _tab == _LocalImportTab.cadence
+          ? [
+              TextButton(
+                onPressed:
+                    _importing ? null : () => Navigator.of(context).pop(),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                key: const ValueKey('local_plugin_import_submit_btn'),
+                onPressed: _importing ? null : _submit,
+                child: _importing
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('导入'),
+              ),
+            ]
+          : null,
     );
   }
 }

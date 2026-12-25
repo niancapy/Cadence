@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import '../../../core/plugin/guoapp_models.dart';
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/plugin/source_preferences.dart';
 import '../../../theme/cadence_theme.dart';
@@ -159,6 +160,41 @@ class _ExtensionDetailsBody extends StatefulWidget {
 class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
   bool _clearingCache = false;
   bool _togglingEnabled = false;
+  GuoappManifest? _guoappManifest;
+  String? _guoappManifestLookupKey;
+  int _guoappLoadSeq = 0;
+
+  void _syncGuoappManifestLoad(PluginManifest? active, bool isInstalled) {
+    final hub = widget.pluginHub;
+    if (active == null ||
+        !hub.isVisible(active) ||
+        !active.isGuoapp ||
+        !isInstalled) {
+      if (_guoappManifest != null || _guoappManifestLookupKey != null) {
+        _guoappLoadSeq++;
+        _guoappManifest = null;
+        _guoappManifestLookupKey = null;
+      }
+      return;
+    }
+    final lookupKey =
+        '${active.repoUrl}::${active.id}::${active.version}::${hub.catalogRevision}::${hub.visibilityRevision}';
+    if (_guoappManifestLookupKey == lookupKey) return;
+    _guoappManifestLookupKey = lookupKey;
+    final seq = ++_guoappLoadSeq;
+    unawaited(hub.readGuoappManifest(active).then((manifest) {
+      if (!mounted || seq != _guoappLoadSeq) return;
+      final current = _resolveManifest(widget.pluginHub, widget.plugin);
+      final stillVisible = current != null &&
+          widget.pluginHub.isVisible(current) &&
+          current.isGuoapp &&
+          current.repoUrl == active.repoUrl &&
+          current.id == active.id;
+      setState(() {
+        _guoappManifest = stillVisible ? manifest : null;
+      });
+    }));
+  }
 
   void _emitFeedback(String message, {required bool isError}) {
     final cb = widget.onStatusFeedback;
@@ -373,6 +409,7 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
         final extraBottom = cadenceExtraBottomClearance(context);
 
         if (active == null || !hub.isVisible(active)) {
+          _syncGuoappManifestLoad(null, false);
           return Container(
             key: const ValueKey('extension_details_panel'),
             color: widget.isSidePane ? colorScheme.surface : null,
@@ -425,6 +462,7 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
         final isBuiltIn = PluginHubController.isBuiltInPlugin(active);
         final isLocal = PluginHubController.isLocalPlugin(active);
         final isInstalled = hub.isPluginInstalled(active);
+        _syncGuoappManifestLoad(active, isInstalled);
         final isEnabled = isInstalled && hub.isPluginEnabled(active);
         final isPinned = isEnabled && hub.isPluginPinned(active);
         final isInstalling = hub.isPluginInstalling(active);
@@ -537,6 +575,12 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
                                       : colorScheme.onSurfaceVariant,
                                 ),
                                 if (isAdult) ExtensionMicroBadge.nsfw(context),
+                                if (active.isGuoapp)
+                                  ExtensionMicroBadge(
+                                    label: '小果源',
+                                    background: colorScheme.tertiaryContainer,
+                                    foreground: colorScheme.onTertiaryContainer,
+                                  ),
                                 if (isBuiltIn)
                                   ExtensionMicroBadge(
                                     label: '内置',
@@ -768,7 +812,9 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
                               : const Icon(Icons.cleaning_services_outlined),
                           title: const Text('清除单源缓存'),
                           subtitle: Text(
-                            '清理该源的本地图片与封面缓存，保留安装与启停状态',
+                            active.isGuoapp
+                                ? '清理该源的本地图片、模块状态与动态域名缓存，保留安装与启停状态'
+                                : '清理该源的本地图片与封面缓存，保留安装与启停状态',
                             style: theme.textTheme.bodySmall,
                           ),
                           onTap: _clearingCache
@@ -824,6 +870,67 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
                         value: 'Spec v${active.schemaVersion}',
                         tabular: true,
                       ),
+                      if (active.isGuoapp) ...[
+                        const SizedBox(height: 8),
+                        const _MetaRow(
+                          label: '运行引擎',
+                          value: '小果兼容引擎 (guoapp)',
+                        ),
+                      ],
+                      if (active.isGuoapp &&
+                          _guoappManifest != null &&
+                          hub.isVisible(active)) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          key: const ValueKey('extension_details_guoapp_hosts'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: colorScheme.surfaceContainer,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '允许访问域名（API v${_guoappManifest!.api}）',
+                                style: theme.textTheme.labelMedium,
+                              ),
+                              const SizedBox(height: 6),
+                              if (_guoappManifest!.hosts.isEmpty)
+                                Text(
+                                  '无静态声明域名',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: colorScheme.onSurfaceVariant,
+                                  ),
+                                )
+                              else
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  children: [
+                                    for (final host in _guoappManifest!.hosts)
+                                      ExtensionMicroBadge(
+                                        label: host,
+                                        background:
+                                            colorScheme.surfaceContainerHighest,
+                                        foreground: colorScheme.onSurface,
+                                      ),
+                                  ],
+                                ),
+                              if (_guoappManifest!.dynamicHosts != null) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  '动态域名策略：${_guoappManifest!.dynamicHosts!.isScript ? '脚本动态' : '自动发现'}（上限 ${_guoappManifest!.dynamicHosts!.max} 个）',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
                       if (active.capabilities.isNotEmpty) ...[
                         const SizedBox(height: 10),
                         Text('支持能力', style: theme.textTheme.bodySmall),

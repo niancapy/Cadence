@@ -409,11 +409,12 @@ class JsPluginRuntime {
         cancelToken: cancelToken);
   }
 
-  Future<MediaDetail> getDetail(String mediaId) async {
+  Future<MediaDetail> getDetail(String mediaId,
+      {CancelToken? cancelToken}) async {
     if (_manifest?.type == 'comic') throw StateError('Expected video plugin');
     final guoapp = _guoappEngine;
     if (guoapp != null) {
-      return guoapp.getDetail(mediaId);
+      return guoapp.getDetail(mediaId, cancelToken: cancelToken);
     }
     return _call('getDetail', [_v2 ? comic.comicId(mediaId) : mediaId], (data) {
       final detail = MediaDetail.fromJson(data);
@@ -425,7 +426,7 @@ class JsPluginRuntime {
         }
       }
       return detail;
-    });
+    }, cancelToken: cancelToken);
   }
 
   Future<PlayStreamSource> getStream(String mediaId, String epId,

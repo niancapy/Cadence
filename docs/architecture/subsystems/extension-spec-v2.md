@@ -307,3 +307,19 @@ Spec v2 对标 Mihon 扩展商店模型，在保持 `repo_url` 以 `.json` 结�
 - **主动重装**：停用后卸载保留按仓库地址与插件 ID 隔离的禁用标记。用户主动重新安装时，宿主重新下载并验证脚本，在登记成功后仅恢复该仓库内的扩展。自动对齐和后台调用始终受禁用标记约束。
 - **与 Wave 4/5 撤权防回归一致**：任何 `unsubscribe`、`uninstallPlugin`、`setPluginEnabled(..., false)`、`removeLocalPlugin` 或 `updatePlugin` 均在串行区内先提交核心授权变更并递增 `registrationGeneration`，再清理缓存与通知 UI；UI 层收到 `catalogRevision` 或 `visibilityRevision` 变更后立即取消在途浏览/全局搜索/批量更新 `CancelToken`、作废旧影视/漫画查询、清空旧详情与未授权命中；单源缓存清理（`clearSourceCache(repoUrl, pluginId)`）仅移除该源分区图片缓存，不影响授权状态或其他仓库同 ID 扩展。
 - **元数据、有界并发与批量更新**：仓库列表通过 `listRepositoryMetadata()` 读取并展示 `index.v2.json` 的真实 `repo` 元数据（隐藏 NSFW 不计入 `pluginCount`）；跨源搜索固定最大并发 `4` 并透传逐源 `CancelToken`；`updateAllAvailable()` 逐项核对 `isVisible` 与 `catalogRevision`，单项验签或网络失败时自动回滚并保留旧已安装版本，不阻塞其余扩展更新。
+
+---
+
+## 六、小果影视源（`guoapp` `api: 1` / `api: 2`）兼容运行与四入口直导
+
+为在零新增第三方依赖与零服务端改动前提下原生运行未修改的 `guoapp` 同步 CommonJS 影视源模块，Spec v2 在 `PluginManifest` 与 `RepoMetadata` 中分别向后兼容扩展了可选字段 `engine`（默认 `'cadence'`，小果源为 `'guoapp'`）与 `repoFormat`（默认 `'cadence'`，小果仓库为 `'guoapp'`），并建立完整兼容链路：
+
+- **四入口直导与按需懒安装**（[plugin_repository_service.dart](../../../client/lib/core/plugin/plugin_repository_service.dart)、[guoapp_models.dart](../../../client/lib/core/plugin/guoapp_models.dart)、[guoapp_zip_reader.dart](../../../client/lib/core/plugin/guoapp_zip_reader.dart)）：
+  1. **HTTPS `index.json`（`format: 1`）在线仓库**：`subscribe()` 自动识别并归一化为 Spec v2 懒安装目录（订阅与刷新保持 **0 次**脚本/清单下载）；按需安装与更新时强制同源 HTTPS 拉取 `manifest.json` 与 `main.js`、强校验双文件 64 位 SHA-256 及 `adult`/`nsfw` 一致性，封装为 `guoapp-bundle-v1` 落盘；
+  2. **HTTPS `.zip` 模块包直导**：严格校验 HTTPS + 公网 DNS 解析（防 SSRF）+ 禁重定向 + `<= 8 MiB` 流式下载，经纯 Dart `GuoappZipReader`（`ZLibDecoder(raw: true)`、CRC-32、条目上限 128、流式解压计数防 Zip-Bomb、拒绝对路径/`..`/符号链接/加密项防 Zip-Slip）提取并展示安全预览后确认导入；
+  3. **桌面端本机 `.zip` 路径导入**与**粘贴 `manifest.json` + `main.js` 导入**：复用同一预览与零网络 QuickJS 导出校验流程，严守 `showNsfw == false` 限制级硬拦截与落盘前原子代次复核。
+- **同步 QuickJS Worker Isolate 与随机口令回环 RPC**（[guoapp_isolate_engine.dart](../../../client/lib/core/plugin/guoapp_isolate_engine.dart)、[guoapp_host_bridge.dart](../../../client/lib/core/plugin/guoapp_host_bridge.dart)、[guoapp_network_guard.dart](../../../client/lib/core/plugin/guoapp_network_guard.dart)、[js_plugin_runtime.dart](../../../client/lib/core/plugin/js_plugin_runtime.dart)）：
+  - `JsPluginRuntime` 对 `engine == 'guoapp'` 或 `guoapp-bundle-v1` 透明路由至独立 Worker `Isolate` + `QuickJsRuntime2(64 MiB)`，本地同步执行 CPU/加密/HTML/缓存，并通过仅绑定 `127.0.0.1:0` 且逐帧常量时间校验 256-bit 随机口令的帧协议同步 RPC（请求 `<= 4 MiB`、响应 `<= 8 MiB`）桥接主 Isolate `Dio` 与按 `(repoUrl, pluginId)` 隔离的 `SharedPreferencesAsync`（`guoapp.state:*` / `guoapp.dynhosts:*`）；
+  - `GuoappNetworkGuard` 对静态 `hosts`、`api: 2` `dynamicHosts`、所有请求/重定向跳及最终播放流地址统一执行白名单与全链路公网 IP / SSRF 校验，跨源重定向剥离敏感头；
+  - 确定性逻辑键 `GuoappKeyCodec`（`g1:<base64url>`，零 URL 泄漏）无缝适配房间 `LOAD_MEDIA` 与冷房 `detail` 自动回补；登录受限、CENC/HLS-Key 加密流与越权域名返回固定脱敏中文提示；取消、超时、关 NSFW、停用、卸载、退订或移除本地源时立即中止 `Dio`、关闭端口、击杀 Worker Isolate 并同步清理对应 `guoapp.state:*` 与 `guoapp.dynhosts:*`。
+- **测试回归**：覆盖 [guoapp_models_and_zip_test.dart](../../../client/test/core/plugin/guoapp_models_and_zip_test.dart)、[guoapp_network_guard_test.dart](../../../client/test/core/plugin/guoapp_network_guard_test.dart)、[guoapp_isolate_runtime_test.dart](../../../client/test/core/plugin/guoapp_isolate_runtime_test.dart)、[guoapp_repository_lazy_install_test.dart](../../../client/test/core/plugin/guoapp_repository_lazy_install_test.dart) 与 [e2e_guoapp_video_import_wiring_test.dart](../../../client/test/e2e_guoapp_video_import_wiring_test.dart)。

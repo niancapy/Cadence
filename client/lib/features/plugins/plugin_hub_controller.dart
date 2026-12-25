@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/plugin/guoapp_models.dart';
 import '../../core/plugin/js_plugin_runtime.dart';
 import '../../core/plugin/plugin_http.dart';
 import '../../core/plugin/plugin_models.dart';
@@ -12,6 +13,13 @@ import '../../core/plugin/plugin_repository_service.dart';
 import '../../core/plugin/source_preferences.dart';
 import '../../core/protocol/ws_models.dart';
 import '../home/widgets/solo_hero_section.dart';
+import 'widgets/guoapp_import_sheet.dart'
+    show
+        GuoappCommitImportCallback,
+        GuoappImportPreview,
+        GuoappPrepareLocalPathCallback,
+        GuoappPreparePasteCallback,
+        GuoappPrepareZipUrlCallback;
 
 /// Persisted record of a user-subscribed HTTPS plugin repository.
 @immutable
@@ -304,6 +312,9 @@ typedef PluginClearSourceCacheBridge = Future<void> Function(
   PluginManifest plugin,
 );
 typedef RepoMetadataListBridge = Future<List<RepoMetadata>> Function();
+typedef GuoappManifestReadBridge = Future<GuoappManifest?> Function(
+  PluginManifest plugin,
+);
 
 /// Feature-layer coordinator bridging `PluginRepositoryService`, built-in
 /// offline demo catalog, UI search/detail panels, local script imports,
@@ -355,6 +366,11 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   final PluginBrowsePageBridge? onBrowseLatest;
   final PluginClearSourceCacheBridge? onClearSourceCache;
   final RepoMetadataListBridge? onListRepoMetadata;
+  final GuoappPrepareZipUrlCallback? onPrepareGuoappZipUrl;
+  final GuoappPrepareLocalPathCallback? onPrepareGuoappZipFile;
+  final GuoappPreparePasteCallback? onPrepareGuoappPaste;
+  final GuoappCommitImportCallback? onImportLocalGuoapp;
+  final GuoappManifestReadBridge? onReadGuoappManifest;
 
   List<SubscribedRepoRecord> _repositories = const [];
   List<LocalPluginRecord> _localPlugins = const [];
@@ -410,6 +426,11 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     this.onBrowseLatest,
     this.onClearSourceCache,
     this.onListRepoMetadata,
+    this.onPrepareGuoappZipUrl,
+    this.onPrepareGuoappZipFile,
+    this.onPrepareGuoappPaste,
+    this.onImportLocalGuoapp,
+    this.onReadGuoappManifest,
   })  : _repositoryService = repositoryService,
         _readOnlyDio = readOnlyHttpClient,
         _prefsProvider = prefsProvider ?? SharedPreferences.getInstance,
@@ -556,6 +577,9 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       schemaVersion: record != null && isV2Repository(record) ? 2 : 1,
       pluginCount: visibleCount,
       lastRefreshedAtMs: record?.subscribedAtMs ?? 0,
+      repoFormat: record != null && record.plugins.any((p) => p.isGuoapp)
+          ? 'guoapp'
+          : 'cadence',
     );
   }
 
@@ -598,8 +622,49 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   }
 
   Future<void> clearSourceCache(PluginManifest plugin) async {
-    if (onClearSourceCache == null) return;
-    await onClearSourceCache!(plugin);
+    if (onClearSourceCache != null) {
+      await onClearSourceCache!(plugin);
+      return;
+    }
+    if (_repositoryService != null && plugin.isGuoapp) {
+      await _repositoryService!.clearGuoappSourceState(
+        repoUrl: plugin.repoUrl,
+        pluginId: plugin.id,
+      );
+    }
+  }
+
+  /// Reads read-only `guoapp` manifest metadata (declared `hosts` and
+  /// `dynamicHosts`) for an installed & visible `guoapp` module without
+  /// executing any script.
+  Future<GuoappManifest?> readGuoappManifest(PluginManifest plugin) async {
+    if (!plugin.isGuoapp || !isVisible(plugin)) return null;
+    if (isLocalPlugin(plugin)) {
+      final record = _localPlugins
+          .where((item) => item.manifest.id == plugin.id)
+          .firstOrNull;
+      if (record != null && GuoappModuleBundle.isEncodedBundle(record.code)) {
+        try {
+          final bundle = GuoappModuleBundle.decode(record.code);
+          if (bundle.manifest.adult && !showNsfw) return null;
+          return bundle.manifest;
+        } on FormatException {
+          return null;
+        }
+      }
+    }
+    if (onReadGuoappManifest != null) {
+      final gm = await onReadGuoappManifest!(plugin);
+      if (gm != null && gm.adult && !showNsfw) return null;
+      return gm;
+    }
+    if (_repositoryService != null) {
+      return _repositoryService!.readGuoappManifest(
+        repoUrl: plugin.repoUrl,
+        pluginId: plugin.id,
+      );
+    }
+    return null;
   }
 
   String buildSanitizedDiagnostics(PluginManifest plugin) {
@@ -625,6 +690,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       '扩展名称：${plugin.name}',
       '扩展 ID：${plugin.id}',
       '版本：v${plugin.version} (Spec v${plugin.schemaVersion})',
+      if (plugin.isGuoapp) '引擎：小果兼容引擎 (guoapp)',
       '类型：${plugin.type == 'comic' ? '漫画' : '影视'}',
       '语言：$langLabel ($normalizedLang)',
       '分级：${_isAdultManifest(plugin) ? 'nsfw' : plugin.contentWarning}',
@@ -1065,7 +1131,10 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       ];
     }
     if (!_localPluginsStorageCorrupted &&
-        (onRemoveLocalPlugin != null || onImportLocalPlugin != null)) {
+        (onRemoveLocalPlugin != null ||
+            onImportLocalPlugin != null ||
+            onImportLocalGuoapp != null ||
+            installed.any((p) => isLocalPlugin(p) && p.isGuoapp))) {
       final dates = {
         for (final local in _localPlugins) local.manifest.id: local.importedAtMs
       };
@@ -1440,6 +1509,154 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     }
   }
 
+  GuoappImportPreview _toGuoappPreview(GuoappPreparedImport prepared) =>
+      GuoappImportPreview(
+        bundle: prepared.bundle,
+        sourceHint: prepared.sourceHint,
+        willOverwriteExisting: prepared.willOverwriteExisting,
+        existingVersion: prepared.existingVersion,
+      );
+
+  /// Downloads and safely unpacks a `guoapp` `.zip` archive from an HTTPS URL
+  /// for security preview (zero disk persistence).
+  Future<GuoappImportPreview> prepareGuoappZipFromUrl(String httpsUrl) async {
+    if (_localPluginsStorageCorrupted) {
+      throw PluginHubException(
+        _localPluginsStorageError ?? '本机自定义扩展清单已损坏，请先重置后再导入',
+      );
+    }
+    if (onPrepareGuoappZipUrl != null) {
+      return onPrepareGuoappZipUrl!(httpsUrl);
+    }
+    return _toGuoappPreview(
+      await repositoryService.prepareGuoappZipFromUrl(httpsUrl),
+    );
+  }
+
+  /// Reads and safely unpacks a desktop local `.zip` `guoapp` archive for
+  /// security preview (zero disk persistence).
+  Future<GuoappImportPreview> prepareGuoappZipFromFile(String filePath) async {
+    if (_localPluginsStorageCorrupted) {
+      throw PluginHubException(
+        _localPluginsStorageError ?? '本机自定义扩展清单已损坏，请先重置后再导入',
+      );
+    }
+    if (onPrepareGuoappZipFile != null) {
+      return onPrepareGuoappZipFile!(filePath);
+    }
+    return _toGuoappPreview(
+      await repositoryService.prepareGuoappZipFromFile(filePath),
+    );
+  }
+
+  /// Parses pasted `manifest.json` + `main.js` for security preview (zero disk
+  /// persistence).
+  Future<GuoappImportPreview> prepareGuoappFromText({
+    required String manifestJson,
+    required String mainJs,
+  }) async {
+    if (_localPluginsStorageCorrupted) {
+      throw PluginHubException(
+        _localPluginsStorageError ?? '本机自定义扩展清单已损坏，请先重置后再导入',
+      );
+    }
+    if (onPrepareGuoappPaste != null) {
+      return onPrepareGuoappPaste!(
+        manifestJson: manifestJson,
+        mainJs: mainJs,
+      );
+    }
+    return _toGuoappPreview(
+      await repositoryService.prepareGuoappFromText(
+        manifestJson: manifestJson,
+        mainJs: mainJs,
+      ),
+    );
+  }
+
+  /// Commits a verified `guoapp` video module bundle to local storage with
+  /// atomic NSFW gating, QuickJS export verification, and rollback on failure.
+  Future<PluginManifest> importLocalGuoappModule(
+    GuoappModuleBundle bundle,
+  ) async {
+    if (_localPluginsStorageCorrupted) {
+      throw PluginHubException(
+        _localPluginsStorageError ?? '本机自定义扩展清单已损坏，请先重置后再导入',
+      );
+    }
+    final isAdult = bundle.manifest.adult;
+    if (isAdult && !showNsfw) {
+      throw const PluginHubException('当前未开启「显示 NSFW」，已禁止导入限制级模块');
+    }
+    final id = bundle.manifest.id;
+    if (id == builtInDemoManifest.id) {
+      throw const PluginHubException('已存在相同标识的内置扩展，请更换标识');
+    }
+
+    final startVisibility = visibilityRevision;
+    final oldKey = pluginKey(localPluginRepoUrl, id);
+    final prevRecords = List<LocalPluginRecord>.from(_localPlugins);
+    final wasDisabled = _disabledPlugins.contains(oldKey);
+    final encodedBundle = bundle.encode();
+    PluginManifest? registered;
+    try {
+      final manifest = onImportLocalGuoapp != null
+          ? await onImportLocalGuoapp!(bundle)
+          : await repositoryService.importLocalGuoappModule(bundle);
+      registered = manifest;
+
+      if ((isAdult || _isAdultManifest(manifest)) &&
+          (!isVisible(manifest) || visibilityRevision != startVisibility)) {
+        throw const PluginHubException('导入期间成人内容开关已变更，操作已取消');
+      }
+
+      final normalizedManifest = manifest.repoUrl == localPluginRepoUrl
+          ? manifest
+          : bundle.manifest.toPluginManifest(
+              repoUrl: localPluginRepoUrl,
+              mainJsSha256: bundle.mainJsSha256,
+            );
+
+      final record = LocalPluginRecord(
+        manifest: normalizedManifest,
+        code: encodedBundle,
+        importedAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      _localPlugins = [
+        record,
+        ..._localPlugins.where((item) => item.manifest.id != id),
+      ];
+      if (onPluginToggle != null) {
+        await _syncEnablement([normalizedManifest]);
+      } else if (_disabledPlugins.remove(oldKey)) {
+        await _persistDisabledPlugins();
+      }
+      await _persistLocalPlugins();
+      _bumpCatalogRevision();
+      notifyListeners();
+      return normalizedManifest;
+    } catch (e) {
+      try {
+        if (registered != null) {
+          final existedBefore =
+              prevRecords.any((item) => item.manifest.id == id);
+          if (!existedBefore) {
+            if (onRemoveLocalPlugin != null) {
+              await onRemoveLocalPlugin!(registered);
+            } else {
+              await repositoryService.removeLocalPlugin(registered.id);
+            }
+          }
+        }
+      } finally {
+        _localPlugins = prevRecords;
+        if (wasDisabled) _disabledPlugins.add(oldKey);
+      }
+      if (e is PluginHubException) rethrow;
+      throw PluginHubException(formatPluginError(e));
+    }
+  }
+
   /// Removes a locally imported plugin. Invokes [onRemoveLocalPlugin] FIRST to
   /// revoke underlying core registration before mutating UI state.
   Future<void> removeLocalPlugin(String pluginId) async {
@@ -1448,9 +1665,15 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
         .firstOrNull;
     if (target == null) return;
 
-    if (onRemoveLocalPlugin != null) {
+    final hasCoreRevoke = onRemoveLocalPlugin != null ||
+        (_repositoryService != null && target.manifest.isGuoapp);
+    if (hasCoreRevoke) {
       try {
-        await onRemoveLocalPlugin!(target.manifest);
+        if (onRemoveLocalPlugin != null) {
+          await onRemoveLocalPlugin!(target.manifest);
+        } else {
+          await _repositoryService!.removeLocalPlugin(pluginId);
+        }
       } catch (e) {
         if (e is PluginHubException) rethrow;
         throw PluginHubException(formatPluginError(e));
@@ -1472,7 +1695,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       await _persistLocalPlugins();
       await _persistDisabledPlugins();
     } catch (e) {
-      if (onRemoveLocalPlugin != null) await _catalogWriteFailed(e);
+      if (hasCoreRevoke) await _catalogWriteFailed(e);
       _localPlugins = prevLocalPlugins;
       _disabledPlugins
         ..clear()
@@ -1540,6 +1763,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
           schemaVersion: isV2Repository(record) ? 2 : 1,
           pluginCount: manifests.where(isVisible).length,
           lastRefreshedAtMs: record.subscribedAtMs,
+          repoFormat: manifests.any((m) => m.isGuoapp) ? 'guoapp' : 'cadence',
         );
         await _persistRepoMetadata();
       } else {
@@ -1995,7 +2219,9 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
           items: page == 1 ? LocalCatalogItem.searchBuiltIn(trimmed) : const [],
           hasNextPage: false,
         );
-      } else if (isLocalPlugin(plugin) && onImportLocalPlugin == null) {
+      } else if (isLocalPlugin(plugin) &&
+          onImportLocalPlugin == null &&
+          !(_repositoryService != null && plugin.isGuoapp)) {
         final record = _localPlugins
             .where((item) => item.manifest.id == plugin.id)
             .firstOrNull;
@@ -2007,6 +2233,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
           final loaded = await runtime.loadPluginScript(
             record.code,
             repoUrl: localPluginRepoUrl,
+            registration: record.manifest.isGuoapp ? record.manifest : null,
           );
           if (loaded.id != plugin.id) {
             throw const PluginHubException('本地脚本声明标识与已安装记录不一致，已拒绝执行');
@@ -2176,6 +2403,16 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       throw StateError('Plugin repository HTTP ${response.statusCode}');
     }
     final data = jsonDecode(response.data!);
+    if (data is Map<String, dynamic> && GuoappIndexParser.isGuoappIndex(data)) {
+      if (!repo.path.endsWith('.json') || repo.hasQuery) {
+        throw const FormatException('Invalid extension repository');
+      }
+      final entries = GuoappIndexParser.parse(response.data!);
+      return [
+        for (final entry in entries)
+          entry.toPluginManifest(repoUrl: repo.toString()),
+      ];
+    }
     if (data is! Map || data['plugins'] is! List) {
       throw const FormatException('Invalid plugin index');
     }
@@ -2544,7 +2781,9 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     }
 
     final revision = _searchRevision;
-    if (isLocalPlugin(target) && onImportLocalPlugin == null) {
+    if (isLocalPlugin(target) &&
+        onImportLocalPlugin == null &&
+        !(_repositoryService != null && target.isGuoapp)) {
       final record = _localPlugins
           .where((item) => item.manifest.id == target.id)
           .firstOrNull;
@@ -2556,6 +2795,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
         final loaded = await runtime.loadPluginScript(
           record.code,
           repoUrl: localPluginRepoUrl,
+          registration: record.manifest.isGuoapp ? record.manifest : null,
         );
         if (loaded.id != target.id) {
           throw const PluginHubException('本地脚本声明标识与已安装记录不一致，已拒绝执行');
@@ -2606,7 +2846,8 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       }
     }
 
-    if (isLocalPlugin(plugin)) {
+    if (isLocalPlugin(plugin) &&
+        !(_repositoryService != null && plugin.isGuoapp)) {
       final record = _localPlugins
           .where((item) => item.manifest.id == plugin.id)
           .firstOrNull;
@@ -2618,6 +2859,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
         final loaded = await runtime.loadPluginScript(
           record.code,
           repoUrl: localPluginRepoUrl,
+          registration: record.manifest.isGuoapp ? record.manifest : null,
         );
         if (loaded.id != plugin.id) {
           throw const PluginHubException('本地脚本声明标识与已安装记录不一致，已拒绝执行');
@@ -2686,7 +2928,12 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     }
 
     // Locally imported standalone JS script
-    if (effectiveRepo == localPluginRepoUrl && onResolveStream == null) {
+    if (effectiveRepo == localPluginRepoUrl &&
+        onResolveStream == null &&
+        !(_repositoryService != null &&
+            _localPlugins.any((item) =>
+                item.manifest.id == descriptor.pluginId &&
+                item.manifest.isGuoapp))) {
       final record = _localPlugins
           .where((item) => item.manifest.id == descriptor.pluginId)
           .firstOrNull;
@@ -2709,11 +2956,15 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
         final loaded = await runtime.loadPluginScript(
           record.code,
           repoUrl: localPluginRepoUrl,
+          registration: record.manifest.isGuoapp ? record.manifest : null,
         );
         if (loaded.id != descriptor.pluginId) {
           throw const PluginHubException('本地脚本声明标识与已安装记录不一致，已拒绝执行');
         }
-        final source = await runtime.getPlayUrl(descriptor.epId);
+        final source = await runtime.getPlayUrl(
+          descriptor.epId,
+          mediaId: descriptor.mediaId,
+        );
         resolveState.value = MediaResolveState.idle;
         return source;
       } catch (e) {
@@ -3043,6 +3294,22 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       }
       if (msg.contains('manifest differs')) {
         return '插件脚本声明与仓库索引不一致，已中止安装';
+      }
+      final lower = msg.toLowerCase();
+      if (lower.contains('zip-slip') ||
+          lower.contains('zip-bomb') ||
+          lower.contains('crc') ||
+          lower.contains('zip')) {
+        return '模块压缩包格式无效或未通过安全校验';
+      }
+      if (lower.contains('ssrf') ||
+          lower.contains('blocked') ||
+          lower.contains('public ip') ||
+          lower.contains('loopback')) {
+        return '目标地址未通过安全策略校验，已拦截访问';
+      }
+      if (lower.contains('exceeds') || lower.contains('size limit')) {
+        return '模块文件超过安全大小上限，已拒绝导入';
       }
       return '仓库索引或插件格式校验失败：$msg';
     }
