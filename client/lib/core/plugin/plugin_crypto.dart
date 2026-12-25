@@ -441,6 +441,93 @@ Uint8List decryptRawAes(Uint8List data, Map<String, dynamic> options) {
   }
 }
 
+/// Encrypts [plaintext] using raw AES-CBC (PKCS#7 padded by default).
+/// Does not mutate [plaintext], [key], or [iv].
+Uint8List aesCbcEncryptRawBytes(
+  Uint8List plaintext, {
+  required Uint8List key,
+  required Uint8List iv,
+  bool padded = true,
+}) {
+  if (iv.length != 16 || plaintext.length > _limit) throw _invalid;
+  final keys = _expandKey(key);
+  return _blocks(
+    keys,
+    Uint8List.fromList(plaintext),
+    Uint8List.fromList(iv),
+    encrypt: true,
+    padded: padded,
+  );
+}
+
+/// Decrypts [ciphertext] using raw AES-CBC (PKCS#7 padded by default).
+/// Does not mutate [ciphertext], [key], or [iv].
+Uint8List aesCbcDecryptRawBytes(
+  Uint8List ciphertext, {
+  required Uint8List key,
+  required Uint8List iv,
+  bool padded = true,
+}) {
+  if (iv.length != 16 || ciphertext.length > _limit + 16) throw _invalid;
+  final keys = _expandKey(key);
+  return _blocks(
+    keys,
+    Uint8List.fromList(ciphertext),
+    Uint8List.fromList(iv),
+    encrypt: false,
+    padded: padded,
+  );
+}
+
+/// Encrypts [plaintext] using raw AES-GCM (12-byte IV).
+/// Returns `ciphertext || 16-byte tag`. Does not mutate inputs.
+Uint8List aesGcmEncryptRawBytes(
+  Uint8List plaintext, {
+  required Uint8List key,
+  required Uint8List iv,
+  Uint8List? aad,
+}) {
+  if (iv.length != 12 ||
+      plaintext.length > _limit ||
+      (aad != null && aad.length > _limit)) {
+    throw _invalid;
+  }
+  final keys = _expandKey(key);
+  return _gcm(
+    keys,
+    Uint8List.fromList(iv),
+    Uint8List.fromList(plaintext),
+    aad == null ? Uint8List(0) : Uint8List.fromList(aad),
+    encrypt: true,
+  );
+}
+
+/// Decrypts [ciphertext] (with appended 16-byte tag, or detached [tag]) using
+/// raw AES-GCM (12-byte IV). Does not mutate inputs.
+Uint8List aesGcmDecryptRawBytes(
+  Uint8List ciphertext, {
+  required Uint8List key,
+  required Uint8List iv,
+  Uint8List? aad,
+  Uint8List? tag,
+}) {
+  final maxLen = tag == null ? _limit + 16 : _limit;
+  if (iv.length != 12 ||
+      ciphertext.length > maxLen ||
+      (aad != null && aad.length > _limit)) {
+    throw _invalid;
+  }
+  final keys = _expandKey(key);
+  return _gcm(
+    keys,
+    Uint8List.fromList(iv),
+    Uint8List.fromList(ciphertext),
+    aad == null ? Uint8List(0) : Uint8List.fromList(aad),
+    encrypt: false,
+    tag: tag == null ? null : Uint8List.fromList(tag),
+  );
+}
+
 String _aes(Map<String, dynamic> options, {required bool encrypt}) {
   final mode = options['cipher'];
   final blocks = mode == 'CBC' || mode == 'ECB';

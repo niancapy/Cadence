@@ -105,10 +105,12 @@ class PluginManifest {
   final String sha256;
   final Map<String, Object?>? origin;
   final String description;
+  final String engine; // cadence | guoapp
 
   String get mediaType => type;
   bool get supportsPopular => capabilities.contains('popular');
   bool get supportsLatest => capabilities.contains('latest');
+  bool get isGuoapp => engine == 'guoapp';
 
   bool get isLocalCustom => repoUrl == localRepoUrl;
 
@@ -129,10 +131,19 @@ class PluginManifest {
     this.sha256 = '',
     this.origin,
     this.description = '',
+    this.engine = 'cadence',
   }) : capabilities = capabilities ??
             (type == 'comic'
                 ? const ['search', 'detail', 'pages']
                 : const ['search', 'detail', 'streams']);
+
+  static String _parseEngine(Object? raw) {
+    if (raw == null) return 'cadence';
+    if (raw is String && (raw == 'cadence' || raw == 'guoapp')) {
+      return raw;
+    }
+    throw const FormatException('Invalid plugin engine');
+  }
 
   factory PluginManifest.fromJson(Map<String, dynamic> json,
       {String repoUrl = ''}) {
@@ -146,12 +157,14 @@ class PluginManifest {
           repoUrl:
               repoUrl.isEmpty ? json['repo_url'] as String? ?? '' : repoUrl);
     }
+    final engine = _parseEngine(json['engine']);
     return PluginManifest(
       id: json['id'] as String,
       name: json['name'] as String,
       version: json['version'] as String? ?? '1.0.0',
       type: (json['mediaType'] ?? json['type']) as String? ?? 'video',
       repoUrl: repoUrl.isEmpty ? json['repo_url'] as String? ?? '' : repoUrl,
+      engine: engine,
     );
   }
 
@@ -205,8 +218,12 @@ class PluginManifest {
     final description =
         json.containsKey('description') ? comicText(json['description']) : '';
     final hash = json.containsKey('sha256') ? json['sha256'] : '';
+    final engine = _parseEngine(json['engine']);
+    final validId = engine == 'guoapp'
+        ? RegExp(r'^[a-z0-9][a-z0-9_-]{0,31}$').hasMatch(id)
+        : RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$').hasMatch(id);
     if (json['mediaType'] != type ||
-        !RegExp(r'^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$').hasMatch(id) ||
+        !validId ||
         !RegExp(r'^\d+(?:\.\d+)*$').hasMatch(version) ||
         lang is! String ||
         !RegExp(r'^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$').hasMatch(lang) ||
@@ -281,7 +298,8 @@ class PluginManifest {
         capabilities: List.unmodifiable(caps),
         sha256: hash,
         origin: origin == null ? null : Map.unmodifiable(origin),
-        description: description);
+        description: description,
+        engine: engine);
   }
 
   Map<String, dynamic> toJson() => {
@@ -290,6 +308,7 @@ class PluginManifest {
         'version': version,
         'type': type,
         'repo_url': repoUrl,
+        if (engine != 'cadence') 'engine': engine,
         if (schemaVersion == 2) ...{
           'schemaVersion': schemaVersion,
           'mediaType': type,
@@ -679,6 +698,7 @@ class RepoMetadata {
   final int pluginCount;
   final int lastRefreshedAtMs;
   final String? lastSyncError;
+  final String repoFormat; // cadence | guoapp
 
   const RepoMetadata({
     required this.repoUrl,
@@ -692,7 +712,10 @@ class RepoMetadata {
     this.pluginCount = 0,
     this.lastRefreshedAtMs = 0,
     this.lastSyncError,
+    this.repoFormat = 'cadence',
   });
+
+  bool get isGuoapp => repoFormat == 'guoapp';
 
   String get displayName {
     if (name.trim().isNotEmpty) return name.trim();
@@ -712,6 +735,7 @@ class RepoMetadata {
     int? lastRefreshedAtMs,
     String? lastSyncError,
     bool clearSyncError = false,
+    String? repoFormat,
   }) =>
       RepoMetadata(
         repoUrl: repoUrl,
@@ -726,6 +750,7 @@ class RepoMetadata {
         lastRefreshedAtMs: lastRefreshedAtMs ?? this.lastRefreshedAtMs,
         lastSyncError:
             clearSyncError ? null : (lastSyncError ?? this.lastSyncError),
+        repoFormat: repoFormat ?? this.repoFormat,
       );
 
   factory RepoMetadata.fromJson(Map<String, dynamic> json, {String? repoUrl}) {
@@ -740,6 +765,11 @@ class RepoMetadata {
     final rawCount = json['pluginCount'] ?? json['plugin_count'];
     final rawRefreshed =
         json['lastRefreshedAtMs'] ?? json['last_refreshed_at_ms'];
+    final rawFormat = json['repoFormat'] ?? json['repo_format'];
+    final repoFormat =
+        rawFormat is String && (rawFormat == 'cadence' || rawFormat == 'guoapp')
+            ? rawFormat
+            : 'cadence';
     return RepoMetadata(
       repoUrl: resolvedRepoUrl,
       schemaVersion: schemaVersion,
@@ -762,6 +792,7 @@ class RepoMetadata {
           : (json['last_sync_error'] is String
               ? json['last_sync_error'] as String
               : null),
+      repoFormat: repoFormat,
     );
   }
 
@@ -777,6 +808,7 @@ class RepoMetadata {
         'pluginCount': pluginCount,
         'lastRefreshedAtMs': lastRefreshedAtMs,
         if (lastSyncError != null) 'lastSyncError': lastSyncError,
+        if (repoFormat != 'cadence') 'repoFormat': repoFormat,
       };
 }
 
