@@ -87,6 +87,16 @@
 - **做法**：核对跨目录覆写和调用，跑 `flutter analyze --no-pub`。从[建房表单](client/test/features/home/home_hub_page_test.dart)追到首个请求体的 `control_mode` 和服务端初始模式，避免后续 `ROOM_MODE` 纠偏掩盖漏传。
 - **计数**：Seen 1× (2026-12-22) | 状态：active
 
+### Makefile recipe 必须用 set -e 与 && 快速失败，避免 ; 吞掉前序非零退出码
+- **证据**：`5e610c2` 的 `Makefile` 目标 `server-build-linux` 在命令替换赋值间使用 `;`，传入非法 `VERSION` 时校验脚本的非零退出被子 shell 吞掉，`ver` 为空后静默回退到 `pubspec.yaml`，仍以退出码 0 产出错误版本号归档（`6f5bec4` 修复）。
+- **做法**：多命令 recipe 开头显式启用 `set -e;` 并用 `&&` 串联依赖步骤，确保前序校验或命令替换失败立即中止。在[命名回归测试](scripts/release-naming.test.mjs)中实跑 `make server-build-linux VERSION=invalid-version` 与 `filename` 失败 stub，断言非零退出且不生成 `dist/`。
+- **计数**：Seen 1× (2026-12-25) | 状态：active
+
+### 跨平台解析 pubspec.yaml 版本号须逐行匹配顶层键并处理 CRLF、BOM、引号、注释与构建号
+- **证据**：`5e610c2` 的 `readPubspecVersion` 用 `/^\s*version:\s*([^\s#]+)/m` 解析，会误匹配缩进子键、`version:` 后跨行取值，且拒绝合法的引号写法（`6f5bec4` 修复）。
+- **做法**：先剥离 UTF-8 BOM 再按 `/\r?\n/` 逐行匹配顶层 `^version:[ \t]*`，兼容单双引号与行尾注释，拒绝未闭合引号或尾随垃圾字符，并拆分校验 `+` 后的 build metadata 再归一化 semver。在[命名回归测试](scripts/release-naming.test.mjs)中用 CRLF、BOM、引号、注释、缩进子键与非法 build metadata 覆盖正反例。
+- **计数**：Seen 1× (2026-12-25) | 状态：active
+
 ## 已固化的 P0 回归（移出活跃清单）
 
 ### 从转换到外发都要保留用户授权条件与请求头作用域
