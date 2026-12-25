@@ -41,6 +41,8 @@ https://raw.githubusercontent.com/niancapy/cadence-extensions/main/index.v2.json
 
 [Extension Spec v2.2](docs/architecture/subsystems/extension-spec-v2.md) 沿用 `schemaVersion: 2`，兼容 v1 插件。QuickJS 插件可用 `cadence.crypto` 处理文本和二进制数据，通过 `imageTransform` 和 `coverTransform` 声明漫画页与封面的解密、分块重排等本机操作。
 
+**原生兼容 `Xanerix/guoapp` 影视源（`api: 1` / `api: 2`）**：无需新增第三方依赖或改动服务端，在「扩展 → 仓库管理 / 导入小果影视源」中支持四入口直导——HTTPS `index.json`（`format: 1`）懒安装仓库（双文件 SHA-256 校验）、HTTPS `.zip` 模块包直导（纯 Dart ZIP 解析与 SSRF 防护）、桌面端本机 `.zip` 路径导入，以及粘贴 `manifest.json` + `main.js`。未修改的同步 CommonJS 影视源运行于独立 QuickJS Worker Isolate，通过 256-bit 随机口令回环 RPC、域名白名单与播放直链公网校验接入发现与共看房间，详见 [Spec v2.2 第六节](docs/architecture/subsystems/extension-spec-v2.md)。
+
 [Keiyoushi 通用转换器 v1.2](tools/keiyoushi-converter/README.md) 支持主题转换、静态提取 Kotlin 请求和混合解析 HTML 与 JSON。本批 1,243 个源中，[38 个中文站点模板](tools/keiyoushi-converter/engines/zh-templates/index.mjs)生成 39 个源，其中咕咚漫画（`kutoon`）分别提供简体和繁体入口。
 
 在仓库根目录用 Node.js 26 和 Git 运行。第一条命令下载上游索引和源码，在工作树外的新目录生成仓库。已有产物可直接运行第二条命令复核。

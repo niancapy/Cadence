@@ -117,7 +117,37 @@
 - **做法**：[扩展控制器](client/lib/features/plugins/plugin_hub_controller.dart)与[应用入口](client/lib/main.dart)通过 `onApplyUpdatesWithCancel` 向底层逐项透传 `_batchUpdateCancelToken`；网络挂起期取消直接中止传输，对已提交落盘的合法非撤权项立即同步回写内存态并跳过剩余队列。在[首轮复审回归](client/test/features/plugins/review_r1_fixes_regression_test.dart)覆盖下载前取消与首项落盘后取消接续再更新。
 - **计数**：Seen 1× (2026-12-25) | 状态：active
 
+### 播放直链公网校验须拒绝畸形 authority，弹窗导入页实时订阅 showNsfw
+- **证据**：`5bd8da3` 与 `1a5cbec` 中，[回环桥接](client/lib/core/plugin/guoapp_host_bridge.dart)的 `validateStreamUrl` 仅依赖 `Uri.tryParse` 与 DNS 校验，放行了含 `%` 编码主机的畸形播放直链；[仓库管理面板](client/lib/features/plugins/widgets/extension_repos_sheet.dart)拉起[小果源导入弹窗](client/lib/features/plugins/widgets/guoapp_import_sheet.dart)时传入静态 `showNsfw` 快照，弹窗打开期间切换 NSFW 设置后拦截态不同步（`76539f0` 修复）。
+- **做法**：[网络守卫](client/lib/core/plugin/guoapp_network_guard.dart)的 `validatePublicStreamUrl` 与出站 HTTP 校验共用百分号编码、控制字符与畸形 authority 拒绝逻辑；弹窗类导入入口直接持有 `PluginHubController` 并以 `ListenableBuilder` 实时订阅 `showNsfw` 而非捕获布尔快照。在[小果首轮回归](client/test/core/plugin/guoapp_review_r1_regressions_test.dart)覆盖 `P1-1` 动态切换与 `P1-3` 畸形直链拦截。
+- **计数**：Seen 1× (2026-12-25) | 状态：active
+
 ## 已固化的 P0 回归（移出活跃清单）
+
+### 异步激活与本地导入路径在每个 await 落盘前必须原子复核 NSFW 可见性并回滚已写缓存
+- **证据**：`1a5cbec` 的[仓库服务](client/lib/core/plugin/plugin_repository_service.dart)中，`_activate` 在 `_saveRegistry()` 与写入脚本缓存之间、以及 `importLocalGuoappModule` 在写入 `localScriptKey` 与写入 `localMetaKey` 之间存在 `await` 竞态窗口，并发切换 `showNsfw: true -> false` 后仍会把成人源残留在缓存或注册表中（`76539f0` 修复）。
+- **做法**：`_activate` 与 `importLocalGuoappModule` 在每一次 `await` 返回后、每个写盘步骤前均重新核验当前 `showNsfw` 与 `visibilityRevision`（含 `true -> false -> true` 代次跳变），校验失败立即回滚已写入的脚本/缓存键且不提交元数据。在[小果首轮回归](client/test/core/plugin/guoapp_review_r1_regressions_test.dart)的 `P0-1` 注入存储写钩子验证零残留。
+- **计数**：Seen 1× (2026-12-25) | 状态：已固化（`76539f0`）
+
+### QuickJS FFI 死循环无法靠 Isolate.kill 终止，须结合词法预算插桩与正常 disposeRuntime 退出
+- **证据**：`5bd8da3` 依赖 `Isolate.kill(priority: Isolate.immediate)` 兜底 `quickjs_engine-0.3.0`，但该包未导出 `JS_SetInterruptHandler`，Dart FFI 进入纯 C `while(true){}` 后不返回安全点，导致 Worker Isolate 永久卡死且泄漏 OS 线程；同时默认线程栈在 Windows 跨 FFI 递归场景易爆栈（`76539f0`、`88c49fb` 修复）。
+- **做法**：在[隔离引擎](client/lib/core/plugin/guoapp_isolate_engine.dart)通过词法预算插桩定期触发协作式超时中断、外层闭包隔离守卫状态，超时后让 JS 抛不可恢复中断错误退出 C 调用栈再正常 `disposeRuntime` 结束 Isolate，并将 Windows 侧 QuickJS 线程栈上限控制在 `128 KiB`。在[小果首轮回归](client/test/core/plugin/guoapp_review_r1_regressions_test.dart)的 `P0-2` 验证恶意死循环 2 秒内实际退出且新 Worker 可恢复。
+- **计数**：Seen 1× (2026-12-25) | 状态：已固化（`76539f0`、`88c49fb`）
+
+### 沙箱封禁动态代码构造器须先抓取原生原型并闭锁守卫引用
+- **证据**：`76539f0` 覆写 `globalThis.Function` 后再取原型，未能锁死 `(() => {}).constructor`、`AsyncFunction`、`GeneratorFunction` 与 `AsyncGeneratorFunction` 构造器逃逸；恶意脚本还能通过篡改 `Date.now`/`Error`/`JSON`/`Reflect`、`Object.prototype.toJSON` 死循环或 sloppy 模式 `arguments` 绕过 `__guardTick`（`88c49fb` 修复）。
+- **做法**：在[隔离引擎](client/lib/core/plugin/guoapp_isolate_engine.dart)的 bootstrap 覆写 `globalThis.Function` 之前抓取全部真实原生函数原型并冻结其 `constructor`，在顶层 IIFE 闭锁 `Date.now`、`Error`、`JSON`、`Reflect` 原生引用并通过外层 `const` 闭包工厂绑定守卫标识，序列化路径免疫 `Object.prototype.toJSON` 与 sloppy `arguments` 篡改。在[小果二轮回归](client/test/core/plugin/guoapp_review_r2_regressions_test.dart)覆盖 `R2-P0-1` 与 `R2-P0-2`。
+- **计数**：Seen 1× (2026-12-25) | 状态：已固化（`88c49fb`）
+
+### JS 词法循环插桩须覆盖无花括号 for..of/for..in 与表达式体箭头函数且不破坏标准语义
+- **证据**：`76539f0` 的插桩器未覆盖无花括号单语句 `for (const x of it) x;`、嵌套 `for..in` 以及表达式体箭头函数（如无限迭代器的 `next: () => ({ value: 1, done: false })`），导致恶意循环绕过预算检查（`88c49fb` 修复）。
+- **做法**：在[隔离引擎](client/lib/core/plugin/guoapp_isolate_engine.dart)为 `for..of`/`for await..of` 头部包装 `__wrapIter`、为 `for..in` 头部包装 `__wrapIn`（Proxy 包装并遵守冻结/不可扩展对象原型不变量），并对表达式体箭头函数完整插桩，同时保持 `null`/`undefined`、原型链、`break` 触发 `return()`、逗号声明、三元表达式、正则字面量、空对象与 ASI 语义一致。在[小果二轮回归](client/test/core/plugin/guoapp_review_r2_regressions_test.dart)的 `R2-P0-3` 验证逃逸拦截与 15 项语义兼容。
+- **计数**：Seen 1× (2026-12-25) | 状态：已固化（`88c49fb`）
+
+### 纯 Dart ZIP 解析须强制 LFH/CD bit 3 一致、校验 Data Descriptor 并全局路径去重
+- **证据**：`edbe831` 的[纯 Dart ZIP 解析器](client/lib/core/plugin/guoapp_zip_reader.dart)未校验 LFH 与 CD 的 bit 3（Data Descriptor 标志）对称性、允许 bit 3 开启时携带非零 LFH 尺寸/CRC 或缺失尾部 Data Descriptor，且仅对核心文件去重而放行非核心重复规范化路径（`76539f0` 修复）。
+- **做法**：强制 LFH 与 CD 的 bit 3 对称一致；双边 bit 3 置位时要求 LFH 的 `compressedSize`/`uncompressedSize`/`crc32` 均为 `0`，并在流式解压后校验 16 字节（带 `0x08074b50` 签名）或 12 字节 Data Descriptor 与 CD 完全一致；对归档内全部条目按规范化路径全局去重。在[小果首轮回归](client/test/core/plugin/guoapp_review_r1_regressions_test.dart)的 `P0-3 & P1-2` 覆盖伪造位、缺失描述符与重复路径反例。
+- **计数**：Seen 1× (2026-12-25) | 状态：已固化（`76539f0`）
 
 ### 成人插件安装、更新与预装须在入口与写盘临界区双重原子核验可见性并中止在途传输
 - **证据**：`c725b3c` 在 `PluginRepositoryService` 下载脚本期间切换 `showNsfw: true -> false -> true` 或在 `showNsfw == false` 时触发 `ensureInstalled`，在途成人源仍能继续下载或写盘落库，首页详情异步返回后也可能越过关闭态（`a7f76d9` 修复）。
