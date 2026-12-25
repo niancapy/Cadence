@@ -22,7 +22,10 @@ enum PluginFailure {
   http5xx('站点服务器暂时异常（HTTP 5xx），请稍后重试'),
   decode('站点页面解析失败，该扩展源可能已改版'),
   selector('站点页面解析失败，该扩展源可能已改版'),
-  script('站点页面解析失败，该扩展源可能已改版');
+  script('站点页面解析失败，该扩展源可能已改版'),
+  guoappLoginRequired('该影视源需要登录站点账号，当前版本暂不支持账号登录模块'),
+  guoappEncryptedStream('该剧集使用站点私有加密流（CENC/HLS-Key），当前版本暂不支持播放'),
+  guoappHostDenied('该影视源尝试访问未声明或受限的网络地址，已被安全策略拦截');
 
   const PluginFailure(this.message);
   final String message;

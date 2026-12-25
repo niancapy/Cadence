@@ -5,12 +5,16 @@ import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:html/parser.dart' as html_parser;
 import 'package:quickjs_engine/quickjs_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xpath_selector_html_parser/xpath_selector_html_parser.dart';
 
 import '../comic/comic_models.dart' as comic;
+import 'guoapp_isolate_engine.dart';
+import 'guoapp_models.dart';
+import 'guoapp_network_guard.dart';
 import 'plugin_crypto.dart';
 import 'plugin_html.dart';
 import 'plugin_http.dart';
@@ -31,18 +35,33 @@ class JsPluginRuntime {
   final bool _ownsDio;
   final SharedPreferencesAsync _storage;
   QuickJsRuntime2? _js;
+  GuoappIsolateEngine? _guoappEngine;
   PluginHtml? _html;
   final bool Function()? isAuthorized;
+  final GuoappHostLookup? _guoappHostLookup;
+  final bool _allowGuoappLoopbackForTest;
+  final Duration _guoappCallTimeout;
   PluginManifest? _manifest;
   final _calls = <Object, PluginCallError?>{};
   late List<String> _storageScope;
 
   PluginManifest? get manifest => _manifest;
 
-  JsPluginRuntime(
-      {Dio? dio, SharedPreferencesAsync? storage, this.isAuthorized})
-      : _storage = storage ?? SharedPreferencesAsync(),
+  @visibleForTesting
+  GuoappIsolateEngine? get debugGuoappEngine => _guoappEngine;
+
+  JsPluginRuntime({
+    Dio? dio,
+    SharedPreferencesAsync? storage,
+    this.isAuthorized,
+    GuoappHostLookup? guoappHostLookup,
+    @visibleForTesting bool allowGuoappLoopbackForTest = false,
+    @visibleForTesting Duration guoappCallTimeout = const Duration(seconds: 30),
+  })  : _storage = storage ?? SharedPreferencesAsync(),
         _ownsDio = dio == null,
+        _guoappHostLookup = guoappHostLookup,
+        _allowGuoappLoopbackForTest = allowGuoappLoopbackForTest,
+        _guoappCallTimeout = guoappCallTimeout,
         _dio = dio ??
             Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 10),
@@ -55,6 +74,14 @@ class JsPluginRuntime {
     if (registration != null &&
         !const ['video', 'comic'].contains(registration.type)) {
       throw const FormatException('Reserved extension type');
+    }
+    if (registration?.isGuoapp == true ||
+        GuoappModuleBundle.isEncodedBundle(jsCode)) {
+      return _loadGuoappBundle(
+        jsCode,
+        repoUrl: repoUrl,
+        registration: registration,
+      );
     }
     final js = QuickJsRuntime2(
       memoryLimit: 64 * 1024 * 1024,
@@ -121,6 +148,57 @@ class JsPluginRuntime {
       return _manifest = registration ?? declared;
     } finally {
       if (_manifest == null) _closeScript();
+    }
+  }
+
+  Future<PluginManifest> _loadGuoappBundle(
+    String encodedBundle, {
+    required String repoUrl,
+    PluginManifest? registration,
+  }) async {
+    final bundle = GuoappModuleBundle.decode(encodedBundle);
+    final effectiveRepoUrl = registration?.repoUrl ?? repoUrl;
+    final declared = bundle.manifest.toPluginManifest(
+      repoUrl: effectiveRepoUrl,
+      mainJsSha256: bundle.mainJsSha256,
+    );
+    if (registration != null) {
+      if (!registration.isGuoapp ||
+          registration.type != 'video' ||
+          registration.schemaVersion != 2 ||
+          declared.id != registration.id ||
+          declared.version != registration.version ||
+          declared.nsfw != registration.nsfw ||
+          (declared.name != registration.name &&
+              bundle.manifest.name != registration.name) ||
+          (registration.sha256.isNotEmpty &&
+              registration.sha256 != bundle.mainJsSha256)) {
+        throw const FormatException('Plugin manifest differs from index');
+      }
+    }
+    final effectiveManifest = registration ?? declared;
+    final engine = GuoappIsolateEngine(
+      dio: _dio,
+      storage: _storage,
+      registration: effectiveManifest,
+      bundle: bundle,
+      isAuthorized: isAuthorized,
+      hostLookup: _guoappHostLookup,
+      isStandalone: registration == null,
+      // Forwarded strictly from test-only constructors (safe production defaults).
+      // ignore: invalid_use_of_visible_for_testing_member
+      allowLoopbackForTest: _allowGuoappLoopbackForTest,
+      // ignore: invalid_use_of_visible_for_testing_member
+      callTimeout: _guoappCallTimeout,
+    );
+    try {
+      await engine.verifyExports();
+      _guoappEngine = engine;
+      _manifest = effectiveManifest;
+      return effectiveManifest;
+    } catch (_) {
+      engine.dispose();
+      rethrow;
     }
   }
 
@@ -242,16 +320,33 @@ class JsPluginRuntime {
       (await searchPage(keyword, page: page, cancelToken: cancelToken)).items;
 
   Future<MediaPageResult> searchPage(String keyword,
-          {int page = 1,
-          Map<String, Object?> filters = const {},
-          CancelToken? cancelToken}) =>
-      _page('search', page, [keyword, page, if (_v2) filters],
-          cancelToken: cancelToken);
+      {int page = 1,
+      Map<String, Object?> filters = const {},
+      CancelToken? cancelToken}) {
+    final guoapp = _guoappEngine;
+    if (guoapp != null) {
+      return guoapp.searchPage(keyword, page: page, cancelToken: cancelToken);
+    }
+    return _page('search', page, [keyword, page, if (_v2) filters],
+        cancelToken: cancelToken);
+  }
 
-  Future<MediaPageResult> getPopular({int page = 1, CancelToken? cancelToken}) =>
-      _page('getPopular', page, [page], cancelToken: cancelToken);
-  Future<MediaPageResult> getLatest({int page = 1, CancelToken? cancelToken}) =>
-      _page('getLatest', page, [page], cancelToken: cancelToken);
+  Future<MediaPageResult> getPopular(
+      {int page = 1, CancelToken? cancelToken}) {
+    final guoapp = _guoappEngine;
+    if (guoapp != null) {
+      return guoapp.getPopular(page: page, cancelToken: cancelToken);
+    }
+    return _page('getPopular', page, [page], cancelToken: cancelToken);
+  }
+
+  Future<MediaPageResult> getLatest({int page = 1, CancelToken? cancelToken}) {
+    final guoapp = _guoappEngine;
+    if (guoapp != null) {
+      return guoapp.getLatest(page: page, cancelToken: cancelToken);
+    }
+    return _page('getLatest', page, [page], cancelToken: cancelToken);
+  }
 
   Future<MediaPageResult> _page(
       String method, int page, List<Object> args,
@@ -316,6 +411,10 @@ class JsPluginRuntime {
 
   Future<MediaDetail> getDetail(String mediaId) async {
     if (_manifest?.type == 'comic') throw StateError('Expected video plugin');
+    final guoapp = _guoappEngine;
+    if (guoapp != null) {
+      return guoapp.getDetail(mediaId);
+    }
     return _call('getDetail', [_v2 ? comic.comicId(mediaId) : mediaId], (data) {
       final detail = MediaDetail.fromJson(data);
       if (_v2) {
@@ -336,6 +435,13 @@ class JsPluginRuntime {
   Future<PlayStreamSource> getPlayUrl(String epId,
       {String? mediaId, CancelToken? cancelToken}) async {
     if (_manifest?.type == 'comic') throw StateError('Expected video plugin');
+    final guoapp = _guoappEngine;
+    if (guoapp != null) {
+      if (mediaId == null || mediaId.isEmpty) {
+        throw const FormatException('Missing mediaId for guoapp stream');
+      }
+      return guoapp.getStream(mediaId, epId, cancelToken: cancelToken);
+    }
     if (_v2) {
       comic.comicId(epId);
       if (mediaId != null) comic.comicId(mediaId);
@@ -406,6 +512,12 @@ class JsPluginRuntime {
   }
 
   void _closeScript() {
+    final guoapp = _guoappEngine;
+    if (guoapp != null) {
+      _guoappEngine = null;
+      _manifest = null;
+      guoapp.dispose();
+    }
     final js = _js;
     if (js == null) return;
     _manifest = null;
