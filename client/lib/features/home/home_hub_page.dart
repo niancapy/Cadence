@@ -118,7 +118,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
   static const _favoriteVideosPrefKey = 'cadence_favorite_videos_v1';
   static const _externalFavoriteVideosPrefKey =
       'cadence_external_video_favorites_v1';
+  static const _externalFavPersistFailureMsg =
+      '收藏保存失败，将在后续状态同步时自动重试';
   static const _gridDensityPrefKey = 'cadence_grid_density_v1';
+
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
   late final SpaceApiClient _api;
   late final SoloHistoryController _historyController;
@@ -146,6 +150,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
   int _externalFavoritesRevision = 0;
   bool _externalFavoritesDirty = false;
   bool _externalFavFailureNotified = false;
+  bool _pendingExternalFavFailureSnack = false;
+  bool _pendingExternalFavSnackScheduled = false;
   List<RoomDisplayItem> _rooms = const [];
   final Map<String, SavedSpace> _memorySpaces = {};
   bool _loadingRoomSummaries = false;
@@ -601,39 +607,78 @@ class _HomeHubPageState extends State<HomeHubPage> {
     }
   }
 
+  bool get _hasMountedScaffold =>
+      (_scaffoldKey.currentState?.mounted ?? false) ||
+      Scaffold.maybeOf(context) != null;
+
+  void _notifyExternalFavoritePersistFailure({required bool force}) {
+    if (!mounted || (!force && _externalFavFailureNotified)) return;
+    if (_hasMountedScaffold) {
+      _externalFavFailureNotified = true;
+      _pendingExternalFavFailureSnack = false;
+      _showSnack(_externalFavPersistFailureMsg);
+    } else {
+      _pendingExternalFavFailureSnack = true;
+    }
+  }
+
+  void _schedulePendingExternalFavFailureSnackIfNeeded() {
+    if (!_pendingExternalFavFailureSnack ||
+        !_externalFavoritesDirty ||
+        _externalFavFailureNotified ||
+        _pendingExternalFavSnackScheduled) {
+      return;
+    }
+    _pendingExternalFavSnackScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _pendingExternalFavSnackScheduled = false;
+      if (!mounted ||
+          !_pendingExternalFavFailureSnack ||
+          !_externalFavoritesDirty ||
+          _externalFavFailureNotified ||
+          !_hasMountedScaffold) {
+        return;
+      }
+      _externalFavFailureNotified = true;
+      _pendingExternalFavFailureSnack = false;
+      _showSnack(_externalFavPersistFailureMsg);
+    });
+  }
+
   Future<void> _persistExternalFavorites({bool notifyOnFailure = false}) {
-    _externalFavPersistQueue = _externalFavPersistQueue.then((_) async {
+    final previous = _externalFavPersistQueue.catchError((Object _) {});
+    final next = previous.then((_) async {
       if (!_externalFavoritesDirty) return;
       final writeRevision = _externalFavoritesRevision;
       final snapshot = _externalFavoriteVideos.values
           .map((e) => e.toJson())
           .toList(growable: false);
+      var persisted = false;
       try {
         final prefs = await SharedPreferences.getInstance();
-        final persisted = await prefs.setString(
+        persisted = await prefs.setString(
           _externalFavoriteVideosPrefKey,
           jsonEncode(snapshot),
         );
-        if (persisted) {
-          if (_externalFavoritesRevision == writeRevision) {
-            _externalFavoritesDirty = false;
-            _externalFavFailureNotified = false;
-          }
-          return;
-        }
       } on Object {
-        // Keep _externalFavoritesDirty = true so subsequent sync/mutation
-        // cycles retry persisting the latest favorite ratings.
+        persisted = false;
+      }
+      if (persisted) {
+        if (_externalFavoritesRevision == writeRevision) {
+          _externalFavoritesDirty = false;
+          _externalFavFailureNotified = false;
+          _pendingExternalFavFailureSnack = false;
+        }
+        return;
       }
       _externalFavoritesDirty = true;
-      if (mounted &&
-          (notifyOnFailure || !_externalFavFailureNotified) &&
-          ScaffoldMessenger.maybeOf(context) != null) {
-        _externalFavFailureNotified = true;
-        _showSnack('收藏保存失败，将在后续状态同步时自动重试');
-      }
+      _notifyExternalFavoritePersistFailure(force: notifyOnFailure);
+    }).catchError((Object _) {
+      // Keep the serialization chain unbroken and retain dirty state for retry.
+      _externalFavoritesDirty = true;
     });
-    return _externalFavPersistQueue;
+    _externalFavPersistQueue = next;
+    return next;
   }
 
   static bool _isBuiltInVideoDescriptor(SharedMediaDescriptor descriptor) =>
@@ -1415,14 +1460,23 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   void _showSnack(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        duration: const Duration(milliseconds: 2200),
-      ),
-    );
+    if (!mounted || !_hasMountedScaffold) return;
+    final scaffoldCtx = _scaffoldKey.currentContext;
+    final messenger = scaffoldCtx != null
+        ? ScaffoldMessenger.maybeOf(scaffoldCtx)
+        : ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    try {
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(milliseconds: 2200),
+        ),
+      );
+    } on Object {
+      // Never allow snackbar presentation errors to interrupt async flows.
+    }
   }
 
   Future<void> _copyCode(String code, {String label = '邀请码'}) async {
@@ -1892,8 +1946,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
               constraints.maxWidth >= 600 &&
               constraints.maxHeight < 500;
           final useSideRail = isDesktop || isCompactLandscape;
+          _schedulePendingExternalFavFailureSnackIfNeeded();
 
           return Scaffold(
+            key: _scaffoldKey,
             bottomNavigationBar: useSideRail ? null : _buildBottomNav(context),
             body: SafeArea(
               bottom: useSideRail,
