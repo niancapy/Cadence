@@ -24,10 +24,12 @@
 - **主动追平**：`ccdf0f8` 中在途 `SPEED` 抢先清除了 `_awaitingVideoResync`。仅调速时保留标记，用[同步回归](client/test/core/sync/sync_session_buffering_smoothing_test.dart)核对追平回复只生效一次，显式暂停或定位仍可接管。
 - **计数**：播控意图 Seen 2× (2026-12-23, 2026-12-24)，缓冲与重试 Seen 1× (2026-12-24) | 状态：active
 
-### 原生全屏在请求当帧拦截返回，播放器手势按命中与确认阶段处理
+### 播放页当帧处理返回，按实例归属清理共享播放器
 - **证据**：`92ae19d` 等待原生全屏回调时首次返回弹出了播放页。透明层上的滚轮未命中外层监听器，第二次按下后滑开取消却已向全房发出跳转。
 - **做法**：路由注册 `PopEntry`，调用原生通道前同步置 `canPopNotifier.value = false`，退出完成再放行。外层 `Listener` 显式设 `HitTestBehavior.translucent`。`onDoubleTapDown` 只记分区，取消时清空，仅在 `onDoubleTap` 确认后执行。用 `5ab18d4` 的[交互测试](client/test/features/rooms/cross_media_switch_ui_test.dart)延迟全屏回调并同帧返回，核对路由存活、锁屏滚轮无效、取消双击无 `SEEK`。
-- **计数**：Seen 1× (2026-12-23) | 状态：active
+- **退页与替换**：正常退页在 `PopEntry` 确认 `didPop` 当帧停播。`0aff4db` 中 `pushReplacement` 绕过了该回调，等到 `dispose` 才停播会在转场中漏音，也会误停新页接管的单例 `Player`。用 `route.popped` 在新页首帧结束时补查，和旧页 `dispose` 一样只允许当前 `watchOwner` 停播、退房。[替换回归](client/test/features/watch_room/watch_exit_audio_regression_test.dart)分别验证普通页和新播放页接管。
+- **原生异步收尾**：`19f4b28` 让 `stopPlayback` 等跨媒体挂起的静音操作完成再恢复音量，HUD 初始化和音量流统一读 `effectiveVolume`，防止快速重入时把临时静音当成用户音量。迟到的原生 `open()` 在 `finally` 中仅当控制器仍存活、装载代次已失效且仍处于卸载态时补调 `stop()`。[播放器回归](client/test/core/player/player_exit_audio_stop_test.dart)覆盖延迟静音、迟到装载和新流接管。
+- **计数**：返回与退页 Seen 2× (2026-12-23, 2026-12-27)，原生异步收尾 Seen 1× (2026-12-27) | 状态：active
 
 ### 房间路由托管跨媒体切换，按仓库、插件和媒体 ID 匹配线路
 - **证据**：`fb2f185` 中不同扩展返回相同媒体 ID 导致行键冲突。`92ae19d` 中对端切到漫画后视频页卸载，已打开的切换器丢失提交。`5ab18d4` 改由房间路由提交后漏传插件线路，首集结束无法连播。
@@ -112,12 +114,13 @@
 - **做法**：[扩展工作台](client/lib/features/home/widgets/plugin_hub_sheet.dart)与[仓库管理面板](client/lib/features/plugins/widgets/extension_repos_sheet.dart)统计添加与刷新结果时统一按 `manifests.where(pluginHub.isVisible).length` 过滤。在[首轮复审回归](client/test/features/plugins/review_r1_fixes_regression_test.dart)用含安全源与 NSFW 源的混合仓库断言仅显示可见数量。
 - **计数**：Seen 1× (2026-12-25) | 状态：active
 
-### 浏览、搜索和批量更新全链路透传 CancelToken，已落盘的更新同步回写内存
+### 扩展任务随组件取消，逐项记录已完成的更新与订阅
 - **证据**：`c725b3c` 中 `PluginBrowsePageBridge` 与 `createPluginHub` 的 `onBrowsePopular`、`onBrowseLatest` 漏传 `CancelToken`，切页、换词或关闭 NSFW 时无法及时中止在途 Dio/QuickJS 请求（`a7f76d9` 修复）。
 - **做法**：[应用入口](client/lib/main.dart)的 `createPluginHub` 与[扩展控制器](client/lib/features/plugins/plugin_hub_controller.dart)在 `browsePopular`、`browseLatest`、`searchPluginPage` 三条链路均透传 `CancelToken` 直达 Dio 与 QuickJS 宿主。在[首轮复审回归](client/test/features/plugins/review_r1_fixes_regression_test.dart)核对取消后即时中止且底层 Dio 收到取消信号。
 - **批量更新**：`c725b3c` 取消批量更新仅打标退出循环，未取消底层 `updatePlugin` 网络请求，且已落盘项未及时同步至控制器内存，导致磁盘版本与 `PluginHubController` 状态撕裂并在二次更新时触发过期错误（`a7f76d9` 修复）。
 - **做法**：[扩展控制器](client/lib/features/plugins/plugin_hub_controller.dart)与[应用入口](client/lib/main.dart)通过 `onApplyUpdatesWithCancel` 向底层逐项透传 `_batchUpdateCancelToken`；网络挂起期取消直接中止传输，对已提交落盘的合法非撤权项立即同步回写内存态并跳过剩余队列。在[首轮复审回归](client/test/features/plugins/review_r1_fixes_regression_test.dart)覆盖下载前取消与首项落盘后取消接续再更新。
-- **计数**：Seen 1× (2026-12-25) | 状态：active
+- **默认仓库**：`0aff4db` 在首仓请求期间卸载组件，仍会向已释放的控制器提交下一仓。`19f4b28` 在每轮订阅前检查 `isCancelled: () => !mounted`。按 URL 一次性写入种子标记，已有仓直接登记，新仓订阅成功才登记，失败可重试。用户删除仓库时保留标记，用[冷启动回归](client/test/core/plugin/default_extension_repos_test.dart)验证删光两仓后重启仍为空。
+- **计数**：任务取消 Seen 2× (2026-12-25, 2026-12-27)，种子订阅 Seen 1× (2026-12-27) | 状态：active
 
 ### 播放直链公网校验须拒绝畸形 authority，弹窗导入页实时订阅 showNsfw
 - **证据**：`5bd8da3` 与 `1a5cbec` 中，[回环桥接](client/lib/core/plugin/guoapp_host_bridge.dart)的 `validateStreamUrl` 仅依赖 `Uri.tryParse` 与 DNS 校验，放行了含 `%` 编码主机的畸形播放直链；[仓库管理面板](client/lib/features/plugins/widgets/extension_repos_sheet.dart)拉起[小果源导入弹窗](client/lib/features/plugins/widgets/guoapp_import_sheet.dart)时传入静态 `showNsfw` 快照，弹窗打开期间切换 NSFW 设置后拦截态不同步（`76539f0` 修复）。
@@ -191,7 +194,8 @@
 - **证据**：`92ae19d` 从第一集切到漫画再切第二集后，迟到的旧 `PAUSE` 把新集进度写成 98765 ms 并取消了就绪屏障。客户端消息序号与服务端装载序号独立，同集重载也会换代。
 - **做法**：按 `media_seq` 校验就绪和播控消息，旧连接用有序的 `CLIENT_READY` 确认换片。按[双人和多人回归](server/internal/hub/room_test.go)的 `TestVideoGenerationAcrossComicSwitch` 延迟投递旧暂停，核对屏障仍在、双方收到第二集 1234 ms 的 `PLAY_AT`，重读存档后进度一致。
 - **后台归队**：`b75c2df` 发出就绪后再次切后台会漏掉起播，`3041ed3` 又让补发起播覆盖了手动暂停。反复恢复时[保留待就绪记录](client/test/core/sync/sync_session_buffering_smoothing_test.dart)直到收到本次装载的有效 `PLAY_AT`。每次装载只接受一次自动起播，[三端回环](client/test/core/plugin/plugin_repository_v2_lazy_install_test.dart)覆盖调速或锁房推高 `seq` 后再投递重复起播。
-- **计数**：Seen 2× (2026-12-23, 2026-12-24) | 状态：已固化（`5ab18d4`、`c7147f4`、`ccdf0f8`）
+- **前台恢复**：`0aff4db` 中 Android 房内因切后台暂停后只报 `ONLINE`，成员仍停在旧进度。恢复时若仍有播放意图，紧接着发 `RESYNC_ME`，等待期间拦截旧进度的 `PLAY`。手动暂停或暂离时不自动追平。非 Android 在 `hidden` 时退页也要由 `stopPlayback` 清除挂起态，避免下一页等不到 `resumed`。[生命周期回归](client/test/features/watch_room/watch_exit_audio_regression_test.dart)覆盖恢复、手动暂停和隐藏退页后重播。
+- **计数**：后台归队 Seen 3× (2026-12-23, 2026-12-24, 2026-12-27) | 状态：已固化（`5ab18d4`、`c7147f4`、`ccdf0f8`、`19f4b28`）
 
 ### 房间分享、播控和凭证删除都要核对目标房间及操作依据
 - **活动排序**：`a15ab8a` 失焦时重复落盘把旧漫画排到新视频前，`423bc4f` 按摘要返回顺序改写最近情侣房，分享发错房。仅真实活动推进时间，[重建书架](client/test/features/home/mihon_r2_review_regressions_test.dart)和[失焦、主动重读](client/test/features/home/mihon_r3_review_regressions_test.dart)分别验证。被动刷新保留顺序与 `updatedAtMs`，分享前显示目标。[双房回环](client/test/e2e_comic_reader_test.dart)核对只有选定房收到漫画。
