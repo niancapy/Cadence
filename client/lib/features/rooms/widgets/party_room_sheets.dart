@@ -1,4 +1,5 @@
 import '../../../core/protocol/ws_models.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
@@ -153,129 +154,89 @@ class _PartyRoomManagementPanelState extends State<PartyRoomManagementPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final extraBottom = cadenceExtraBottomClearance(context);
+    final colors = Theme.of(context).colorScheme;
     final onlineCount = widget.members.where((m) => m.isOnline).length;
-
+    final mode = widget.controlMode == 'HOST_ONLY' ? '主持人模式' : '共同操作';
+    final border = BorderSide(
+      color: colors.outlineVariant,
+      width: CadenceTokens.hairlineWidth,
+    );
     return Material(
       key: const ValueKey('party_room_management_panel'),
-      color: colorScheme.surface,
+      color: colors.surface,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          border: widget.isSidePanel
-              ? Border(left: BorderSide(color: colorScheme.outlineVariant))
-              : Border(top: BorderSide(color: colorScheme.outlineVariant)),
+          border:
+              widget.isSidePanel ? Border(left: border) : Border(top: border),
         ),
         child: SafeArea(
-        top: widget.isSidePanel,
-        left: !widget.isSidePanel,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (!widget.isSidePanel)
-              Center(
-                child: Container(
-                  margin: const EdgeInsets.only(top: 8, bottom: 2),
-                  width: 34,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: colorScheme.outlineVariant,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
+          top: widget.isSidePanel,
+          left: !widget.isSidePanel,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AppleSheetHeader(
+                title: widget.roomName.isEmpty ? '多人房间' : widget.roomName,
+                subtitle:
+                    '在线 $onlineCount / 共 ${widget.members.length} 人 · $mode',
+                showGrabber: !widget.isSidePanel,
+                trailing: IconButton(
+                  key: const ValueKey('party_manage_close_btn'),
+                  tooltip: '关闭',
+                  onPressed: widget.onClose,
+                  icon: const Icon(Icons.cancel_rounded),
+                  color: colors.onSurfaceVariant,
                 ),
               ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                18,
-                widget.isSidePanel ? 10 : 4,
-                8,
-                6,
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          widget.roomName.isNotEmpty
-                              ? widget.roomName
-                              : '多人房间',
-                          style: theme.textTheme.titleMedium,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    14,
+                    16,
+                    20 + cadenceExtraBottomClearance(context),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (widget.canManageRoom) ...[
+                        AppleSlidingSegmentedControl<PartyManageTab>(
+                          key: const ValueKey('party_manage_tabs'),
+                          expand: true,
+                          groupValue: _tab,
+                          onValueChanged: (tab) => setState(() => _tab = tab),
+                          children: const {
+                            PartyManageTab.members: Text(
+                              '成员与主持',
+                              key: ValueKey('party_manage_tab_members'),
+                            ),
+                            PartyManageTab.settings: Text(
+                              '房间设置',
+                              key: ValueKey('party_manage_tab_settings'),
+                            ),
+                          },
                         ),
-                        Text(
-                          '在线 $onlineCount / 共 ${widget.members.length} 人 · ${widget.controlMode == 'HOST_ONLY' ? '主持人模式' : '共同操作'}',
-                          style: CadenceTypography.tabular(
-                            theme.textTheme.labelSmall ?? const TextStyle(),
-                          ),
-                        ),
+                        const SizedBox(height: 16),
                       ],
-                    ),
+                      if (_tab == PartyManageTab.settings &&
+                          widget.canManageRoom)
+                        _buildSettingsSection(context)
+                      else
+                        _buildMembersSection(context),
+                    ],
                   ),
-                  IconButton(
-                    key: const ValueKey('party_manage_close_btn'),
-                    tooltip: '关闭',
-                    constraints: const BoxConstraints(
-                      minWidth: 48,
-                      minHeight: 48,
-                    ),
-                    onPressed: widget.onClose,
-                    icon: const Icon(Icons.close_rounded, size: 20),
-                  ),
-                ],
-              ),
-            ),
-            if (widget.canManageRoom)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                child: SegmentedButton<PartyManageTab>(
-                  key: const ValueKey('party_manage_tabs'),
-                  showSelectedIcon: false,
-                  style: const ButtonStyle(
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  segments: const [
-                    ButtonSegment(
-                      value: PartyManageTab.members,
-                      label: Text(
-                        '成员与主持',
-                        key: ValueKey('party_manage_tab_members'),
-                      ),
-                    ),
-                    ButtonSegment(
-                      value: PartyManageTab.settings,
-                      label: Text(
-                        '房间设置',
-                        key: ValueKey('party_manage_tab_settings'),
-                      ),
-                    ),
-                  ],
-                  selected: {_tab},
-                  onSelectionChanged: (sel) => setState(() => _tab = sel.first),
                 ),
               ),
-            const Divider(height: 1),
-            Expanded(
-              child: SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(16, 14, 16, 20 + extraBottom),
-                child: _tab == PartyManageTab.settings && widget.canManageRoom
-                    ? _buildSettingsSection(context)
-                    : _buildMembersSection(context),
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
 
   Widget _buildMembersSection(BuildContext context) {
     final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
+    final canInvite = !widget.isLocked && widget.inviteCode?.isNotEmpty == true;
     final showReclaim = widget.isOwner &&
         !widget.isPresenter &&
         widget.ownerId.isNotEmpty &&
@@ -285,66 +246,49 @@ class _PartyRoomManagementPanelState extends State<PartyRoomManagementPanel> {
       key: const ValueKey('party_members_section'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (widget.roomDescription.isNotEmpty ||
-            (widget.inviteCode != null && widget.inviteCode!.isNotEmpty)) ...[
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainer,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (widget.roomDescription.isNotEmpty)
-                  Text(
-                    widget.roomDescription,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurface,
-                    ),
-                  ),
-                if (widget.inviteCode != null &&
-                    widget.inviteCode!.isNotEmpty &&
-                    !widget.isLocked) ...[
-                  if (widget.roomDescription.isNotEmpty)
-                    const SizedBox(height: 8),
-                  Row(
+        if (widget.roomDescription.isNotEmpty || canInvite || showReclaim)
+          AppleGroupedSection(
+            margin: const EdgeInsets.only(bottom: 16),
+            children: [
+              if (widget.roomDescription.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(widget.roomDescription,
+                      style: theme.textTheme.bodyMedium),
+                ),
+              if (canInvite)
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  child: Row(
                     children: [
                       Expanded(
                         child: Text(
                           '房间码 ${CadenceTypography.formatRoomCode(widget.inviteCode!)}',
                           style: CadenceTypography.tabular(
-                            theme.textTheme.labelMedium?.copyWith(
-                                  color: colorScheme.primary,
-                                  fontWeight: FontWeight.w600,
-                                ) ??
-                                const TextStyle(),
-                          ),
+                              theme.textTheme.bodyMedium!),
                         ),
                       ),
                       if (widget.onCopyInviteCode != null)
                         TextButton.icon(
                           onPressed: widget.onCopyInviteCode,
-                          icon: const Icon(Icons.copy_rounded, size: 15),
+                          icon: const Icon(Icons.copy_rounded, size: 16),
                           label: const Text('复制'),
                         ),
                     ],
                   ),
-                ],
-              ],
-            ),
+                ),
+              if (showReclaim)
+                AppleGroupedRow(
+                  key: const ValueKey('party_reclaim_presenter_btn'),
+                  icon: Icons.settings_backup_restore_rounded,
+                  iconColor: theme.colorScheme.primary,
+                  titleColor: theme.colorScheme.primary,
+                  title: '收回主持人',
+                  onTap: () => widget.onTransferPresenter!(widget.ownerId),
+                ),
+            ],
           ),
-          const SizedBox(height: 14),
-        ],
-        if (showReclaim) ...[
-          FilledButton.tonalIcon(
-            key: const ValueKey('party_reclaim_presenter_btn'),
-            onPressed: () => widget.onTransferPresenter!(widget.ownerId),
-            icon: const Icon(Icons.settings_backup_restore_rounded, size: 18),
-            label: const Text('收回主持人'),
-          ),
-          const SizedBox(height: 14),
-        ],
         if (widget.members.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 20),
@@ -355,10 +299,13 @@ class _PartyRoomManagementPanelState extends State<PartyRoomManagementPanel> {
             ),
           )
         else
-          for (var i = 0; i < widget.members.length; i++) ...[
-            if (i > 0) const Divider(height: 1),
-            _buildMemberRow(context, widget.members[i]),
-          ],
+          AppleGroupedSection(
+            dividerIndent: 58,
+            children: [
+              for (final member in widget.members)
+                _buildMemberRow(context, member),
+            ],
+          ),
       ],
     );
   }
@@ -378,7 +325,7 @@ class _PartyRoomManagementPanelState extends State<PartyRoomManagementPanel> {
 
     return Padding(
       key: ValueKey('party_member_row_${m.deviceId}'),
-      padding: const EdgeInsets.symmetric(vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -408,6 +355,8 @@ class _PartyRoomManagementPanelState extends State<PartyRoomManagementPanel> {
                       m.deviceId == widget.myDeviceId
                           ? '${m.nickname}（我）'
                           : m.nickname,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodyMedium?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),
@@ -423,7 +372,8 @@ class _PartyRoomManagementPanelState extends State<PartyRoomManagementPanel> {
                       _MemberBadge(
                         key: ValueKey('member_badge_presenter_${m.deviceId}'),
                         label: '主持人',
-                        background: colorScheme.secondaryContainer,
+                        background:
+                            colorScheme.secondary.withValues(alpha: 0.14),
                         foreground: colorScheme.onSecondaryContainer,
                       ),
                     if (m.secondaryRoleLabel != null &&
@@ -470,86 +420,85 @@ class _PartyRoomManagementPanelState extends State<PartyRoomManagementPanel> {
       key: const ValueKey('party_room_settings_section'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        TextField(
-          key: const ValueKey('party_settings_name_input'),
-          controller: _nameCtrl,
-          maxLength: 40,
-          onChanged: (_) {
-            if (_validationError != null) {
-              setState(() => _validationError = null);
-            }
-          },
-          decoration: const InputDecoration(
-            labelText: '房间名',
-            hintText: '输入 1–40 字房间名称',
-            counterText: '',
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          key: const ValueKey('party_settings_desc_input'),
-          controller: _descCtrl,
-          maxLength: 160,
-          maxLines: 2,
-          onChanged: (_) {
-            if (_validationError != null) {
-              setState(() => _validationError = null);
-            }
-          },
-          decoration: const InputDecoration(
-            labelText: '房间描述（可选）',
-            hintText: '简介或主题说明，留空可清除描述',
-            counterText: '',
-          ),
-        ),
-        const SizedBox(height: 16),
-        Text('操作模式', style: theme.textTheme.labelLarge),
-        const SizedBox(height: 8),
-        SegmentedButton<String>(
-          key: const ValueKey('party_settings_control_mode_segmented'),
-          showSelectedIcon: false,
-          segments: const [
-            ButtonSegment<String>(
-              value: 'CO_CONTROL',
-              icon: Icon(Icons.sync_alt_rounded, size: 16),
-              label: Text(
-                '共同操作',
-                key: ValueKey('party_settings_mode_co'),
+        AppleGroupedSection(
+          children: [
+            TextField(
+              key: const ValueKey('party_settings_name_input'),
+              controller: _nameCtrl,
+              maxLength: 40,
+              onChanged: (_) {
+                if (_validationError != null) {
+                  setState(() => _validationError = null);
+                }
+              },
+              decoration: const InputDecoration(
+                filled: false,
+                labelText: '房间名',
+                hintText: '输入 1–40 字房间名称',
+                counterText: '',
               ),
             ),
-            ButtonSegment<String>(
-              value: 'HOST_ONLY',
-              icon: Icon(Icons.shield_outlined, size: 16),
-              label: Text(
-                '主持人模式',
-                key: ValueKey('party_settings_mode_host'),
+            TextField(
+              key: const ValueKey('party_settings_desc_input'),
+              controller: _descCtrl,
+              maxLength: 160,
+              maxLines: 2,
+              onChanged: (_) {
+                if (_validationError != null) {
+                  setState(() => _validationError = null);
+                }
+              },
+              decoration: const InputDecoration(
+                filled: false,
+                labelText: '房间描述（可选）',
+                hintText: '简介或主题说明，留空可清除描述',
+                counterText: '',
               ),
             ),
           ],
-          selected: {_draftControlMode},
-          onSelectionChanged: (sel) =>
-              setState(() => _draftControlMode = sel.first),
         ),
-        const SizedBox(height: 8),
-        Text(
-          _draftControlMode == 'HOST_ONLY'
+        AppleGroupedSection(
+          margin: const EdgeInsets.only(top: 16),
+          header: '操作模式',
+          footer: _draftControlMode == 'HOST_ONLY'
               ? '仅房主与当前主持人可控场，其他成员暂停或翻页仅影响本地。'
               : '所有在线成员均可共同控制进度、换片与切话。',
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: colorScheme.onSurfaceVariant,
-          ),
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child: AppleSlidingSegmentedControl<String>(
+                key: const ValueKey('party_settings_control_mode_segmented'),
+                expand: true,
+                groupValue: _draftControlMode,
+                onValueChanged: (mode) =>
+                    setState(() => _draftControlMode = mode),
+                children: const {
+                  'CO_CONTROL':
+                      Text('共同操作', key: ValueKey('party_settings_mode_co')),
+                  'HOST_ONLY':
+                      Text('主持人模式', key: ValueKey('party_settings_mode_host')),
+                },
+              ),
+            ),
+          ],
         ),
-        if (widget.onToggleRoomLock != null) ...[
-          const SizedBox(height: 12),
-          SwitchListTile(
-            key: const ValueKey('party_settings_lock_switch'),
-            contentPadding: EdgeInsets.zero,
-            title: const Text('锁定房间'),
-            subtitle: const Text('开启后禁止新成员通过邀请码加入'),
-            value: widget.isLocked,
-            onChanged: (_) => widget.onToggleRoomLock!(),
+        if (widget.onToggleRoomLock != null)
+          AppleGroupedSection(
+            margin: const EdgeInsets.only(top: 16),
+            children: [
+              AppleGroupedRow(
+                title: '锁定房间',
+                subtitle: '开启后禁止新成员通过邀请码加入',
+                onTap: widget.onToggleRoomLock,
+                trailing: CupertinoSwitch(
+                  key: const ValueKey('party_settings_lock_switch'),
+                  activeTrackColor: colorScheme.primary,
+                  value: widget.isLocked,
+                  onChanged: (_) => widget.onToggleRoomLock!(),
+                ),
+              ),
+            ],
           ),
-        ],
         if (_validationError != null) ...[
           const SizedBox(height: 10),
           Container(

@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 
 import '../../../core/config/room_preferences.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
@@ -40,14 +41,14 @@ class DuoSpaceSummary {
 }
 
 /// True when the viewport is large enough in BOTH width and height for a
-/// centered Material 3 dialog (desktop/tablet). Phone landscape (e.g. 844x390)
+/// centered dialog (desktop/tablet). Phone landscape (e.g. 844x390)
 /// falls back to a safe scrollable modal bottom sheet to avoid cramping.
 bool isCadenceDialogViewport(BuildContext context) {
   final size = MediaQuery.sizeOf(context);
   return size.width >= 680 && size.height >= 500;
 }
 
-/// Opens a centered Material 3 dialog on desktop or rounded modal bottom sheet
+/// Opens a centered dialog on desktop or rounded modal bottom sheet
 /// on narrow/short screens for progressive-disclosure forms.
 Future<T?> showCadenceFormModal<T>({
   required BuildContext context,
@@ -62,6 +63,7 @@ Future<T?> showCadenceFormModal<T>({
   return showModalBottomSheet<T>(
     context: context,
     isScrollControlled: true,
+    backgroundColor: Theme.of(context).colorScheme.surface,
     useSafeArea: true,
     builder: (sheetCtx) {
       final size = MediaQuery.sizeOf(sheetCtx);
@@ -157,53 +159,53 @@ class _SyncConnectionDialogState extends State<SyncConnectionDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isWide = isCadenceDialogViewport(context);
-    final body = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (!isWide) ...[
-          Text('同步服务器与昵称', style: Theme.of(context).textTheme.titleLarge),
-          const SizedBox(height: 16),
-        ],
-        TextField(
-          key: const ValueKey('sync_server_url_input'),
-          controller: _serverCtrl,
-          enabled: !_saving,
-          onChanged: (_) {
-            if (_serverError != null) {
-              setState(() => _serverError = null);
-            }
-          },
-          onSubmitted: (_) => _submit(),
-          decoration: InputDecoration(
-            labelText: '同步服务器地址',
-            hintText: 'http://127.0.0.1:8080',
-            errorText: _serverError,
+    final body = SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const AppleSheetHeader(title: '同步服务器与昵称', showGrabber: false),
+          AppleGroupedSection(
+            margin: const EdgeInsets.symmetric(vertical: 16),
+            children: [
+              TextField(
+                key: const ValueKey('sync_server_url_input'),
+                controller: _serverCtrl,
+                enabled: !_saving,
+                onChanged: (_) {
+                  if (_serverError != null) {
+                    setState(() => _serverError = null);
+                  }
+                },
+                onSubmitted: (_) => _submit(),
+                decoration: InputDecoration(
+                  filled: false,
+                  labelText: '同步服务器地址',
+                  hintText: 'http://127.0.0.1:8080',
+                  errorText: _serverError,
+                ),
+              ),
+              TextField(
+                key: const ValueKey('sync_nickname_input'),
+                controller: _nicknameCtrl,
+                enabled: !_saving,
+                onSubmitted: (_) => _submit(),
+                decoration: const InputDecoration(
+                  filled: false,
+                  labelText: '默认昵称',
+                  hintText: '输入显示昵称',
+                ),
+              ),
+            ],
           ),
-        ),
-        const SizedBox(height: 14),
-        TextField(
-          key: const ValueKey('sync_nickname_input'),
-          controller: _nicknameCtrl,
-          enabled: !_saving,
-          onSubmitted: (_) => _submit(),
-          decoration: const InputDecoration(
-            labelText: '默认昵称',
-            hintText: '输入显示昵称',
-          ),
-        ),
-        if (!isWide) ...[
-          const SizedBox(height: 20),
           Row(
             children: [
               Expanded(
-                child: OutlinedButton(
+                child: TextButton(
                   onPressed: () => Navigator.of(context).pop(),
                   child: const Text('取消'),
                 ),
               ),
-              const SizedBox(width: 12),
               Expanded(
                 child: FilledButton(
                   key: const ValueKey('sync_settings_save_btn'),
@@ -214,28 +216,18 @@ class _SyncConnectionDialogState extends State<SyncConnectionDialog> {
             ],
           ),
         ],
-      ],
-    );
-
-    if (!isWide) return SingleChildScrollView(child: body);
-
-    return AlertDialog(
-      title: const Text('同步服务器与昵称'),
-      content: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 400),
-        child: SingleChildScrollView(child: body),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+    );
+    if (!isCadenceDialogViewport(context)) return body;
+    return Dialog(
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      child: SizedBox(
+        width: 440,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 6, 20, 16),
+          child: body,
         ),
-        FilledButton(
-          key: const ValueKey('sync_settings_save_btn'),
-          onPressed: _saving ? null : _submit,
-          child: const Text('保存'),
-        ),
-      ],
+      ),
     );
   }
 }

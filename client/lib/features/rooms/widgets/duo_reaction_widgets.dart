@@ -1,4 +1,5 @@
 import '../../../core/protocol/ws_models.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
@@ -82,163 +83,136 @@ class _DuoReactionQuickBarState extends State<DuoReactionQuickBar> {
     final containerBg = cinema
         ? tokens.overlayHudStrong
         : CadenceHudSurface.capsuleFill(colorScheme);
-    final borderColor = cinema
-        ? const Color(0xFFEBA8B7).withValues(alpha: 0.35)
-        : colorScheme.tertiary.withValues(alpha: 0.28);
-    final accentColor = cinema ? const Color(0xFFEBA8B7) : colorScheme.tertiary;
+    final accentColor = colorScheme.tertiary;
     final fgColor = cinema ? tokens.videoHudForeground : colorScheme.onSurface;
     final hintColor =
         cinema ? tokens.videoHudSecondary : colorScheme.onSurfaceVariant;
 
-    return Container(
+    return ConstrainedBox(
       key: const ValueKey('duo_reaction_quick_bar'),
       constraints: const BoxConstraints(maxWidth: 460),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: containerBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: borderColor),
-        boxShadow: cinema
-            ? [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.28),
-                  blurRadius: 16,
-                  offset: const Offset(0, 4),
-                ),
-              ]
-            : CadenceHudSurface.capsuleShadow(colorScheme),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final kind in DuoReactionVisual.quickPresets)
-                      Material(
-                        color: cinema
-                            ? Colors.white.withValues(alpha: 0.10)
-                            : colorScheme.tertiaryContainer.withValues(
-                                alpha: 0.72,
-                              ),
-                        borderRadius: BorderRadius.circular(999),
-                        clipBehavior: Clip.antiAlias,
-                        child: InkWell(
-                          key: ValueKey('duo_reaction_btn_${kind.wire}'),
-                          onTap: () => widget.onSendReaction(kind),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  DuoReactionVisual.iconFor(kind),
-                                  size: 14,
-                                  color: cinema
-                                      ? accentColor
-                                      : colorScheme.onTertiaryContainer,
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  kind.label,
-                                  style: theme.textTheme.labelMedium?.copyWith(
-                                    color: cinema
-                                        ? fgColor
-                                        : colorScheme.onTertiaryContainer,
-                                    fontWeight: FontWeight.w600,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(tokens.radiusCard),
+        child: AppleFrostedBar(
+          tintColor: containerBg,
+          child: Material(
+            color: Colors.transparent,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      for (final kind in DuoReactionVisual.quickPresets)
+                        Expanded(
+                          child: InkWell(
+                            key: ValueKey('duo_reaction_btn_${kind.wire}'),
+                            borderRadius:
+                                BorderRadius.circular(tokens.radiusControl),
+                            onTap: () => widget.onSendReaction(kind),
+                            child: SizedBox(
+                              height: 48,
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(DuoReactionVisual.iconFor(kind),
+                                      size: 19, color: accentColor),
+                                  const SizedBox(height: 2),
+                                  Flexible(
+                                    child: Text(
+                                      kind.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.labelSmall
+                                          ?.copyWith(color: fgColor),
+                                    ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         ),
+                      if (widget.onClose != null)
+                        IconButton(
+                          tooltip: '收起亲密互动',
+                          onPressed: widget.onClose,
+                          icon: Icon(Icons.cancel_rounded,
+                              size: 21, color: hintColor),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  SizedBox(
+                    height: 40,
+                    child: TextField(
+                      key: const ValueKey('duo_whisper_input'),
+                      controller: _whisperCtrl,
+                      focusNode: widget.whisperFocusNode,
+                      maxLength: 48,
+                      onChanged: (_) {
+                        if (_error != null) setState(() => _error = null);
+                      },
+                      onSubmitted: (_) => _sendWhisper(),
+                      style:
+                          theme.textTheme.bodySmall?.copyWith(color: fgColor),
+                      cursorColor: colorScheme.primary,
+                      decoration: InputDecoration(
+                        counterText: '',
+                        isDense: true,
+                        hintText: '发一句 48 字内悄悄话…',
+                        hintStyle: theme.textTheme.bodySmall
+                            ?.copyWith(color: hintColor),
+                        filled: true,
+                        fillColor: cinema
+                            ? Colors.white.withValues(alpha: 0.08)
+                            : colorScheme.surfaceContainer,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(999),
+                          borderSide: BorderSide.none,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(999),
+                          borderSide: BorderSide.none,
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(999),
+                          borderSide: BorderSide(color: colorScheme.primary),
+                        ),
+                        suffixIcon: IconButton(
+                          key: const ValueKey('duo_whisper_send_btn'),
+                          tooltip: '发送悄悄话',
+                          onPressed: _sendWhisper,
+                          icon: Icon(
+                            Icons.arrow_circle_up_rounded,
+                            size: 24,
+                            color: colorScheme.primary,
+                          ),
+                        ),
                       ),
+                    ),
+                  ),
+                  if (_error != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      _error!,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: cinema
+                            ? const Color(0xFFFFB4AB)
+                            : colorScheme.error,
+                      ),
+                    ),
                   ],
-                ),
-              ),
-              if (widget.onClose != null)
-                IconButton(
-                  tooltip: '收起亲密互动',
-                  visualDensity: VisualDensity.compact,
-                  constraints: const BoxConstraints(
-                    minWidth: 36,
-                    minHeight: 36,
-                  ),
-                  onPressed: widget.onClose,
-                  icon: Icon(Icons.close_rounded, size: 17, color: hintColor),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 36,
-            child: TextField(
-              key: const ValueKey('duo_whisper_input'),
-              controller: _whisperCtrl,
-              focusNode: widget.whisperFocusNode,
-              maxLength: 48,
-              onChanged: (_) {
-                if (_error != null) setState(() => _error = null);
-              },
-              onSubmitted: (_) => _sendWhisper(),
-              style: theme.textTheme.bodySmall?.copyWith(color: fgColor),
-              cursorColor: accentColor,
-              decoration: InputDecoration(
-                counterText: '',
-                isDense: true,
-                hintText: '发一句 48 字内悄悄话…',
-                hintStyle: theme.textTheme.bodySmall?.copyWith(color: hintColor),
-                filled: true,
-                fillColor: cinema
-                    ? Colors.white.withValues(alpha: 0.08)
-                    : colorScheme.surfaceContainer,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(999),
-                  borderSide: BorderSide.none,
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(999),
-                  borderSide: BorderSide.none,
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(999),
-                  borderSide: BorderSide(color: accentColor, width: 1.2),
-                ),
-                suffixIcon: IconButton(
-                  key: const ValueKey('duo_whisper_send_btn'),
-                  tooltip: '发送悄悄话',
-                  onPressed: _sendWhisper,
-                  icon: Icon(
-                    Icons.send_rounded,
-                    size: 16,
-                    color: accentColor,
-                  ),
-                ),
+                ],
               ),
             ),
           ),
-          if (_error != null) ...[
-            const SizedBox(height: 4),
-            Text(
-              _error!,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: cinema ? const Color(0xFFFFB4AB) : colorScheme.error,
-              ),
-            ),
-          ],
-        ],
+        ),
       ),
     );
   }
@@ -310,9 +284,7 @@ class _DuoReactionPill extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final tokens = context.cadence;
-    final accent = cinemaStyle
-        ? const Color(0xFFEBA8B7)
-        : colorScheme.tertiary;
+    final accent = colorScheme.tertiary;
     final label = event.kind == DuoReactionKind.whisper
         ? event.text
         : (event.text.isNotEmpty
@@ -334,9 +306,8 @@ class _DuoReactionPill extends StatelessWidget {
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.labelMedium?.copyWith(
-            color: cinemaStyle
-                ? tokens.videoHudForeground
-                : colorScheme.onSurface,
+            color:
+                cinemaStyle ? tokens.videoHudForeground : colorScheme.onSurface,
           ),
         ),
       );
@@ -351,11 +322,12 @@ class _DuoReactionPill extends StatelessWidget {
             : colorScheme.tertiaryContainer.withValues(alpha: 0.92),
         borderRadius: BorderRadius.circular(999),
         border: Border.all(
-          color: accent.withValues(alpha: cinemaStyle ? 0.55 : 0.35),
+          color: accent.withValues(alpha: 0.32),
+          width: CadenceTokens.hairlineWidth,
         ),
         boxShadow: [
           BoxShadow(
-            color: accent.withValues(alpha: cinemaStyle ? 0.28 : 0.16),
+            color: accent.withValues(alpha: 0.12),
             blurRadius: 14,
             offset: const Offset(0, 3),
           ),
