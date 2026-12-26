@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
@@ -115,7 +116,13 @@ class HomeHubPage extends StatefulWidget {
 
 class _HomeHubPageState extends State<HomeHubPage> {
   static const _favoriteVideosPrefKey = 'cadence_favorite_videos_v1';
+  static const _externalFavoriteVideosPrefKey =
+      'cadence_external_video_favorites_v1';
+  static const _externalFavPersistFailureMsg =
+      '收藏保存失败，将在后续状态同步时自动重试';
   static const _gridDensityPrefKey = 'cadence_grid_density_v1';
+
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
   late final SpaceApiClient _api;
   late final SoloHistoryController _historyController;
@@ -137,6 +144,14 @@ class _HomeHubPageState extends State<HomeHubPage> {
   final ValueNotifier<List<SoloHistoryEntry>> _historyNotifier =
       ValueNotifier<List<SoloHistoryEntry>>(const []);
   Set<String> _favoriteVideoIds = <String>{};
+  Map<String, _ExternalFavoriteVideo> _externalFavoriteVideos =
+      <String, _ExternalFavoriteVideo>{};
+  Future<void> _externalFavPersistQueue = Future<void>.value();
+  int _externalFavoritesRevision = 0;
+  bool _externalFavoritesDirty = false;
+  bool _externalFavFailureNotified = false;
+  bool _pendingExternalFavFailureSnack = false;
+  bool _pendingExternalFavSnackScheduled = false;
   List<RoomDisplayItem> _rooms = const [];
   final Map<String, SavedSpace> _memorySpaces = {};
   bool _loadingRoomSummaries = false;
@@ -158,6 +173,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   // Multi-source Home search state (external/local plugins + partial/all failures)
   int _lastObservedCatalogRevision = 0;
+  int _lastObservedVisibilityRevision = 0;
   bool _needsDiscoverSearchRefresh = false;
   bool _homeExternalSearching = false;
   List<PluginSearchHit> _homeExternalHits = const [];
@@ -217,6 +233,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
       _comicHub = _ownedComicHub!;
     }
     _lastObservedCatalogRevision = _pluginHub.catalogRevision;
+    _lastObservedVisibilityRevision = _pluginHub.visibilityRevision;
     _pluginHub.addListener(_onDependencyChanged);
     _videoPreferences.addListener(_onPreferencesChanged);
     _roomPreferences.addListener(_onRoomPreferencesChanged);
@@ -294,14 +311,19 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   void _onDependencyChanged() {
     if (!mounted) return;
+    _reconcileExternalFavoriteRatings();
     final currentRevision = _pluginHub.catalogRevision;
-    if (currentRevision != _lastObservedCatalogRevision) {
+    final currentVisibilityRevision = _pluginHub.visibilityRevision;
+    if (currentRevision != _lastObservedCatalogRevision ||
+        currentVisibilityRevision != _lastObservedVisibilityRevision) {
       _lastObservedCatalogRevision = currentRevision;
+      _lastObservedVisibilityRevision = currentVisibilityRevision;
       _homeSearchGeneration++;
       _homeExternalSearching = false;
       _homeExternalHits = const [];
       _homePartialFailures = const [];
       _homeSearchError = null;
+      _homeDetailError = null;
       _comicHub.cancelSearch();
       final hasActiveDiscoverQuery = _searchCtrl.text.trim().isNotEmpty &&
           _discoveryFilter != DiscoveryMediaFilter.favorites;
@@ -457,31 +479,45 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   Future<void> _openExternalHitFromHome(PluginSearchHit hit) async {
+    if (!_pluginHub.isPluginInstalled(hit.plugin) ||
+        !_pluginHub.isPluginEnabled(hit.plugin) ||
+        !_pluginHub.isVisible(hit.plugin)) {
+      return;
+    }
     if (mounted && _homeDetailError != null) {
       setState(() => _homeDetailError = null);
     }
+    final startCatalogRev = _pluginHub.catalogRevision;
+    final startVisibilityRev = _pluginHub.visibilityRevision;
     try {
       final detail = await _pluginHub.getDetail(hit.plugin, hit.item.mediaId);
-      if (!mounted) return;
+      if (!mounted ||
+          startCatalogRev != _pluginHub.catalogRevision ||
+          startVisibilityRev != _pluginHub.visibilityRevision ||
+          !_pluginHub.isPluginInstalled(hit.plugin) ||
+          !_pluginHub.isPluginEnabled(hit.plugin) ||
+          !_pluginHub.isVisible(hit.plugin)) {
+        return;
+      }
       if (detail.lines.isEmpty || detail.lines.first.episodes.isEmpty) {
         const msg = '该影片暂无可播线路或剧集';
         setState(() => _homeDetailError = msg);
         _showSnack(msg);
         return;
       }
-      final ep = detail.lines.first.episodes.first;
-      final descriptor = SharedMediaDescriptor(
-        pluginId: hit.plugin.id,
-        repoUrl: hit.plugin.repoUrl,
-        mediaId: hit.item.mediaId,
-        lineIndex: 0,
-        epId: ep.epId,
-        title: detail.title.isNotEmpty ? detail.title : hit.item.title,
-        episodeTitle: ep.title,
+      final catalogItem = _buildPluginVideoCatalogItem(
+        hit.plugin,
+        hit.item,
+        detail,
       );
-      await _openSolo(descriptor, lines: detail.lines);
+      await _openVideoDetail(catalogItem);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted ||
+          startCatalogRev != _pluginHub.catalogRevision ||
+          startVisibilityRev != _pluginHub.visibilityRevision ||
+          !_pluginHub.isVisible(hit.plugin)) {
+        return;
+      }
       final msg = '加载影片详情失败：${PluginHubController.formatPluginError(e)}';
       setState(() => _homeDetailError = msg);
       _showSnack(msg);
@@ -514,6 +550,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
     }
     if (!mounted) return;
     final storedFavVideos = prefs.getStringList(_favoriteVideosPrefKey);
+    final storedExternalFavs = prefs.getString(_externalFavoriteVideosPrefKey);
+    final parsedExternalFavs = _parseExternalFavoritesJson(storedExternalFavs);
     final storedGridDensity = prefs.getString(_gridDensityPrefKey);
     final loadedRoomPrefs = _roomPreferences.value;
     setState(() {
@@ -526,22 +564,210 @@ class _HomeHubPageState extends State<HomeHubPage> {
       if (storedFavVideos != null) {
         _favoriteVideoIds = storedFavVideos.toSet();
       }
+      _externalFavoriteVideos = parsedExternalFavs;
       if (storedGridDensity != null) {
         _gridDensity = CadenceGridDensity.parse(storedGridDensity);
       }
     });
+    _reconcileExternalFavoriteRatings();
     _settingsChangeTick.value++;
     await _refreshRooms(fetchSummaries: false);
   }
 
-  Future<void> _toggleVideoFavorite(String mediaId) async {
-    final next = Set<String>.from(_favoriteVideoIds);
-    if (!next.remove(mediaId)) {
-      next.add(mediaId);
+  /// Monotonically latches any observed adult rating (`installed` or `catalog`)
+  /// onto persisted external video favorites (including legacy entries that
+  /// lacked an `isAdult` field) so subsequent upgrades to a safe version or
+  /// cold reboots can never re-expose previously adult favorites while
+  /// `showNsfw == false`.
+  void _reconcileExternalFavoriteRatings() {
+    var changed = false;
+    if (_externalFavoriteVideos.isNotEmpty) {
+      final updated = Map<String, _ExternalFavoriteVideo>.from(
+        _externalFavoriteVideos,
+      );
+      for (final entry in _externalFavoriteVideos.entries) {
+        final fav = entry.value;
+        if (fav.isAdult == true) continue;
+        final catalog = _findCatalogPlugin(fav.repoUrl, fav.pluginId);
+        final installed = _findInstalledPlugin(fav.repoUrl, fav.pluginId);
+        if (_isPluginManifestAdult(installed) ||
+            _isPluginManifestAdult(catalog)) {
+          updated[entry.key] = fav.copyWith(isAdult: true);
+          changed = true;
+        }
+      }
+      if (changed) {
+        _externalFavoriteVideos = updated;
+        _externalFavoritesRevision++;
+        _externalFavoritesDirty = true;
+      }
     }
-    setState(() => _favoriteVideoIds = next);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList(_favoriteVideosPrefKey, next.toList());
+    if (changed || _externalFavoritesDirty) {
+      unawaited(_persistExternalFavorites());
+    }
+  }
+
+  bool get _hasMountedScaffold =>
+      (_scaffoldKey.currentState?.mounted ?? false) ||
+      Scaffold.maybeOf(context) != null;
+
+  void _notifyExternalFavoritePersistFailure({required bool force}) {
+    if (!mounted || (!force && _externalFavFailureNotified)) return;
+    if (_hasMountedScaffold) {
+      _externalFavFailureNotified = true;
+      _pendingExternalFavFailureSnack = false;
+      _showSnack(_externalFavPersistFailureMsg);
+    } else {
+      _pendingExternalFavFailureSnack = true;
+    }
+  }
+
+  void _schedulePendingExternalFavFailureSnackIfNeeded() {
+    if (!_pendingExternalFavFailureSnack ||
+        !_externalFavoritesDirty ||
+        _externalFavFailureNotified ||
+        _pendingExternalFavSnackScheduled) {
+      return;
+    }
+    _pendingExternalFavSnackScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _pendingExternalFavSnackScheduled = false;
+      if (!mounted ||
+          !_pendingExternalFavFailureSnack ||
+          !_externalFavoritesDirty ||
+          _externalFavFailureNotified ||
+          !_hasMountedScaffold) {
+        return;
+      }
+      _externalFavFailureNotified = true;
+      _pendingExternalFavFailureSnack = false;
+      _showSnack(_externalFavPersistFailureMsg);
+    });
+  }
+
+  Future<void> _persistExternalFavorites({bool notifyOnFailure = false}) {
+    final previous = _externalFavPersistQueue.catchError((Object _) {});
+    final next = previous.then((_) async {
+      if (!_externalFavoritesDirty) return;
+      final writeRevision = _externalFavoritesRevision;
+      final snapshot = _externalFavoriteVideos.values
+          .map((e) => e.toJson())
+          .toList(growable: false);
+      var persisted = false;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        persisted = await prefs.setString(
+          _externalFavoriteVideosPrefKey,
+          jsonEncode(snapshot),
+        );
+      } on Object {
+        persisted = false;
+      }
+      if (persisted) {
+        if (_externalFavoritesRevision == writeRevision) {
+          _externalFavoritesDirty = false;
+          _externalFavFailureNotified = false;
+          _pendingExternalFavFailureSnack = false;
+        }
+        return;
+      }
+      _externalFavoritesDirty = true;
+      _notifyExternalFavoritePersistFailure(force: notifyOnFailure);
+    }).catchError((Object _) {
+      // Keep the serialization chain unbroken and retain dirty state for retry.
+      _externalFavoritesDirty = true;
+    });
+    _externalFavPersistQueue = next;
+    return next;
+  }
+
+  static bool _isBuiltInVideoDescriptor(SharedMediaDescriptor descriptor) =>
+      descriptor.pluginId == PluginHubController.builtInDemoManifest.id &&
+      descriptor.repoUrl.isEmpty;
+
+  static String _externalFavoriteKey(
+    String repoUrl,
+    String pluginId,
+    String mediaId,
+  ) =>
+      '${PluginHubController.pluginKey(repoUrl, pluginId)}::$mediaId';
+
+  static Map<String, _ExternalFavoriteVideo> _parseExternalFavoritesJson(
+    String? raw,
+  ) {
+    if (raw == null || raw.trim().isEmpty) {
+      return <String, _ExternalFavoriteVideo>{};
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return <String, _ExternalFavoriteVideo>{};
+      final map = <String, _ExternalFavoriteVideo>{};
+      for (final entry in decoded) {
+        final parsed = _ExternalFavoriteVideo.tryFromJson(entry);
+        if (parsed != null) {
+          map[_externalFavoriteKey(
+            parsed.repoUrl,
+            parsed.pluginId,
+            parsed.mediaId,
+          )] = parsed;
+        }
+      }
+      return map;
+    } on Object {
+      return <String, _ExternalFavoriteVideo>{};
+    }
+  }
+
+  bool _isVideoFavorited(SharedMediaDescriptor descriptor) {
+    if (_isBuiltInVideoDescriptor(descriptor)) {
+      return _favoriteVideoIds.contains(descriptor.mediaId);
+    }
+    return _externalFavoriteVideos.containsKey(
+      _externalFavoriteKey(
+        descriptor.repoUrl,
+        descriptor.pluginId,
+        descriptor.mediaId,
+      ),
+    );
+  }
+
+  Future<void> _toggleVideoFavoriteItem(LocalCatalogItem item) async {
+    final desc = item.descriptor;
+    if (_isBuiltInVideoDescriptor(desc)) {
+      final next = Set<String>.from(_favoriteVideoIds);
+      if (!next.remove(desc.mediaId)) {
+        next.add(desc.mediaId);
+      }
+      setState(() => _favoriteVideoIds = next);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_favoriteVideosPrefKey, next.toList());
+      return;
+    }
+    final key = _externalFavoriteKey(desc.repoUrl, desc.pluginId, desc.mediaId);
+    final next = Map<String, _ExternalFavoriteVideo>.from(
+      _externalFavoriteVideos,
+    );
+    if (next.remove(key) == null) {
+      final catalogMatch = _findCatalogPlugin(desc.repoUrl, desc.pluginId);
+      final installedMatch = _findInstalledPlugin(desc.repoUrl, desc.pluginId);
+      final isAdultAtSave = item.sourceIsAdult ||
+          _isPluginManifestAdult(installedMatch) ||
+          _isPluginManifestAdult(catalogMatch);
+      next[key] = _ExternalFavoriteVideo(
+        repoUrl: desc.repoUrl,
+        pluginId: desc.pluginId,
+        mediaId: desc.mediaId,
+        title: desc.title.trim().isNotEmpty ? desc.title.trim() : desc.mediaId,
+        sourceLabel: item.sourceLabel.trim(),
+        coverUrl: _ExternalFavoriteVideo.safePersistableCoverUrl(item.coverUrl),
+        savedAtMs: DateTime.now().millisecondsSinceEpoch,
+        isAdult: isAdultAtSave,
+      );
+    }
+    setState(() => _externalFavoriteVideos = next);
+    _externalFavoritesRevision++;
+    _externalFavoritesDirty = true;
+    await _persistExternalFavorites(notifyOnFailure: true);
   }
 
   Future<void> _updateComicPreferences(ComicPreferences next) async {
@@ -580,72 +806,206 @@ class _HomeHubPageState extends State<HomeHubPage> {
     return item.descriptor;
   }
 
+  static bool _isPluginManifestAdult(PluginManifest? plugin) =>
+      plugin != null && (plugin.nsfw || plugin.contentWarning == 'nsfw');
+
+  PluginManifest? _findCatalogPlugin(String repoUrl, String pluginId) {
+    for (final p in _pluginHub.allPlugins) {
+      if (p.repoUrl == repoUrl && p.id == pluginId) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  PluginManifest? _findInstalledPlugin(String repoUrl, String pluginId) {
+    final catalog = _findCatalogPlugin(repoUrl, pluginId);
+    if (catalog != null) {
+      final installed = _pluginHub.installedManifestFor(catalog);
+      if (installed != null) return installed;
+    }
+    for (final p in _pluginHub.installedPlugins) {
+      if (p.repoUrl == repoUrl && p.id == pluginId) {
+        return p;
+      }
+    }
+    return null;
+  }
+
   bool _isVideoSourceEnabled(SharedMediaDescriptor descriptor) {
-    if (descriptor.pluginId == PluginHubController.builtInDemoManifest.id &&
-        descriptor.repoUrl.isEmpty) {
+    if (_isBuiltInVideoDescriptor(descriptor)) {
       return _pluginHub
           .isPluginEnabled(PluginHubController.builtInDemoManifest);
     }
-    final match = _pluginHub.allPlugins
-        .where(
-          (p) =>
-              p.id == descriptor.pluginId && p.repoUrl == descriptor.repoUrl,
-        )
-        .firstOrNull;
-    if (match == null) return true;
-    return (match.schemaVersion != 2 || _pluginHub.isPluginInstalled(match)) &&
-        _pluginHub.isPluginEnabled(match);
+    final catalog = _findCatalogPlugin(descriptor.repoUrl, descriptor.pluginId);
+    final installed =
+        _findInstalledPlugin(descriptor.repoUrl, descriptor.pluginId);
+    final effective = installed ?? catalog;
+    if (effective == null) return true;
+    if ((_isPluginManifestAdult(installed) || _isPluginManifestAdult(catalog)) &&
+        !_pluginHub.showNsfw) {
+      return false;
+    }
+    return (effective.schemaVersion != 2 ||
+            _pluginHub.isPluginInstalled(effective)) &&
+        _pluginHub.isPluginEnabled(effective) &&
+        _pluginHub.isVisible(effective) &&
+        (catalog == null || _pluginHub.isVisible(catalog));
+  }
+
+  ({PluginManifest plugin, bool isAdult})? _resolveAuthorizedExternalFavorite(
+    _ExternalFavoriteVideo fav,
+  ) {
+    final catalog = _findCatalogPlugin(fav.repoUrl, fav.pluginId);
+    final installed = _findInstalledPlugin(fav.repoUrl, fav.pluginId);
+    final effective = installed ?? catalog;
+    if (effective == null) return null;
+    if (!_pluginHub.isPluginInstalled(effective) ||
+        !_pluginHub.isPluginEnabled(effective)) {
+      return null;
+    }
+    if (catalog != null && !_pluginHub.isPluginEnabled(catalog)) {
+      return null;
+    }
+    final isAdult = fav.isAdult == true ||
+        _isPluginManifestAdult(installed) ||
+        _isPluginManifestAdult(catalog);
+    if (isAdult && !_pluginHub.showNsfw) {
+      return null;
+    }
+    if (!_pluginHub.isVisible(effective)) {
+      return null;
+    }
+    if (catalog != null && !_pluginHub.isVisible(catalog)) {
+      return null;
+    }
+    return (plugin: effective, isAdult: isAdult);
+  }
+
+  List<SoloHistoryEntry> get _visibleRecentHistory {
+    return _recentHistory.where((entry) {
+      final desc = entry.descriptor;
+      if (_isBuiltInVideoDescriptor(desc)) return true;
+      final catalog = _findCatalogPlugin(desc.repoUrl, desc.pluginId);
+      final installed = _findInstalledPlugin(desc.repoUrl, desc.pluginId);
+      if ((_isPluginManifestAdult(installed) ||
+              _isPluginManifestAdult(catalog)) &&
+          !_pluginHub.showNsfw) {
+        return false;
+      }
+      if (installed != null && !_pluginHub.isVisible(installed)) return false;
+      if (catalog != null && !_pluginHub.isVisible(catalog)) return false;
+      return true;
+    }).toList();
+  }
+
+  LocalCatalogItem _buildPluginVideoCatalogItem(
+    PluginManifest plugin,
+    MediaSearchItem item,
+    MediaDetail detail, {
+    bool forceAdult = false,
+  }) {
+    final firstEp = detail.lines.first.episodes.first;
+    final installed = _findInstalledPlugin(plugin.repoUrl, plugin.id);
+    final catalog = _findCatalogPlugin(plugin.repoUrl, plugin.id);
+    return LocalCatalogItem(
+      descriptor: SharedMediaDescriptor(
+        pluginId: plugin.id,
+        repoUrl: plugin.repoUrl,
+        mediaId: item.mediaId,
+        lineIndex: 0,
+        epId: firstEp.epId,
+        title: detail.title.isNotEmpty ? detail.title : item.title,
+        episodeTitle: firstEp.title,
+      ),
+      sourceLabel: plugin.name,
+      subtitle: detail.desc,
+      year: detail.year,
+      status: detail.status ?? '',
+      tags: detail.tags,
+      duration: Duration.zero,
+      coverUrl: detail.cover.isNotEmpty ? detail.cover : item.cover,
+      coverHeaders: detail.coverHeaders.isNotEmpty
+          ? detail.coverHeaders
+          : inheritedCoverHeaders(
+              item.cover,
+              detail.cover,
+              item.coverHeaders,
+            ),
+      coverTransform: detail.coverTransform ??
+          inheritedCoverTransform(
+            item.cover,
+            detail.cover,
+            item.coverTransform,
+          ),
+      lines: detail.lines,
+      sourceLang: plugin.lang,
+      sourceIsAdult: forceAdult ||
+          _isPluginManifestAdult(plugin) ||
+          _isPluginManifestAdult(installed) ||
+          _isPluginManifestAdult(catalog),
+    );
   }
 
   Future<void> _openPluginVideoDetail(
     PluginManifest plugin,
-    MediaSearchItem item,
-  ) async {
-    if (!_pluginHub.isPluginInstalled(plugin) ||
-        !_pluginHub.isPluginEnabled(plugin) ||
-        !_pluginHub.isVisible(plugin)) {
+    MediaSearchItem item, {
+    bool forceAdult = false,
+  }) async {
+    bool isStillAuthorized() {
+      final installed = _findInstalledPlugin(plugin.repoUrl, plugin.id);
+      final catalog = _findCatalogPlugin(plugin.repoUrl, plugin.id);
+      final effective = installed ?? plugin;
+      final isAdult = forceAdult ||
+          _isPluginManifestAdult(plugin) ||
+          _isPluginManifestAdult(installed) ||
+          _isPluginManifestAdult(catalog);
+      if (isAdult && !_pluginHub.showNsfw) return false;
+      if (!_pluginHub.isPluginInstalled(effective) ||
+          !_pluginHub.isPluginEnabled(effective) ||
+          !_pluginHub.isVisible(effective) ||
+          !_pluginHub.isVisible(plugin)) {
+        return false;
+      }
+      if (catalog != null &&
+          (!_pluginHub.isPluginEnabled(catalog) ||
+              !_pluginHub.isVisible(catalog))) {
+        return false;
+      }
+      return true;
+    }
+
+    if (!isStillAuthorized()) {
       return;
     }
     final startCatalogRev = _pluginHub.catalogRevision;
     final startVisibilityRev = _pluginHub.visibilityRevision;
+    final effectivePlugin =
+        _findInstalledPlugin(plugin.repoUrl, plugin.id) ?? plugin;
     try {
-      final detail = await _pluginHub.getDetail(plugin, item.mediaId);
+      final detail = await _pluginHub.getDetail(effectivePlugin, item.mediaId);
       if (!mounted ||
           startCatalogRev != _pluginHub.catalogRevision ||
           startVisibilityRev != _pluginHub.visibilityRevision ||
-          !_pluginHub.isPluginInstalled(plugin) ||
-          !_pluginHub.isPluginEnabled(plugin) ||
-          !_pluginHub.isVisible(plugin)) {
+          !isStillAuthorized()) {
         return;
       }
       if (detail.lines.isEmpty || detail.lines.first.episodes.isEmpty) {
         _showSnack('该影片暂无可播线路或剧集');
         return;
       }
-      final firstEp = detail.lines.first.episodes.first;
-      final catalogItem = LocalCatalogItem(
-        descriptor: SharedMediaDescriptor(
-          pluginId: plugin.id,
-          repoUrl: plugin.repoUrl,
-          mediaId: item.mediaId,
-          lineIndex: 0,
-          epId: firstEp.epId,
-          title: detail.title.isNotEmpty ? detail.title : item.title,
-          episodeTitle: firstEp.title,
-        ),
-        sourceLabel: plugin.name,
-        subtitle: detail.desc,
-        duration: Duration.zero,
-        coverUrl: detail.cover.isNotEmpty ? detail.cover : item.cover,
-        coverHeaders:
-            inheritedCoverHeaders(item.cover, detail.cover, item.coverHeaders),
-        coverTransform: inheritedCoverTransform(
-            item.cover, detail.cover, item.coverTransform),
-        lines: detail.lines,
+      final catalogItem = _buildPluginVideoCatalogItem(
+        effectivePlugin,
+        item,
+        detail,
+        forceAdult: forceAdult,
       );
       await _openVideoDetail(catalogItem);
     } on Object catch (e) {
-      if (mounted) {
+      if (mounted &&
+          startCatalogRev == _pluginHub.catalogRevision &&
+          startVisibilityRev == _pluginHub.visibilityRevision &&
+          isStillAuthorized()) {
         _showSnack('加载影片详情失败：${PluginHubController.formatPluginError(e)}');
       }
     }
@@ -666,12 +1026,12 @@ class _HomeHubPageState extends State<HomeHubPage> {
       MaterialPageRoute(
         builder: (_) => VideoDetailPage(
           item: item,
-          initialFavorited: _favoriteVideoIds.contains(item.descriptor.mediaId),
+          initialFavorited: _isVideoFavorited(item.descriptor),
           lastWatchedEpId: lastEntry?.descriptor.epId,
           watchedEpIds: watchedEpIds,
           historyListenable: _historyNotifier,
-          onToggleFavorite: () =>
-              unawaited(_toggleVideoFavorite(item.descriptor.mediaId)),
+          pluginHub: _pluginHub,
+          onToggleFavorite: () => unawaited(_toggleVideoFavoriteItem(item)),
           onPlayEpisode: (desc, lines) {
             unawaited(_openSolo(desc, lines: lines));
           },
@@ -1100,14 +1460,23 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   void _showSnack(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        duration: const Duration(milliseconds: 2200),
-      ),
-    );
+    if (!mounted || !_hasMountedScaffold) return;
+    final scaffoldCtx = _scaffoldKey.currentContext;
+    final messenger = scaffoldCtx != null
+        ? ScaffoldMessenger.maybeOf(scaffoldCtx)
+        : ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    try {
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(milliseconds: 2200),
+        ),
+      );
+    } on Object {
+      // Never allow snackbar presentation errors to interrupt async flows.
+    }
   }
 
   Future<void> _copyCode(String code, {String label = '邀请码'}) async {
@@ -1362,6 +1731,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   @override
   void dispose() {
+    if (_externalFavoritesDirty) {
+      unawaited(_persistExternalFavorites());
+    }
     widget.syncSession.localComic?.removeListener(_onLocalComicChanged);
     widget.themeController?.removeListener(_onDependencyChanged);
     _videoPreferences.removeListener(_onPreferencesChanged);
@@ -1574,8 +1946,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
               constraints.maxWidth >= 600 &&
               constraints.maxHeight < 500;
           final useSideRail = isDesktop || isCompactLandscape;
+          _schedulePendingExternalFavFailureSnackIfNeeded();
 
           return Scaffold(
+            key: _scaffoldKey,
             bottomNavigationBar: useSideRail ? null : _buildBottomNav(context),
             body: SafeArea(
               bottom: useSideRail,
@@ -2001,10 +2375,13 @@ class _HomeHubPageState extends State<HomeHubPage> {
           comicShelfCount: _comicHub.shelfComics.length,
           savedRoomsCount: _rooms.length,
           onClearSavedRooms: _clearAllSavedRooms,
+          showNsfw: _pluginHub.showNsfw,
+          onShowNsfwChanged: (value) => _pluginHub.showNsfw = value,
           mobileThemeToggle:
               isDesktop ? null : _buildThemeToggleButton(context),
           externalRefreshListenable: Listenable.merge([
             _settingsChangeTick,
+            _pluginHub,
             if (widget.syncSession.localComic != null)
               widget.syncSession.localComic!,
           ]),
@@ -2349,12 +2726,19 @@ class _HomeHubPageState extends State<HomeHubPage> {
               else if (_discoveryFilter == DiscoveryMediaFilter.video)
                 SoloHeroSection(
                   savedSoloMedia: _savedSoloMedia,
-                  recentHistory: _recentHistory,
+                  recentHistory: _visibleRecentHistory,
                   searchQuery: _searchCtrl.text,
                   builtInEnabled: builtInEnabled,
                   hasAnyEnabledSources: hasAnyEnabled,
                   externalSearching: _homeExternalSearching,
-                  externalHits: _homeExternalHits,
+                  externalHits: _homeExternalHits
+                      .where(
+                        (h) =>
+                            _pluginHub.isPluginInstalled(h.plugin) &&
+                            _pluginHub.isPluginEnabled(h.plugin) &&
+                            _pluginHub.isVisible(h.plugin),
+                      )
+                      .toList(),
                   partialFailureCount: _homePartialFailures.length,
                   showPartialFailureBanner: _homePartialFailures.isNotEmpty &&
                       !_homePartialBannerDismissed,
@@ -2362,6 +2746,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   detailError: _homeDetailError,
                   sortOrder: _sortOrder,
                   gridDensity: _gridDensity,
+                  showNsfw: _pluginHub.showNsfw,
+                  isPluginAdult: _pluginHub.isEffectivelyAdult,
                   onPlaySolo: (desc) => _openSolo(desc),
                   onOpenVideoDetail: (item) =>
                       unawaited(_openVideoDetail(item)),
@@ -2418,12 +2804,19 @@ class _HomeHubPageState extends State<HomeHubPage> {
         children: [
           SoloHeroSection(
             savedSoloMedia: _savedSoloMedia,
-            recentHistory: _recentHistory,
+            recentHistory: _visibleRecentHistory,
             searchQuery: query,
             builtInEnabled: builtInEnabled,
             hasAnyEnabledSources: hasAnyEnabled,
             externalSearching: _homeExternalSearching,
-            externalHits: _homeExternalHits,
+            externalHits: _homeExternalHits
+                .where(
+                  (h) =>
+                      _pluginHub.isPluginInstalled(h.plugin) &&
+                      _pluginHub.isPluginEnabled(h.plugin) &&
+                      _pluginHub.isVisible(h.plugin),
+                )
+                .toList(),
             partialFailureCount: _homePartialFailures.length,
             showPartialFailureBanner:
                 _homePartialFailures.isNotEmpty && !_homePartialBannerDismissed,
@@ -2432,6 +2825,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
             sortOrder: _sortOrder,
             gridDensity: _gridDensity,
             showTypeBadge: true,
+            showNsfw: _pluginHub.showNsfw,
+            isPluginAdult: _pluginHub.isEffectivelyAdult,
             onPlaySolo: (desc) => _openSolo(desc),
             onOpenVideoDetail: (item) => unawaited(_openVideoDetail(item)),
             onCoWatchVideo: (item) => _openSolo(
@@ -2482,7 +2877,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
       animation: _comicHub,
       builder: (context, _) {
         final theme = Theme.of(context);
-        final videoHistory = _recentHistory;
+        final videoHistory = _visibleRecentHistory;
         final comicHistory = _comicHub.continueReadingComics;
         final hasVideoHistory = videoHistory.isNotEmpty;
         final hasComicHistory = comicHistory.isNotEmpty;
@@ -2868,13 +3263,33 @@ class _HomeHubPageState extends State<HomeHubPage> {
           if (q.isEmpty) return true;
           return v.descriptor.title.toLowerCase().contains(q);
         }).toList();
+        final externalFavVideos =
+            <({_ExternalFavoriteVideo fav, PluginManifest plugin, bool isAdult})>[];
+        for (final fav in _externalFavoriteVideos.values) {
+          final resolved = _resolveAuthorizedExternalFavorite(fav);
+          if (resolved == null) continue;
+          final plugin = resolved.plugin;
+          if (q.isNotEmpty &&
+              !fav.title.toLowerCase().contains(q) &&
+              !plugin.name.toLowerCase().contains(q) &&
+              !fav.sourceLabel.toLowerCase().contains(q)) {
+            continue;
+          }
+          externalFavVideos.add((
+            fav: fav,
+            plugin: plugin,
+            isAdult: resolved.isAdult,
+          ));
+        }
         final favComics = _comicHub.shelfComics.where((c) {
           if (q.isEmpty) return true;
           return c.title.toLowerCase().contains(q) ||
               c.author.toLowerCase().contains(q);
         }).toList();
 
-        if (favVideos.isEmpty && favComics.isEmpty) {
+        if (favVideos.isEmpty &&
+            externalFavVideos.isEmpty &&
+            favComics.isEmpty) {
           return Center(
             child: Container(
               key: const ValueKey('home_empty_favorites_state'),
@@ -2915,11 +3330,88 @@ class _HomeHubPageState extends State<HomeHubPage> {
         }
 
         // P1-7: Share unified sorting across Favorites just like All / Video / Comic.
-        final sortedEntries = _buildSortedMixedEntries(
-          videos: favVideos,
-          comics: favComics,
-          videoHistory: _recentHistory,
-        );
+        final videoRecency = <String, int>{};
+        for (final entry in _visibleRecentHistory) {
+          final d = entry.descriptor;
+          final key = '${d.pluginId}|${d.repoUrl}|${d.mediaId}';
+          final prev = videoRecency[key] ?? 0;
+          if (entry.updatedAtMs > prev) {
+            videoRecency[key] = entry.updatedAtMs;
+          }
+        }
+
+        int latestComicMs(ComicShelfEntry c) {
+          var maxMs = 0;
+          for (final ch in c.chapters) {
+            final ms = ch.updatedAtMs ?? 0;
+            if (ms > maxMs) maxMs = ms;
+          }
+          return maxMs;
+        }
+
+        final sortedEntries = <({
+          String title,
+          int updatedMs,
+          int recentMs,
+          int originalIndex,
+          LocalCatalogItem? video,
+          ({_ExternalFavoriteVideo fav, PluginManifest plugin, bool isAdult})?
+              externalVideo,
+          ComicShelfEntry? comic,
+        })>[
+          for (var i = 0; i < favVideos.length; i++)
+            (
+              title: favVideos[i].descriptor.title,
+              updatedMs: favVideos[i].updatedAtMs,
+              recentMs: videoRecency[
+                      '${favVideos[i].descriptor.pluginId}|${favVideos[i].descriptor.repoUrl}|${favVideos[i].descriptor.mediaId}'] ??
+                  0,
+              originalIndex: i,
+              video: favVideos[i],
+              externalVideo: null,
+              comic: null,
+            ),
+          for (var i = 0; i < externalFavVideos.length; i++)
+            (
+              title: externalFavVideos[i].fav.title,
+              updatedMs: externalFavVideos[i].fav.savedAtMs,
+              recentMs: videoRecency[
+                      '${externalFavVideos[i].fav.pluginId}|${externalFavVideos[i].fav.repoUrl}|${externalFavVideos[i].fav.mediaId}'] ??
+                  externalFavVideos[i].fav.savedAtMs,
+              originalIndex: favVideos.length + i,
+              video: null,
+              externalVideo: externalFavVideos[i],
+              comic: null,
+            ),
+          for (var i = 0; i < favComics.length; i++)
+            (
+              title: favComics[i].title,
+              updatedMs: latestComicMs(favComics[i]),
+              recentMs: favComics[i].lastReadAtMs,
+              originalIndex: favVideos.length + externalFavVideos.length + i,
+              video: null,
+              externalVideo: null,
+              comic: favComics[i],
+            ),
+        ];
+
+        switch (_sortOrder) {
+          case DiscoverySortOrder.recent:
+            sortedEntries.sort((a, b) {
+              if (a.recentMs != b.recentMs) {
+                return b.recentMs.compareTo(a.recentMs);
+              }
+              return a.originalIndex.compareTo(b.originalIndex);
+            });
+          case DiscoverySortOrder.title:
+            sortedEntries.sort((a, b) => a.title.compareTo(b.title));
+          case DiscoverySortOrder.updated:
+            sortedEntries.sort((a, b) {
+              final cmp = b.updatedMs.compareTo(a.updatedMs);
+              if (cmp != 0) return cmp;
+              return a.title.compareTo(b.title);
+            });
+        }
 
         return LayoutBuilder(
           key: const ValueKey('home_favorites_wall'),
@@ -2983,21 +3475,71 @@ class _HomeHubPageState extends State<HomeHubPage> {
                               );
                             },
                           )
-                        : ComicCoverCard(
-                            comic: sortedEntries[i].comic!,
-                            showDesktopQuickResume: isDesktop,
-                            showTypeBadge: true,
-                            onOpenDetail: () =>
-                                unawaited(_openComicDetail(sortedEntries[i].comic!)),
-                            onQuickResume: () =>
-                                unawaited(_openComicReader(sortedEntries[i].comic!)),
-                            onCoRead: () => unawaited(
-                              _openComicReader(
-                                sortedEntries[i].comic!,
-                                initialMode: SessionMode.duoPrivate,
+                        : sortedEntries[i].externalVideo != null
+                            ? Builder(
+                                builder: (context) {
+                                  final ext = sortedEntries[i].externalVideo!;
+                                  final fav = ext.fav;
+                                  final plugin = ext.plugin;
+                                  final scopeKey =
+                                      PluginHubController.pluginKey(
+                                    fav.repoUrl,
+                                    fav.pluginId,
+                                  );
+                                  final isAdult = ext.isAdult;
+                                  final showAdultTag =
+                                      isAdult && _pluginHub.showNsfw;
+                                  return MihonPosterCard(
+                                    key: ValueKey(
+                                      'home_fav_ext_video_${scopeKey}_${fav.mediaId}',
+                                    ),
+                                    artwork: VideoPosterArtwork(
+                                      mediaId: fav.mediaId,
+                                      coverUrl: fav.coverUrl,
+                                      paletteIndex: i,
+                                    ),
+                                    title: fav.title,
+                                    topLeftBadge: showAdultTag ? '18+' : null,
+                                    topLeftBadgeKey: showAdultTag
+                                        ? ValueKey(
+                                            'ext_badge_18plus_fav_${scopeKey}_${fav.mediaId}',
+                                          )
+                                        : null,
+                                    topLeftBadgeTonal: !showAdultTag,
+                                    mediaTypeBadge: '影视',
+                                    enableDesktopHoverActions: false,
+                                    onTap: () => unawaited(
+                                      _openPluginVideoDetail(
+                                        plugin,
+                                        MediaSearchItem(
+                                          mediaId: fav.mediaId,
+                                          title: fav.title,
+                                          cover: fav.coverUrl,
+                                          remark: '',
+                                        ),
+                                        forceAdult: isAdult,
+                                      ),
+                                    ),
+                                  );
+                                },
+                              )
+                            : ComicCoverCard(
+                                comic: sortedEntries[i].comic!,
+                                showDesktopQuickResume: isDesktop,
+                                showTypeBadge: true,
+                                onOpenDetail: () => unawaited(
+                                  _openComicDetail(sortedEntries[i].comic!),
+                                ),
+                                onQuickResume: () => unawaited(
+                                  _openComicReader(sortedEntries[i].comic!),
+                                ),
+                                onCoRead: () => unawaited(
+                                  _openComicReader(
+                                    sortedEntries[i].comic!,
+                                    initialMode: SessionMode.duoPrivate,
+                                  ),
+                                ),
                               ),
-                            ),
-                          ),
                   ),
               ],
             );
@@ -3070,6 +3612,105 @@ class _HomeHubPageState extends State<HomeHubPage> {
           vertical: 11,
         ),
       ),
+    );
+  }
+}
+
+/// Lightweight logical snapshot persisted under
+/// `cadence_external_video_favorites_v1` for external/guoapp video favorites.
+/// Strictly omits `coverHeaders`, `coverTransform`, stream URLs, and signed
+/// query parameters (Red Line 3 & Red Line 6).
+class _ExternalFavoriteVideo {
+  final String repoUrl;
+  final String pluginId;
+  final String mediaId;
+  final String title;
+  final String sourceLabel;
+  final String coverUrl;
+  final int savedAtMs;
+  final bool? isAdult;
+
+  const _ExternalFavoriteVideo({
+    required this.repoUrl,
+    required this.pluginId,
+    required this.mediaId,
+    required this.title,
+    required this.sourceLabel,
+    required this.coverUrl,
+    required this.savedAtMs,
+    this.isAdult,
+  });
+
+  _ExternalFavoriteVideo copyWith({bool? isAdult}) => _ExternalFavoriteVideo(
+        repoUrl: repoUrl,
+        pluginId: pluginId,
+        mediaId: mediaId,
+        title: title,
+        sourceLabel: sourceLabel,
+        coverUrl: coverUrl,
+        savedAtMs: savedAtMs,
+        isAdult: isAdult ?? this.isAdult,
+      );
+
+  static String safePersistableCoverUrl(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    try {
+      final uri = pluginHttpUri(trimmed);
+      if (uri.hasQuery || uri.hasFragment || uri.userInfo.isNotEmpty) {
+        return '';
+      }
+      return uri.toString();
+    } on FormatException {
+      return '';
+    }
+  }
+
+  Map<String, Object?> toJson() => {
+        'repoUrl': repoUrl,
+        'pluginId': pluginId,
+        'mediaId': mediaId,
+        'title': title,
+        'sourceLabel': sourceLabel,
+        'coverUrl': safePersistableCoverUrl(coverUrl),
+        'savedAtMs': savedAtMs,
+        if (isAdult != null) 'isAdult': isAdult,
+      };
+
+  static _ExternalFavoriteVideo? tryFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final repoUrl = raw['repoUrl'];
+    final pluginId = raw['pluginId'];
+    final mediaId = raw['mediaId'];
+    final title = raw['title'];
+    final sourceLabel = raw['sourceLabel'];
+    final coverUrl = raw['coverUrl'];
+    final savedAtMs = raw['savedAtMs'];
+    final rawIsAdult = raw['isAdult'];
+    if (repoUrl is! String ||
+        pluginId is! String ||
+        mediaId is! String ||
+        title is! String) {
+      return null;
+    }
+    if (rawIsAdult != null && rawIsAdult is! bool) {
+      return null;
+    }
+    final cleanPluginId = pluginId.trim();
+    final cleanMediaId = mediaId.trim();
+    final cleanTitle = title.trim();
+    if (cleanPluginId.isEmpty || cleanMediaId.isEmpty || cleanTitle.isEmpty) {
+      return null;
+    }
+    return _ExternalFavoriteVideo(
+      repoUrl: repoUrl.trim(),
+      pluginId: cleanPluginId,
+      mediaId: cleanMediaId,
+      title: cleanTitle,
+      sourceLabel: sourceLabel is String ? sourceLabel.trim() : '',
+      coverUrl: coverUrl is String ? safePersistableCoverUrl(coverUrl) : '',
+      savedAtMs: savedAtMs is int ? savedAtMs : 0,
+      isAdult: rawIsAdult as bool?,
     );
   }
 }

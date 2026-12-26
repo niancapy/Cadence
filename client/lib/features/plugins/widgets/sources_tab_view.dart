@@ -5,6 +5,7 @@ import '../../../core/plugin/source_preferences.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../plugin_hub_controller.dart';
+import 'extension_meta_badges.dart';
 import 'extension_store_widgets.dart';
 
 /// Mihon-inspired "图源" (Sources) daily browsing view.
@@ -21,6 +22,7 @@ class SourcesTabView extends StatelessWidget {
   final double sidePad;
   final ValueChanged<PluginManifest> onBrowsePopular;
   final ValueChanged<PluginManifest> onBrowseLatest;
+  final ValueChanged<PluginManifest>? onBrowseSearch;
   final ValueChanged<PluginManifest> onOpenDetails;
   final VoidCallback onOpenLanguageFilter;
   final VoidCallback onOpenExtensionsTab;
@@ -34,6 +36,7 @@ class SourcesTabView extends StatelessWidget {
     required this.sidePad,
     required this.onBrowsePopular,
     required this.onBrowseLatest,
+    this.onBrowseSearch,
     required this.onOpenDetails,
     required this.onOpenLanguageFilter,
     required this.onOpenExtensionsTab,
@@ -48,6 +51,7 @@ class SourcesTabView extends StatelessWidget {
       sidePad: sidePad,
       onBrowsePopular: onBrowsePopular,
       onBrowseLatest: onBrowseLatest,
+      onBrowseSearch: onBrowseSearch,
       onOpenDetails: onOpenDetails,
       onOpenLanguageFilter: onOpenLanguageFilter,
       onOpenExtensionsTab: onOpenExtensionsTab,
@@ -102,6 +106,7 @@ class _SourcesTabBody extends StatefulWidget {
   final double sidePad;
   final ValueChanged<PluginManifest> onBrowsePopular;
   final ValueChanged<PluginManifest> onBrowseLatest;
+  final ValueChanged<PluginManifest>? onBrowseSearch;
   final ValueChanged<PluginManifest> onOpenDetails;
   final VoidCallback onOpenLanguageFilter;
   final VoidCallback onOpenExtensionsTab;
@@ -114,6 +119,7 @@ class _SourcesTabBody extends StatefulWidget {
     required this.sidePad,
     required this.onBrowsePopular,
     required this.onBrowseLatest,
+    this.onBrowseSearch,
     required this.onOpenDetails,
     required this.onOpenLanguageFilter,
     required this.onOpenExtensionsTab,
@@ -127,6 +133,42 @@ class _SourcesTabBody extends StatefulWidget {
 
 class _SourcesTabBodyState extends State<_SourcesTabBody> {
   ExtensionMediaFilter _mediaFilter = ExtensionMediaFilter.all;
+  ExtensionNsfwFilter _nsfwFilter = ExtensionNsfwFilter.all;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.pluginHub.addListener(_onHubChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SourcesTabBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.pluginHub != widget.pluginHub) {
+      oldWidget.pluginHub.removeListener(_onHubChanged);
+      widget.pluginHub.addListener(_onHubChanged);
+      if (!widget.pluginHub.showNsfw &&
+          _nsfwFilter != ExtensionNsfwFilter.all) {
+        _nsfwFilter = ExtensionNsfwFilter.all;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.pluginHub.removeListener(_onHubChanged);
+    super.dispose();
+  }
+
+  void _onHubChanged() {
+    if (!widget.pluginHub.showNsfw &&
+        _nsfwFilter != ExtensionNsfwFilter.all) {
+      setState(() => _nsfwFilter = ExtensionNsfwFilter.all);
+    }
+  }
+
+  bool _isAdultPlugin(PluginManifest plugin) =>
+      widget.pluginHub.isEffectivelyAdult(plugin);
 
   void _emitFeedback(String message, {required bool isError}) {
     final callback = widget.onClearCacheFeedback;
@@ -210,13 +252,23 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
 
   List<_SourcesListEntry> _buildEntries({
     required List<PluginManifest> allEnabledVisible,
+    required ExtensionNsfwFilter effectiveNsfwFilter,
   }) {
     final hub = widget.pluginHub;
     final prefs = hub.sourcePreferences;
     final enabledLangs = prefs.enabledLanguageKeys;
+    final showNsfw = hub.showNsfw;
 
     final mediaMatched = allEnabledVisible
-        .where((p) => matchesExtensionMedia(p.type, _mediaFilter))
+        .where(
+          (p) =>
+              matchesExtensionMedia(p.type, _mediaFilter) &&
+              matchesExtensionNsfwFilter(
+                isAdult: _isAdultPlugin(p),
+                showNsfw: showNsfw,
+                filter: effectiveNsfwFilter,
+              ),
+        )
         .toList();
 
     final entries = <_SourcesListEntry>[];
@@ -224,7 +276,12 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
     // 1. Last Used section (strictly visibility-gated by hub.lastUsedVisibleSource).
     final lastUsed = hub.lastUsedVisibleSource;
     if (lastUsed != null &&
-        matchesExtensionMedia(lastUsed.type, _mediaFilter)) {
+        matchesExtensionMedia(lastUsed.type, _mediaFilter) &&
+        matchesExtensionNsfwFilter(
+          isAdult: _isAdultPlugin(lastUsed),
+          showNsfw: showNsfw,
+          filter: effectiveNsfwFilter,
+        )) {
       final lastKey = PluginHubController.pluginKey(
         lastUsed.repoUrl,
         lastUsed.id,
@@ -332,87 +389,143 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
     PluginManifest plugin,
     bool isPinned,
   ) async {
-    final colorScheme = Theme.of(context).colorScheme;
-    final theme = Theme.of(context);
     final action = await showModalBottomSheet<_SourceRowMenuAction>(
       context: context,
       useSafeArea: true,
       builder: (sheetCtx) {
-        final extraBottom = cadenceExtraBottomClearance(sheetCtx);
-        return SafeArea(
-          top: false,
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(16, 4, 16, 16 + extraBottom),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
-                  child: Row(
+        return ListenableBuilder(
+          listenable: widget.pluginHub,
+          builder: (ctx, _) {
+            final theme = Theme.of(ctx);
+            final colorScheme = theme.colorScheme;
+            final extraBottom = cadenceExtraBottomClearance(ctx);
+            final hub = widget.pluginHub;
+            final visible = hub.isVisible(plugin) &&
+                hub.isPluginInstalled(plugin) &&
+                hub.isPluginEnabled(plugin);
+            if (!visible) {
+              return SafeArea(
+                top: false,
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + extraBottom),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      ExtensionAvatar(plugin: plugin, enabled: true, size: 36),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              plugin.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleSmall,
-                            ),
-                            Text(
-                              _repoSubtitle(plugin),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall,
-                            ),
-                          ],
-                        ),
+                      Icon(
+                        Icons.visibility_off_outlined,
+                        size: 28,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        '该图源当前不可见',
+                        style: theme.textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton(
+                        onPressed: () => Navigator.of(sheetCtx).pop(),
+                        child: const Text('关闭'),
                       ),
                     ],
                   ),
                 ),
-                ListTile(
-                  leading: Icon(
-                    isPinned
-                        ? Icons.push_pin_rounded
-                        : Icons.push_pin_outlined,
-                  ),
-                  title: Text(isPinned ? '取消置顶' : '置顶图源'),
-                  onTap: () =>
-                      Navigator.of(sheetCtx).pop(_SourceRowMenuAction.pin),
+              );
+            }
+            final livePinned = hub.isPluginPinned(plugin);
+            final scopeKey = PluginHubController.pluginKey(
+              plugin.repoUrl,
+              plugin.id,
+            );
+            return SafeArea(
+              top: false,
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(16, 4, 16, 16 + extraBottom),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ExtensionAvatar(
+                            plugin: plugin,
+                            enabled: true,
+                            size: 36,
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  plugin.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.titleSmall,
+                                ),
+                                const SizedBox(height: 4),
+                                ExtensionMetaBadges.fromManifest(
+                                  plugin,
+                                  showNsfw: hub.showNsfw,
+                                  isAdultOverride:
+                                      hub.isEffectivelyAdult(plugin),
+                                  compact: true,
+                                  keyPrefix: 'menu_$scopeKey',
+                                  trailingMeta: Text(
+                                    _repoSubtitle(plugin),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.bodySmall,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    ListTile(
+                      leading: Icon(
+                        livePinned
+                            ? Icons.push_pin_rounded
+                            : Icons.push_pin_outlined,
+                      ),
+                      title: Text(livePinned ? '取消置顶' : '置顶图源'),
+                      onTap: () =>
+                          Navigator.of(sheetCtx).pop(_SourceRowMenuAction.pin),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.info_outline_rounded),
+                      title: const Text('查看扩展详情'),
+                      onTap: () => Navigator.of(sheetCtx)
+                          .pop(_SourceRowMenuAction.details),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.cleaning_services_outlined),
+                      title: const Text('清除单源缓存'),
+                      onTap: () => Navigator.of(sheetCtx)
+                          .pop(_SourceRowMenuAction.clearCache),
+                    ),
+                    ListTile(
+                      leading: Icon(
+                        Icons.visibility_off_outlined,
+                        color: colorScheme.error,
+                      ),
+                      title: Text(
+                        '停用此图源',
+                        style: TextStyle(color: colorScheme.error),
+                      ),
+                      onTap: () => Navigator.of(sheetCtx)
+                          .pop(_SourceRowMenuAction.disable),
+                    ),
+                  ],
                 ),
-                ListTile(
-                  leading: const Icon(Icons.info_outline_rounded),
-                  title: const Text('查看扩展详情'),
-                  onTap: () =>
-                      Navigator.of(sheetCtx).pop(_SourceRowMenuAction.details),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.cleaning_services_outlined),
-                  title: const Text('清除单源缓存'),
-                  onTap: () => Navigator.of(sheetCtx)
-                      .pop(_SourceRowMenuAction.clearCache),
-                ),
-                ListTile(
-                  leading: Icon(
-                    Icons.visibility_off_outlined,
-                    color: colorScheme.error,
-                  ),
-                  title: Text(
-                    '停用此图源',
-                    style: TextStyle(color: colorScheme.error),
-                  ),
-                  onTap: () =>
-                      Navigator.of(sheetCtx).pop(_SourceRowMenuAction.disable),
-                ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         );
       },
     );
@@ -446,11 +559,16 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
         final extraBottom = cadenceExtraBottomClearance(context);
         final hub = widget.pluginHub;
 
+        final effectiveNsfwFilter =
+            hub.showNsfw ? _nsfwFilter : ExtensionNsfwFilter.all;
         final allEnabledVisible = hub.enabledPlugins
             .where((p) => hub.isVisible(p) && hub.isPluginInstalled(p))
             .toList();
 
-        final entries = _buildEntries(allEnabledVisible: allEnabledVisible);
+        final entries = _buildEntries(
+          allEnabledVisible: allEnabledVisible,
+          effectiveNsfwFilter: effectiveNsfwFilter,
+        );
         final hasVisibleSourceItems =
             entries.any((entry) => entry is _SourcesItemEntry);
 
@@ -493,6 +611,46 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                         ),
                         onPressed: widget.onOpenLanguageFilter,
                       ),
+                      const SizedBox(width: 6),
+                      FilterChip(
+                        key: const ValueKey('sources_show_nsfw_toggle'),
+                        selected: hub.showNsfw,
+                        showCheckmark: false,
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(
+                          hub.showNsfw
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                          size: 15,
+                        ),
+                        label: const Text('显示 18+'),
+                        onSelected: (next) {
+                          hub.showNsfw = next;
+                          if (!next &&
+                              _nsfwFilter != ExtensionNsfwFilter.all) {
+                            setState(
+                              () => _nsfwFilter = ExtensionNsfwFilter.all,
+                            );
+                          }
+                        },
+                      ),
+                      if (hub.showNsfw) ...[
+                        for (final filter in ExtensionNsfwFilter.values) ...[
+                          const SizedBox(width: 6),
+                          ChoiceChip(
+                            key: ValueKey('sources_nsfw_filter_${filter.name}'),
+                            selected: effectiveNsfwFilter == filter,
+                            showCheckmark: false,
+                            visualDensity: VisualDensity.compact,
+                            label: Text(filter.label),
+                            onSelected: (_) {
+                              if (_nsfwFilter != filter) {
+                                setState(() => _nsfwFilter = filter);
+                              }
+                            },
+                          ),
+                        ],
+                      ],
                     ],
                   ),
                 ),
@@ -604,6 +762,14 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                                   ),
                                   child: const Text('显示全部类型'),
                                 ),
+                              if (effectiveNsfwFilter !=
+                                  ExtensionNsfwFilter.all)
+                                OutlinedButton(
+                                  onPressed: () => setState(
+                                    () => _nsfwFilter = ExtensionNsfwFilter.all,
+                                  ),
+                                  child: const Text('显示全部内容'),
+                                ),
                             ],
                           ),
                         ],
@@ -634,6 +800,8 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                       _SourcesItemEntry() => _SourceRowTile(
                           plugin: entry.plugin,
                           subtitle: _repoSubtitle(entry.plugin),
+                          showNsfw: hub.showNsfw,
+                          isAdult: hub.isEffectivelyAdult(entry.plugin),
                           isLastUsedSlot: entry.isLastUsedSlot,
                           isPinned: entry.isPinned,
                           isSelected: entry.isSelected,
@@ -642,12 +810,19 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                               widget.onBrowsePopular(entry.plugin);
                             } else if (entry.plugin.supportsLatest) {
                               widget.onBrowseLatest(entry.plugin);
+                            } else if (widget.onBrowseSearch != null) {
+                              widget.onBrowseSearch!(entry.plugin);
                             } else {
                               widget.onOpenDetails(entry.plugin);
                             }
                           },
                           onTapLatest: entry.plugin.supportsLatest
                               ? () => widget.onBrowseLatest(entry.plugin)
+                              : null,
+                          onTapSearch: !entry.plugin.supportsPopular &&
+                                  !entry.plugin.supportsLatest &&
+                                  widget.onBrowseSearch != null
+                              ? () => widget.onBrowseSearch!(entry.plugin)
                               : null,
                           onTogglePin: () =>
                               unawaited(_handleTogglePin(entry.plugin)),
@@ -766,11 +941,14 @@ class _SourcesSectionHeader extends StatelessWidget {
 class _SourceRowTile extends StatefulWidget {
   final PluginManifest plugin;
   final String subtitle;
+  final bool showNsfw;
+  final bool isAdult;
   final bool isLastUsedSlot;
   final bool isPinned;
   final bool isSelected;
   final VoidCallback onTapPrimary;
   final VoidCallback? onTapLatest;
+  final VoidCallback? onTapSearch;
   final VoidCallback onTogglePin;
   final VoidCallback onOpenDetails;
   final ValueChanged<_SourceRowMenuAction> onMenuAction;
@@ -779,11 +957,14 @@ class _SourceRowTile extends StatefulWidget {
   const _SourceRowTile({
     required this.plugin,
     required this.subtitle,
+    required this.showNsfw,
+    required this.isAdult,
     required this.isLastUsedSlot,
     required this.isPinned,
     required this.isSelected,
     required this.onTapPrimary,
     required this.onTapLatest,
+    required this.onTapSearch,
     required this.onTogglePin,
     required this.onOpenDetails,
     required this.onMenuAction,
@@ -805,9 +986,7 @@ class _SourceRowTileState extends State<_SourceRowTile> {
     final prefix = widget.isLastUsedSlot ? 'source_last_used' : 'source';
     final isBuiltIn = PluginHubController.isBuiltInPlugin(plugin);
     final isLocal = PluginHubController.isLocalPlugin(plugin);
-    final isAdult = plugin.nsfw || plugin.contentWarning == 'nsfw';
-    final langLabel = ExtensionLanguageCatalog.shortBadgeLabel(plugin.lang);
-    final isZh = ExtensionLanguageCatalog.broadGroupKey(plugin.lang) == 'zh';
+    final scopeKey = PluginHubController.pluginKey(plugin.repoUrl, plugin.id);
 
     final rowBg = widget.isSelected
         ? colorScheme.primaryContainer.withValues(alpha: 0.48)
@@ -843,30 +1022,21 @@ class _SourceRowTileState extends State<_SourceRowTile> {
                       style: theme.textTheme.titleSmall,
                     ),
                     const SizedBox(height: 4),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        ExtensionMicroBadge.mediaType(context, plugin.type),
-                        ExtensionMicroBadge(
-                          label: langLabel,
-                          background: isZh
-                              ? colorScheme.secondaryContainer
-                              : colorScheme.surfaceContainerHighest,
-                          foreground: isZh
-                              ? colorScheme.onSecondaryContainer
-                              : colorScheme.onSurfaceVariant,
-                        ),
-                        if (isAdult) ExtensionMicroBadge.nsfw(context),
-                        if (!compact)
-                          Text(
-                            widget.subtitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodySmall,
-                          ),
-                      ],
+                    ExtensionMetaBadges.fromManifest(
+                      plugin,
+                      showNsfw: widget.showNsfw,
+                      isAdultOverride: widget.isAdult,
+                      keyPrefix: widget.isLastUsedSlot
+                          ? 'last_used_$scopeKey'
+                          : scopeKey,
+                      trailingMeta: !compact
+                          ? Text(
+                              widget.subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall,
+                            )
+                          : null,
                     ),
                   ],
                 ),
@@ -889,6 +1059,21 @@ class _SourceRowTileState extends State<_SourceRowTile> {
                         visualDensity: VisualDensity.compact,
                       ),
                       child: const Text('最新'),
+                    )
+                  else if (widget.onTapSearch != null)
+                    TextButton(
+                      key: ValueKey(
+                        '${prefix}_search_btn_${plugin.repoUrl}_${plugin.id}',
+                      ),
+                      onPressed: widget.onTapSearch,
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(44, 38),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: compact ? 8 : 10,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: const Text('搜索'),
                     ),
                   if (_hovered && !compact)
                     IconButton(

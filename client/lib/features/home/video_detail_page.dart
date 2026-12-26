@@ -4,6 +4,8 @@ import '../../core/plugin/plugin_models.dart';
 import '../../core/protocol/ws_models.dart';
 import '../../theme/cadence_theme.dart';
 import '../../theme/material_compat.dart';
+import '../plugins/plugin_hub_controller.dart';
+import '../plugins/widgets/extension_meta_badges.dart';
 import 'solo_history_controller.dart';
 import 'widgets/mihon_detail_components.dart';
 import 'widgets/mihon_poster_card.dart';
@@ -20,6 +22,8 @@ class VideoDetailPage extends StatefulWidget {
   final String? lastWatchedEpId;
   final Set<String> watchedEpIds;
   final ValueListenable<List<SoloHistoryEntry>>? historyListenable;
+  final PluginHubController? pluginHub;
+  final bool showNsfw;
   final VoidCallback? onToggleFavorite;
   final void Function(SharedMediaDescriptor descriptor, List<PlayLine> lines)
       onPlayEpisode;
@@ -33,6 +37,8 @@ class VideoDetailPage extends StatefulWidget {
     this.lastWatchedEpId,
     this.watchedEpIds = const {},
     this.historyListenable,
+    this.pluginHub,
+    this.showNsfw = false,
     this.onToggleFavorite,
     required this.onPlayEpisode,
     this.onCoWatch,
@@ -54,6 +60,9 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   int? _lastWatchedLineIndex;
   int _lastWatchedPositionMs = 0;
   Set<String> _watchedEpIds = const {};
+  ModalRoute<dynamic>? _ownRoute;
+  BuildContext? _sourceSheetContext;
+  bool _revocationPopScheduled = false;
 
   @override
   void initState() {
@@ -63,13 +72,166 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     _watchedEpIds = Set<String>.from(widget.watchedEpIds);
     _syncHistoryFromListenable(initial: true);
     widget.historyListenable?.addListener(_onHistoryChanged);
+    widget.pluginHub?.addListener(_onPluginHubChanged);
     _selectInitialLineFromHistory();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _ownRoute = ModalRoute.of(context);
+  }
+
+  @override
+  void didUpdateWidget(covariant VideoDetailPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.historyListenable != widget.historyListenable) {
+      oldWidget.historyListenable?.removeListener(_onHistoryChanged);
+      widget.historyListenable?.addListener(_onHistoryChanged);
+      _syncHistoryFromListenable(initial: false);
+    }
+    if (oldWidget.pluginHub != widget.pluginHub) {
+      oldWidget.pluginHub?.removeListener(_onPluginHubChanged);
+      widget.pluginHub?.addListener(_onPluginHubChanged);
+    }
   }
 
   @override
   void dispose() {
     widget.historyListenable?.removeListener(_onHistoryChanged);
+    widget.pluginHub?.removeListener(_onPluginHubChanged);
     super.dispose();
+  }
+
+  bool get _isBuiltInVideo =>
+      widget.item.descriptor.pluginId == PluginManifest.builtInDemoId &&
+      widget.item.descriptor.repoUrl.isEmpty;
+
+  PluginManifest? _resolveSourcePlugin() {
+    final hub = widget.pluginHub;
+    if (hub == null) return null;
+    if (_isBuiltInVideo) {
+      return PluginHubController.builtInDemoManifest;
+    }
+    final desc = widget.item.descriptor;
+    for (final p in hub.installedPlugins) {
+      if (p.id == desc.pluginId && p.repoUrl == desc.repoUrl) {
+        return p;
+      }
+    }
+    for (final p in hub.allPlugins) {
+      if (p.id == desc.pluginId && p.repoUrl == desc.repoUrl) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  PluginManifest? _resolveCatalogPlugin() {
+    final hub = widget.pluginHub;
+    if (hub == null || _isBuiltInVideo) return null;
+    final desc = widget.item.descriptor;
+    for (final p in hub.allPlugins) {
+      if (p.id == desc.pluginId && p.repoUrl == desc.repoUrl) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  bool get _effectiveShowNsfw => widget.pluginHub?.showNsfw ?? widget.showNsfw;
+
+  bool get _isRevokedOrHidden {
+    final hub = widget.pluginHub;
+    if (hub == null) return false;
+    if (_isBuiltInVideo) {
+      return !hub.isPluginEnabled(PluginHubController.builtInDemoManifest);
+    }
+    if (widget.item.sourceIsAdult && !hub.showNsfw) {
+      return true;
+    }
+    final plugin = _resolveSourcePlugin();
+    if (plugin == null) return true;
+    final catalog = _resolveCatalogPlugin();
+    if (catalog != null &&
+        (!hub.isPluginEnabled(catalog) || !hub.isVisible(catalog))) {
+      return true;
+    }
+    return !hub.isPluginInstalled(plugin) ||
+        !hub.isPluginEnabled(plugin) ||
+        !hub.isVisible(plugin);
+  }
+
+  void _onPluginHubChanged() {
+    if (!mounted) return;
+    if (_isRevokedOrHidden) {
+      final sheetCtx = _sourceSheetContext;
+      if (sheetCtx != null && sheetCtx.mounted) {
+        Navigator.of(sheetCtx).pop();
+      }
+      _sourceSheetContext = null;
+      if (!_revocationPopScheduled) {
+        _revocationPopScheduled = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final route = _ownRoute;
+          if (route != null && route.isActive && !route.isFirst) {
+            Navigator.of(context).removeRoute(route);
+          }
+        });
+      }
+    }
+    setState(() {});
+  }
+
+  Widget _buildSourceMetaBadges({
+    Key? badgeBarKey,
+    required String keyPrefix,
+    bool compact = true,
+  }) {
+    final sourcePlugin = _resolveSourcePlugin();
+    final effectiveLang = widget.item.sourceLang.isNotEmpty
+        ? widget.item.sourceLang
+        : (sourcePlugin?.lang ?? 'all');
+    final effectiveIsAdult = widget.item.sourceIsAdult ||
+        (sourcePlugin != null &&
+            (widget.pluginHub?.isEffectivelyAdult(sourcePlugin) ??
+                (sourcePlugin.nsfw ||
+                    sourcePlugin.contentWarning == 'nsfw')));
+    return ExtensionMetaBadges(
+      key: badgeBarKey,
+      mediaType: 'video',
+      lang: effectiveLang,
+      isAdult: effectiveIsAdult,
+      showNsfw: _effectiveShowNsfw,
+      isGuoapp: sourcePlugin?.isGuoapp ?? false,
+      isBuiltIn: _isBuiltInVideo,
+      isLocal: !_isBuiltInVideo && (sourcePlugin?.isLocalCustom ?? false),
+      compact: compact,
+      keyPrefix: keyPrefix,
+    );
+  }
+
+  String _formatPrimaryMetaLine() {
+    final parts = <String>[
+      if (widget.item.year.trim().isNotEmpty) widget.item.year.trim(),
+      if (widget.item.status.trim().isNotEmpty) widget.item.status.trim(),
+      if (widget.item.sourceLabel.trim().isNotEmpty)
+        widget.item.sourceLabel.trim(),
+    ];
+    return parts.join(' · ');
+  }
+
+  String _formatSecondaryMetaLine({required bool includeLinesWithDuration}) {
+    final hasDuration = widget.item.duration > Duration.zero;
+    final parts = <String>[
+      if (hasDuration)
+        '片长 ${CadenceTypography.formatDuration(widget.item.duration)}',
+      if (widget.item.lines.isNotEmpty &&
+          (includeLinesWithDuration || !hasDuration))
+        '${widget.item.lines.length} 条线路',
+    ];
+    return parts.join(' · ');
   }
 
   void _onHistoryChanged() {
@@ -196,11 +358,17 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   }
 
   void _showSourceSheet() {
+    if (_isRevokedOrHidden) return;
+    final scopeKey = PluginHubController.pluginKey(
+      widget.item.descriptor.repoUrl,
+      widget.item.descriptor.pluginId,
+    );
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       builder: (sheetCtx) {
+        _sourceSheetContext = sheetCtx;
         final theme = Theme.of(sheetCtx);
         final extraBottom = cadenceExtraBottomClearance(sheetCtx);
         final maxHeight = MediaQuery.sizeOf(sheetCtx).height * 0.85;
@@ -225,7 +393,16 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                       '插件标识：${widget.item.descriptor.pluginId} · 共 ${widget.item.lines.length} 条线路',
                     ),
                   ),
-                  const SizedBox(height: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _buildSourceMetaBadges(
+                      badgeBarKey:
+                          const ValueKey('video_detail_sheet_source_badges'),
+                      keyPrefix: 'detail_sheet_$scopeKey',
+                      compact: false,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -250,13 +427,26 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
           ),
         );
       },
-    );
+    ).whenComplete(() {
+      _sourceSheetContext = null;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
+        if (constraints.maxWidth < 260 || constraints.maxHeight < 120) {
+          return const SizedBox.shrink();
+        }
+        if (_isRevokedOrHidden) {
+          return const Scaffold(
+            key: ValueKey('video_detail_revoked_state'),
+            body: Center(
+              child: Text('该内容所属扩展已停用或隐藏'),
+            ),
+          );
+        }
         if (constraints.maxWidth >= 900) {
           return _buildDesktopSplitLayout(context);
         }
@@ -405,18 +595,38 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                                               widget.item.descriptor.title,
                                               style: theme.textTheme.titleLarge,
                                             ),
-                                            const SizedBox(height: 6),
-                                            Text(
-                                              '${widget.item.year} · ${widget.item.sourceLabel}',
-                                              style: theme.textTheme.bodySmall,
-                                            ),
-                                            const SizedBox(height: 6),
-                                            Text(
-                                              '片长 ${CadenceTypography.formatDuration(widget.item.duration)} · ${widget.item.lines.length} 条线路',
-                                              style: CadenceTypography.tabular(
-                                                theme.textTheme.bodySmall ??
-                                                    const TextStyle(),
+                                            if (_formatPrimaryMetaLine()
+                                                .isNotEmpty) ...[
+                                              const SizedBox(height: 6),
+                                              Text(
+                                                _formatPrimaryMetaLine(),
+                                                style:
+                                                    theme.textTheme.bodySmall,
                                               ),
+                                            ],
+                                            if (_formatSecondaryMetaLine(
+                                              includeLinesWithDuration: true,
+                                            ).isNotEmpty) ...[
+                                              const SizedBox(height: 6),
+                                              Text(
+                                                _formatSecondaryMetaLine(
+                                                  includeLinesWithDuration:
+                                                      true,
+                                                ),
+                                                style:
+                                                    CadenceTypography.tabular(
+                                                  theme.textTheme.bodySmall ??
+                                                      const TextStyle(),
+                                                ),
+                                              ),
+                                            ],
+                                            const SizedBox(height: 8),
+                                            _buildSourceMetaBadges(
+                                              badgeBarKey: const ValueKey(
+                                                'video_detail_source_badges',
+                                              ),
+                                              keyPrefix:
+                                                  'detail_${PluginHubController.pluginKey(widget.item.descriptor.repoUrl, widget.item.descriptor.pluginId)}',
                                             ),
                                           ],
                                         ),
@@ -646,18 +856,35 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                                         widget.item.descriptor.title,
                                         style: theme.textTheme.titleLarge,
                                       ),
-                                      const SizedBox(height: 6),
-                                      Text(
-                                        '${widget.item.year} · ${widget.item.sourceLabel}',
-                                        style: theme.textTheme.bodySmall,
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        '片长 ${CadenceTypography.formatDuration(widget.item.duration)}',
-                                        style: CadenceTypography.tabular(
-                                          theme.textTheme.bodySmall ??
-                                              const TextStyle(),
+                                      if (_formatPrimaryMetaLine()
+                                          .isNotEmpty) ...[
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          _formatPrimaryMetaLine(),
+                                          style: theme.textTheme.bodySmall,
                                         ),
+                                      ],
+                                      if (_formatSecondaryMetaLine(
+                                        includeLinesWithDuration: false,
+                                      ).isNotEmpty) ...[
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          _formatSecondaryMetaLine(
+                                            includeLinesWithDuration: false,
+                                          ),
+                                          style: CadenceTypography.tabular(
+                                            theme.textTheme.bodySmall ??
+                                                const TextStyle(),
+                                          ),
+                                        ),
+                                      ],
+                                      const SizedBox(height: 8),
+                                      _buildSourceMetaBadges(
+                                        badgeBarKey: const ValueKey(
+                                          'video_detail_source_badges',
+                                        ),
+                                        keyPrefix:
+                                            'detail_${PluginHubController.pluginKey(widget.item.descriptor.repoUrl, widget.item.descriptor.pluginId)}',
                                       ),
                                     ],
                                   ),

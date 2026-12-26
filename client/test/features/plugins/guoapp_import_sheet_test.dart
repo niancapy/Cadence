@@ -26,6 +26,7 @@ GuoappModuleBundle _makeBundle({
   String version = '1.2.0',
   int api = 1,
   bool adult = false,
+  String? lang,
   List<String> hosts = const ['api.demo.invalid', '*.cdn.demo.invalid'],
   Map<String, dynamic>? dynamicHosts,
   List<String> capabilities = const ['search', 'rankings'],
@@ -38,6 +39,7 @@ GuoappModuleBundle _makeBundle({
     'runtime': 'js',
     'api': api,
     'adult': adult,
+    if (lang != null) 'lang': lang,
     'hosts': hosts,
     if (dynamicHosts != null) 'dynamicHosts': dynamicHosts,
     if (capabilities.isNotEmpty) 'capabilities': capabilities,
@@ -420,6 +422,7 @@ void main() {
         final adultBundle = _makeBundle(
           id: 'night_vod',
           name: '午夜影院模块',
+          lang: 'zh-TW',
           version: '2.1.0',
           api: 2,
           adult: true,
@@ -480,7 +483,13 @@ void main() {
         expect(find.text('小果 API v2'), findsOneWidget);
         expect(find.byKey(const ValueKey('guoapp_preview_hosts_list')), findsOneWidget);
         expect(find.text('nav.night.invalid'), findsOneWidget);
-        expect(find.byKey(const ValueKey('guoapp_preview_nsfw_badge')), findsOneWidget);
+        // Strict 10-surface dual gate: 18+ capsule stays hidden when showNsfw == false;
+        // only the blocked notice and disabled confirm button are shown.
+        expect(find.byKey(const ValueKey('guoapp_preview_nsfw_badge')), findsNothing);
+        expect(find.byKey(const ValueKey('guoapp_preview_lang_badge')), findsOneWidget);
+        expect(find.text('繁中'), findsOneWidget);
+        expect(find.text('18+'), findsNothing);
+        expect(find.textContaining('显示 18+'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('guoapp_preview_dynamic_warning')),
           findsOneWidget,
@@ -506,9 +515,14 @@ void main() {
         expect(commitCalls, 0);
         expect(importedCalls, 0);
 
-        // Flip showNsfw to true -> block banner disappears & import succeeds.
+        // Flip showNsfw to true -> block banner disappears, 18+ capsule appears & import succeeds.
         await tester.pumpWidget(buildHarness(showNsfw: true));
         await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('guoapp_preview_nsfw_badge')),
+          findsOneWidget,
+        );
+        expect(find.text('18+'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('guoapp_preview_nsfw_blocked_banner')),
           findsNothing,
@@ -895,7 +909,7 @@ void main() {
                   body: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: GuoappImportPanel(
-                      showNsfw: false,
+                      showNsfw: true,
                       onPrepareZipUrl: (_) async => dynamicPreview,
                       onPreparePaste: ({
                         required manifestJson,
@@ -945,6 +959,22 @@ void main() {
               find.byKey(const ValueKey('guoapp_preview_card')),
               findsOneWidget,
             );
+            final language =
+                find.byKey(const ValueKey('guoapp_preview_lang_badge'));
+            final adult =
+                find.byKey(const ValueKey('guoapp_preview_nsfw_badge'));
+            expect(find.descendant(of: language, matching: find.text('中文')),
+                findsOneWidget);
+            expect(find.descendant(of: adult, matching: find.text('18+')),
+                findsOneWidget);
+            final cs = Theme.of(tester.element(adult)).colorScheme;
+            expect(cs.brightness, brightness);
+            expect(tester.widget<Text>(find.text('18+')).style!.color,
+                cs.onErrorContainer);
+            expect(tester.widget<Text>(find.text('中文')).style!.color,
+                cs.onSecondaryContainer);
+            expect(tester.widget<Text>(find.text('影视')).style!.color,
+                cs.onPrimaryContainer);
 
             // Verify bottom clearance against Android 48dp 3-button nav bar.
             if (vp.viewPadding.bottom > 0) {

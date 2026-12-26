@@ -2,6 +2,7 @@ import '../../../core/plugin/plugin_models.dart';
 import '../../../core/plugin/source_preferences.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
+import 'extension_meta_badges.dart';
 import 'plugin_network_image.dart';
 
 /// Media category filter for the Extension Store & Installed views.
@@ -61,15 +62,8 @@ bool matchesExtensionMedia(String mediaType, ExtensionMediaFilter filter) {
   };
 }
 
-String formatExtensionLangLabel(String rawLang) {
-  final lower = rawLang.trim().toLowerCase();
-  if (lower.isEmpty || lower == 'all') return '多语言';
-  if (isChineseLang(lower)) return '中文';
-  if (isEnglishLang(lower)) return 'EN';
-  if (isJapaneseLang(lower)) return 'JA';
-  if (lower == 'ko' || lower.startsWith('ko-')) return 'KO';
-  return rawLang.trim().toUpperCase();
-}
+String formatExtensionLangLabel(String rawLang) =>
+    ExtensionLanguageCatalog.mihonBadgeLabel(rawLang);
 
 int _langSortRank(String rawLang) {
   final lower = rawLang.trim().toLowerCase();
@@ -351,9 +345,9 @@ class ExtensionLanguageSummaryChip extends StatelessWidget {
     final sorted = enabledLanguageKeys.toList()
       ..sort(ExtensionLanguageCatalog.compareLangs);
     if (sorted.length <= 2) {
-      return '语言：${sorted.map(ExtensionLanguageCatalog.shortBadgeLabel).join(' · ')}';
+      return '语言：${sorted.map(ExtensionLanguageCatalog.mihonBadgeLabel).join(' · ')}';
     }
-    return '语言：${ExtensionLanguageCatalog.shortBadgeLabel(sorted.first)} 等 ${sorted.length} 项';
+    return '语言：${ExtensionLanguageCatalog.mihonBadgeLabel(sorted.first)} 等 ${sorted.length} 项';
   }
 
   @override
@@ -432,7 +426,7 @@ class ExtensionMicroBadge extends StatelessWidget {
   factory ExtensionMicroBadge.nsfw(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return ExtensionMicroBadge(
-      label: 'NSFW',
+      label: '18+',
       background: cs.errorContainer,
       foreground: cs.onErrorContainer,
     );
@@ -564,7 +558,7 @@ class ExtensionStoreFilterBar extends StatelessWidget {
                     : Icons.visibility_off_outlined,
                 size: 15,
               ),
-              label: const Text('显示 NSFW'),
+              label: const Text('显示 18+'),
               onSelected: onShowNsfwChanged,
             ),
           ],
@@ -612,6 +606,8 @@ class ExtensionStoreFilterBar extends StatelessWidget {
 /// Virtualized catalog row for the Mihon-grade Extension Store (`SliverList.builder`).
 class ExtensionCatalogTile extends StatelessWidget {
   final PluginManifest plugin;
+  final bool showNsfw;
+  final bool? isAdultOverride;
   final PluginManifest? installedManifest;
   final bool isInstalled;
   final bool isInstalling;
@@ -630,6 +626,8 @@ class ExtensionCatalogTile extends StatelessWidget {
   const ExtensionCatalogTile({
     super.key,
     required this.plugin,
+    this.showNsfw = false,
+    this.isAdultOverride,
     this.installedManifest,
     required this.isInstalled,
     required this.isInstalling,
@@ -657,8 +655,11 @@ class ExtensionCatalogTile extends StatelessWidget {
     final effectiveBusy = isInstalling || isUninstalling || actionState.isBusy;
     final canBrowse = isInstalled &&
         isEnabled &&
-        onBrowse != null &&
-        (activeManifest.supportsPopular || activeManifest.supportsLatest);
+        !_isReservedType &&
+        !effectiveBusy &&
+        onBrowse != null;
+    final searchOnly =
+        !activeManifest.supportsPopular && !activeManifest.supportsLatest;
 
     Widget buildPrimaryAction() {
       if (_isReservedType) {
@@ -739,49 +740,31 @@ class ExtensionCatalogTile extends StatelessWidget {
           ),
         );
       }
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (canBrowse)
-            IconButton(
-              key: ValueKey('store_browse_btn_${plugin.repoUrl}_${plugin.id}'),
-              tooltip: '浏览热门 / 最新',
-              constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-              onPressed: onBrowse,
-              icon: Icon(
-                Icons.explore_outlined,
-                size: 19,
-                color: colorScheme.primary,
-              ),
-            ),
-          if (plugin.schemaVersion == 2 && onUninstall != null)
-            TextButton(
-              key: ValueKey(
-                  'store_uninstall_btn_${plugin.repoUrl}_${plugin.id}'),
-              onPressed: onUninstall,
-              style: TextButton.styleFrom(
-                minimumSize: const Size(52, 38),
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                visualDensity: VisualDensity.compact,
-                foregroundColor: colorScheme.onSurfaceVariant,
-              ),
-              child: const Text('卸载'),
-            )
-          else
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: colorScheme.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                '已安装',
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-        ],
+      if (plugin.schemaVersion == 2 && onUninstall != null) {
+        return TextButton(
+          key: ValueKey('store_uninstall_btn_${plugin.repoUrl}_${plugin.id}'),
+          onPressed: onUninstall,
+          style: TextButton.styleFrom(
+            minimumSize: const Size(52, 38),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            visualDensity: VisualDensity.compact,
+            foregroundColor: colorScheme.onSurfaceVariant,
+          ),
+          child: const Text('卸载'),
+        );
+      }
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          '已安装',
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: colorScheme.onSurfaceVariant,
+          ),
+        ),
       );
     }
 
@@ -841,35 +824,41 @@ class ExtensionCatalogTile extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 4),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        ExtensionMicroBadge.mediaType(context, plugin.type),
-                        if (plugin.schemaVersion == 2 || plugin.lang != 'all')
-                          ExtensionMicroBadge.language(context, plugin.lang),
-                        if (plugin.nsfw || plugin.contentWarning == 'nsfw')
-                          ExtensionMicroBadge.nsfw(context),
-                        Text(
-                          versionText,
-                          style: CadenceTypography.tabular(
-                            theme.textTheme.bodySmall ?? const TextStyle(),
-                          ),
+                    ExtensionMetaBadges.fromManifest(
+                      plugin,
+                      showNsfw: showNsfw,
+                      isAdultOverride: isAdultOverride ??
+                          ((plugin.nsfw || plugin.contentWarning == 'nsfw') ||
+                              (installedManifest != null &&
+                                  (installedManifest!.nsfw ||
+                                      installedManifest!.contentWarning ==
+                                          'nsfw'))),
+                      keyPrefix: '${plugin.repoUrl}::${plugin.id}',
+                      trailingMeta: Text(
+                        '$versionText${isInstalled && !isEnabled ? ' · 已停用' : ''}',
+                        style: CadenceTypography.tabular(
+                          theme.textTheme.bodySmall ?? const TextStyle(),
                         ),
-                        if (isInstalled && !isEnabled)
-                          Text(
-                            '已停用',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                      ],
+                      ),
                     ),
                   ],
                 ),
               ),
               const SizedBox(width: 8),
+              if (canBrowse)
+                IconButton(
+                  key: ValueKey(
+                      'store_browse_btn_${plugin.repoUrl}_${plugin.id}'),
+                  tooltip: searchOnly ? '源内搜索' : '浏览热门 / 最新',
+                  constraints:
+                      const BoxConstraints(minWidth: 40, minHeight: 40),
+                  onPressed: onBrowse,
+                  icon: Icon(
+                    searchOnly ? Icons.search_rounded : Icons.explore_outlined,
+                    size: 19,
+                    color: colorScheme.primary,
+                  ),
+                ),
               buildPrimaryAction(),
             ],
           ),
@@ -917,6 +906,8 @@ class ExtensionCatalogTile extends StatelessWidget {
 class ExtensionInstalledTile extends StatelessWidget {
   final Key? tileKey;
   final PluginManifest plugin;
+  final bool showNsfw;
+  final bool? isAdultOverride;
   final bool enabled;
   final bool hasUpdate;
   final bool isLocal;
@@ -934,6 +925,8 @@ class ExtensionInstalledTile extends StatelessWidget {
     super.key,
     this.tileKey,
     required this.plugin,
+    this.showNsfw = false,
+    this.isAdultOverride,
     required this.enabled,
     this.hasUpdate = false,
     this.isLocal = false,
@@ -958,7 +951,10 @@ class ExtensionInstalledTile extends StatelessWidget {
         : null;
     final canBrowse = enabled &&
         onBrowse != null &&
-        (plugin.supportsPopular || plugin.supportsLatest);
+        (plugin.type == 'video' || plugin.type == 'comic');
+    final searchOnly = !plugin.supportsPopular && !plugin.supportsLatest;
+    final browseIcon =
+        searchOnly ? Icons.search_rounded : Icons.explore_outlined;
     final hasExtraActions = canBrowse ||
         (hasUpdate && onUpdate != null) ||
         (canUninstall && onUninstall != null);
@@ -973,8 +969,8 @@ class ExtensionInstalledTile extends StatelessWidget {
               ActionChip(
                 key: ValueKey(
                     'plugin_browse_btn_${plugin.repoUrl}_${plugin.id}'),
-                avatar: const Icon(Icons.explore_outlined, size: 15),
-                label: const Text('热门浏览'),
+                avatar: Icon(browseIcon, size: 15),
+                label: Text(searchOnly ? '源内搜索' : '浏览'),
                 visualDensity: VisualDensity.compact,
                 onPressed: onBrowse,
               ),
@@ -1013,8 +1009,8 @@ class ExtensionInstalledTile extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 visualDensity: VisualDensity.compact,
               ),
-              icon: const Icon(Icons.explore_outlined, size: 17),
-              label: const Text('浏览'),
+              icon: Icon(browseIcon, size: 17),
+              label: Text(searchOnly ? '源内搜索' : '浏览'),
             ),
           if (hasUpdate && onUpdate != null)
             TextButton(
@@ -1094,29 +1090,18 @@ class ExtensionInstalledTile extends StatelessWidget {
                           ],
                         ),
                         const SizedBox(height: 3),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            ExtensionMicroBadge.mediaType(context, plugin.type),
-                            if (plugin.schemaVersion == 2 ||
-                                plugin.lang != 'all')
-                              ExtensionMicroBadge.language(
-                                context,
-                                plugin.lang,
-                              ),
-                            if (plugin.nsfw || plugin.contentWarning == 'nsfw')
-                              ExtensionMicroBadge.nsfw(context),
-                            Text(
-                              'v${plugin.version}'
-                              '${isLocal ? ' · 本地导入' : ''}'
-                              '${enabled ? '' : ' · 已停用'}',
-                              style: CadenceTypography.tabular(
-                                theme.textTheme.bodySmall ?? const TextStyle(),
-                              ),
+                        ExtensionMetaBadges.fromManifest(
+                          plugin,
+                          showNsfw: showNsfw,
+                          isAdultOverride: isAdultOverride,
+                          keyPrefix: '${plugin.repoUrl}::${plugin.id}',
+                          showSourceOrigin: true,
+                          trailingMeta: Text(
+                            'v${plugin.version}${enabled ? '' : ' · 已停用'}',
+                            style: CadenceTypography.tabular(
+                              theme.textTheme.bodySmall ?? const TextStyle(),
                             ),
-                          ],
+                          ),
                         ),
                       ],
                     ),

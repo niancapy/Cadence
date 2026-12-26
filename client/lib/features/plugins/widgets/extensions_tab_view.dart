@@ -5,6 +5,7 @@ import '../../../core/plugin/source_preferences.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../plugin_hub_controller.dart';
+import 'extension_meta_badges.dart';
 import 'extension_store_widgets.dart';
 
 /// Sealed flat-list entries rendered by a single virtualized `SliverList.builder`
@@ -107,6 +108,7 @@ class _ExtensionsCacheKey {
   final int catalogRevision;
   final int visibilityRevision;
   final bool showNsfw;
+  final ExtensionNsfwFilter nsfwFilter;
   final String updatesSignature;
   final String langSignature;
   final ExtensionMediaFilter mediaFilter;
@@ -117,6 +119,7 @@ class _ExtensionsCacheKey {
     required this.catalogRevision,
     required this.visibilityRevision,
     required this.showNsfw,
+    required this.nsfwFilter,
     required this.updatesSignature,
     required this.langSignature,
     required this.mediaFilter,
@@ -131,6 +134,7 @@ class _ExtensionsCacheKey {
           other.catalogRevision == catalogRevision &&
           other.visibilityRevision == visibilityRevision &&
           other.showNsfw == showNsfw &&
+          other.nsfwFilter == nsfwFilter &&
           other.updatesSignature == updatesSignature &&
           other.langSignature == langSignature &&
           other.mediaFilter == mediaFilter &&
@@ -142,6 +146,7 @@ class _ExtensionsCacheKey {
         catalogRevision,
         visibilityRevision,
         showNsfw,
+        nsfwFilter,
         updatesSignature,
         langSignature,
         mediaFilter,
@@ -163,6 +168,7 @@ class ExtensionsCatalogCache {
   ExtensionsCatalogSnapshot resolve({
     required PluginHubController pluginHub,
     required ExtensionMediaFilter mediaFilter,
+    ExtensionNsfwFilter nsfwFilter = ExtensionNsfwFilter.all,
     required String? repoFilter,
     required String debouncedQuery,
   }) {
@@ -182,6 +188,7 @@ class ExtensionsCatalogCache {
       catalogRevision: pluginHub.catalogRevision,
       visibilityRevision: pluginHub.visibilityRevision,
       showNsfw: pluginHub.showNsfw,
+      nsfwFilter: nsfwFilter,
       updatesSignature: updatesSig,
       langSignature: langSig,
       mediaFilter: mediaFilter,
@@ -198,6 +205,7 @@ class ExtensionsCatalogCache {
       pluginHub: pluginHub,
       updates: updates,
       mediaFilter: mediaFilter,
+      nsfwFilter: nsfwFilter,
       repoFilter: repoFilter,
       term: normalizedQuery,
     );
@@ -227,12 +235,23 @@ class ExtensionsCatalogCache {
     required PluginHubController pluginHub,
     required List<PluginUpdateItem> updates,
     required ExtensionMediaFilter mediaFilter,
+    required ExtensionNsfwFilter nsfwFilter,
     required String? repoFilter,
     required String term,
   }) {
     final prefs = pluginHub.sourcePreferences;
     final enabledLangs = prefs.enabledLanguageKeys;
     final allLangsEnabled = prefs.isAllLanguagesEnabled;
+
+    bool matchesFilters(PluginManifest plugin) =>
+        (repoFilter == null || plugin.repoUrl == repoFilter) &&
+        matchesExtensionMedia(plugin.type, mediaFilter) &&
+        matchesExtensionNsfwFilter(
+          isAdult: pluginHub.isEffectivelyAdult(plugin),
+          showNsfw: pluginHub.showNsfw,
+          filter: nsfwFilter,
+        ) &&
+        _matchesTerm(plugin, term);
 
     // 1. Track all unique visible extensions for an NSFW-safe denominator.
     final visibleUniverseKeys = <String>{};
@@ -247,9 +266,7 @@ class ExtensionsCatalogCache {
       final scopedKey = PluginHubController.pluginKey(item.repoUrl, latest.id);
       if (!updateKeys.add(scopedKey)) continue;
       visibleUniverseKeys.add(scopedKey);
-      if (repoFilter != null && item.repoUrl != repoFilter) continue;
-      if (!matchesExtensionMedia(latest.type, mediaFilter)) continue;
-      if (!_matchesTerm(latest, term)) continue;
+      if (!matchesFilters(latest)) continue;
       matchedUpdates.add(item);
     }
     matchedUpdates.sort((a, b) => _comparePlugins(a.latest, b.latest));
@@ -263,9 +280,7 @@ class ExtensionsCatalogCache {
       visibleUniverseKeys.add(scopedKey);
       installedKeys.add(scopedKey);
       if (updateKeys.contains(scopedKey)) continue;
-      if (repoFilter != null && plugin.repoUrl != repoFilter) continue;
-      if (!matchesExtensionMedia(plugin.type, mediaFilter)) continue;
-      if (!_matchesTerm(plugin, term)) continue;
+      if (!matchesFilters(plugin)) continue;
       matchedInstalled.add(plugin);
     }
     matchedInstalled.sort((a, b) {
@@ -294,9 +309,7 @@ class ExtensionsCatalogCache {
           plugin.schemaVersion != 2 || installedKeys.contains(scopedKey);
       if (isInstalled || updateKeys.contains(scopedKey)) continue;
 
-      if (repoFilter != null && plugin.repoUrl != repoFilter) continue;
-      if (!matchesExtensionMedia(plugin.type, mediaFilter)) continue;
-      if (!_matchesTerm(plugin, term)) continue;
+      if (!matchesFilters(plugin)) continue;
 
       final matchesLang = allLangsEnabled ||
           ExtensionLanguageCatalog.matchesSelection(plugin.lang, enabledLangs);
@@ -434,11 +447,12 @@ class ExtensionsTabView extends StatefulWidget {
 class _ExtensionsTabViewState extends State<ExtensionsTabView> {
   static const Duration _filterDebounce = Duration(milliseconds: 200);
 
-  final ExtensionsCatalogCache _cache = ExtensionsCatalogCache();
+  ExtensionsCatalogCache _cache = ExtensionsCatalogCache();
   Timer? _debounceTimer;
   late String _lastRawQuery;
   late String _debouncedQuery;
   ExtensionMediaFilter _mediaFilter = ExtensionMediaFilter.all;
+  ExtensionNsfwFilter _nsfwFilter = ExtensionNsfwFilter.all;
   String? _selectedRepoUrl;
 
   @override
@@ -455,6 +469,8 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.pluginHub != widget.pluginHub) {
       oldWidget.pluginHub.removeListener(_onHubChanged);
+      _cache = ExtensionsCatalogCache();
+      _nsfwFilter = ExtensionNsfwFilter.all;
       widget.pluginHub.addListener(_onHubChanged);
     }
     if (oldWidget.filterController != widget.filterController) {
@@ -475,6 +491,7 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
 
   void _onHubChanged() {
     if (!mounted) return;
+    if (!widget.pluginHub.showNsfw) _nsfwFilter = ExtensionNsfwFilter.all;
     if (_selectedRepoUrl != null &&
         !widget.pluginHub.repositories
             .any((r) => r.repoUrl == _selectedRepoUrl)) {
@@ -654,6 +671,7 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
     setState(() {
       _debouncedQuery = '';
       _mediaFilter = ExtensionMediaFilter.all;
+      _nsfwFilter = ExtensionNsfwFilter.all;
       _selectedRepoUrl = null;
     });
   }
@@ -675,6 +693,7 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
     final snapshot = _cache.resolve(
       pluginHub: hub,
       mediaFilter: _mediaFilter,
+      nsfwFilter: _nsfwFilter,
       repoFilter: _selectedRepoUrl,
       debouncedQuery: _debouncedQuery,
     );
@@ -718,6 +737,8 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
               ),
               onOpenRepos: widget.onOpenRepos,
               showNsfw: hub.showNsfw,
+              nsfwFilter: _nsfwFilter,
+              onNsfwFilterChanged: (next) => setState(() => _nsfwFilter = next),
               onShowNsfwChanged: (next) {
                 hub.showNsfw = next;
               },
@@ -830,6 +851,8 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
         final actionState = hub.actionStateFor(latest);
         return ExtensionCatalogTile(
           plugin: latest,
+          showNsfw: hub.showNsfw,
+          isAdultOverride: hub.isEffectivelyAdult(latest),
           installedManifest: current,
           isInstalled: true,
           isInstalling: hub.isPluginInstalling(latest),
@@ -842,9 +865,8 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
           onTap: () => widget.onSelectExtension(current ?? latest),
           onInstall: () => unawaited(_updateSinglePlugin(latest)),
           onUpdate: () => unawaited(_updateSinglePlugin(latest)),
-          onBrowse: (latest.supportsPopular || latest.supportsLatest)
-              ? () => widget.onBrowseExtension(current ?? latest)
-              : null,
+          onBrowse:
+              current == null ? null : () => widget.onBrowseExtension(current),
         );
 
       case ExtensionsInstalledHeaderEntry(:final count):
@@ -873,6 +895,8 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
             child: ExtensionInstalledTile(
               tileKey: ValueKey('store_ext_tile_${plugin.repoUrl}::${plugin.id}'),
               plugin: plugin,
+              showNsfw: hub.showNsfw,
+              isAdultOverride: hub.isEffectivelyAdult(plugin),
               enabled: hub.isPluginEnabled(plugin),
               isLocal: isLocal,
               canUninstall: canUninstall,
@@ -882,9 +906,7 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
               selected: selected,
               onTap: () => widget.onSelectExtension(plugin),
               onToggle: (v) => unawaited(_togglePlugin(plugin, v)),
-              onBrowse: (plugin.supportsPopular || plugin.supportsLatest)
-                  ? () => widget.onBrowseExtension(plugin)
-                  : null,
+              onBrowse: () => widget.onBrowseExtension(plugin),
               onUninstall: canUninstall
                   ? () => unawaited(_confirmUninstallPlugin(plugin))
                   : null,
@@ -909,6 +931,8 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
         final actionState = hub.actionStateFor(plugin);
         return ExtensionCatalogTile(
           plugin: plugin,
+          showNsfw: hub.showNsfw,
+          isAdultOverride: hub.isEffectivelyAdult(plugin),
           isInstalled: false,
           isInstalling: hub.isPluginInstalling(plugin),
           isUninstalling: hub.isPluginUninstalling(plugin),
@@ -1140,6 +1164,8 @@ class _ExtensionsStickyFilterBar extends StatelessWidget {
   final VoidCallback onOpenRepos;
   final bool showNsfw;
   final ValueChanged<bool> onShowNsfwChanged;
+  final ExtensionNsfwFilter nsfwFilter;
+  final ValueChanged<ExtensionNsfwFilter> onNsfwFilterChanged;
   final String countLabel;
 
   const _ExtensionsStickyFilterBar({
@@ -1159,6 +1185,8 @@ class _ExtensionsStickyFilterBar extends StatelessWidget {
     required this.onOpenRepos,
     required this.showNsfw,
     required this.onShowNsfwChanged,
+    required this.nsfwFilter,
+    required this.onNsfwFilterChanged,
     required this.countLabel,
   });
 
@@ -1222,6 +1250,43 @@ class _ExtensionsStickyFilterBar extends StatelessWidget {
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
+                        FilterChip(
+                          key: const ValueKey('store_show_nsfw_toggle'),
+                          selected: showNsfw,
+                          showCheckmark: false,
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          labelPadding:
+                              const EdgeInsets.symmetric(horizontal: 4),
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          avatar: Icon(
+                            showNsfw
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                            size: 15,
+                          ),
+                          label: const Text('显示 18+'),
+                          onSelected: onShowNsfwChanged,
+                        ),
+                        const SizedBox(width: 6),
+                        if (showNsfw)
+                          for (final filter in ExtensionNsfwFilter.values) ...[
+                            ChoiceChip(
+                              key: ValueKey('store_nsfw_filter_${filter.name}'),
+                              selected: nsfwFilter == filter,
+                              showCheckmark: false,
+                              padding: EdgeInsets.zero,
+                              labelPadding:
+                                  const EdgeInsets.symmetric(horizontal: 6),
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              label: Text(filter.label),
+                              onSelected: (_) => onNsfwFilterChanged(filter),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
                         for (final media in ExtensionMediaFilter.values) ...[
                           ChoiceChip(
                             key: ValueKey('store_media_filter_${media.name}'),
@@ -1261,22 +1326,6 @@ class _ExtensionsStickyFilterBar extends StatelessWidget {
                           ),
                           const SizedBox(width: 6),
                         ],
-                        FilterChip(
-                          key: const ValueKey('store_show_nsfw_toggle'),
-                          selected: showNsfw,
-                          showCheckmark: false,
-                          visualDensity: VisualDensity.compact,
-                          materialTapTargetSize:
-                              MaterialTapTargetSize.shrinkWrap,
-                          avatar: Icon(
-                            showNsfw
-                                ? Icons.visibility_outlined
-                                : Icons.visibility_off_outlined,
-                            size: 15,
-                          ),
-                          label: const Text('显示 NSFW'),
-                          onSelected: onShowNsfwChanged,
-                        ),
                       ],
                     ),
                   ),

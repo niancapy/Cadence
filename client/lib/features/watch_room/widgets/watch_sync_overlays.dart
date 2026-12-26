@@ -1207,7 +1207,7 @@ class PluginAlignLoadingOverlay extends StatelessWidget {
                       alignment: Alignment.centerRight,
                       child: TextButton(
                         onPressed: onCancel,
-                        child: Text(isSolo ? '取消' : '退出同看'),
+                        child: Text(isSolo ? '取消' : '退出房间'),
                       ),
                     ),
                   ],
@@ -1285,7 +1285,7 @@ class MediaResolveErrorOverlay extends StatelessWidget {
                       children: [
                         OutlinedButton(
                           onPressed: onFallback,
-                          child: Text(isSolo ? '返回' : '退出同看'),
+                          child: Text(isSolo ? '返回' : '退出房间'),
                         ),
                         const SizedBox(width: 10),
                         FilledButton.icon(

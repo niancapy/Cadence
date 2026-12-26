@@ -8,6 +8,7 @@ import '../../../core/plugin/source_preferences.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../plugin_hub_controller.dart';
+import 'extension_meta_badges.dart';
 import 'extension_store_widgets.dart';
 
 /// Mihon-inspired Extension Details view usable both as a desktop Master-Detail
@@ -24,6 +25,7 @@ class ExtensionDetailsPanel extends StatelessWidget {
   final VoidCallback? onClose;
   final ValueChanged<PluginManifest>? onBrowsePopular;
   final ValueChanged<PluginManifest>? onBrowseLatest;
+  final ValueChanged<PluginManifest>? onBrowseSearch;
   final void Function({required String message, required bool isError})?
       onStatusFeedback;
 
@@ -35,6 +37,7 @@ class ExtensionDetailsPanel extends StatelessWidget {
     this.onClose,
     this.onBrowsePopular,
     this.onBrowseLatest,
+    this.onBrowseSearch,
     this.onStatusFeedback,
   });
 
@@ -47,6 +50,7 @@ class ExtensionDetailsPanel extends StatelessWidget {
       onClose: onClose,
       onBrowsePopular: onBrowsePopular,
       onBrowseLatest: onBrowseLatest,
+      onBrowseSearch: onBrowseSearch,
       onStatusFeedback: onStatusFeedback,
     );
   }
@@ -60,6 +64,7 @@ class ExtensionDetailsPage extends StatelessWidget {
   final PluginHubController pluginHub;
   final ValueChanged<PluginManifest>? onBrowsePopular;
   final ValueChanged<PluginManifest>? onBrowseLatest;
+  final ValueChanged<PluginManifest>? onBrowseSearch;
   final void Function({required String message, required bool isError})?
       onStatusFeedback;
 
@@ -69,6 +74,7 @@ class ExtensionDetailsPage extends StatelessWidget {
     required this.pluginHub,
     this.onBrowsePopular,
     this.onBrowseLatest,
+    this.onBrowseSearch,
     this.onStatusFeedback,
   });
 
@@ -108,6 +114,7 @@ class ExtensionDetailsPage extends StatelessWidget {
                   onClose: () => Navigator.of(context).maybePop(),
                   onBrowsePopular: onBrowsePopular,
                   onBrowseLatest: onBrowseLatest,
+                  onBrowseSearch: onBrowseSearch,
                   onStatusFeedback: onStatusFeedback,
                 ),
               ),
@@ -140,6 +147,7 @@ class _ExtensionDetailsBody extends StatefulWidget {
   final VoidCallback? onClose;
   final ValueChanged<PluginManifest>? onBrowsePopular;
   final ValueChanged<PluginManifest>? onBrowseLatest;
+  final ValueChanged<PluginManifest>? onBrowseSearch;
   final void Function({required String message, required bool isError})?
       onStatusFeedback;
 
@@ -150,6 +158,7 @@ class _ExtensionDetailsBody extends StatefulWidget {
     this.onClose,
     this.onBrowsePopular,
     this.onBrowseLatest,
+    this.onBrowseSearch,
     this.onStatusFeedback,
   });
 
@@ -469,7 +478,7 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
         final isUninstalling = hub.isPluginUninstalling(active);
         final actionState = hub.actionStateFor(active);
         final isBusy = isInstalling || isUninstalling || actionState.isBusy;
-        final isAdult = active.nsfw || active.contentWarning == 'nsfw';
+        final isAdult = hub.isEffectivelyAdult(active);
         final canUninstall =
             isInstalled && !isBuiltIn && (isLocal || active.schemaVersion == 2);
         final matchingUpdate = hub.availableUpdates
@@ -477,6 +486,9 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
                 u.repoUrl == active.repoUrl &&
                 (u.current?.id == active.id || u.latest.id == active.id))
             .firstOrNull;
+        final guoappLacksSearch = active.isGuoapp &&
+            _guoappManifest != null &&
+            !_guoappManifest!.supportsSearch;
         final canBrowsePopular = isInstalled &&
             isEnabled &&
             active.supportsPopular &&
@@ -485,10 +497,14 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
             isEnabled &&
             active.supportsLatest &&
             widget.onBrowseLatest != null;
+        final canBrowseSearch = isInstalled &&
+            isEnabled &&
+            !guoappLacksSearch &&
+            widget.onBrowseSearch != null;
         final originParts = _safeOriginSummary(active.origin);
         final langDisplay = ExtensionLanguageCatalog.displayName(active.lang);
-        final langBadge = ExtensionLanguageCatalog.shortBadgeLabel(active.lang);
-        final isZh = ExtensionLanguageCatalog.broadGroupKey(active.lang) == 'zh';
+        final scopeKey =
+            PluginHubController.pluginKey(active.repoUrl, active.id);
 
         return Container(
           key: const ValueKey('extension_details_panel'),
@@ -557,45 +573,12 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
                               overflow: TextOverflow.ellipsis,
                             ),
                             const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              children: [
-                                ExtensionMicroBadge.mediaType(
-                                  context,
-                                  active.type,
-                                ),
-                                ExtensionMicroBadge(
-                                  label: langBadge,
-                                  background: isZh
-                                      ? colorScheme.secondaryContainer
-                                      : colorScheme.surfaceContainerHighest,
-                                  foreground: isZh
-                                      ? colorScheme.onSecondaryContainer
-                                      : colorScheme.onSurfaceVariant,
-                                ),
-                                if (isAdult) ExtensionMicroBadge.nsfw(context),
-                                if (active.isGuoapp)
-                                  ExtensionMicroBadge(
-                                    label: '小果源',
-                                    background: colorScheme.tertiaryContainer,
-                                    foreground: colorScheme.onTertiaryContainer,
-                                  ),
-                                if (isBuiltIn)
-                                  ExtensionMicroBadge(
-                                    label: '内置',
-                                    background:
-                                        colorScheme.surfaceContainerHighest,
-                                    foreground: colorScheme.onSurfaceVariant,
-                                  )
-                                else if (isLocal)
-                                  ExtensionMicroBadge(
-                                    label: '本地脚本',
-                                    background:
-                                        colorScheme.surfaceContainerHighest,
-                                    foreground: colorScheme.onSurfaceVariant,
-                                  ),
-                              ],
+                            ExtensionMetaBadges.fromManifest(
+                              active,
+                              showNsfw: hub.showNsfw,
+                              isAdultOverride: hub.isEffectivelyAdult(active),
+                              showSourceOrigin: true,
+                              keyPrefix: 'detail_$scopeKey',
                             ),
                           ],
                         ),
@@ -644,7 +627,7 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
                         child: _MetricColumn(
                           label: '分级',
                           value: isAdult
-                              ? 'NSFW'
+                              ? '18+'
                               : (active.contentWarning == 'mixed'
                                   ? '含提示'
                                   : '常规'),
@@ -701,6 +684,15 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
                         onPressed: () => widget.onBrowseLatest!(active),
                         icon: const Icon(Icons.schedule_rounded, size: 18),
                         label: const Text('浏览最新'),
+                      ),
+                    if (canBrowseSearch)
+                      FilledButton.tonalIcon(
+                        key: const ValueKey(
+                          'extension_details_browse_search_btn',
+                        ),
+                        onPressed: () => widget.onBrowseSearch!(active),
+                        icon: const Icon(Icons.search_rounded, size: 18),
+                        label: const Text('源内搜索'),
                       ),
                     if (!isInstalled &&
                         (active.type == 'video' || active.type == 'comic'))
@@ -925,6 +917,32 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
                                   style: theme.textTheme.bodySmall?.copyWith(
                                     color: colorScheme.onSurfaceVariant,
                                   ),
+                                ),
+                              ],
+                              if (!_guoappManifest!.supportsSearch) ...[
+                                const SizedBox(height: 8),
+                                Row(
+                                  key: const ValueKey(
+                                    'extension_details_guoapp_no_search_notice',
+                                  ),
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Icon(
+                                      Icons.info_outline_rounded,
+                                      size: 16,
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        '该小果源未声明搜索能力，建议浏览热门或最新',
+                                        style:
+                                            theme.textTheme.bodySmall?.copyWith(
+                                          color: colorScheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ],

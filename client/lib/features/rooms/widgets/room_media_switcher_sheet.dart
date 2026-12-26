@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import '../../../core/comic/comic_models.dart';
 import '../../../core/plugin/plugin_models.dart';
@@ -11,6 +12,7 @@ import '../../comic/comic_library.dart';
 import '../../comic/comic_ui_models.dart';
 import '../../home/widgets/solo_hero_section.dart';
 import '../../plugins/plugin_hub_controller.dart';
+import '../../plugins/widgets/extension_meta_badges.dart';
 
 /// Extensible room media categories for the unified in-room switcher.
 /// `audio` and `novel` are explicitly reserved slots for future media plugins
@@ -97,10 +99,14 @@ Future<void> showRoomMediaSwitcherSheet(
     builder: (sheetCtx) {
       final height = MediaQuery.sizeOf(sheetCtx).height;
       final keyboard = MediaQuery.viewInsetsOf(sheetCtx).bottom;
+      final availableHeight = math.max(0.0, height - keyboard);
+      final targetHeight = availableHeight < 320.0
+          ? availableHeight
+          : (height * 0.82).clamp(320.0, 680.0);
       return Padding(
         padding: EdgeInsets.only(bottom: keyboard),
         child: SizedBox(
-          height: (height * 0.82).clamp(320.0, 680.0),
+          height: targetHeight,
           child: sheet(sheetCtx),
         ),
       );
@@ -142,6 +148,7 @@ class RoomMediaSwitcherSheet extends StatefulWidget {
 class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
   late RoomMediaKind _selectedKind;
   int? _catalogRevision;
+  int? _visibilityRevision;
   final TextEditingController _searchCtrl = TextEditingController();
   final FocusNode _searchFocusNode = FocusNode(
     debugLabel: 'room_media_switcher_search',
@@ -169,6 +176,7 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
   void initState() {
     super.initState();
     _catalogRevision = widget.pluginHub?.catalogRevision;
+    _visibilityRevision = widget.pluginHub?.visibilityRevision;
     widget.pluginHub?.addListener(_catalogChanged);
     _selectedKind = widget.initialKind.isImplemented
         ? widget.initialKind
@@ -185,8 +193,13 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
 
   void _catalogChanged() {
     final revision = widget.pluginHub?.catalogRevision;
-    if (revision == _catalogRevision) return;
+    final visibilityRevision = widget.pluginHub?.visibilityRevision;
+    if (revision == _catalogRevision &&
+        visibilityRevision == _visibilityRevision) {
+      return;
+    }
     _catalogRevision = revision;
+    _visibilityRevision = visibilityRevision;
     _resetSelection(_selectedKind);
   }
 
@@ -292,7 +305,13 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
   Future<void> _openPluginVideo(PluginSearchHit hit) async {
     final hub = widget.pluginHub;
     if (hub == null) return;
+    if (!hub.isVisible(hit.plugin) ||
+        !_videoEnabled(hit.plugin.repoUrl, hit.plugin.id)) {
+      return;
+    }
     final gen = ++_videoDetailGeneration;
+    final startCatalogRev = hub.catalogRevision;
+    final startVisibilityRev = hub.visibilityRevision;
     setState(() {
       _videoDetailLoading = true;
       _videoDetailError = null;
@@ -304,11 +323,19 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
         title: hit.item.title,
         sourceLabel: hit.plugin.name,
         lines: const [],
+        plugin: hit.plugin,
       );
     });
     try {
       final detail = await hub.getDetail(hit.plugin, hit.item.mediaId);
-      if (!mounted || gen != _videoDetailGeneration) return;
+      if (!mounted ||
+          gen != _videoDetailGeneration ||
+          startCatalogRev != hub.catalogRevision ||
+          startVisibilityRev != hub.visibilityRevision ||
+          !hub.isVisible(hit.plugin) ||
+          !_videoEnabled(hit.plugin.repoUrl, hit.plugin.id)) {
+        return;
+      }
       setState(() {
         _videoDetailLoading = false;
         _selectedLineIndex = 0;
@@ -319,10 +346,17 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
           title: detail.title.isNotEmpty ? detail.title : hit.item.title,
           sourceLabel: hit.plugin.name,
           lines: detail.lines,
+          plugin: hit.plugin,
         );
       });
     } on Object catch (e) {
-      if (!mounted || gen != _videoDetailGeneration) return;
+      if (!mounted ||
+          gen != _videoDetailGeneration ||
+          startCatalogRev != hub.catalogRevision ||
+          startVisibilityRev != hub.visibilityRevision ||
+          !hub.isVisible(hit.plugin)) {
+        return;
+      }
       setState(() {
         _videoDetailLoading = false;
         _videoDetailError = PluginHubController.formatPluginError(e);
@@ -365,7 +399,10 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
 
   bool _videoEnabled(String repoUrl, String pluginId) =>
       widget.pluginHub?.enabledVideoPlugins.any(
-        (plugin) => plugin.repoUrl == repoUrl && plugin.id == pluginId,
+        (plugin) =>
+            plugin.repoUrl == repoUrl &&
+            plugin.id == pluginId &&
+            widget.pluginHub!.isVisible(plugin),
       ) ??
       true;
 
@@ -435,10 +472,15 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
     final comics = widget.comicHub;
 
     Widget buildBody() {
-      final keyboard = MediaQuery.viewInsetsOf(context).bottom;
-      final compact =
-          keyboard > 0 && MediaQuery.sizeOf(context).height - keyboard < 340;
-      return SafeArea(
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < 260 || constraints.maxHeight < 120) {
+            return const SizedBox.shrink();
+          }
+          final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+          final compact = keyboard > 0 &&
+              MediaQuery.sizeOf(context).height - keyboard < 340;
+          return SafeArea(
         top: false,
         bottom: !widget.isDialog,
         child: Column(
@@ -605,6 +647,8 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
           ],
         ),
       );
+        },
+      );
     }
 
     if (comics == null) {
@@ -660,6 +704,25 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
               ),
             ],
           ),
+          if (selected.plugin != null) ...[
+            const SizedBox(height: 6),
+            ExtensionMetaBadges.fromManifest(
+              selected.plugin!,
+              showNsfw: widget.pluginHub?.showNsfw ?? false,
+              isAdultOverride:
+                  widget.pluginHub?.isEffectivelyAdult(selected.plugin!),
+              showMediaType: false,
+              compact: true,
+              trailingMeta: Text(
+                selected.sourceLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           if (_videoDetailLoading)
             const Padding(
@@ -783,31 +846,57 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
         if (_videoHits.isNotEmpty) ...[
           Text('扩展搜索结果', style: theme.textTheme.labelMedium),
           const SizedBox(height: 6),
-          for (final hit in _videoHits)
-            ListTile(
-              key: ValueKey(
-                'switcher_video_${hit.plugin.repoUrl}_${hit.plugin.id}_${hit.item.mediaId}',
-              ),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              leading: const Icon(Icons.movie_outlined),
-              title: Text(
-                hit.item.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                [
+          for (final hit in _videoHits.where(
+            (h) => _videoEnabled(h.plugin.repoUrl, h.plugin.id),
+          ))
+            Builder(
+              builder: (context) {
+                final scopeKey = PluginHubController.pluginKey(
+                  hit.plugin.repoUrl,
+                  hit.plugin.id,
+                );
+                final metaText = [
                   hit.plugin.name,
                   if (hit.item.remark.isNotEmpty) hit.item.remark,
-                ].join(' · '),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: const Icon(Icons.chevron_right_rounded, size: 18),
-              onTap: () => unawaited(_openPluginVideo(hit)),
+                ].join(' · ');
+                return ListTile(
+                  key: ValueKey(
+                    'switcher_video_${hit.plugin.repoUrl}_${hit.plugin.id}_${hit.item.mediaId}',
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  leading: const Icon(Icons.movie_outlined),
+                  title: Text(
+                    hit.item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: ExtensionMetaBadges.fromManifest(
+                      hit.plugin,
+                      showNsfw: widget.pluginHub?.showNsfw ?? false,
+                      isAdultOverride:
+                          widget.pluginHub?.isEffectivelyAdult(hit.plugin),
+                      showMediaType: false,
+                      compact: true,
+                      keyPrefix: 'switcher_$scopeKey',
+                      trailingMeta: Text(
+                        metaText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded, size: 18),
+                  onTap: () => unawaited(_openPluginVideo(hit)),
+                );
+              },
             ),
           const SizedBox(height: 12),
         ],
@@ -1087,6 +1176,7 @@ class _SelectedVideoDetail {
   final String title;
   final String sourceLabel;
   final List<PlayLine> lines;
+  final PluginManifest? plugin;
 
   const _SelectedVideoDetail({
     required this.pluginId,
@@ -1095,5 +1185,6 @@ class _SelectedVideoDetail {
     required this.title,
     required this.sourceLabel,
     required this.lines,
+    this.plugin,
   });
 }

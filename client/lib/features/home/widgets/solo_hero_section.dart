@@ -4,6 +4,7 @@ import '../../../core/protocol/ws_models.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../plugins/plugin_hub_controller.dart';
+import '../../plugins/widgets/extension_meta_badges.dart';
 import '../solo_history_controller.dart';
 import 'mihon_poster_card.dart';
 import 'plugin_hub_sheet.dart';
@@ -28,6 +29,7 @@ class LocalCatalogItem {
   final String sourceLabel;
   final String subtitle;
   final String year;
+  final String status;
   final List<String> tags;
   final Duration duration;
   final int updatedAtMs;
@@ -35,12 +37,15 @@ class LocalCatalogItem {
   final Map<String, String> coverHeaders;
   final PluginImageTransform? coverTransform;
   final List<PlayLine> lines;
+  final String sourceLang;
+  final bool sourceIsAdult;
 
   const LocalCatalogItem({
     required this.descriptor,
     required this.sourceLabel,
     required this.subtitle,
-    this.year = '2026',
+    this.year = '',
+    this.status = '',
     this.tags = const [],
     required this.duration,
     this.updatedAtMs = 0,
@@ -48,6 +53,8 @@ class LocalCatalogItem {
     this.coverHeaders = const {},
     this.coverTransform,
     required this.lines,
+    this.sourceLang = '',
+    this.sourceIsAdult = false,
   });
 
   int get totalEpisodeCount =>
@@ -255,6 +262,8 @@ class LocalCatalogItem {
           cover: '',
           desc: item.subtitle,
           lines: item.lines,
+          year: item.year,
+          tags: item.tags,
         );
       }
     }
@@ -285,6 +294,8 @@ class SoloHeroSection extends StatelessWidget {
   final DiscoverySortOrder sortOrder;
   final CadenceGridDensity gridDensity;
   final bool showTypeBadge;
+  final bool showNsfw;
+  final bool Function(PluginManifest)? isPluginAdult;
   final ValueChanged<SharedMediaDescriptor> onPlaySolo;
   final ValueChanged<LocalCatalogItem>? onOpenVideoDetail;
   final ValueChanged<LocalCatalogItem>? onCoWatchVideo;
@@ -311,6 +322,8 @@ class SoloHeroSection extends StatelessWidget {
     this.sortOrder = DiscoverySortOrder.recent,
     this.gridDensity = CadenceGridDensity.comfortable,
     this.showTypeBadge = false,
+    this.showNsfw = false,
+    this.isPluginAdult,
     required this.onPlaySolo,
     this.onOpenVideoDetail,
     this.onCoWatchVideo,
@@ -660,35 +673,93 @@ class SoloHeroSection extends StatelessWidget {
               child: Column(
                 children: [
                   for (int i = 0; i < externalHits.length; i++) ...[
-                    if (i > 0) const Divider(height: 1, indent: 16, endIndent: 16),
-                    ListTile(
-                      key: ValueKey(
-                        'home_external_hit_${externalHits[i].plugin.id}_${externalHits[i].item.mediaId}',
-                      ),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 2,
-                      ),
-                      onTap: onOpenExternalHit != null
-                          ? () => onOpenExternalHit!(externalHits[i])
-                          : onOpenPluginTab,
-                      title: Text(
-                        externalHits[i].item.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      subtitle: Text(
-                        externalHits[i].item.remark.isNotEmpty
-                            ? '${externalHits[i].item.remark} · ${externalHits[i].plugin.name}'
-                            : externalHits[i].plugin.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      trailing: Icon(
-                        Icons.chevron_right_rounded,
-                        size: 20,
-                        color: colorScheme.onSurfaceVariant,
-                      ),
+                    if (i > 0)
+                      const Divider(height: 1, indent: 16, endIndent: 16),
+                    Builder(
+                      builder: (context) {
+                        final hit = externalHits[i];
+                        final scopeKey = PluginHubController.pluginKey(
+                          hit.plugin.repoUrl,
+                          hit.plugin.id,
+                        );
+                        final metaText = hit.item.remark.isNotEmpty
+                            ? '${hit.plugin.name} · ${hit.item.remark}'
+                            : hit.plugin.name;
+                        return InkWell(
+                          key: ValueKey(
+                            'home_external_hit_${hit.plugin.id}_${hit.item.mediaId}',
+                          ),
+                          onTap: onOpenExternalHit != null
+                              ? () => onOpenExternalHit!(hit)
+                              : onOpenPluginTab,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: SizedBox(
+                                    width: 40,
+                                    height: 60,
+                                    child: VideoPosterArtwork(
+                                      mediaId: hit.item.mediaId,
+                                      coverUrl: hit.item.cover,
+                                      coverHeaders: hit.item.coverHeaders,
+                                      coverTransform: hit.item.coverTransform,
+                                      paletteIndex: i,
+                                      showMonogram: false,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        hit.item.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.titleSmall,
+                                      ),
+                                      const SizedBox(height: 6),
+                                      ExtensionMetaBadges.fromManifest(
+                                        hit.plugin,
+                                        showNsfw: showNsfw,
+                                        isAdultOverride:
+                                            isPluginAdult?.call(hit.plugin),
+                                        compact: true,
+                                        keyPrefix: 'home_$scopeKey',
+                                        trailingMeta: Text(
+                                          metaText,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(
+                                            color: colorScheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 20,
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ],
                 ],

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show immutable;
 
 import '../comic/comic_models.dart' show comicText, storedDisplayText;
 import 'plugin_models.dart';
+import 'source_preferences.dart';
 
 const _maxIndexBytes = 1024 * 1024;
 const _maxManifestBytes = 64 * 1024;
@@ -157,6 +158,16 @@ bool _listEquals<T>(List<T> a, List<T> b) {
   return true;
 }
 
+String _parseGuoappLang(Map<String, dynamic> map) {
+  String? resolved;
+  for (final key in const ['lang', 'language', 'locale']) {
+    if (!map.containsKey(key)) continue;
+    final candidate = ExtensionLanguageCatalog.tryNormalizeOptionalTag(map[key]);
+    resolved ??= candidate;
+  }
+  return resolved ?? 'zh';
+}
+
 @immutable
 class GuoappDynamicHostPolicy {
   final String mode; // 'discovered' | 'script'
@@ -296,6 +307,7 @@ class GuoappManifest {
   final String description;
   final int api; // 1 | 2
   final bool adult;
+  final String lang;
   final List<String> hosts;
   final GuoappDynamicHostPolicy? dynamicHosts;
   final List<String> capabilities;
@@ -312,6 +324,7 @@ class GuoappManifest {
     this.description = '',
     required this.api,
     required this.adult,
+    this.lang = 'zh',
     required this.hosts,
     this.dynamicHosts,
     this.capabilities = const [],
@@ -482,6 +495,8 @@ class GuoappManifest {
       }
     }
 
+    final lang = _parseGuoappLang(decoded);
+
     return GuoappManifest(
       id: id,
       name: name.trim(),
@@ -489,6 +504,7 @@ class GuoappManifest {
       description: rawDescription,
       api: api,
       adult: adult,
+      lang: lang,
       hosts: List.unmodifiable(hosts),
       dynamicHosts: dynamicHosts,
       capabilities: List.unmodifiable(capabilities),
@@ -507,6 +523,7 @@ class GuoappManifest {
         'runtime': 'js',
         'api': api,
         'adult': adult,
+        if (lang != 'zh') 'lang': lang,
         'hosts': hosts,
         if (description.isNotEmpty) 'description': description,
         if (dynamicHosts != null) 'dynamicHosts': dynamicHosts!.toJson(),
@@ -533,6 +550,8 @@ class GuoappManifest {
         safeBaseUrl = uri.toString();
       }
     }
+    final normalizedLang =
+        ExtensionLanguageCatalog.tryNormalizeOptionalTag(lang) ?? 'zh';
     return PluginManifest(
       id: id,
       name: _safeDisplayName(name, fallback: id),
@@ -540,7 +559,7 @@ class GuoappManifest {
       type: 'video',
       repoUrl: repoUrl,
       schemaVersion: 2,
-      lang: 'zh',
+      lang: normalizedLang,
       nsfw: adult,
       contentWarning: adult ? 'nsfw' : 'safe',
       baseUrl: safeBaseUrl,
@@ -561,6 +580,7 @@ class GuoappManifest {
           other.description == description &&
           other.api == api &&
           other.adult == adult &&
+          other.lang == lang &&
           _listEquals(other.hosts, hosts) &&
           other.dynamicHosts == dynamicHosts &&
           _listEquals(other.capabilities, capabilities) &&
@@ -578,6 +598,7 @@ class GuoappManifest {
         description,
         api,
         adult,
+        lang,
         Object.hashAll(hosts),
         dynamicHosts,
         Object.hashAll(capabilities),
@@ -614,6 +635,7 @@ class GuoappIndexEntry {
   final String description;
   final int api;
   final bool adult;
+  final String lang;
   final String repo; // owner/name
   final String tag; // vX.Y.Z
   final String manifestSha256;
@@ -626,6 +648,7 @@ class GuoappIndexEntry {
     this.description = '',
     required this.api,
     required this.adult,
+    this.lang = 'zh',
     required this.repo,
     required this.tag,
     required this.manifestSha256,
@@ -692,7 +715,7 @@ class GuoappIndexEntry {
         type: 'video',
         repoUrl: repoUrl,
         schemaVersion: 2,
-        lang: 'zh',
+        lang: ExtensionLanguageCatalog.tryNormalizeOptionalTag(lang) ?? 'zh',
         nsfw: adult,
         contentWarning: adult ? 'nsfw' : 'safe',
         capabilities: const [
@@ -714,6 +737,7 @@ class GuoappIndexEntry {
         if (description.isNotEmpty) 'description': description,
         'api': api,
         'adult': adult,
+        if (lang != 'zh') 'lang': lang,
         'repo': repo,
         'tag': tag,
         'manifestSha256': manifestSha256,
@@ -730,6 +754,7 @@ class GuoappIndexEntry {
           other.description == description &&
           other.api == api &&
           other.adult == adult &&
+          other.lang == lang &&
           other.repo == repo &&
           other.tag == tag &&
           other.manifestSha256 == manifestSha256 &&
@@ -743,6 +768,7 @@ class GuoappIndexEntry {
         description,
         api,
         adult,
+        lang,
         repo,
         tag,
         manifestSha256,
@@ -828,6 +854,8 @@ class GuoappIndexParser {
         throw const FormatException('Invalid guoapp index dual SHA-256');
       }
 
+      final lang = _parseGuoappLang(item);
+
       // Skip future unsupported API versions (> 2) while retaining supported slots.
       if (api > 2) continue;
 
@@ -838,6 +866,7 @@ class GuoappIndexParser {
         description: rawDesc,
         api: api,
         adult: adult,
+        lang: lang,
         repo: repo,
         tag: tag,
         manifestSha256: manifestSha,

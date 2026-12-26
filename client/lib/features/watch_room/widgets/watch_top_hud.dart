@@ -202,7 +202,7 @@ class WatchTopHud extends StatelessWidget {
                   _HudIconButton(
                     key: const ValueKey('watch_detach_solo_btn'),
                     icon: Icons.logout_rounded,
-                    tooltip: '退出同看',
+                    tooltip: '退出房间',
                     onTap: onDetachToSolo,
                   ),
                 ],
@@ -273,7 +273,7 @@ class WatchTopHud extends StatelessWidget {
             _HudIconButton(
               key: const ValueKey('watch_detach_solo_btn'),
               icon: Icons.logout_rounded,
-              tooltip: '退出同看',
+              tooltip: '退出房间',
               onTap: onDetachToSolo,
             ),
           ],
@@ -441,7 +441,7 @@ class WatchTopHud extends StatelessWidget {
             _HudIconButton(
               key: const ValueKey('watch_detach_solo_btn'),
               icon: Icons.logout_rounded,
-              tooltip: '退出同看',
+              tooltip: '退出房间',
               onTap: onDetachToSolo,
             ),
           ],

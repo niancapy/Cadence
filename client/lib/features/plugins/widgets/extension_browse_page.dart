@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 
+import '../../../core/plugin/guoapp_models.dart';
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/protocol/ws_models.dart';
 import '../../../theme/cadence_theme.dart';
@@ -13,7 +14,7 @@ import '../../home/widgets/mihon_poster_card.dart';
 import '../../home/widgets/plugin_hub_sheet.dart';
 import '../../home/widgets/solo_hero_section.dart';
 import '../plugin_hub_controller.dart';
-import 'extension_store_widgets.dart';
+import 'extension_meta_badges.dart';
 
 enum ExtensionBrowseMode {
   popular('热门'),
@@ -84,14 +85,24 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
   bool _revoked = false;
   int _loadGeneration = 0;
   int _lastCatalogRevision = 0;
+  int _lastVisibilityRevision = 0;
   bool _openingDetail = false;
   CancelToken? _activeCancelToken;
   Timer? _searchDebounce;
+  GuoappManifest? _guoappManifest;
+  String? _guoappManifestLookupKey;
+  int _guoappLoadSeq = 0;
+
+  bool get _guoappLacksSearch =>
+      _plugin.isGuoapp &&
+      _guoappManifest != null &&
+      !_guoappManifest!.supportsSearch;
 
   @override
   void initState() {
     super.initState();
     _lastCatalogRevision = widget.pluginHub.catalogRevision;
+    _lastVisibilityRevision = widget.pluginHub.visibilityRevision;
     _plugin =
         widget.pluginHub.installedManifestFor(widget.plugin) ?? widget.plugin;
     _activeQuery = widget.initialQuery.trim();
@@ -119,8 +130,37 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
 
     _scrollCtrl.addListener(_onScroll);
     widget.pluginHub.addListener(_onHubChanged);
+    _syncGuoappManifestLoad();
     _scheduleRecordSourceUsed();
     unawaited(_loadPage(reset: true));
+  }
+
+  void _syncGuoappManifestLoad() {
+    final hub = widget.pluginHub;
+    if (_revoked || !_isAuthorized || !_plugin.isGuoapp) {
+      if (_guoappManifest != null || _guoappManifestLookupKey != null) {
+        _guoappLoadSeq++;
+        _guoappManifest = null;
+        _guoappManifestLookupKey = null;
+      }
+      return;
+    }
+    final lookupKey =
+        '${_plugin.repoUrl}::${_plugin.id}::${_plugin.version}::${hub.catalogRevision}::${hub.visibilityRevision}';
+    if (_guoappManifestLookupKey == lookupKey) return;
+    _guoappManifestLookupKey = lookupKey;
+    final seq = ++_guoappLoadSeq;
+    final snapshotPlugin = _plugin;
+    unawaited(hub.readGuoappManifest(snapshotPlugin).then((manifest) {
+      if (!mounted || seq != _guoappLoadSeq) return;
+      final stillAuthorized = _isAuthorized &&
+          !_revoked &&
+          _plugin.repoUrl == snapshotPlugin.repoUrl &&
+          _plugin.id == snapshotPlugin.id;
+      setState(() {
+        _guoappManifest = stillAuthorized ? manifest : null;
+      });
+    }));
   }
 
   void _scheduleRecordSourceUsed() {
@@ -163,14 +203,19 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
     return pinned != null &&
         pinned.version == _plugin.version &&
         pinned.sha256 == _plugin.sha256 &&
+        widget.pluginHub.isVisible(pinned) &&
         widget.pluginHub.isPluginInstalled(pinned) &&
         widget.pluginHub.isPluginEnabled(pinned);
   }
 
   void _onHubChanged() {
     if (!mounted) return;
-    if (widget.pluginHub.catalogRevision == _lastCatalogRevision) return;
+    if (widget.pluginHub.catalogRevision == _lastCatalogRevision &&
+        widget.pluginHub.visibilityRevision == _lastVisibilityRevision) {
+      return;
+    }
     _lastCatalogRevision = widget.pluginHub.catalogRevision;
+    _lastVisibilityRevision = widget.pluginHub.visibilityRevision;
     final pinned = widget.pluginHub.installedManifestFor(_plugin);
     final changed = pinned != null &&
         (pinned.version != _plugin.version || pinned.sha256 != _plugin.sha256);
@@ -196,6 +241,9 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
       _searchDebounce?.cancel();
       _cancelInFlight('revoked');
       _loadGeneration++;
+      _guoappLoadSeq++;
+      _guoappManifest = null;
+      _guoappManifestLookupKey = null;
       setState(() {
         _revoked = true;
         _loading = false;
@@ -207,8 +255,12 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
       });
     } else if (_revoked || changed) {
       setState(() => _revoked = false);
+      _syncGuoappManifestLoad();
       _scheduleRecordSourceUsed();
       unawaited(_loadPage(reset: true));
+    } else {
+      _syncGuoappManifestLoad();
+      setState(() {});
     }
   }
 
@@ -238,8 +290,11 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
     }
     if (!reset && (_loading || _loadingMore || !_hasNextPage)) return;
 
-    if (_mode == ExtensionBrowseMode.search && _activeQuery.isEmpty) {
-      _cancelInFlight('empty_query');
+    if (_mode == ExtensionBrowseMode.search &&
+        (_activeQuery.isEmpty || _guoappLacksSearch)) {
+      _cancelInFlight(
+        _guoappLacksSearch ? 'search_unsupported' : 'empty_query',
+      );
       _loadGeneration++;
       if (mounted) {
         setState(() {
@@ -504,18 +559,33 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
         ),
         sourceLabel: _plugin.name,
         subtitle: detail.desc,
+        year: detail.year,
+        status: detail.status ?? '',
+        tags: detail.tags,
         duration: Duration.zero,
         coverUrl: detail.cover.isNotEmpty ? detail.cover : item.cover,
-        coverHeaders:
-            inheritedCoverHeaders(item.cover, detail.cover, item.coverHeaders),
-        coverTransform: inheritedCoverTransform(
-            item.cover, detail.cover, item.coverTransform),
+        coverHeaders: detail.coverHeaders.isNotEmpty
+            ? detail.coverHeaders
+            : inheritedCoverHeaders(
+                item.cover,
+                detail.cover,
+                item.coverHeaders,
+              ),
+        coverTransform: detail.coverTransform ??
+            inheritedCoverTransform(
+              item.cover,
+              detail.cover,
+              item.coverTransform,
+            ),
         lines: detail.lines,
+        sourceLang: _plugin.lang,
+        sourceIsAdult: widget.pluginHub.isEffectivelyAdult(_plugin),
       );
       await Navigator.of(context).push(
         MaterialPageRoute(
           builder: (_) => VideoDetailPage(
             item: catalogItem,
+            pluginHub: widget.pluginHub,
             onPlayEpisode: widget.onPlayEpisode,
           ),
         ),
@@ -592,18 +662,37 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
           onPressed: () => Navigator.of(context).maybePop(),
           icon: const Icon(Icons.arrow_back_rounded),
         ),
-        title: Row(
-          children: [
-            Flexible(
-              child: Text(
-                _revoked ? '扩展浏览' : _plugin.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            const SizedBox(width: 8),
-            ExtensionMicroBadge.mediaType(context, _plugin.type),
-          ],
+        title: LayoutBuilder(
+          builder: (context, constraints) {
+            final maxBadgeWidth =
+                (constraints.maxWidth * 0.52).clamp(0.0, 140.0);
+            return Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    _revoked ? '扩展浏览' : _plugin.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (!_revoked && maxBadgeWidth >= 48) ...[
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: maxBadgeWidth),
+                    child: ExtensionMetaBadges.fromManifest(
+                      _plugin,
+                      showNsfw: widget.pluginHub.showNsfw,
+                      isAdultOverride:
+                          widget.pluginHub.isEffectivelyAdult(_plugin),
+                      singleLine: true,
+                      compact: true,
+                      keyPrefix: 'browse',
+                    ),
+                  ),
+                ],
+              ],
+            );
+          },
         ),
         actions: [
           if (!_revoked)
@@ -773,6 +862,83 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                       ),
                     ),
                   if (_mode == ExtensionBrowseMode.search &&
+                      _guoappLacksSearch &&
+                      !_loading &&
+                      _items.isEmpty)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            sidePad,
+                            16,
+                            sidePad,
+                            24 + extraBottom,
+                          ),
+                          child: Container(
+                            key: const ValueKey(
+                              'extension_browse_guoapp_no_search_notice',
+                            ),
+                            constraints: const BoxConstraints(maxWidth: 420),
+                            padding: const EdgeInsets.all(20),
+                            decoration: BoxDecoration(
+                              color: colorScheme.surfaceContainerLow,
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.info_outline_rounded,
+                                  size: 28,
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  '该小果源未声明搜索能力，建议浏览热门或最新',
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    color: colorScheme.onSurfaceVariant,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
+                                if (_plugin.supportsPopular ||
+                                    _plugin.supportsLatest) ...[
+                                  const SizedBox(height: 14),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    alignment: WrapAlignment.center,
+                                    children: [
+                                      if (_plugin.supportsPopular)
+                                        FilledButton.tonal(
+                                          key: const ValueKey(
+                                            'extension_browse_no_search_go_popular_btn',
+                                          ),
+                                          onPressed: () => _switchMode(
+                                            ExtensionBrowseMode.popular,
+                                          ),
+                                          child: const Text('浏览热门'),
+                                        ),
+                                      if (_plugin.supportsLatest)
+                                        OutlinedButton(
+                                          key: const ValueKey(
+                                            'extension_browse_no_search_go_latest_btn',
+                                          ),
+                                          onPressed: () => _switchMode(
+                                            ExtensionBrowseMode.latest,
+                                          ),
+                                          child: const Text('浏览最新'),
+                                        ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  else if (_mode == ExtensionBrowseMode.search &&
                       _activeQuery.isEmpty &&
                       !_loading)
                     SliverFillRemaining(

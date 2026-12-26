@@ -195,6 +195,178 @@ void main() {
 
   group('Spec v2 Extension Store UI (250+ virtual list, filters, NSFW)', () {
     testWidgets(
+        'search-only video sources open search from installed and update rows',
+        (tester) async {
+      const demo = PluginHubController.builtInDemoManifest;
+      PluginManifest video(String version) => PluginManifest(
+            id: 'search_vod',
+            name: '仅搜索影视源',
+            version: version,
+            type: 'video',
+            repoUrl: _v2RepoUrl,
+            schemaVersion: 2,
+            lang: 'ja',
+            nsfw: true,
+            capabilities: const ['search', 'detail', 'streams'],
+          );
+      final current = video('1.0');
+      final latest = video('2.0');
+      final hub = PluginHubController(
+        onListCatalogPlugins: () async => [current],
+        onListInstalledPlugins: () async => [current],
+        onCheckUpdates: (_) async => PluginUpdateCheckResult(updates: [
+          PluginUpdateItem(
+              repoUrl: _v2RepoUrl, current: current, latest: latest),
+        ]),
+        onSearchPluginPage: (plugin, keyword,
+                {int page = 1, cancelToken}) async =>
+            MediaPageResult(
+          items: [
+            MediaSearchItem(
+                mediaId: 'v1', title: '${plugin.id} $keyword', cover: ''),
+          ],
+          hasNextPage: false,
+        ),
+      );
+      addTearDown(hub.dispose);
+      await hub.loadSavedRepositories();
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(MaterialApp(
+        theme: buildCadenceLightTheme(SessionMode.solo),
+        home: Scaffold(
+          body: PluginHubPanel(pluginHub: hub, onPlayEpisode: (_, __) {}),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('plugin_tab_extensions')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('ext_badge_lang_::mock_vod_demo')),
+          findsOneWidget);
+      expect(find.text('多语言'), findsOneWidget);
+      expect(find.text(current.name), findsNothing);
+
+      Future<void> search(PluginManifest plugin, String button) async {
+        final browse =
+            find.byKey(ValueKey('${button}_${plugin.repoUrl}_${plugin.id}'));
+        await tester.ensureVisible(browse);
+        await tester.tap(browse);
+        await tester.pumpAndSettle();
+        final page = tester
+            .widget<ExtensionBrowsePage>(find.byType(ExtensionBrowsePage));
+        expect(page.initialMode, ExtensionBrowseMode.search);
+        expect(page.plugin.version, plugin.version);
+        await tester.enterText(
+          find.byKey(const ValueKey('extension_browse_search_input')),
+          '星空',
+        );
+        await tester.testTextInput.receiveAction(TextInputAction.search);
+        await tester.pumpAndSettle();
+        expect(find.text('${plugin.id} 星空'), findsOneWidget);
+        await tester
+            .tap(find.byKey(const ValueKey('extension_browse_back_btn')));
+        await tester.pumpAndSettle();
+      }
+
+      await search(demo, 'plugin_browse_btn');
+      hub.showNsfw = true;
+      await tester.pumpAndSettle();
+      expect(find.text('日本語'), findsOneWidget);
+      expect(
+          find.byKey(
+              const ValueKey('ext_badge_18plus_$_v2RepoUrl::search_vod')),
+          findsOneWidget);
+      await search(current, 'plugin_browse_btn');
+      await hub.setPluginEnabled(current, false);
+      await tester.pumpAndSettle();
+      expect(
+          find.byKey(
+              const ValueKey('plugin_browse_btn_${_v2RepoUrl}_search_vod')),
+          findsNothing);
+      await hub.setPluginEnabled(current, true);
+      await hub.checkForUpdates();
+      await tester.pumpAndSettle();
+      expect(
+          find.byKey(
+              const ValueKey('store_update_btn_${_v2RepoUrl}_search_vod')),
+          findsOneWidget);
+      expect(find.text('18+'), findsOneWidget);
+      await search(current, 'store_browse_btn');
+      hub.showNsfw = false;
+      await tester.pump();
+      expect(find.text(current.name), findsNothing);
+      expect(find.text('18+'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+      testWidgets(
+          'store badges and filters survive warm-up and resizing ($mode)',
+          (tester) async {
+        const source = PluginManifest(
+          id: 'guo_vod',
+          name: '小果影视源测试长标题',
+          version: '1.0',
+          type: 'video',
+          engine: 'guoapp',
+          repoUrl: _v2RepoUrl,
+          schemaVersion: 2,
+          lang: 'en',
+          nsfw: true,
+        );
+        final hub = PluginHubController(
+          onListCatalogPlugins: () async => [source],
+          onListInstalledPlugins: () async => [source],
+        );
+        addTearDown(hub.dispose);
+        await hub.loadSavedRepositories();
+        hub.showNsfw = true;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        tester.view.physicalSize = Size.zero;
+        await tester.pumpWidget(MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          darkTheme: buildCadenceDarkTheme(SessionMode.solo),
+          themeMode: mode,
+          home: Scaffold(
+            body: PluginHubPanel(pluginHub: hub, onPlayEpisode: (_, __) {}),
+          ),
+        ));
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        tester.view.physicalSize = const Size(10, 10);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        for (final size in const [
+          Size(390, 844),
+          Size(844, 390),
+          Size(768, 1024),
+          Size(1280, 800),
+        ]) {
+          tester.view.physicalSize = size;
+          await tester.pumpAndSettle();
+          if (size.width == 390) {
+            await tester
+                .tap(find.byKey(const ValueKey('plugin_tab_extensions')));
+            await tester.pumpAndSettle();
+            await tester
+                .tap(find.byKey(const ValueKey('store_nsfw_filter_adultOnly')));
+            await tester.pumpAndSettle();
+          }
+          expect(find.text('English'), findsOneWidget);
+          expect(find.text('18+'), findsOneWidget);
+          expect(find.text('小果源'), findsOneWidget);
+          expect(find.text('1 / 2'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        }
+        hub.showNsfw = false;
+        await tester.pump();
+        expect(find.text(source.name), findsNothing);
+        expect(find.text('共 1 个'), findsOneWidget);
+      });
+    }
+
+    testWidgets(
         'subscribing 260-entry Spec v2 repo fetches 0 scripts, renders virtually, hides NSFW by default, and filters locally without triggering remote search',
         (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
@@ -383,11 +555,45 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('5 / 261'), findsOneWidget);
       expect(find.text('成人限定漫画'), findsOneWidget);
-      expect(find.text('NSFW'), findsOneWidget);
+      expect(find.text('18+'), findsOneWidget);
+      expect(
+          find.byKey(const ValueKey(
+              'ext_badge_18plus_$_v2RepoUrl::kei.zh.nsfw_secret')),
+          findsOneWidget);
+      expect(find.text('显示 18+'), findsOneWidget);
+      expect(hub.showNsfw, isTrue);
+      final adultOnly =
+          find.byKey(const ValueKey('store_nsfw_filter_adultOnly'));
+      final safeOnly = find.byKey(const ValueKey('store_nsfw_filter_safeOnly'));
+      final all = find.byKey(const ValueKey('store_nsfw_filter_all'));
+      expect(tester.widget<ChoiceChip>(all).selected, isTrue);
+      await tester.tap(safeOnly);
+      await tester.pumpAndSettle();
+      expect(find.text('4 / 261'), findsOneWidget);
+      expect(find.text('成人限定漫画'), findsNothing);
+      await tester.tap(adultOnly);
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 261'), findsOneWidget);
+      expect(find.text('成人限定漫画'), findsOneWidget);
+      expect(find.text('漫画屋中文站'), findsNothing);
+      expect(find.text(PluginHubController.builtInDemoManifest.name),
+          findsNothing);
+      hub.showNsfw = false;
+      await tester.pump();
+      expect(adultOnly, findsNothing);
+      expect(safeOnly, findsNothing);
+      expect(all, findsNothing);
+      expect(find.text('4 / 259'), findsOneWidget);
+      hub.showNsfw = true;
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChoiceChip>(all).selected, isTrue);
+      expect(find.text('5 / 261'), findsOneWidget);
 
       // Toggle NSFW back OFF -> hidden NSFW immediately removed from list & denominator
       await tester.tap(find.byKey(const ValueKey('store_show_nsfw_toggle')));
       await tester.pumpAndSettle();
+      expect(hub.showNsfw, isFalse);
+      expect(all, findsNothing);
       expect(find.text('4 / 259'), findsOneWidget);
       expect(find.text('成人限定漫画'), findsNothing);
 

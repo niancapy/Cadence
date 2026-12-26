@@ -374,6 +374,9 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('常规漫源结果'), findsOneWidget);
         expect(find.text('成人漫源结果'), findsNothing);
+        final adultBadge = find
+            .byKey(const ValueKey('ext_badge_18plus_gs_$_repoUrl::adult_src'));
+        expect(adultBadge, findsNothing);
 
         // 2. Enable NSFW, re-search -> adult source appears; disable NSFW -> immediately vanishes
         hub.showNsfw = true;
@@ -384,10 +387,27 @@ void main() {
         await tester.testTextInput.receiveAction(TextInputAction.search);
         await tester.pumpAndSettle();
         expect(find.text('成人漫源结果'), findsOneWidget);
+        expect(adultBadge, findsOneWidget);
+        expect(find.text('18+'), findsOneWidget);
 
         hub.showNsfw = false;
         await tester.pumpAndSettle();
         expect(find.text('成人漫源结果'), findsNothing);
+        expect(adultBadge, findsNothing);
+
+        hub.showNsfw = true;
+        tokens.clear();
+        await tester.enterText(
+            find.byKey(const ValueKey('plugin_hub_search_input')), 'hang');
+        await tester.testTextInput.receiveAction(TextInputAction.search);
+        await tester.pump();
+        expect(tokens, hasLength(2));
+        expect(adultBadge, findsOneWidget);
+        hub.showNsfw = false;
+        expect(tokens.every((token) => token.isCancelled), isTrue);
+        await tester.pump();
+        expect(adultBadge, findsNothing);
+        expect(find.text('成人漫源'), findsNothing);
 
         // 3. Start hanging search -> dispose page -> CancelToken cancelled immediately
         tokens.clear();
@@ -409,7 +429,17 @@ void main() {
     testWidgets(
       'video detail fallback inherits coverTransform & coverHeaders on same origin and clears across origins',
       (tester) async {
-        final vidSrc = _plugin(id: 'vid_t', name: '测试影视源', type: 'video');
+        const vidSrc = PluginManifest(
+          id: 'vid_t',
+          name: '测试影视源',
+          type: 'video',
+          version: '1.0',
+          schemaVersion: 2,
+          repoUrl: _repoUrl,
+          lang: 'ja',
+          engine: 'guoapp',
+          nsfw: true,
+        );
         final transform = PluginImageTransform.fromJson({
           'type': 'stripMap',
           'axis': 'vertical',
@@ -418,6 +448,7 @@ void main() {
           ],
         });
         var detailCoverUrl = 'https://img.cadence.test/detail_same_origin.png';
+        var explicitCover = false;
 
         final hub = PluginHubController(
           onListCatalogPlugins: () async => [vidSrc],
@@ -438,6 +469,12 @@ void main() {
           onGetDetail: (plugin, mediaId) async => MediaDetail(
             title: '同源测试影片',
             cover: detailCoverUrl,
+            coverHeaders: explicitCover
+                ? const {'Referer': 'https://other-cdn.cadence.test/'}
+                : const {},
+            coverTransform: explicitCover ? transform : null,
+            year: '2024',
+            tags: const ['科幻'],
             desc: '简介',
             lines: const [
               PlayLine(
@@ -452,6 +489,7 @@ void main() {
         await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
 
         await tester.binding.setSurfaceSize(const Size(1000, 760));
+        hub.showNsfw = true;
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         await tester.pumpWidget(
@@ -467,6 +505,10 @@ void main() {
         await tester.pumpAndSettle();
 
         // 1. Same-origin detail cover -> inherits coverHeaders & coverTransform
+        expect(find.byKey(const ValueKey('ext_badge_lang_gs_$_repoUrl::vid_t')),
+            findsOneWidget);
+        expect(find.text('日本語'), findsOneWidget);
+        expect(find.text('18+'), findsOneWidget);
         await tester.tap(
           find.byKey(ValueKey('global_search_card_$_repoUrl::vid_t::v_same')),
         );
@@ -489,6 +531,33 @@ void main() {
             tester.widget<VideoDetailPage>(find.byType(VideoDetailPage));
         expect(crossDetail.item.coverHeaders, isEmpty);
         expect(crossDetail.item.coverTransform, isNull);
+
+        Navigator.of(tester.element(find.byType(VideoDetailPage))).pop();
+        await tester.pumpAndSettle();
+        explicitCover = true;
+        await tester.tap(find.byKey(
+            const ValueKey('global_search_card_$_repoUrl::vid_t::v_same')));
+        await tester.pumpAndSettle();
+        final item =
+            tester.widget<VideoDetailPage>(find.byType(VideoDetailPage)).item;
+        expect(
+            item.coverHeaders, {'Referer': 'https://other-cdn.cadence.test/'});
+        expect(item.coverTransform, transform);
+        expect(item.year, '2024');
+        expect(item.tags, ['科幻']);
+        expect(item.sourceLang, 'ja');
+        expect(item.sourceIsAdult, isTrue);
+        await tester.tap(find.byKey(const ValueKey('video_detail_source_btn')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('video_source_sheet_scroll')),
+            findsOneWidget);
+        hub.showNsfw = false;
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('video_source_sheet_scroll')),
+            findsNothing);
+        expect(find.byType(VideoDetailPage), findsNothing);
+        expect(find.text('测试影视源'), findsNothing);
+        expect(find.text('18+'), findsNothing);
       },
     );
   });
@@ -504,7 +573,8 @@ void main() {
         testWidgets(
           'renders cleanly with zero overflow (${brightness.name}, ${viewport.name})',
           (tester) async {
-            final src = _plugin(id: 'src_v', name: '漫源样本');
+            final src = _plugin(
+                id: 'src_v', name: '超长名称跨语言漫画源样本', lang: 'en', nsfw: true);
             final hub = PluginHubController(
               onListCatalogPlugins: () async => [src],
               onListInstalledPlugins: () async => [src],
@@ -518,6 +588,8 @@ void main() {
             );
             addTearDown(hub.dispose);
             await hub.loadSavedRepositories();
+            hub.showNsfw = true;
+            await hub.togglePluginPin(src);
 
             await tester.binding.setSurfaceSize(viewport.size);
             addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -531,6 +603,8 @@ void main() {
                   data: MediaQueryData(
                     size: viewport.size,
                     viewPadding: EdgeInsets.only(bottom: viewport.navPad),
+                    viewInsets: EdgeInsets.only(
+                        bottom: viewport.size.height == 390 ? 180 : 0),
                   ),
                   child: GlobalSearchPage(
                     pluginHub: hub,
@@ -542,6 +616,22 @@ void main() {
             );
             await tester.pumpAndSettle();
             expect(tester.takeException(), isNull);
+            expect(
+                find.byKey(
+                    const ValueKey('ext_badge_lang_gs_$_repoUrl::src_v')),
+                findsOneWidget);
+            expect(
+                find.byKey(
+                    const ValueKey('ext_badge_18plus_gs_$_repoUrl::src_v')),
+                findsOneWidget);
+            expect(find.text('English'), findsNWidgets(2));
+            if (viewport.size.height >= 760) {
+              expect(
+                  find.byKey(
+                      const ValueKey('ext_badge_lang_gs_::mock_vod_demo')),
+                  findsOneWidget);
+              expect(find.text('多语言'), findsNWidgets(2));
+            }
           },
         );
       }

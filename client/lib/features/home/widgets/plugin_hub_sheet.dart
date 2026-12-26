@@ -574,6 +574,12 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
               initialMode: ExtensionBrowseMode.latest,
             ),
           ),
+          onBrowseSearch: (p) => unawaited(
+            _openExtensionBrowse(
+              p,
+              initialMode: ExtensionBrowseMode.search,
+            ),
+          ),
           onStatusFeedback: _setStatusFeedback,
         ),
       ),
@@ -646,6 +652,12 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                         _openExtensionBrowse(
                           plugin,
                           initialMode: ExtensionBrowseMode.latest,
+                        ),
+                      ),
+                      onBrowseSearch: (plugin) => unawaited(
+                        _openExtensionBrowse(
+                          plugin,
+                          initialMode: ExtensionBrowseMode.search,
                         ),
                       ),
                       onOpenDetails: (plugin) => unawaited(
@@ -726,6 +738,12 @@ class _PluginHubPanelState extends State<PluginHubPanel> {
                   _openExtensionBrowse(
                     p,
                     initialMode: ExtensionBrowseMode.latest,
+                  ),
+                ),
+                onBrowseSearch: (p) => unawaited(
+                  _openExtensionBrowse(
+                    p,
+                    initialMode: ExtensionBrowseMode.search,
                   ),
                 ),
                 onStatusFeedback: _setStatusFeedback,
