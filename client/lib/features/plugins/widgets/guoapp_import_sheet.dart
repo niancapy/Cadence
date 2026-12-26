@@ -393,7 +393,6 @@ class GuoappModulePreviewCard extends StatelessWidget {
                       lang: manifest.lang,
                       isAdult: manifest.adult,
                       showNsfw: showNsfw,
-                      allowAdultPreview: true,
                       languageBadgeKey:
                           const ValueKey('guoapp_preview_lang_badge'),
                       adultBadgeKey:

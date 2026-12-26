@@ -769,6 +769,20 @@ class GuoappIsolateEngine {
         }
       }
 
+      PluginImageTransform? coverTransform;
+      if (cover.isNotEmpty) {
+        final rawTransform = item['coverTransform'];
+        if (rawTransform is Map) {
+          try {
+            coverTransform = PluginImageTransform.fromJson(
+              Map<String, dynamic>.from(rawTransform),
+            );
+          } on FormatException {
+            coverTransform = null;
+          }
+        }
+      }
+
       items.add(
         MediaSearchItem(
           mediaId: mediaId,
@@ -776,6 +790,7 @@ class GuoappIsolateEngine {
           cover: cover,
           remark: remark,
           coverHeaders: Map.unmodifiable(coverHeaders),
+          coverTransform: coverTransform,
         ),
       );
     }

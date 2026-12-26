@@ -114,6 +114,23 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       return PluginHubController.builtInDemoManifest;
     }
     final desc = widget.item.descriptor;
+    for (final p in hub.installedPlugins) {
+      if (p.id == desc.pluginId && p.repoUrl == desc.repoUrl) {
+        return p;
+      }
+    }
+    for (final p in hub.allPlugins) {
+      if (p.id == desc.pluginId && p.repoUrl == desc.repoUrl) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  PluginManifest? _resolveCatalogPlugin() {
+    final hub = widget.pluginHub;
+    if (hub == null || _isBuiltInVideo) return null;
+    final desc = widget.item.descriptor;
     for (final p in hub.allPlugins) {
       if (p.id == desc.pluginId && p.repoUrl == desc.repoUrl) {
         return p;
@@ -135,6 +152,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     }
     final plugin = _resolveSourcePlugin();
     if (plugin == null) return true;
+    final catalog = _resolveCatalogPlugin();
+    if (catalog != null &&
+        (!hub.isPluginEnabled(catalog) || !hub.isVisible(catalog))) {
+      return true;
+    }
     return !hub.isPluginInstalled(plugin) ||
         !hub.isPluginEnabled(plugin) ||
         !hub.isVisible(plugin);

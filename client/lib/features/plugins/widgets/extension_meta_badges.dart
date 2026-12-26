@@ -38,8 +38,8 @@ bool matchesExtensionNsfwFilter({
 /// Enforces:
 /// 1. Fixed ordering: Media Type -> Language -> `18+` -> Engine/Origin ->
 ///    `extraBadges` -> `trailingMeta`.
-/// 2. Dual safety gate for `18+`: never rendered when `isAdult && !showNsfw &&
-///    !allowAdultPreview`.
+/// 2. Strict dual gate for `18+`: rendered ONLY when `isAdult && showNsfw`
+///    across all 10 UI surfaces (never leaked when `showNsfw == false`).
 /// 3. Light/Dark Material 3 `ColorScheme` tokens (`errorContainer` /
 ///    `onErrorContainer` with subtle error outline for `18+`).
 /// 4. Zero-overflow layout via `Wrap` (default) or `FittedBox(scaleDown)`
@@ -222,8 +222,8 @@ class ExtensionMetaBadges extends StatelessWidget {
       );
     }
 
-    // 3. Mihon-style `18+` adult badge (strict dual-gated)
-    if (isAdult && (showNsfw || allowAdultPreview)) {
+    // 3. Mihon-style `18+` adult badge (strict dual-gated across all 10 surfaces)
+    if (isAdult && showNsfw) {
       final baseStyle = CadenceTypography.tabular(
         theme.textTheme.labelSmall ?? const TextStyle(),
       ).copyWith(

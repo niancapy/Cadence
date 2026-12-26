@@ -483,10 +483,12 @@ void main() {
         expect(find.text('小果 API v2'), findsOneWidget);
         expect(find.byKey(const ValueKey('guoapp_preview_hosts_list')), findsOneWidget);
         expect(find.text('nav.night.invalid'), findsOneWidget);
-        expect(find.byKey(const ValueKey('guoapp_preview_nsfw_badge')), findsOneWidget);
+        // Strict 10-surface dual gate: 18+ capsule stays hidden when showNsfw == false;
+        // only the blocked notice and disabled confirm button are shown.
+        expect(find.byKey(const ValueKey('guoapp_preview_nsfw_badge')), findsNothing);
         expect(find.byKey(const ValueKey('guoapp_preview_lang_badge')), findsOneWidget);
         expect(find.text('繁中'), findsOneWidget);
-        expect(find.text('18+'), findsOneWidget);
+        expect(find.text('18+'), findsNothing);
         expect(find.textContaining('显示 18+'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('guoapp_preview_dynamic_warning')),
@@ -513,9 +515,14 @@ void main() {
         expect(commitCalls, 0);
         expect(importedCalls, 0);
 
-        // Flip showNsfw to true -> block banner disappears & import succeeds.
+        // Flip showNsfw to true -> block banner disappears, 18+ capsule appears & import succeeds.
         await tester.pumpWidget(buildHarness(showNsfw: true));
         await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('guoapp_preview_nsfw_badge')),
+          findsOneWidget,
+        );
+        expect(find.text('18+'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('guoapp_preview_nsfw_blocked_banner')),
           findsNothing,
@@ -902,7 +909,7 @@ void main() {
                   body: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: GuoappImportPanel(
-                      showNsfw: false,
+                      showNsfw: true,
                       onPrepareZipUrl: (_) async => dynamicPreview,
                       onPreparePaste: ({
                         required manifestJson,

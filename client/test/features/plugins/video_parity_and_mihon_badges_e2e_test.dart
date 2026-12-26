@@ -541,6 +541,7 @@ void main() {
               'sourceLabel',
               'coverUrl',
               'savedAtMs',
+              'isAdult',
             },
           );
         }

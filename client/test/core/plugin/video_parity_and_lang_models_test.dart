@@ -703,7 +703,8 @@ async function getStream() { return { url: 'https://cdn.test/a.m3u8', format: 'h
         expect(x18, lessThan(xGuo));
         expect(xGuo, lessThan(xVer));
 
-        // 3. allowAdultPreview == true with custom Keys (Guoapp preview card)
+        // 3. Strict dual gate: even with allowAdultPreview=true, showNsfw=false
+        // NEVER renders the 18+ capsule (custom language badge key still renders).
         await tester.pumpWidget(
           MaterialApp(
             theme: buildCadenceLightTheme(SessionMode.solo),
@@ -722,14 +723,14 @@ async function getStream() { return { url: 'https://cdn.test/a.m3u8', format: 'h
         );
         expect(
           find.byKey(const ValueKey('guoapp_preview_nsfw_badge')),
-          findsOneWidget,
+          findsNothing,
         );
         expect(
           find.byKey(const ValueKey('guoapp_preview_lang_badge')),
           findsOneWidget,
         );
         expect(find.text('繁中'), findsOneWidget);
-        expect(find.text('18+'), findsOneWidget);
+        expect(find.text('18+'), findsNothing);
       },
     );
 

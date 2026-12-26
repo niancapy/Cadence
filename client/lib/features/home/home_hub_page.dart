@@ -629,6 +629,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
       _externalFavoriteVideos,
     );
     if (next.remove(key) == null) {
+      final catalogMatch = _findCatalogPlugin(desc.repoUrl, desc.pluginId);
+      final installedMatch = _findInstalledPlugin(desc.repoUrl, desc.pluginId);
+      final isAdultAtSave = item.sourceIsAdult ||
+          _isPluginManifestAdult(installedMatch) ||
+          _isPluginManifestAdult(catalogMatch);
       next[key] = _ExternalFavoriteVideo(
         repoUrl: desc.repoUrl,
         pluginId: desc.pluginId,
@@ -637,6 +642,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
         sourceLabel: item.sourceLabel.trim(),
         coverUrl: _ExternalFavoriteVideo.safePersistableCoverUrl(item.coverUrl),
         savedAtMs: DateTime.now().millisecondsSinceEpoch,
+        isAdult: isAdultAtSave,
       );
     }
     setState(() => _externalFavoriteVideos = next);
@@ -683,49 +689,95 @@ class _HomeHubPageState extends State<HomeHubPage> {
     return item.descriptor;
   }
 
-  bool _isVideoSourceEnabled(SharedMediaDescriptor descriptor) {
-    if (_isBuiltInVideoDescriptor(descriptor)) {
-      return _pluginHub
-          .isPluginEnabled(PluginHubController.builtInDemoManifest);
-    }
-    final match = _pluginHub.allPlugins
-        .where(
-          (p) =>
-              p.id == descriptor.pluginId && p.repoUrl == descriptor.repoUrl,
-        )
-        .firstOrNull;
-    if (match == null) return true;
-    return (match.schemaVersion != 2 || _pluginHub.isPluginInstalled(match)) &&
-        _pluginHub.isPluginEnabled(match) &&
-        _pluginHub.isVisible(match);
-  }
+  static bool _isPluginManifestAdult(PluginManifest? plugin) =>
+      plugin != null && (plugin.nsfw || plugin.contentWarning == 'nsfw');
 
-  PluginManifest? _resolveAuthorizedExternalVideoPlugin(
-    String repoUrl,
-    String pluginId,
-  ) {
+  PluginManifest? _findCatalogPlugin(String repoUrl, String pluginId) {
     for (final p in _pluginHub.allPlugins) {
       if (p.repoUrl == repoUrl && p.id == pluginId) {
-        if (!_pluginHub.isPluginInstalled(p) ||
-            !_pluginHub.isPluginEnabled(p) ||
-            !_pluginHub.isVisible(p)) {
-          return null;
-        }
         return p;
       }
     }
     return null;
   }
 
+  PluginManifest? _findInstalledPlugin(String repoUrl, String pluginId) {
+    final catalog = _findCatalogPlugin(repoUrl, pluginId);
+    if (catalog != null) {
+      final installed = _pluginHub.installedManifestFor(catalog);
+      if (installed != null) return installed;
+    }
+    for (final p in _pluginHub.installedPlugins) {
+      if (p.repoUrl == repoUrl && p.id == pluginId) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  bool _isVideoSourceEnabled(SharedMediaDescriptor descriptor) {
+    if (_isBuiltInVideoDescriptor(descriptor)) {
+      return _pluginHub
+          .isPluginEnabled(PluginHubController.builtInDemoManifest);
+    }
+    final catalog = _findCatalogPlugin(descriptor.repoUrl, descriptor.pluginId);
+    final installed =
+        _findInstalledPlugin(descriptor.repoUrl, descriptor.pluginId);
+    final effective = installed ?? catalog;
+    if (effective == null) return true;
+    if ((_isPluginManifestAdult(installed) || _isPluginManifestAdult(catalog)) &&
+        !_pluginHub.showNsfw) {
+      return false;
+    }
+    return (effective.schemaVersion != 2 ||
+            _pluginHub.isPluginInstalled(effective)) &&
+        _pluginHub.isPluginEnabled(effective) &&
+        _pluginHub.isVisible(effective) &&
+        (catalog == null || _pluginHub.isVisible(catalog));
+  }
+
+  ({PluginManifest plugin, bool isAdult})? _resolveAuthorizedExternalFavorite(
+    _ExternalFavoriteVideo fav,
+  ) {
+    final catalog = _findCatalogPlugin(fav.repoUrl, fav.pluginId);
+    final installed = _findInstalledPlugin(fav.repoUrl, fav.pluginId);
+    final effective = installed ?? catalog;
+    if (effective == null) return null;
+    if (!_pluginHub.isPluginInstalled(effective) ||
+        !_pluginHub.isPluginEnabled(effective)) {
+      return null;
+    }
+    if (catalog != null && !_pluginHub.isPluginEnabled(catalog)) {
+      return null;
+    }
+    final isAdult = fav.isAdult == true ||
+        _isPluginManifestAdult(installed) ||
+        _isPluginManifestAdult(catalog);
+    if (isAdult && !_pluginHub.showNsfw) {
+      return null;
+    }
+    if (!_pluginHub.isVisible(effective)) {
+      return null;
+    }
+    if (catalog != null && !_pluginHub.isVisible(catalog)) {
+      return null;
+    }
+    return (plugin: effective, isAdult: isAdult);
+  }
+
   List<SoloHistoryEntry> get _visibleRecentHistory {
     return _recentHistory.where((entry) {
       final desc = entry.descriptor;
       if (_isBuiltInVideoDescriptor(desc)) return true;
-      for (final p in _pluginHub.allPlugins) {
-        if (p.repoUrl == desc.repoUrl && p.id == desc.pluginId) {
-          return _pluginHub.isVisible(p);
-        }
+      final catalog = _findCatalogPlugin(desc.repoUrl, desc.pluginId);
+      final installed = _findInstalledPlugin(desc.repoUrl, desc.pluginId);
+      if ((_isPluginManifestAdult(installed) ||
+              _isPluginManifestAdult(catalog)) &&
+          !_pluginHub.showNsfw) {
+        return false;
       }
+      if (installed != null && !_pluginHub.isVisible(installed)) return false;
+      if (catalog != null && !_pluginHub.isVisible(catalog)) return false;
       return true;
     }).toList();
   }
@@ -733,9 +785,12 @@ class _HomeHubPageState extends State<HomeHubPage> {
   LocalCatalogItem _buildPluginVideoCatalogItem(
     PluginManifest plugin,
     MediaSearchItem item,
-    MediaDetail detail,
-  ) {
+    MediaDetail detail, {
+    bool forceAdult = false,
+  }) {
     final firstEp = detail.lines.first.episodes.first;
+    final installed = _findInstalledPlugin(plugin.repoUrl, plugin.id);
+    final catalog = _findCatalogPlugin(plugin.repoUrl, plugin.id);
     return LocalCatalogItem(
       descriptor: SharedMediaDescriptor(
         pluginId: plugin.id,
@@ -768,42 +823,72 @@ class _HomeHubPageState extends State<HomeHubPage> {
           ),
       lines: detail.lines,
       sourceLang: plugin.lang,
-      sourceIsAdult: plugin.nsfw || plugin.contentWarning == 'nsfw',
+      sourceIsAdult: forceAdult ||
+          _isPluginManifestAdult(plugin) ||
+          _isPluginManifestAdult(installed) ||
+          _isPluginManifestAdult(catalog),
     );
   }
 
   Future<void> _openPluginVideoDetail(
     PluginManifest plugin,
-    MediaSearchItem item,
-  ) async {
-    if (!_pluginHub.isPluginInstalled(plugin) ||
-        !_pluginHub.isPluginEnabled(plugin) ||
-        !_pluginHub.isVisible(plugin)) {
+    MediaSearchItem item, {
+    bool forceAdult = false,
+  }) async {
+    bool isStillAuthorized() {
+      final installed = _findInstalledPlugin(plugin.repoUrl, plugin.id);
+      final catalog = _findCatalogPlugin(plugin.repoUrl, plugin.id);
+      final effective = installed ?? plugin;
+      final isAdult = forceAdult ||
+          _isPluginManifestAdult(plugin) ||
+          _isPluginManifestAdult(installed) ||
+          _isPluginManifestAdult(catalog);
+      if (isAdult && !_pluginHub.showNsfw) return false;
+      if (!_pluginHub.isPluginInstalled(effective) ||
+          !_pluginHub.isPluginEnabled(effective) ||
+          !_pluginHub.isVisible(effective) ||
+          !_pluginHub.isVisible(plugin)) {
+        return false;
+      }
+      if (catalog != null &&
+          (!_pluginHub.isPluginEnabled(catalog) ||
+              !_pluginHub.isVisible(catalog))) {
+        return false;
+      }
+      return true;
+    }
+
+    if (!isStillAuthorized()) {
       return;
     }
     final startCatalogRev = _pluginHub.catalogRevision;
     final startVisibilityRev = _pluginHub.visibilityRevision;
+    final effectivePlugin =
+        _findInstalledPlugin(plugin.repoUrl, plugin.id) ?? plugin;
     try {
-      final detail = await _pluginHub.getDetail(plugin, item.mediaId);
+      final detail = await _pluginHub.getDetail(effectivePlugin, item.mediaId);
       if (!mounted ||
           startCatalogRev != _pluginHub.catalogRevision ||
           startVisibilityRev != _pluginHub.visibilityRevision ||
-          !_pluginHub.isPluginInstalled(plugin) ||
-          !_pluginHub.isPluginEnabled(plugin) ||
-          !_pluginHub.isVisible(plugin)) {
+          !isStillAuthorized()) {
         return;
       }
       if (detail.lines.isEmpty || detail.lines.first.episodes.isEmpty) {
         _showSnack('该影片暂无可播线路或剧集');
         return;
       }
-      final catalogItem = _buildPluginVideoCatalogItem(plugin, item, detail);
+      final catalogItem = _buildPluginVideoCatalogItem(
+        effectivePlugin,
+        item,
+        detail,
+        forceAdult: forceAdult,
+      );
       await _openVideoDetail(catalogItem);
     } on Object catch (e) {
       if (mounted &&
           startCatalogRev == _pluginHub.catalogRevision &&
           startVisibilityRev == _pluginHub.visibilityRevision &&
-          _pluginHub.isVisible(plugin)) {
+          isStillAuthorized()) {
         _showSnack('加载影片详情失败：${PluginHubController.formatPluginError(e)}');
       }
     }
@@ -3046,20 +3131,22 @@ class _HomeHubPageState extends State<HomeHubPage> {
           return v.descriptor.title.toLowerCase().contains(q);
         }).toList();
         final externalFavVideos =
-            <({_ExternalFavoriteVideo fav, PluginManifest plugin})>[];
+            <({_ExternalFavoriteVideo fav, PluginManifest plugin, bool isAdult})>[];
         for (final fav in _externalFavoriteVideos.values) {
-          final plugin = _resolveAuthorizedExternalVideoPlugin(
-            fav.repoUrl,
-            fav.pluginId,
-          );
-          if (plugin == null) continue;
+          final resolved = _resolveAuthorizedExternalFavorite(fav);
+          if (resolved == null) continue;
+          final plugin = resolved.plugin;
           if (q.isNotEmpty &&
               !fav.title.toLowerCase().contains(q) &&
               !plugin.name.toLowerCase().contains(q) &&
               !fav.sourceLabel.toLowerCase().contains(q)) {
             continue;
           }
-          externalFavVideos.add((fav: fav, plugin: plugin));
+          externalFavVideos.add((
+            fav: fav,
+            plugin: plugin,
+            isAdult: resolved.isAdult,
+          ));
         }
         final favComics = _comicHub.shelfComics.where((c) {
           if (q.isEmpty) return true;
@@ -3135,7 +3222,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
           int recentMs,
           int originalIndex,
           LocalCatalogItem? video,
-          ({_ExternalFavoriteVideo fav, PluginManifest plugin})? externalVideo,
+          ({_ExternalFavoriteVideo fav, PluginManifest plugin, bool isAdult})?
+              externalVideo,
           ComicShelfEntry? comic,
         })>[
           for (var i = 0; i < favVideos.length; i++)
@@ -3265,8 +3353,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                                     fav.repoUrl,
                                     fav.pluginId,
                                   );
-                                  final isAdult = plugin.nsfw ||
-                                      plugin.contentWarning == 'nsfw';
+                                  final isAdult = ext.isAdult;
                                   final showAdultTag =
                                       isAdult && _pluginHub.showNsfw;
                                   return MihonPosterCard(
@@ -3297,6 +3384,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                                           cover: fav.coverUrl,
                                           remark: '',
                                         ),
+                                        forceAdult: isAdult,
                                       ),
                                     ),
                                   );
@@ -3407,6 +3495,7 @@ class _ExternalFavoriteVideo {
   final String sourceLabel;
   final String coverUrl;
   final int savedAtMs;
+  final bool? isAdult;
 
   const _ExternalFavoriteVideo({
     required this.repoUrl,
@@ -3416,6 +3505,7 @@ class _ExternalFavoriteVideo {
     required this.sourceLabel,
     required this.coverUrl,
     required this.savedAtMs,
+    this.isAdult,
   });
 
   static String safePersistableCoverUrl(String raw) {
@@ -3440,6 +3530,7 @@ class _ExternalFavoriteVideo {
         'sourceLabel': sourceLabel,
         'coverUrl': safePersistableCoverUrl(coverUrl),
         'savedAtMs': savedAtMs,
+        if (isAdult != null) 'isAdult': isAdult,
       };
 
   static _ExternalFavoriteVideo? tryFromJson(Object? raw) {
@@ -3451,10 +3542,14 @@ class _ExternalFavoriteVideo {
     final sourceLabel = raw['sourceLabel'];
     final coverUrl = raw['coverUrl'];
     final savedAtMs = raw['savedAtMs'];
+    final rawIsAdult = raw['isAdult'];
     if (repoUrl is! String ||
         pluginId is! String ||
         mediaId is! String ||
         title is! String) {
+      return null;
+    }
+    if (rawIsAdult != null && rawIsAdult is! bool) {
       return null;
     }
     final cleanPluginId = pluginId.trim();
@@ -3471,6 +3566,7 @@ class _ExternalFavoriteVideo {
       sourceLabel: sourceLabel is String ? sourceLabel.trim() : '',
       coverUrl: coverUrl is String ? safePersistableCoverUrl(coverUrl) : '',
       savedAtMs: savedAtMs is int ? savedAtMs : 0,
+      isAdult: rawIsAdult as bool?,
     );
   }
 }

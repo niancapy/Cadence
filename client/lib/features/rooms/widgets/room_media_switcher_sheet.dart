@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import '../../../core/comic/comic_models.dart';
 import '../../../core/plugin/plugin_models.dart';
@@ -98,10 +99,14 @@ Future<void> showRoomMediaSwitcherSheet(
     builder: (sheetCtx) {
       final height = MediaQuery.sizeOf(sheetCtx).height;
       final keyboard = MediaQuery.viewInsetsOf(sheetCtx).bottom;
+      final availableHeight = math.max(0.0, height - keyboard);
+      final targetHeight = availableHeight < 320.0
+          ? availableHeight
+          : (height * 0.82).clamp(320.0, 680.0);
       return Padding(
         padding: EdgeInsets.only(bottom: keyboard),
         child: SizedBox(
-          height: (height * 0.82).clamp(320.0, 680.0),
+          height: targetHeight,
           child: sheet(sheetCtx),
         ),
       );
@@ -467,10 +472,15 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
     final comics = widget.comicHub;
 
     Widget buildBody() {
-      final keyboard = MediaQuery.viewInsetsOf(context).bottom;
-      final compact =
-          keyboard > 0 && MediaQuery.sizeOf(context).height - keyboard < 340;
-      return SafeArea(
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < 260 || constraints.maxHeight < 120) {
+            return const SizedBox.shrink();
+          }
+          final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+          final compact = keyboard > 0 &&
+              MediaQuery.sizeOf(context).height - keyboard < 340;
+          return SafeArea(
         top: false,
         bottom: !widget.isDialog,
         child: Column(
@@ -636,6 +646,8 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
             ),
           ],
         ),
+      );
+        },
       );
     }
 

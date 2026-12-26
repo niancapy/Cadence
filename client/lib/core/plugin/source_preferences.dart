@@ -61,6 +61,60 @@ class ExtensionLanguageCatalog {
     'ca': '加泰罗尼亚语',
     'mn': '蒙古语',
     'bn': '孟加拉语',
+    'sw': '斯瓦希里语',
+    'ta': '泰米尔语',
+    'is': '冰岛语',
+    'ur': '乌尔都语',
+    'af': '南非荷兰语',
+    'am': '阿姆哈拉语',
+    'az': '阿塞拜疆语',
+    'be': '白俄罗斯语',
+    'bs': '波斯尼亚语',
+    'cy': '威尔士语',
+    'eo': '世界语',
+    'et': '爱沙尼亚语',
+    'eu': '巴斯克语',
+    'ga': '爱尔兰语',
+    'gl': '加利西亚语',
+    'gu': '古吉拉特语',
+    'ha': '豪萨语',
+    'hy': '亚美尼亚语',
+    'ig': '伊博语',
+    'jv': '爪哇语',
+    'ka': '格鲁吉亚语',
+    'kk': '哈萨克语',
+    'km': '高棉语',
+    'kn': '卡纳达语',
+    'ku': '库尔德语',
+    'ky': '吉尔吉斯语',
+    'la': '拉丁语',
+    'lo': '老挝语',
+    'lt': '立陶宛语',
+    'lv': '拉脱维亚语',
+    'mk': '马其顿语',
+    'ml': '马拉雅拉姆语',
+    'mr': '马拉地语',
+    'mt': '马耳他语',
+    'ne': '尼泊尔语',
+    'nn': '挪威尼诺斯克语',
+    'or': '奥里亚语',
+    'pa': '旁遮普语',
+    'ps': '普什图语',
+    'si': '僧伽罗语',
+    'sl': '斯洛文尼亚语',
+    'so': '索马里语',
+    'sq': '阿尔巴尼亚语',
+    'su': '巽他语',
+    'te': '泰卢固语',
+    'tg': '塔吉克语',
+    'tk': '土库曼语',
+    'uz': '乌兹别克语',
+    'xh': '科萨语',
+    'yi': '意第绪语',
+    'yo': '约鲁巴语',
+    'zu': '祖鲁语',
+    'yue': '粤语',
+    'wuu': '吴语',
   };
 
   /// Normalizes BCP-47 tags for grouping/filtering (e.g. `zh-Hans` -> `zh-Hans`,
@@ -134,13 +188,15 @@ class ExtensionLanguageCatalog {
 
   /// Human-readable Chinese label (e.g. `zh-Hans` -> `简体中文`, `zh-Hant` -> `繁体中文`,
   /// `zh` -> `中文`, `all` -> `多语言`, `en` -> `英语`, `ja` -> `日语`, `ko` -> `韩语`).
+  /// Never exposes raw BCP-47 uppercase codes; falls back to `'其他语言'` while
+  /// [normalizeTag] preserves the exact filter key.
   static String displayName(String rawLang) {
     final normalized = normalizeTag(rawLang);
     final direct = _displayNames[normalized];
     if (direct != null) return direct;
     final broad = _displayNames[broadGroupKey(normalized)];
     if (broad != null) return broad;
-    return normalized.toUpperCase();
+    return '其他语言';
   }
 
   /// Short micro-badge text (e.g. `中文` / `简中` / `繁中` / `多语言` / `EN` / `JA` / `KO`).

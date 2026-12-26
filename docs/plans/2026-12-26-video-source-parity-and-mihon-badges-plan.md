@@ -94,13 +94,13 @@
 落位新文件 `client/lib/features/plugins/widgets/extension_meta_badges.dart`（Wave 1 Track A 交付，Wave 2/3 全员复用）：
 
 1. **统一固定信息顺序（零拥挤、层级清晰）**：
-   `[媒体类型: 漫画 / 影视]` → `[语言: 中文 / 简中 / 繁中 / 日本語 / English / 多语言]` → `[18+（仅当 showNsfw && isAdult，或导入预览 allowAdultPreview && isAdult）]` → `[可选引擎/来源微标: 小果源 / 内置 / 本地]` → `[可选尾部纯文本: 版本 vX.Y.Z / 仓库名 / 已停用]`。
+   `[媒体类型: 漫画 / 影视]` → `[语言: 中文 / 简中 / 繁中 / 日本語 / English / 多语言]` → `[18+（严格仅当 showNsfw && isAdult）]` → `[可选引擎/来源微标: 小果源 / 内置 / 本地]` → `[可选尾部纯文本: 版本 vX.Y.Z / 仓库名 / 已停用]`。
 2. **`18+` 徽标 Mihon 风格视觉 Token（亮/暗双主题高对比不刺眼）**：
    - 文本：固定 `'18+'`，外裹 `Semantics(label: '18+ 成人内容')`；
    - 字体：`theme.textTheme.labelSmall` + `CadenceTypography.tabular`，`fontSize: 10.5`，`fontWeight: FontWeight.w700`，`height: 1.2`，`letterSpacing: 0.2`；
    - 色彩：严格绑定当前主题 `colorScheme.errorContainer`（背景）+ `colorScheme.onErrorContainer`（前景），配 `Border.all(color: colorScheme.error.withValues(alpha: 0.35), width: 0.75)` 轻描边，亮暗主题自动适配且在 `errorContainer` 上拥有清晰视觉辨识度；
    - 形状与间距：`padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2)`，`borderRadius: BorderRadius.circular(6)`；
-   - 双重安全门控：组件强制要求传入 `required bool showNsfw`（可选 `bool allowAdultPreview = false` 仅允许 `GuoappModulePreviewCard` 导入前拦截预览态使用）；当 `isAdult && !showNsfw && !allowAdultPreview` 时绝不渲染 `18+` 徽标。
+   - 双重安全门控：组件强制要求传入 `required bool showNsfw`，全部 10 处展示位（含小果导入预览卡）均严格遵循 `isAdult && showNsfw`；当 `showNsfw == false` 时绝不渲染 `18+` 徽标（导入预览仅展示拦截提示并禁用确认按钮）。
 3. **4 视口与极窄屏零溢出策略**：
    - 常规列表/详情/预览卡：`ExtensionMetaBadges` 使用 `Wrap(spacing: 5, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center)` 自动自然折行，永不触发 `RenderFlex overflowed`；
    - 单行顶栏（`ExtensionBrowsePage` AppBar、`GlobalSearchPage` 源分组头、`LanguageFilterSheet` 单源行）：支持 `compact: true` 与 `singleLine: true` 模式，标题以 `Flexible` 截断 `ellipsis`，徽标组按 `mediaType` + `lang` + `18+` 紧凑横排（总宽 `< 128dp`），保证在 `320dp` / `390dp` 极窄屏与 `844×390` 横屏零溢出。
@@ -114,7 +114,7 @@
 | 4. 全局跨源搜索源分组头 | `GlobalSearchPage` | 名称 + 置顶图标 + 媒体类型 + 语言 + `18+` | `ext_badge_lang_gs_<scopeKey>` / `ext_badge_18plus_gs_<scopeKey>` |
 | 5. 单源浏览页顶栏 | `ExtensionBrowsePage` | 标题 + 紧凑 媒体类型 + 语言 + `18+` | `ext_badge_lang_browse` / `ext_badge_18plus_browse` |
 | 6. 语言筛选单源开关行 | `LanguageFilterSheet` | 名称 + 媒体类型 + `18+`；语言组副标题不再裸露 `$langKey` | `ext_badge_18plus_langsheet_<scopeKey>` |
-| 7. 小果导入预览卡 | `GuoappModulePreviewCard` | 媒体类型 + 语言 + `18+`（`allowAdultPreview: true`）+ `小果 API vN` + 版本 | 保留 `guoapp_preview_nsfw_badge`（兼容旧测试）+ 新增 `guoapp_preview_lang_badge` |
+| 7. 小果导入预览卡 | `GuoappModulePreviewCard` | 媒体类型 + 语言 + `18+`（严格受 `showNsfw` 门控，关闭时仅显示拦截说明）+ `小果 API vN` + 版本 | 保留 `guoapp_preview_nsfw_badge`（兼容旧测试）+ 新增 `guoapp_preview_lang_badge` |
 | 8. 首页外部视频搜索结果 | `SoloHeroSection` | `2:3` 封面缩略图 + 标题 + `ExtensionMetaBadges`（媒体类型 + 语言 + `18+`）+ 源名 | `ext_badge_lang_home_<scopeKey>` / `ext_badge_18plus_home_<scopeKey>` |
 | 9. 视频详情页（头部 + 来源抽屉） | `VideoDetailPage` | 头部及 `_showSourceSheet` 展示源名 + 语言 + `18+` 徽标（受 `showNsfw` 门控） | `video_detail_source_badges` |
 | 10. 房内媒体切换器视频结果 | `RoomMediaSwitcherSheet` | 标题 + 源名 + 紧凑语言 + `18+`（受 `pluginHub.showNsfw` 门控） | `ext_badge_18plus_switcher_<scopeKey>` |
