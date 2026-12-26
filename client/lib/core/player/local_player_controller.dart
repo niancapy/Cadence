@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 
@@ -65,11 +66,14 @@ class LocalPlayerController extends ChangeNotifier {
   Timer? _cooldown;
   bool _disposed = false;
   int _openId = 0;
+  CancelToken? _resolveToken;
   int _playbackCycle = 0;
   int get playbackCycle => _playbackCycle;
   Completer<void>? _waiting;
   double? _volumeBeforeComic;
   Future<void>? _suspension;
+  Future<void>? _stopping;
+  double? _volumeBeforeStop;
 
   /// Optional callback wired when a sync session (`DUO_PRIVATE` or `PARTY_ROOM`) is attached.
   void Function(bool isPlaying)? onUserPlayPause;
@@ -130,7 +134,7 @@ class LocalPlayerController extends ChangeNotifier {
 
     _playingSub = player.stream.playing.listen((playing) {
       // Native play() can emit true even with an empty playlist after stop().
-      if (_unloaded) {
+      if (_unloaded || (_suspended && playing)) {
         if (playing) unawaited(_runGuarded(player.pause));
         return;
       }
@@ -139,7 +143,9 @@ class LocalPlayerController extends ChangeNotifier {
         return;
       }
       _updateStall();
-      if (!inRemoteGuard && !isBuffering) onUserPlayPause?.call(playing);
+      if (!_suspended && !inRemoteGuard && !isBuffering) {
+        onUserPlayPause?.call(playing);
+      }
       if (isBuffering) notifyListeners();
       _persistLocalProgress();
     });
@@ -210,7 +216,7 @@ class LocalPlayerController extends ChangeNotifier {
       if (_disposed) return;
       // A failed GPU context leaves the video track disabled even after changing vo.
       await native.setProperty('vid', '1');
-      if (_disposed || openId != _openId || resumeMs == 0) return;
+      if (_disposed || _unloaded || openId != _openId || resumeMs == 0) return;
       // EGL failure resets a pending seek. Seeking before the new output is ready can skip to the next keyframe.
       final position = currentPositionMs == 0
           ? Duration(milliseconds: resumeMs)
@@ -237,6 +243,7 @@ class LocalPlayerController extends ChangeNotifier {
   bool get isPlaying => !_unloaded && player.state.playing;
 
   Future<bool> play({bool byUser = false}) async {
+    if (_suspended) return false;
     final authorization = _currentAuthorization;
     if (!currentStreamAuthorized) {
       if (authorization != null) await _unload();
@@ -252,8 +259,60 @@ class LocalPlayerController extends ChangeNotifier {
 
   Future<void> pauseByUser() async {
     cancelPendingRetry();
+    final id = _openId;
     await _runGuarded(player.pause);
-    onUserPlayPause?.call(false);
+    if (id == _openId) onUserPlayPause?.call(false);
+  }
+
+  Future<void> pauseForAppBackground() async {
+    if (_disposed) return;
+    cancelPendingRetry();
+    if (!isPlaying) return;
+    final boosted = temporarySpeed != null;
+    temporarySpeed = null;
+    unawaited(_persistLocalProgress());
+    await _runGuarded(() async {
+      await player.pause();
+      if (boosted && !_disposed && !_unloaded) await player.setRate(baseSpeed);
+    });
+  }
+
+  Future<void> stopPlayback({String reason = 'exit'}) {
+    if (_disposed) return Future.value();
+    if (!_opening && _unloaded && _volumeBeforeComic == null) {
+      return _stopping ?? Future.value();
+    }
+    unawaited(_persistLocalProgress());
+    cancelPendingOpen();
+    _outputSeek = null;
+    temporarySpeed = null;
+    _currentAuthorization?.changes.removeListener(_authorizationChanged);
+    _currentAuthorization = null;
+    _currentRepository = null;
+    currentMedia = null;
+    _unloaded = true;
+    _cooldown?.cancel();
+    _cooldown = null;
+    _updateStall();
+
+    final id = _openId;
+    _volumeBeforeStop ??= _volumeBeforeComic ?? player.state.volume;
+    _volumeBeforeComic = null;
+    _suspension = null;
+    return _stopping ??= _runGuarded(() async {
+      try {
+        await player.pause();
+        if (!_disposed) await player.setVolume(0);
+      } finally {
+        if (!_disposed) await player.stop();
+      }
+      if (!_disposed && id == _openId) await _restoreStoppedVolume(id);
+    }).whenComplete(() => _stopping = null);
+  }
+
+  Future<void> _restoreStoppedVolume(int id) async {
+    await player.setVolume(_volumeBeforeStop!);
+    if (id == _openId) _volumeBeforeStop = null;
   }
 
   /// Executes an operation driven by remote WebSocket signaling without firing local user callbacks.
@@ -294,7 +353,7 @@ class LocalPlayerController extends ChangeNotifier {
       await action();
     } finally {
       _remoteActions--;
-      if (_remoteActions == 0 && !_disposed) {
+      if (_remoteActions == 0 && !_disposed && !_unloaded) {
         _cooldown?.cancel();
         _cooldown = Timer(_guardCooldown, () => _cooldown = null);
       }
@@ -388,6 +447,8 @@ class LocalPlayerController extends ChangeNotifier {
   void _cancelOpen({bool takeOverRetry = false}) {
     _remoteRetryId = takeOverRetry ? _openId : null;
     _openId++;
+    _resolveToken?.cancel();
+    _resolveToken = null;
     _opening = _retrying = false;
     _finishWaiting();
   }
@@ -443,6 +504,7 @@ class LocalPlayerController extends ChangeNotifier {
       {required bool solo,
       PluginRepositoryService? repository,
       bool retry = false}) async {
+    if (_disposed) return;
     _cancelOpen();
     if (_prefetch?.matches(descriptor, repository) != true ||
         !hasPrefetchedNextEpisode) {
@@ -457,6 +519,15 @@ class LocalPlayerController extends ChangeNotifier {
     _opening = true;
     _retrying = retry;
     try {
+      // A new route can open while the previous route is still stopping mpv.
+      if (_stopping != null) {
+        await _stopping;
+        if (id != _openId) return;
+      }
+      if (_volumeBeforeStop != null) {
+        await _restoreStoppedVolume(id);
+        if (id != _openId) return;
+      }
       if (_volumeBeforeComic != null) {
         await restoreAfterCrossMedia();
         if (id != _openId) return;
@@ -480,7 +551,6 @@ class LocalPlayerController extends ChangeNotifier {
           currentStreamAuthorized;
       // Only the hub can resolve legacy coordinates with no repository URL.
       final sourceRepository = descriptor.repoUrl.isEmpty ? null : repository;
-      final resolve = sourceRepository?.resolve ?? resolveStream;
       await _configuration;
       if (id != _openId) return;
       if (!authorization.current) throw StateError('Video source changed');
@@ -492,8 +562,16 @@ class LocalPlayerController extends ChangeNotifier {
       }
       final cached = _prefetch?.source;
       clearPrefetch();
-      if (reuse && sourceRepository == null) await resolve(descriptor);
-      final source = reuse ? null : cached ?? await resolve(descriptor);
+      PlayStreamSource? source = reuse ? null : cached;
+      if (reuse ? sourceRepository == null : cached == null) {
+        final token = _resolveToken = CancelToken();
+        final resolved = await Future.any<PlayStreamSource?>([
+          sourceRepository?.resolve(descriptor, cancelToken: token) ??
+              resolveStream(descriptor),
+          token.whenCancel.then((_) => null),
+        ]);
+        if (!reuse) source = resolved;
+      }
       if (id != _openId) return;
       if (!authorization.current) throw StateError('Video source changed');
       final play = retry ? isPlaying : solo;
@@ -535,7 +613,7 @@ class LocalPlayerController extends ChangeNotifier {
         }
         await player.setRate(effectiveSpeed);
         if (!stillOpening()) return;
-        if (play) {
+        if (play && !_suspended) {
           await player.play();
         } else {
           await player.pause();
@@ -558,7 +636,10 @@ class LocalPlayerController extends ChangeNotifier {
             positionMs: repository == null ? null : descriptor.startPositionMs);
       }
     } finally {
-      if (id == _openId) _opening = _retrying = false;
+      if (id == _openId) {
+        _opening = _retrying = false;
+        _resolveToken = null;
+      }
       if (_currentAuthorization == authorization && _playbackCycle != id) {
         await _unload();
       }
@@ -598,13 +679,17 @@ class LocalPlayerController extends ChangeNotifier {
   }
 
   Future<void> seekTo(Duration target) {
+    if (_unloaded || _disposed) return Future.value();
     if (_outputSeek != null) _outputSeek = () => target;
     return player.seek(target);
   }
 
   Future<void> seekByUser(Duration target) async {
+    if (_unloaded || _disposed) return;
     cancelPendingRetry();
+    final id = _openId;
     await _runGuarded(() => seekTo(target));
+    if (id != _openId) return;
     onUserSeek?.call(target.inMilliseconds);
     await _persistLocalProgress(positionMs: target.inMilliseconds);
   }
@@ -654,7 +739,12 @@ class LocalPlayerController extends ChangeNotifier {
     _currentAuthorization = null;
     _disposed = true;
     cancelPendingOpen();
+    _unloaded = true;
     unawaited(_persistLocalProgress());
+    unawaited(player.stop().catchError((Object error) {
+      debugPrint(
+          'Cadence: stop during player disposal failed (${error.runtimeType})');
+    }));
     _cooldown?.cancel();
     _stallTimer?.cancel();
     for (final sub in _bufferSubscriptions) {

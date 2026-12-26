@@ -53,6 +53,12 @@ class FakePlayerStream implements PlayerStream {
 
 class FakePlayer implements Player {
   PlayerState _state;
+  int openCalls = 0;
+  int playCalls = 0;
+  int pauseCalls = 0;
+  int stopCalls = 0;
+  int seekCalls = 0;
+  final volumeChanges = <double>[];
   final FakePlayerStream _stream = FakePlayerStream();
 
   FakePlayer({
@@ -77,6 +83,7 @@ class FakePlayer implements Player {
 
   @override
   Future<void> open(Playable playable, {bool play = true}) async {
+    openCalls++;
     _state = _state.copyWith(
       playing: play,
       duration: _state.duration == Duration.zero
@@ -89,18 +96,28 @@ class FakePlayer implements Player {
 
   @override
   Future<void> play() async {
+    playCalls++;
     _state = _state.copyWith(playing: true);
     _stream.playingCtrl.add(true);
   }
 
   @override
   Future<void> pause() async {
+    pauseCalls++;
     _state = _state.copyWith(playing: false);
     _stream.playingCtrl.add(false);
   }
 
   @override
+  Future<void> stop() async {
+    stopCalls++;
+    _state = PlayerState(volume: _state.volume, rate: _state.rate);
+    _stream.playingCtrl.add(false);
+  }
+
+  @override
   Future<void> seek(Duration position) async {
+    seekCalls++;
     _state = _state.copyWith(position: position);
     _stream.positionCtrl.add(position);
   }
@@ -113,6 +130,7 @@ class FakePlayer implements Player {
 
   @override
   Future<void> setVolume(double volume) async {
+    volumeChanges.add(volume);
     _state = _state.copyWith(volume: volume);
     _stream.volumeCtrl.add(volume);
   }

@@ -284,6 +284,7 @@ class _WatchPageState extends State<WatchPage>
   String? _desiredInitialControlMode;
   bool _initialControlModeRequested = false;
   bool _awaitingHotPromoteSnapshot = false;
+  bool _exiting = false;
 
   VideoPreferencesController? get _videoPrefsController =>
       widget.videoPreferences ?? widget.localPlayer.videoPreferences;
@@ -336,6 +337,7 @@ class _WatchPageState extends State<WatchPage>
         child: Video(
           key: _videoKey,
           controller: _videoController!,
+          pauseUponEnteringBackgroundMode: false,
           controls: NoVideoControls,
           fit: _aspectMode.boxFit,
         ),
@@ -547,7 +549,9 @@ class _WatchPageState extends State<WatchPage>
   }
 
   void _maybePrefetchNextEpisode() {
-    if (!mounted || _emptyRoom || !_videoPrefs.preloadNextEpisode) return;
+    if (!mounted || _exiting || _emptyRoom || !_videoPrefs.preloadNextEpisode) {
+      return;
+    }
     final current = _activeMedia;
     if (current == null) return;
     final durationMs = _duration.inMilliseconds;
@@ -577,7 +581,7 @@ class _WatchPageState extends State<WatchPage>
   }
 
   Future<void> _retryCurrentStream() async {
-    if (_screenLocked || _retryingStream || _emptyRoom) return;
+    if (_exiting || _screenLocked || _retryingStream || _emptyRoom) return;
     setState(() => _retryingStream = true);
     try {
       await widget.localPlayer.retryCurrentStream(
@@ -597,7 +601,7 @@ class _WatchPageState extends State<WatchPage>
   }
 
   void _onPlaybackCompleted(bool completed) {
-    if (!completed || !mounted) return;
+    if (!completed || !mounted || _exiting) return;
     if (!_videoPrefs.autoPlayNextEpisode) return;
     final session = widget.syncSession;
     if (!session.isSolo && !session.canControlRoom) return;
@@ -727,8 +731,13 @@ class _WatchPageState extends State<WatchPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_exiting) return;
     widget.syncSession
         .notifyAppLifecycle(inBackground: state != AppLifecycleState.resumed);
+    if (state == AppLifecycleState.inactive) return;
+    final background = state != AppLifecycleState.resumed;
+    unawaited(widget.localPlayer.setBackgroundPrefetchSuspended(background));
+    if (background) unawaited(widget.localPlayer.pauseForAppBackground());
   }
 
   void _revealHud({bool autoHide = true}) {
@@ -755,9 +764,31 @@ class _WatchPageState extends State<WatchPage>
 
   @override
   void onPopInvokedWithResult(bool didPop, Object? result) {
-    if (!didPop && _fullscreenActiveOrPending) {
+    if (didPop) {
+      _exitPlayback('watch_pop');
+    } else if (_fullscreenActiveOrPending) {
       unawaited(_exitFullscreenIfActive());
     }
+  }
+
+  void _exitPlayback(String reason) {
+    // The outgoing route stays mounted while a new route can reuse the player.
+    if (_exiting) return;
+    _exiting = true;
+    final session = widget.syncSession;
+    if (session.comic.active || session.comic.promoting) return;
+    if (session.credentialsSaveError != null && reason == 'watch_pop') {
+      // Let the route owner retain the only reconnect credentials on save failure.
+      final credentials = session.activeCredentials;
+      scheduleMicrotask(() {
+        if (session.activeCredentials == credentials) {
+          session.detachToSoloMode(silent: true);
+        }
+      });
+    } else {
+      session.detachToSoloMode(silent: true);
+    }
+    unawaited(widget.localPlayer.stopPlayback(reason: reason));
   }
 
   @override
@@ -976,7 +1007,7 @@ class _WatchPageState extends State<WatchPage>
   }
 
   Future<void> _togglePlayPause() async {
-    if (_emptyRoom) return;
+    if (_exiting || _emptyRoom) return;
     final player = widget.localPlayer;
     HapticFeedback.selectionClick();
     if (_isPlaying) {
@@ -1271,6 +1302,7 @@ class _WatchPageState extends State<WatchPage>
     SharedMediaDescriptor descriptor, {
     bool retry = false,
   }) async {
+    if (!mounted || _exiting) return;
     final session = widget.syncSession;
     if (retry && session.mediaError != null) {
       session.resyncToRoom();
@@ -1363,7 +1395,7 @@ class _WatchPageState extends State<WatchPage>
         maxMembers: maxMembers,
         controlMode: partyControlMode,
       ).onError<SpaceSaveException>((error, _) => error.credentials);
-      if (!mounted) return;
+      if (!mounted || _exiting) return;
       _desiredInitialControlMode = partyControlMode;
       _initialControlModeRequested = false;
       _awaitingHotPromoteSnapshot = true;
@@ -1648,6 +1680,8 @@ class _WatchPageState extends State<WatchPage>
   @override
   void dispose() {
     _route?.unregisterPopEntry(this);
+    widget.syncSession.removeListener(_onSessionChanged);
+    _exitPlayback('watch_dispose');
     canPopNotifier.dispose();
     if (_isLongPressBoosting) {
       unawaited(widget.localPlayer.clearTemporarySpeed());
@@ -1655,13 +1689,7 @@ class _WatchPageState extends State<WatchPage>
     if (_fullscreenAdapter.isFullscreen) {
       unawaited(_fullscreenAdapter.exitFullscreen());
     }
-    if (_localResolve.isLoading && widget.syncSession.isSolo) {
-      widget.localPlayer.cancelPendingOpen();
-    }
-    if (_retryingStream) widget.localPlayer.cancelPendingRetry();
-    widget.localPlayer.clearPrefetch();
     WidgetsBinding.instance.removeObserver(this);
-    widget.syncSession.removeListener(_onSessionChanged);
     _videoPrefsController?.removeListener(_onVideoPreferencesChanged);
     _bubbleFocusNode.removeListener(_onBubbleFocusChanged);
     _whisperFocusNode.removeListener(_onBubbleFocusChanged);

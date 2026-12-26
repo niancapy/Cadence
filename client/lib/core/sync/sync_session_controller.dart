@@ -353,12 +353,16 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   /// Gracefully leaves the room and falls back to Solo Mode WITHOUT interrupting local video playback!
-  void detachToSoloMode() {
+  void detachToSoloMode({bool silent = false}) {
     if (isSolo) return;
     _teardownWsOnly();
     mode = SessionMode.solo;
     activeCredentials = null;
-    _setNotice('已退出同步房间，继续单人本地播放');
+    if (silent) {
+      notifyListeners();
+    } else {
+      _setNotice('已退出同步房间，继续单人本地播放');
+    }
   }
 
   Future<void> switchToVideo(SharedMediaDescriptor descriptor) =>
@@ -996,13 +1000,19 @@ class SyncSessionController extends ChangeNotifier {
     final waitMs = (targetServerTs - clock.estimatedServerNowMs).clamp(0, 3000);
     _scheduledPlayTimer = Timer(Duration(milliseconds: waitMs), () async {
       if (generation != _generation || isDetached) return;
+      if (comic._background) {
+        // The original start expired off-screen. Rejoin this barrier on resume.
+        _pendingVideoStart = (media: _roomMedia!, seq: _videoSeq);
+        _lastPlayAtSeq = null;
+        return;
+      }
       if (!localPlayer.currentStreamAuthorized) {
         _reportMediaFailure(_roomMedia!, StateError('Video source changed'));
         return;
       }
       _finishScheduledStart();
       await localPlayer.runRemoteAction(() async {
-        await localPlayer.player.seek(Duration(milliseconds: posMs));
+        await localPlayer.seekTo(Duration(milliseconds: posMs));
         if (generation != _generation) return;
         await localPlayer.player.setRate(localPlayer.effectiveSpeed);
         if (generation != _generation) return;
@@ -1012,6 +1022,7 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   Future<void> _playAuthorized() async {
+    if (comic._background) return;
     final generation = _generation;
     if (!await localPlayer.play() && generation == _generation && !isDetached) {
       _reportMediaFailure(_roomMedia!, StateError('Video source changed'));
