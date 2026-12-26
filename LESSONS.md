@@ -124,6 +124,15 @@
 
 ## 已固化的 P0 回归（移出活跃清单）
 
+### 视频源转换要从多仓输入验证到冷房播放
+- **证据**：`ad97526` 的产物校验放行了含私网请求模板的脚本，冷房播放也能绕过详情过滤。首轮审阅发现 2 项 P0、5 项 P1 和 2 项 P2，`dfa4487` 修复并补齐回归。
+- **公网地址**：[drpy2 与 player_aaaa](tools/vod-converter/test/drpy2.test.mjs) 在编译和运行时对请求、播放直链与封面统一使用 `isPublicHttpUrl`。页面请求填参后复核同源，GET 和 POST 均禁重定向。封面与直链可用公网 CDN。`verifyVideoPlugin` 同步校验内嵌模板，阻断旧脚本和被篡改脚本的私网 SSRF。
+- **内容可见性**：实网 `mixed` 站的写真热舞、两性课堂、擦边短剧会藏在分类、标题、`vod_content`、线路或剧集名中。[列表和详情](tools/vod-converter/test/maccms-type4.test.mjs)逐层过滤并保留原始剧集坐标。冷房直调 `getStream` 时重取详情，核对剧集属于当前可见列表。
+- **XML 边界**：MacCMS 解析器线性扫描，完整消费注释与处理指令（PI）的起始符后再找结束符，拒绝重叠分隔符。引号内的 `>` 属于属性值，属性随元素入栈，拒绝重复属性，避免正则回溯和子标签覆盖父线路。
+- **探活一致性**：[探活器](tools/vod-converter/test/cli-and-e2e.test.mjs)要支持 `cadence.http.post`，`cadence-plugin-check.mjs` 要区分 `>` 子代与空格后代选择器。用[客户端 QuickJS 回环](client/test/e2e_vod_converter_quickjs_test.dart)复核声明式源，避免工具能力缺口导致误淘汰。
+- **多仓去重**：递归展开后按规范化主机与路径合并候选，忽略协议、尾斜杠、`ac=list` 和 `from` 变体。实网每台主机只收首个探活通过的接口。独立编译也要剔除鉴权头，真实配置和产物放在主仓外，主仓只保留脱敏夹具。
+- **计数**：Seen 1× (2026-12-26) | 状态：已固化（`dfa4487`）
+
 ### 异步激活与本地导入路径在每个 await 落盘前必须原子复核 NSFW 可见性并回滚已写缓存
 - **证据**：`1a5cbec` 的[仓库服务](client/lib/core/plugin/plugin_repository_service.dart)中，`_activate` 在 `_saveRegistry()` 与写入脚本缓存之间、以及 `importLocalGuoappModule` 在写入 `localScriptKey` 与写入 `localMetaKey` 之间存在 `await` 竞态窗口，并发切换 `showNsfw: true -> false` 后仍会把成人源残留在缓存或注册表中（`76539f0` 修复）。
 - **做法**：`_activate` 与 `importLocalGuoappModule` 在每一次 `await` 返回后、每个写盘步骤前均重新核验当前 `showNsfw` 与 `visibilityRevision`（含 `true -> false -> true` 代次跳变），校验失败立即回滚已写入的脚本/缓存键且不提交元数据。在[小果首轮回归](client/test/core/plugin/guoapp_review_r1_regressions_test.dart)的 `P0-1` 注入存储写钩子验证零残留。

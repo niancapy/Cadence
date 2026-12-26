@@ -43,6 +43,8 @@ https://raw.githubusercontent.com/niancapy/cadence-extensions/main/index.v2.json
 
 **原生兼容 `Xanerix/guoapp` 影视源（`api: 1` / `api: 2`）**：无需新增第三方依赖或改动服务端，在「扩展 → 仓库管理 / 导入小果影视源」中支持四入口直导——HTTPS `index.json`（`format: 1`）懒安装仓库（双文件 SHA-256 校验）、HTTPS `.zip` 模块包直导（纯 Dart ZIP 解析与 SSRF 防护）、桌面端本机 `.zip` 路径导入，以及粘贴 `manifest.json` + `main.js`。未修改的同步 CommonJS 影视源运行于独立 QuickJS Worker Isolate，通过 256-bit 随机口令回环 RPC、域名白名单与播放直链公网校验接入发现与共看房间，详见 [Spec v2.2 第六节](docs/architecture/subsystems/extension-spec-v2.md)。
 
+[通用视频源转换器](tools/vod-converter/README.md) 可从 TVBox 多仓配置中提取 MacCMS、Type 4 和声明式 drpy2 点播源，生成 Spec v2.2 视频插件。用 `--probe-live` 按主机去重并验证播放直链，用 `--merge-into` 将视频插件追加到已有扩展仓并生成独立的 `video-index.v2.json`。
+
 [Keiyoushi 通用转换器 v1.2](tools/keiyoushi-converter/README.md) 支持主题转换、静态提取 Kotlin 请求和混合解析 HTML 与 JSON。本批 1,243 个源中，[38 个中文站点模板](tools/keiyoushi-converter/engines/zh-templates/index.mjs)生成 39 个源，其中咕咚漫画（`kutoon`）分别提供简体和繁体入口。
 
 在仓库根目录用 Node.js 26 和 Git 运行。第一条命令下载上游索引和源码，在工作树外的新目录生成仓库。已有产物可直接运行第二条命令复核。
