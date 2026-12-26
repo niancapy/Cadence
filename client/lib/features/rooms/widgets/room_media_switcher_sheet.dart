@@ -5,11 +5,13 @@ import '../../../core/comic/comic_models.dart';
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/protocol/ws_models.dart';
 import '../../../core/sync/sync_session_controller.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../comic/comic_hub_controller.dart';
 import '../../comic/comic_library.dart';
 import '../../comic/comic_ui_models.dart';
+import '../../home/widgets/space_cards.dart' show isCadenceDialogViewport;
 import '../../plugins/plugin_hub_controller.dart';
 import '../../plugins/widgets/extension_meta_badges.dart';
 
@@ -42,8 +44,7 @@ Future<void> showRoomMediaSwitcherSheet(
   ComicHubController? comicHub,
   void Function(SharedMediaDescriptor, List<PlayLine>)? onVideoSelected,
 }) async {
-  final size = MediaQuery.sizeOf(context);
-  final isWide = size.width >= 680 && size.height >= 500;
+  final isWide = isCadenceDialogViewport(context);
   final credentials = session.activeCredentials;
   Widget sheet(BuildContext modalContext) => AnimatedBuilder(
         animation: session,
@@ -75,7 +76,7 @@ Future<void> showRoomMediaSwitcherSheet(
       builder: (dialogCtx) => Dialog(
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(context.cadence.radiusSheet),
         ),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 580, maxHeight: 640),
@@ -92,8 +93,9 @@ Future<void> showRoomMediaSwitcherSheet(
     useSafeArea: true,
     showDragHandle: false,
     clipBehavior: Clip.antiAlias,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(
+          top: Radius.circular(context.cadence.radiusSheet)),
     ),
     builder: (sheetCtx) {
       final height = MediaQuery.sizeOf(sheetCtx).height;
@@ -105,7 +107,7 @@ Future<void> showRoomMediaSwitcherSheet(
       return Padding(
         padding: EdgeInsets.only(bottom: keyboard),
         child: SizedBox(
-          height: targetHeight,
+          height: math.min(targetHeight, availableHeight),
           child: sheet(sheetCtx),
         ),
       );
@@ -420,203 +422,147 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final extraBottom =
-        widget.isDialog ? 0.0 : cadenceExtraBottomClearance(context);
-
+    final colors = Theme.of(context).colorScheme;
     final comics = widget.comicHub;
+    final extraBottom = widget.isDialog
+        ? 0.0
+        : cadenceExtraBottomClearance(context, includeKeyboard: false);
 
-    Widget buildBody() {
-      return LayoutBuilder(
+    return Material(
+      color: colors.surface,
+      child: LayoutBuilder(
         builder: (context, constraints) {
           if (constraints.maxWidth < 260 || constraints.maxHeight < 120) {
             return const SizedBox.shrink();
           }
-          final keyboard = MediaQuery.viewInsetsOf(context).bottom;
-          final compact = keyboard > 0 &&
-              MediaQuery.sizeOf(context).height - keyboard < 340;
+          final height = constraints.maxHeight -
+              (widget.isDialog ? 0 : MediaQuery.paddingOf(context).bottom);
+          final compact = height < 240 ||
+              (MediaQuery.viewInsetsOf(context).bottom > 0 && height < 340);
+          Widget results() => _selectedKind == RoomMediaKind.video
+              ? _buildVideoTab(context, extraBottom)
+              : _buildComicTab(context, extraBottom);
+
           return SafeArea(
-        top: false,
-        bottom: !widget.isDialog,
-        child: Column(
-          key: const ValueKey('room_media_switcher_sheet'),
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (!compact) ...[
-              if (!widget.isDialog)
-                Center(
-                  child: Container(
-                    margin: const EdgeInsets.only(top: 10),
-                    width: 34,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: colorScheme.outlineVariant,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                  ),
-                ),
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  widget.isDialog ? 16 : 10,
-                  8,
-                  8,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        '切换房间内容',
-                        style: theme.textTheme.titleMedium,
-                      ),
-                    ),
-                    if (widget.onClose != null)
-                      IconButton(
-                        key: const ValueKey('room_media_switcher_close_btn'),
-                        tooltip: '关闭',
-                        constraints: const BoxConstraints(
-                          minWidth: 48,
-                          minHeight: 48,
-                        ),
-                        onPressed: widget.onClose,
-                        icon: const Icon(Icons.close_rounded, size: 20),
-                      ),
-                  ],
-                ),
-              ),
-              if (!widget.canControl)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-                  child: Container(
-                    key: const ValueKey('room_media_switcher_readonly_notice'),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: colorScheme.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.shield_outlined,
-                          size: 16,
-                          color: colorScheme.primary,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            widget.controllerName != null &&
-                                    widget.controllerName!.trim().isNotEmpty
-                                ? '当前为主持人模式，由 ${widget.controllerName} 控制切换内容'
-                                : '当前为主持人模式，仅房主或主持人可切换房间内容',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: colorScheme.onSurfaceVariant,
-                            ),
+            top: false,
+            bottom: !widget.isDialog,
+            child: Column(
+              key: const ValueKey('room_media_switcher_sheet'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (!compact) ...[
+                  AppleSheetHeader(
+                    title: '切换房间内容',
+                    showGrabber: !widget.isDialog,
+                    trailing: widget.onClose == null
+                        ? null
+                        : IconButton(
+                            key:
+                                const ValueKey('room_media_switcher_close_btn'),
+                            tooltip: '关闭',
+                            onPressed: widget.onClose,
+                            icon: const Icon(Icons.cancel_rounded),
+                            color: colors.onSurfaceVariant,
                           ),
-                        ),
-                      ],
+                  ),
+                  if (!widget.canControl)
+                    Padding(
+                      key:
+                          const ValueKey('room_media_switcher_readonly_notice'),
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                      child: Text(
+                        widget.controllerName?.trim().isNotEmpty == true
+                            ? '当前为主持人模式，由 ${widget.controllerName} 控制切换内容'
+                            : '当前为主持人模式，仅房主或主持人可切换房间内容',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                      ),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    child: AppleSlidingSegmentedControl<RoomMediaKind>(
+                      key: const ValueKey('room_media_switcher_segmented'),
+                      expand: true,
+                      groupValue: _selectedKind,
+                      onValueChanged: _switchKind,
+                      children: {
+                        for (final kind in RoomMediaKind.availableKinds)
+                          kind: Text(
+                            kind.label,
+                            key: ValueKey('room_media_tab_${kind.name}'),
+                          ),
+                      },
                     ),
                   ),
-                ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
-                child: SegmentedButton<RoomMediaKind>(
-                  key: const ValueKey('room_media_switcher_segmented'),
-                  showSelectedIcon: false,
-                  style: const ButtonStyle(
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  segments: [
-                    for (final kind in RoomMediaKind.availableKinds)
-                      ButtonSegment<RoomMediaKind>(
-                        value: kind,
-                        icon: Icon(kind.icon, size: 16),
-                        label: Text(
-                          kind.label,
-                          key: ValueKey('room_media_tab_${kind.name}'),
+                ],
+                Padding(
+                  key: const ValueKey('room_media_search_row'),
+                  padding: const EdgeInsets.fromLTRB(16, 6, 8, 6),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: AppleSearchField(
+                          fieldKey: const ValueKey(
+                              'room_media_switcher_search_input'),
+                          controller: _searchCtrl,
+                          focusNode: _searchFocusNode,
+                          hintText: _selectedKind == RoomMediaKind.video
+                              ? '搜索影片名称…'
+                              : '搜索漫画或选择书架漫画…',
+                          onSubmitted: _submitSearch,
+                          onChanged: (value) {
+                            if (value.trim().isEmpty) {
+                              unawaited(_submitSearch(''));
+                            }
+                          },
                         ),
                       ),
-                  ],
-                  selected: {_selectedKind},
-                  onSelectionChanged: (sel) => _switchKind(sel.first),
-                ),
-              ),
-            ],
-            Padding(
-              key: const ValueKey('room_media_search_row'),
-              padding: EdgeInsets.fromLTRB(20, compact ? 8 : 0, 20, 10),
-              child: TextField(
-                key: const ValueKey('room_media_switcher_search_input'),
-                controller: _searchCtrl,
-                focusNode: _searchFocusNode,
-                textInputAction: TextInputAction.search,
-                onSubmitted: _submitSearch,
-                onChanged: (value) {
-                  if (value.trim().isEmpty) {
-                    unawaited(_submitSearch(''));
-                  }
-                },
-                decoration: InputDecoration(
-                  isDense: true,
-                  filled: true,
-                  fillColor: colorScheme.surfaceContainerLow,
-                  hintText: _selectedKind == RoomMediaKind.video
-                      ? '搜索影片名称…'
-                      : '搜索漫画或选择书架漫画…',
-                  prefixIcon: const Icon(Icons.search_rounded, size: 19),
-                  suffixIcon: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (_searchCtrl.text.isNotEmpty)
-                        IconButton(
-                          tooltip: '清空',
-                          onPressed: () {
-                            _searchCtrl.clear();
-                            unawaited(_submitSearch(''));
-                          },
-                          icon: const Icon(Icons.close_rounded, size: 17),
-                        ),
                       IconButton(
                         key: const ValueKey('room_media_switcher_search_btn'),
                         tooltip: '搜索',
+                        color: colors.primary,
                         onPressed: () => unawaited(_submitSearch()),
-                        icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+                        icon: const Icon(Icons.arrow_circle_right_rounded),
                       ),
                     ],
                   ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide.none,
-                  ),
                 ),
-              ),
+                const AppleHairlineDivider(),
+                Expanded(
+                  child: comics == null
+                      ? results()
+                      : AnimatedBuilder(
+                          animation: comics,
+                          builder: (context, _) => results(),
+                        ),
+                ),
+              ],
             ),
-            const Divider(height: 1),
-            Expanded(
-              child: _selectedKind == RoomMediaKind.video
-                  ? _buildVideoTab(context, extraBottom)
-                  : _buildComicTab(context, extraBottom),
-            ),
-          ],
-        ),
-      );
+          );
         },
-      );
-    }
-
-    if (comics == null) {
-      return Material(color: colorScheme.surface, child: buildBody());
-    }
-    return Material(
-      color: colorScheme.surface,
-      child: AnimatedBuilder(
-        animation: comics,
-        builder: (context, _) => buildBody(),
       ),
     );
+  }
+
+  // Keep long episode and chapter lists lazy inside the surrounding ListView.
+  Iterable<Widget> _groupedRows(List<Widget> rows) sync* {
+    for (final (index, row) in rows.indexed) {
+      final position = rows.length == 1
+          ? AppleGroupedTilePosition.single
+          : index == 0
+              ? AppleGroupedTilePosition.first
+              : index == rows.length - 1
+                  ? AppleGroupedTilePosition.last
+                  : AppleGroupedTilePosition.middle;
+      yield AppleGroupedSliverTile(
+        position: position,
+        dividerIndent: 48,
+        child: row,
+      );
+    }
   }
 
   Widget _buildVideoTab(BuildContext context, double extraBottom) {
@@ -632,7 +578,7 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
           selected.lines.isEmpty ? null : selected.lines[safeLineIdx];
 
       return ListView(
-        padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + extraBottom),
+        padding: EdgeInsets.fromLTRB(16, 12, 16, 20 + extraBottom),
         children: [
           Row(
             children: [
@@ -722,51 +668,50 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
               const SizedBox(height: 12),
             ],
             if (activeLine != null)
-              for (final ep in activeLine.episodes)
-                ListTile(
-                  key: ValueKey(
-                    'switcher_video_ep_${selected.mediaId}_$safeLineIdx'
-                    '_${ep.epId}',
-                  ),
-                  enabled: widget.canControl,
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  leading: const Icon(Icons.play_circle_outline_rounded),
-                  title: Text(
-                    ep.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: widget.canControl
-                      ? const Icon(Icons.chevron_right_rounded, size: 18)
-                      : null,
-                  onTap: widget.canControl
-                      ? () {
-                          if (!mounted ||
-                              selected != _selectedVideo ||
-                              !_videoEnabled(
-                                  selected.repoUrl, selected.pluginId)) {
-                            return;
+              ..._groupedRows([
+                for (final ep in activeLine.episodes)
+                  ListTile(
+                    key: ValueKey(
+                      'switcher_video_ep_${selected.mediaId}_$safeLineIdx'
+                      '_${ep.epId}',
+                    ),
+                    enabled: widget.canControl,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                    leading: const Icon(Icons.play_circle_outline_rounded),
+                    title: Text(
+                      ep.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: widget.canControl
+                        ? const Icon(Icons.chevron_right_rounded, size: 18)
+                        : null,
+                    onTap: widget.canControl
+                        ? () {
+                            if (!mounted ||
+                                selected != _selectedVideo ||
+                                !_videoEnabled(
+                                    selected.repoUrl, selected.pluginId)) {
+                              return;
+                            }
+                            final descriptor = SharedMediaDescriptor(
+                              pluginId: selected.pluginId,
+                              repoUrl: selected.repoUrl,
+                              mediaId: selected.mediaId,
+                              lineIndex: safeLineIdx,
+                              epId: ep.epId,
+                              title: selected.title,
+                              episodeTitle: ep.title,
+                              startPositionMs: 0,
+                            );
+                            widget.onSelectVideo?.call(
+                              descriptor,
+                              selected.lines,
+                            );
                           }
-                          final descriptor = SharedMediaDescriptor(
-                            pluginId: selected.pluginId,
-                            repoUrl: selected.repoUrl,
-                            mediaId: selected.mediaId,
-                            lineIndex: safeLineIdx,
-                            epId: ep.epId,
-                            title: selected.title,
-                            episodeTitle: ep.title,
-                            startPositionMs: 0,
-                          );
-                          widget.onSelectVideo?.call(
-                            descriptor,
-                            selected.lines,
-                          );
-                        }
-                      : null,
-                ),
+                        : null,
+                  ),
+              ]),
           ],
         ],
       );
@@ -775,7 +720,7 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
     final query = _searchCtrl.text.trim();
 
     return ListView(
-      padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + extraBottom),
+      padding: EdgeInsets.fromLTRB(16, 12, 16, 20 + extraBottom),
       children: [
         if (_videoSearchError != null) ...[
           Container(
@@ -801,71 +746,63 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
         if (_videoHits.isNotEmpty) ...[
           Text('扩展搜索结果', style: theme.textTheme.labelMedium),
           const SizedBox(height: 6),
-          for (final hit in _videoHits.where(
-            (h) => _videoEnabled(h.plugin.repoUrl, h.plugin.id),
-          ))
-            Builder(
-              builder: (context) {
-                final scopeKey = PluginHubController.pluginKey(
-                  hit.plugin.repoUrl,
-                  hit.plugin.id,
-                );
-                final metaText = [
-                  hit.plugin.name,
-                  if (hit.item.remark.isNotEmpty) hit.item.remark,
-                ].join(' · ');
-                return ListTile(
-                  key: ValueKey(
-                    'switcher_video_${hit.plugin.repoUrl}_${hit.plugin.id}_${hit.item.mediaId}',
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  leading: const Icon(Icons.movie_outlined),
-                  title: Text(
-                    hit.item.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: ExtensionMetaBadges.fromManifest(
-                      hit.plugin,
-                      showNsfw: widget.pluginHub?.showNsfw ?? false,
-                      isAdultOverride:
-                          widget.pluginHub?.isEffectivelyAdult(hit.plugin),
-                      showMediaType: false,
-                      compact: true,
-                      keyPrefix: 'switcher_$scopeKey',
-                      trailingMeta: Text(
-                        metaText,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
+          ..._groupedRows([
+            for (final hit in _videoHits.where(
+              (h) => _videoEnabled(h.plugin.repoUrl, h.plugin.id),
+            ))
+              Builder(
+                builder: (context) {
+                  final scopeKey = PluginHubController.pluginKey(
+                    hit.plugin.repoUrl,
+                    hit.plugin.id,
+                  );
+                  final metaText = [
+                    hit.plugin.name,
+                    if (hit.item.remark.isNotEmpty) hit.item.remark,
+                  ].join(' · ');
+                  return ListTile(
+                    key: ValueKey(
+                      'switcher_video_${hit.plugin.repoUrl}_${hit.plugin.id}_${hit.item.mediaId}',
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                    leading: const Icon(Icons.movie_outlined),
+                    title: Text(
+                      hit.item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: ExtensionMetaBadges.fromManifest(
+                        hit.plugin,
+                        showNsfw: widget.pluginHub?.showNsfw ?? false,
+                        isAdultOverride:
+                            widget.pluginHub?.isEffectivelyAdult(hit.plugin),
+                        showMediaType: false,
+                        compact: true,
+                        keyPrefix: 'switcher_$scopeKey',
+                        trailingMeta: Text(
+                          metaText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  trailing: const Icon(Icons.chevron_right_rounded, size: 18),
-                  onTap: () => unawaited(_openPluginVideo(hit)),
-                );
-              },
-            ),
+                    trailing: const Icon(Icons.chevron_right_rounded, size: 18),
+                    onTap: () => unawaited(_openPluginVideo(hit)),
+                  );
+                },
+              ),
+          ]),
           const SizedBox(height: 12),
         ],
-        if (!_videoSearching && _videoHits.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 28),
-            child: Center(
-              child: Text(
-                query.isEmpty ? '搜索已启用的影视源，或前往扩展页安装' : '未找到匹配影片，请尝试其他关键词',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
+        if (!_videoSearching && _videoHits.isEmpty && _videoSearchError == null)
+          AppleEmptyState(
+            icon: Icons.movie_outlined,
+            title: query.isEmpty ? '搜索已启用的影视源，或前往扩展页安装' : '未找到匹配影片，请尝试其他关键词',
           ),
       ],
     );
@@ -884,7 +821,7 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
       final displayTitles = ComicChapterItem.resolveDisplayTitles(chapters);
 
       return ListView(
-        padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + extraBottom),
+        padding: EdgeInsets.fromLTRB(16, 12, 16, 20 + extraBottom),
         children: [
           if (!widget.comicSupported) ...[
             _buildComicUnsupportedBanner(theme, colorScheme),
@@ -943,41 +880,40 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
               ),
             )
           else ...[
-            for (final chapter in chapters)
-              ListTile(
-                key: ValueKey(
-                  'switcher_comic_chapter_${selected.bookKey}_${chapter.chapterId}',
-                ),
-                enabled: canSubmitComic,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                leading: const Icon(Icons.menu_book_outlined),
-                title: Text(
-                  displayTitles[chapter.chapterId] ?? chapter.displayTitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: chapter.pageCount != null
-                    ? Text('${chapter.pageCount} 页')
-                    : null,
-                trailing: canSubmitComic
-                    ? const Icon(Icons.chevron_right_rounded, size: 18)
-                    : null,
-                onTap: canSubmitComic
-                    ? () {
-                        if (!mounted ||
-                            selected != _selectedComic ||
-                            !_comicEnabled(selected)) {
-                          return;
+            ..._groupedRows([
+              for (final chapter in chapters)
+                ListTile(
+                  key: ValueKey(
+                    'switcher_comic_chapter_${selected.bookKey}_${chapter.chapterId}',
+                  ),
+                  enabled: canSubmitComic,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                  leading: const Icon(Icons.menu_book_outlined),
+                  title: Text(
+                    displayTitles[chapter.chapterId] ?? chapter.displayTitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: chapter.pageCount != null
+                      ? Text('${chapter.pageCount} 页')
+                      : null,
+                  trailing: canSubmitComic
+                      ? const Icon(Icons.chevron_right_rounded, size: 18)
+                      : null,
+                  onTap: canSubmitComic
+                      ? () {
+                          if (!mounted ||
+                              selected != _selectedComic ||
+                              !_comicEnabled(selected)) {
+                            return;
+                          }
+                          widget.onSelectComic?.call(
+                            selected.mediaFor(chapter, 0, 0.0),
+                          );
                         }
-                        widget.onSelectComic?.call(
-                          selected.mediaFor(chapter, 0, 0.0),
-                        );
-                      }
-                    : null,
-              ),
+                      : null,
+                ),
+            ]),
           ],
         ],
       );
@@ -988,7 +924,7 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
     final searchError = hub?.searchError;
 
     return ListView(
-      padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + extraBottom),
+      padding: EdgeInsets.fromLTRB(16, 12, 16, 20 + extraBottom),
       children: [
         if (!widget.comicSupported) ...[
           _buildComicUnsupportedBanner(theme, colorScheme),
@@ -1021,45 +957,36 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
             style: theme.textTheme.labelMedium,
           ),
           const SizedBox(height: 6),
-          for (final comic in comics)
-            ListTile(
-              key: ValueKey('switcher_comic_${comic.bookKey}'),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              leading: const Icon(Icons.auto_stories_outlined),
-              title: Text(
-                comic.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                [
-                  if (comic.sourceLabel.isNotEmpty) comic.sourceLabel,
-                  if (comic.chapters.isNotEmpty) '${comic.chapters.length} 话',
-                  if (comic.statusText.isNotEmpty) comic.statusText,
-                ].join(' · '),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: const Icon(Icons.chevron_right_rounded, size: 18),
-              onTap: () => unawaited(_openComicDetail(comic)),
-            ),
-        ] else if (!isSearching)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 28),
-            child: Center(
-              child: Text(
-                _comicQuery.isEmpty
-                    ? '暂无可用漫画，请在扩展页启用漫画源或输入关键词搜索'
-                    : '未找到匹配漫画，请尝试其他关键词',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
+          ..._groupedRows([
+            for (final comic in comics)
+              ListTile(
+                key: ValueKey('switcher_comic_${comic.bookKey}'),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                leading: const Icon(Icons.auto_stories_outlined),
+                title: Text(
+                  comic.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
+                subtitle: Text(
+                  [
+                    if (comic.sourceLabel.isNotEmpty) comic.sourceLabel,
+                    if (comic.chapters.isNotEmpty) '${comic.chapters.length} 话',
+                    if (comic.statusText.isNotEmpty) comic.statusText,
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.chevron_right_rounded, size: 18),
+                onTap: () => unawaited(_openComicDetail(comic)),
               ),
-            ),
+          ]),
+        ] else if (!isSearching && searchError == null)
+          AppleEmptyState(
+            icon: Icons.auto_stories_outlined,
+            title: _comicQuery.isEmpty
+                ? '暂无可用漫画，请在扩展页启用漫画源或输入关键词搜索'
+                : '未找到匹配漫画，请尝试其他关键词',
           ),
       ],
     );

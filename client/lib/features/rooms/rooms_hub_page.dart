@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../theme/apple_hig_widgets.dart';
 import '../../theme/cadence_theme.dart';
 import '../../theme/material_compat.dart';
 import '../home/widgets/space_cards.dart' show showCadenceFormModal;
@@ -8,8 +9,7 @@ import 'widgets/room_modals.dart';
 
 enum RoomsModeFilter { all, duo, party }
 
-/// Clean, Mihon-grade Rooms Hub view displaying all joined 情侣房 & 多人房
-/// with zero inline forms on the main canvas.
+/// Joined rooms with creation and invitations in separate sheets.
 class RoomsHubPage extends StatefulWidget {
   final List<RoomDisplayItem> rooms;
   final bool loadingSummaries;
@@ -94,6 +94,7 @@ class _RoomsHubPageState extends State<RoomsHubPage> {
                 : '将退出「${item.spaceName}」并从本机列表中移除。';
         return AlertDialog(
           title: Text(title),
+          scrollable: true,
           content: Text(message),
           actions: [
             TextButton(
@@ -101,6 +102,9 @@ class _RoomsHubPageState extends State<RoomsHubPage> {
               child: const Text('取消'),
             ),
             FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(dialogCtx).colorScheme.error,
+              ),
               key: ValueKey('room_leave_confirm_btn_${item.spaceId}'),
               onPressed: () => Navigator.of(dialogCtx).pop(true),
               child: Text(isDuo ? '移除记录' : '确认退出'),
@@ -133,7 +137,10 @@ class _RoomsHubPageState extends State<RoomsHubPage> {
       onRefresh: widget.onRefresh,
       child: LayoutBuilder(
         builder: (context, viewport) {
-          final isWideHeader = viewport.maxWidth >= 680;
+          if (viewport.maxWidth < 260 || viewport.maxHeight < 120) {
+            return const SizedBox.shrink();
+          }
+          final isWideHeader = viewport.maxWidth - 2 * horizontalPad >= 640;
           return SingleChildScrollView(
             key: const ValueKey('rooms_hub_scroll'),
             physics: const AlwaysScrollableScrollPhysics(),
@@ -152,7 +159,7 @@ class _RoomsHubPageState extends State<RoomsHubPage> {
                     _buildHeader(context, isWideHeader: isWideHeader),
                     if (widget.rooms.isNotEmpty) ...[
                       const SizedBox(height: 14),
-                      _buildFilterRow(context),
+                      _buildFilterRow(),
                     ],
                     if (widget.offlineMode && widget.rooms.isNotEmpty) ...[
                       const SizedBox(height: 12),
@@ -242,8 +249,10 @@ class _RoomsHubPageState extends State<RoomsHubPage> {
     final refreshBtn = IconButton(
       key: const ValueKey('rooms_refresh_btn'),
       tooltip: '刷新房间状态',
+      color: theme.colorScheme.primary,
       constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-      onPressed: widget.loadingSummaries ? null : () => unawaited(widget.onRefresh()),
+      onPressed:
+          widget.loadingSummaries ? null : () => unawaited(widget.onRefresh()),
       icon: widget.loadingSummaries
           ? const SizedBox(
               width: 18,
@@ -253,122 +262,84 @@ class _RoomsHubPageState extends State<RoomsHubPage> {
           : const Icon(Icons.refresh_rounded, size: 21),
     );
 
-    if (isWideHeader) {
-      return Row(
-        children: [
-          Text('房间', style: theme.textTheme.headlineSmall),
-          const Spacer(),
-          refreshBtn,
-          const SizedBox(width: 4),
-          widget.serverStatusCapsule,
-          const SizedBox(width: 10),
-          OutlinedButton.icon(
-            key: const ValueKey('rooms_join_btn'),
-            onPressed: widget.busy ? null : _openJoinModal,
-            icon: const Icon(Icons.login_rounded, size: 17),
-            label: const Text('加入房间'),
-          ),
-          const SizedBox(width: 8),
-          FilledButton.icon(
-            key: const ValueKey('rooms_create_btn'),
-            onPressed: widget.busy ? null : _openCreateModal,
-            icon: const Icon(Icons.add_rounded, size: 18),
-            label: const Text('创建房间'),
-          ),
-          if (widget.mobileThemeToggle != null) ...[
-            const SizedBox(width: 4),
-            widget.mobileThemeToggle!,
-          ],
-        ],
-      );
-    }
+    final title = Text(
+      '房间',
+      style: CadenceTypography.largeTitle(
+        context.cadence,
+        compact: widget.isCompactLandscape,
+      ),
+    );
+    final join = TextButton.icon(
+      key: const ValueKey('rooms_join_btn'),
+      onPressed: widget.busy ? null : _openJoinModal,
+      icon: const Icon(Icons.login_rounded, size: 18),
+      label: const Text('加入房间'),
+    );
+    final create = FilledButton.icon(
+      key: const ValueKey('rooms_create_btn'),
+      style: FilledButton.styleFrom(shape: const StadiumBorder()),
+      onPressed: widget.busy ? null : _openCreateModal,
+      icon: const Icon(Icons.add_rounded, size: 18),
+      label: const Text('创建房间'),
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
-            Text('房间', style: theme.textTheme.headlineSmall),
-            const Spacer(),
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: FittedBox(fit: BoxFit.scaleDown, child: title),
+              ),
+            ),
             refreshBtn,
             widget.serverStatusCapsule,
             if (widget.mobileThemeToggle != null) widget.mobileThemeToggle!,
+            if (isWideHeader) ...[
+              const SizedBox(width: 12),
+              join,
+              const SizedBox(width: 8),
+              create,
+            ],
           ],
         ),
-        const SizedBox(height: 12),
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton.icon(
-                key: const ValueKey('rooms_create_btn'),
-                onPressed: widget.busy ? null : _openCreateModal,
-                icon: const Icon(Icons.add_rounded, size: 18),
-                label: const Text('创建房间'),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: OutlinedButton.icon(
-                key: const ValueKey('rooms_join_btn'),
-                onPressed: widget.busy ? null : _openJoinModal,
-                icon: const Icon(Icons.login_rounded, size: 17),
-                label: const Text('加入房间'),
-              ),
-            ),
-          ],
-        ),
+        if (!isWideHeader) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(child: join),
+              const SizedBox(width: 8),
+              Expanded(child: create),
+            ],
+          ),
+        ],
       ],
     );
   }
 
-  Widget _buildFilterRow(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
+  Widget _buildFilterRow() {
     final duoCount = widget.rooms.where((r) => r.isDuo).length;
     final partyCount = widget.rooms.where((r) => r.isParty).length;
-    final items = [
-      (
-        filter: RoomsModeFilter.all,
-        label: '全部 (${widget.rooms.length})',
-        key: const ValueKey('rooms_filter_all'),
-      ),
-      (
-        filter: RoomsModeFilter.duo,
-        label: '情侣房 ($duoCount)',
-        key: const ValueKey('rooms_filter_duo'),
-      ),
-      (
-        filter: RoomsModeFilter.party,
-        label: '多人房 ($partyCount)',
-        key: const ValueKey('rooms_filter_party'),
-      ),
-    ];
-
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          for (var i = 0; i < items.length; i++) ...[
-            if (i > 0) const SizedBox(width: 8),
-            ChoiceChip(
-              key: items[i].key,
-              selected: _filter == items[i].filter,
-              label: Text(
-                items[i].label,
-                style: CadenceTypography.tabular(
-                  theme.textTheme.labelMedium?.copyWith(
-                        color: _filter == items[i].filter
-                            ? colorScheme.onPrimaryContainer
-                            : colorScheme.onSurfaceVariant,
-                      ) ??
-                      const TextStyle(),
-                ),
-              ),
-              onSelected: (_) => setState(() => _filter = items[i].filter),
-            ),
-          ],
-        ],
-      ),
+    return AppleSlidingSegmentedControl<RoomsModeFilter>(
+      expand: true,
+      groupValue: _filter,
+      onValueChanged: (value) => setState(() => _filter = value),
+      children: {
+        RoomsModeFilter.all: Text(
+          '全部 (${widget.rooms.length})',
+          key: const ValueKey('rooms_filter_all'),
+        ),
+        RoomsModeFilter.duo: Text(
+          '情侣房 ($duoCount)',
+          key: const ValueKey('rooms_filter_duo'),
+        ),
+        RoomsModeFilter.party: Text(
+          '多人房 ($partyCount)',
+          key: const ValueKey('rooms_filter_party'),
+        ),
+      },
     );
   }
 
@@ -376,30 +347,10 @@ class _RoomsHubPageState extends State<RoomsHubPage> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final useTwoColumns = constraints.maxWidth >= 760 && rooms.length > 1;
-        if (!useTwoColumns) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (var i = 0; i < rooms.length; i++) ...[
-                if (i > 0) const SizedBox(height: 14),
-                RoomListCard(
-                  item: rooms[i],
-                  busy: widget.busy,
-                  onEnter: () => unawaited(widget.onEnterRoom(rooms[i])),
-                  onCopyCode: rooms[i].credentials.inviteCode != null
-                      ? () => widget.onCopyInviteCode(
-                            rooms[i].credentials.inviteCode!,
-                          )
-                      : null,
-                  onLeave: () => unawaited(_confirmAndLeave(rooms[i])),
-                ),
-              ],
-            ],
-          );
-        }
-
-        const gap = 18.0;
-        final cardWidth = (constraints.maxWidth - gap) / 2;
+        const gap = 16.0;
+        final cardWidth = useTwoColumns
+            ? (constraints.maxWidth - gap) / 2
+            : constraints.maxWidth;
         return Wrap(
           spacing: gap,
           runSpacing: gap,
@@ -426,94 +377,33 @@ class _RoomsHubPageState extends State<RoomsHubPage> {
   }
 
   Widget _buildEmptyState(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    return Center(
-      child: Container(
-        key: const ValueKey('rooms_empty_state'),
-        constraints: const BoxConstraints(maxWidth: 460),
-        margin: const EdgeInsets.symmetric(vertical: 28),
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-        decoration: BoxDecoration(
-          color: colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(20),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 52,
-              height: 52,
-              decoration: BoxDecoration(
-                color: colorScheme.primaryContainer,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Icon(
-                Icons.meeting_room_outlined,
-                size: 26,
-                color: colorScheme.onPrimaryContainer,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text('还没有加入任何房间', style: theme.textTheme.titleMedium),
-            const SizedBox(height: 8),
-            Text(
-              '创建一个双人专属情侣房或多人放映与共读房间，也可以直接输入邀请码加入好友房间。',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 20),
-            Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                FilledButton.icon(
-                  key: const ValueKey('rooms_empty_create_btn'),
-                  onPressed: widget.busy ? null : _openCreateModal,
-                  icon: const Icon(Icons.add_rounded, size: 18),
-                  label: const Text('创建房间'),
-                ),
-                OutlinedButton.icon(
-                  key: const ValueKey('rooms_empty_join_btn'),
-                  onPressed: widget.busy ? null : _openJoinModal,
-                  icon: const Icon(Icons.login_rounded, size: 17),
-                  label: const Text('加入房间'),
-                ),
-              ],
-            ),
-          ],
-        ),
+    return AppleEmptyState(
+      key: const ValueKey('rooms_empty_state'),
+      icon: Icons.meeting_room_outlined,
+      title: '还没有加入任何房间',
+      description: '创建情侣房或多人房，或用好友的邀请码加入房间。',
+      primaryAction: FilledButton(
+        key: const ValueKey('rooms_empty_create_btn'),
+        onPressed: widget.busy ? null : _openCreateModal,
+        style: FilledButton.styleFrom(shape: const StadiumBorder()),
+        child: const Text('创建房间'),
+      ),
+      secondaryAction: TextButton(
+        key: const ValueKey('rooms_empty_join_btn'),
+        onPressed: widget.busy ? null : _openJoinModal,
+        child: const Text('加入房间'),
       ),
     );
   }
 
   Widget _buildEmptyFilterState(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final label = _filter == RoomsModeFilter.duo ? '情侣房' : '多人房';
-    return Center(
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 420),
-        margin: const EdgeInsets.symmetric(vertical: 28),
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
-        decoration: BoxDecoration(
-          color: colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(18),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('暂无已加入的$label', style: theme.textTheme.titleSmall),
-            const SizedBox(height: 12),
-            TextButton(
-              onPressed: () => setState(() => _filter = RoomsModeFilter.all),
-              child: const Text('查看全部房间'),
-            ),
-          ],
-        ),
+    final duo = _filter == RoomsModeFilter.duo;
+    return AppleEmptyState(
+      icon: duo ? Icons.favorite_outline_rounded : Icons.groups_outlined,
+      title: duo ? '暂无已加入的情侣房' : '暂无已加入的多人房',
+      primaryAction: TextButton(
+        onPressed: () => setState(() => _filter = RoomsModeFilter.all),
+        child: const Text('查看全部房间'),
       ),
     );
   }

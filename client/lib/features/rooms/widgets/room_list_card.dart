@@ -1,6 +1,7 @@
 import '../../../core/comic/comic_models.dart';
 import '../../../core/protocol/ws_models.dart';
 import '../../../core/sync/space_credentials_store.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../home/widgets/mihon_poster_card.dart';
@@ -61,8 +62,7 @@ class RoomDisplayItem {
     return credentials.ownerId;
   }
 
-  bool get isOwner =>
-      ownerId.isNotEmpty && ownerId == credentials.deviceId;
+  bool get isOwner => ownerId.isNotEmpty && ownerId == credentials.deviceId;
 
   String get presenterId => summary?.status == RoomSummaryStatus.ok
       ? summary!.presenterId
@@ -87,9 +87,8 @@ class RoomDisplayItem {
   bool get isPlaying =>
       summary?.status == RoomSummaryStatus.ok && summary!.isPlaying;
 
-  String get pauseReason => summary?.status == RoomSummaryStatus.ok
-      ? summary!.pauseReason
-      : '';
+  String get pauseReason =>
+      summary?.status == RoomSummaryStatus.ok ? summary!.pauseReason : '';
 
   SharedMediaDescriptor? get lastMedia =>
       summary?.status == RoomSummaryStatus.ok
@@ -114,8 +113,7 @@ class RoomDisplayItem {
   }
 }
 
-/// Restrained, borderless Material 3 tonal card representing one joined room
-/// in the Rooms Hub.
+/// A room summary, embedded media preview and entry action.
 class RoomListCard extends StatelessWidget {
   final RoomDisplayItem item;
   final bool busy;
@@ -138,23 +136,19 @@ class RoomListCard extends StatelessWidget {
     final colorScheme = theme.colorScheme;
     final tokens = context.cadence;
     final isDuo = item.isDuo;
-    final badgeBg = isDuo
-        ? colorScheme.tertiaryContainer
-        : colorScheme.secondaryContainer;
-    final badgeFg = isDuo
-        ? colorScheme.onTertiaryContainer
-        : colorScheme.onSecondaryContainer;
+    final accent = isDuo ? colorScheme.tertiary : colorScheme.secondary;
     final isInvalid = item.status == RoomSummaryStatus.notFound ||
         item.status == RoomSummaryStatus.unauthorized;
     final isCompact = MediaQuery.sizeOf(context).width < 460;
 
     return CadenceHoverSurface(
       key: ValueKey('room_card_${item.spaceId}'),
-      borderRadius: 18,
+      borderRadius: tokens.radiusCard,
       enableScale: false,
       onTap: busy ? null : onEnter,
       child: Padding(
-        padding: EdgeInsets.all(isCompact ? 16 : 20),
+        padding:
+            EdgeInsets.symmetric(horizontal: isCompact ? 16 : 20, vertical: 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -172,8 +166,11 @@ class RoomListCard extends StatelessWidget {
                             ? Icons.favorite_rounded
                             : Icons.groups_rounded,
                         label: isDuo ? '情侣房' : '多人房',
-                        background: badgeBg,
-                        foreground: badgeFg,
+                        background: accent.withValues(alpha: 0.12),
+                        foreground: isDuo
+                            ? colorScheme.onTertiaryContainer
+                            : colorScheme.onSecondaryContainer,
+                        iconColor: accent,
                       ),
                       if (isDuo)
                         _TonalBadge(
@@ -181,7 +178,7 @@ class RoomListCard extends StatelessWidget {
                               ? Icons.lock_outline_rounded
                               : Icons.hourglass_bottom_rounded,
                           label: item.isLocked ? '2/2 已锁房' : '待配对',
-                          background: colorScheme.surfaceContainerHigh,
+                          background: Colors.transparent,
                           foreground: colorScheme.onSurfaceVariant,
                         )
                       else ...[
@@ -192,14 +189,14 @@ class RoomListCard extends StatelessWidget {
                           label: item.controlMode == 'HOST_ONLY'
                               ? '主持人模式'
                               : '共同操作',
-                          background: colorScheme.surfaceContainerHigh,
+                          background: Colors.transparent,
                           foreground: colorScheme.onSurfaceVariant,
                         ),
                         if (item.isLocked)
                           _TonalBadge(
                             icon: Icons.lock_outline_rounded,
                             label: '已锁房',
-                            background: colorScheme.surfaceContainerHigh,
+                            background: Colors.transparent,
                             foreground: tokens.semanticWarning,
                           ),
                       ],
@@ -220,7 +217,7 @@ class RoomListCard extends StatelessWidget {
                   tooltip: '房间操作',
                   icon: Icon(
                     Icons.more_horiz_rounded,
-                    color: colorScheme.onSurfaceVariant,
+                    color: colorScheme.primary,
                   ),
                   constraints: const BoxConstraints(
                     minWidth: 48,
@@ -242,9 +239,12 @@ class RoomListCard extends StatelessWidget {
                           children: [
                             const Icon(Icons.copy_rounded, size: 17),
                             const SizedBox(width: 10),
-                            Text(
+                            Flexible(
+                                child: Text(
                               '复制邀请码 (${CadenceTypography.formatRoomCode(item.credentials.inviteCode!)})',
-                            ),
+                              style: CadenceTypography.tabular(
+                                  theme.textTheme.bodyMedium!),
+                            )),
                           ],
                         ),
                       ),
@@ -270,10 +270,9 @@ class RoomListCard extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 10),
             Text(
               item.spaceName,
-              style: theme.textTheme.titleMedium,
+              style: theme.textTheme.titleLarge,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -293,6 +292,8 @@ class RoomListCard extends StatelessWidget {
               _RoomMediaPreview(item: item),
             ],
             const SizedBox(height: 14),
+            const AppleHairlineDivider(),
+            const SizedBox(height: 8),
             Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: [
@@ -320,10 +321,12 @@ class RoomListCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 10),
-                FilledButton.tonal(
+                TextButton.icon(
                   key: ValueKey('room_card_enter_${item.spaceId}'),
                   onPressed: busy ? null : onEnter,
-                  child: const Text('进入房间'),
+                  icon: const Icon(Icons.chevron_right_rounded, size: 18),
+                  iconAlignment: IconAlignment.end,
+                  label: const Text('进入房间'),
                 ),
               ],
             ),
@@ -412,7 +415,9 @@ class _RoomMediaPreview extends StatelessWidget {
         : (video?.title.isNotEmpty == true ? video!.title : '未命名影片');
     final sub = isComic
         ? '${comic.chapterTitle.isNotEmpty ? comic.chapterTitle : comic.position.chapterId} · 第 ${comic.position.pageIndex + 1} 页'
-        : (video?.episodeTitle.isNotEmpty == true ? video!.episodeTitle : '当前剧集');
+        : (video?.episodeTitle.isNotEmpty == true
+            ? video!.episodeTitle
+            : '当前剧集');
     final statusBadge = item.pauseReason == 'ALL_OFFLINE'
         ? '全员离线已暂停'
         : item.isPlaying
@@ -422,8 +427,8 @@ class _RoomMediaPreview extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: colorScheme.surfaceContainer,
-        borderRadius: BorderRadius.circular(12),
+        color: colorScheme.surface,
+        borderRadius: BorderRadius.circular(context.cadence.radiusControl),
       ),
       child: Row(
         children: [
@@ -433,18 +438,12 @@ class _RoomMediaPreview extends StatelessWidget {
               width: 38,
               height: 54,
               child: isComic
-                  ? DecoratedBox(
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [Color(0xFF3A2730), Color(0xFF674754)],
-                        ),
-                      ),
+                  ? ColoredBox(
+                      color: colorScheme.primaryContainer,
                       child: Icon(
                         Icons.auto_stories_outlined,
-                        size: 18,
-                        color: Colors.white.withValues(alpha: 0.78),
+                        size: 20,
+                        color: colorScheme.onPrimaryContainer,
                       ),
                     )
                   : VideoPosterArtwork(
@@ -460,26 +459,11 @@ class _RoomMediaPreview extends StatelessWidget {
               children: [
                 Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 1.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: isComic
-                            ? colorScheme.tertiaryContainer
-                            : colorScheme.primaryContainer,
-                        borderRadius: BorderRadius.circular(5),
-                      ),
-                      child: Text(
-                        isComic ? '漫画' : '影视',
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w600,
-                          color: isComic
-                              ? colorScheme.onTertiaryContainer
-                              : colorScheme.onPrimaryContainer,
-                        ),
+                    Text(
+                      isComic ? '漫画' : '影视',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colorScheme.primary,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                     const SizedBox(width: 6),
@@ -540,12 +524,14 @@ class _TonalBadge extends StatelessWidget {
   final String label;
   final Color background;
   final Color foreground;
+  final Color? iconColor;
 
   const _TonalBadge({
     required this.icon,
     required this.label,
     required this.background,
     required this.foreground,
+    this.iconColor,
   });
 
   @override
@@ -559,7 +545,7 @@ class _TonalBadge extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 12.5, color: foreground),
+          Icon(icon, size: 14, color: iconColor ?? foreground),
           const SizedBox(width: 4),
           Text(
             label,

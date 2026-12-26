@@ -13,9 +13,12 @@ import 'package:cadence_client/features/comic/comic_hub_controller.dart';
 import 'package:cadence_client/features/comic/comic_library.dart';
 import 'package:cadence_client/features/comic/comic_ui_models.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
+import 'package:cadence_client/features/home/widgets/space_cards.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/rooms/widgets/room_media_switcher_sheet.dart';
+import 'package:cadence_client/features/rooms/widgets/room_modals.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
+import 'package:cadence_client/theme/apple_hig_widgets.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
 import 'package:flutter/gestures.dart';
@@ -1061,6 +1064,77 @@ void main() {
       expect(player.state.volume, 55);
     });
 
+    for (final size in const [Size(390, 844), Size(844, 390)]) {
+      testWidgets('Room form stays actionable above system insets at $size',
+          (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = size;
+        tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: const Scaffold(body: SizedBox.expand()),
+        ));
+        final result = showCadenceFormModal<CreateRoomConfig>(
+          context: tester.element(find.byType(Scaffold)),
+          builder: (_) => const CreateRoomDialog(initialNickname: '阿明'),
+        );
+        await tester.pumpAndSettle();
+        expect(key('create_room_desc_input'), findsNothing);
+        await tap(tester, 'create_room_mode_party');
+        expect(key('create_room_desc_input'), findsOneWidget);
+        final submit = key('create_room_submit_btn');
+        expect(
+          tester.getRect(submit).bottom,
+          lessThanOrEqualTo(size.height - 48),
+        );
+        await tester.enterText(key('create_room_name_input'), '共读小组');
+        tester.view.viewInsets = const FakeViewPadding(bottom: 180);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(submit).bottom,
+          lessThanOrEqualTo(size.height - 180),
+        );
+        expect(submit.hitTestable(), findsOneWidget);
+        await tap(tester, 'create_room_submit_btn');
+        final config = await result;
+        expect(config?.mode, SessionMode.partyRoom);
+        expect(config?.spaceName, '共读小组');
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('Picker delays layout per axis and restores the same search',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+        theme: buildCadenceLightTheme(SessionMode.duoPrivate),
+        home: const RoomMediaSwitcherSheet(canControl: true),
+      ));
+      final input = key('room_media_switcher_search_input');
+      await tester.enterText(input, 'Sintel');
+      await tester.pump();
+      for (final size in const [
+        Size.zero,
+        Size(10, 10),
+        Size(259, 844),
+        Size(390, 119),
+      ]) {
+        tester.view.physicalSize = size;
+        await tester.pump();
+        expect(key('room_media_switcher_sheet'), findsNothing, reason: '$size');
+        expect(tester.takeException(), isNull, reason: '$size');
+        tester.view.physicalSize = const Size(390, 844);
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(input).controller!.text, 'Sintel');
+      }
+      await tester.tap(find.byTooltip('清空'));
+      await tester.pump();
+      expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+    });
+
     testWidgets('Landscape search and first result clear keyboard',
         (tester) async {
       await enter(tester, size: const Size(844, 390));
@@ -1183,6 +1257,7 @@ void main() {
 
     for (final size in const [
       Size(1280, 800),
+      Size(768, 1024),
       Size(390, 844),
       Size(844, 390),
       Size(320, 700)
@@ -1203,6 +1278,25 @@ void main() {
                   .initialKind,
               kind);
           expect(key('watch_episode_selector_panel'), findsNothing);
+          final sheet = key('room_media_switcher_sheet');
+          for (final type in [AppleSheetHeader, AppleSearchField]) {
+            expect(
+              find.descendant(of: sheet, matching: find.byType(type)),
+              findsOneWidget,
+            );
+          }
+          final selector =
+              tester.widget<AppleSlidingSegmentedControl<RoomMediaKind>>(
+            key('room_media_switcher_segmented'),
+          );
+          expect(selector.groupValue, kind);
+          final search = key('room_media_switcher_search_input');
+          expect(search.hitTestable(), findsOneWidget);
+          expect(
+            tester.getRect(search).bottom,
+            lessThanOrEqualTo(size.height - tester.view.viewPadding.bottom),
+          );
+          expect(tester.takeException(), isNull);
           await tap(tester, 'room_media_switcher_close_btn');
         }
       });
