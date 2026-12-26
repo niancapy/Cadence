@@ -1,3 +1,5 @@
+import { isPublicHttpUrl } from '../../lib/config-loader.mjs';
+
 // Pure-data MacCMS `player_aaaa` extractor & direct stream (.m3u8/.mp4) validator.
 // Strictly uses balanced brace scanning + JSON.parse — ZERO eval, ZERO Function, ZERO script execution.
 
@@ -113,93 +115,12 @@ export function extractPlayerAaaaJson(html) {
   return null;
 }
 
-function isPrivateOrBlockedHost(rawHost) {
-  if (!rawHost || typeof rawHost !== 'string') return true;
-  const host = rawHost.toLowerCase();
-  if (host.includes('%')) return true;
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal')
-  ) {
-    return true;
-  }
-
-  // Bracketed IPv6 literal
-  if (host.startsWith('[') && host.endsWith(']')) {
-    const ip6 = host.slice(1, -1);
-    if (
-      ip6 === '::1' ||
-      ip6 === '::' ||
-      ip6 === '0:0:0:0:0:0:0:1' ||
-      ip6 === '0:0:0:0:0:0:0:0' ||
-      /^f[cd][0-9a-f]{2}:/i.test(ip6) ||
-      /^fe[89ab][0-9a-f]:/i.test(ip6) ||
-      ip6.startsWith('::ffff:')
-    ) {
-      return true;
-    }
-    return false;
-  }
-
-  // Obfuscated single-integer / hex / octal IPv4 hostnames
-  if (/^(?:0x[0-9a-f]+|0[0-7]+|\d+)$/i.test(host)) return true;
-
-  // Dotted IPv4 literal
-  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4Match) {
-    const octets = ipv4Match.slice(1).map(n => Number(n));
-    if (octets.some(n => n > 255)) return true;
-    const [a, b] = octets;
-    if (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      a >= 224
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function validateDirectStreamUrl(rawUrl) {
-  if (typeof rawUrl !== 'string') throw new Error('Invalid stream URL');
-  const trimmed = rawUrl.trim();
-  if (!trimmed || /[\x00-\x1f\x7f\s\\#]/.test(trimmed)) {
-    throw new Error('Invalid stream URL');
-  }
-  const authorityMatch = trimmed.match(/^(https?):\/\/([^/?#]+)(\/[^?#]*)?(?:\?[^#]*)?$/i);
-  if (!authorityMatch) {
-    throw new Error('Non-HTTP stream URL');
-  }
-  const authority = authorityMatch[2];
-  if (authority.includes('@')) {
-    throw new Error('Credentials in stream URL are forbidden');
-  }
-  // Extract host without port (preserving bracketed IPv6)
-  const host = authority.startsWith('[')
-    ? authority.slice(0, authority.indexOf(']') + 1)
-    : authority.split(':')[0];
-  if (!host || isPrivateOrBlockedHost(host)) {
-    throw new Error('Private or blocked stream host');
-  }
-
-  const pathname = authorityMatch[3] || '';
-  const extMatch = pathname.match(/\.(m3u8|mp4)$/i);
-  if (!extMatch) {
-    throw new Error('Stream URL is not a direct m3u8/mp4 media stream');
-  }
-
-  return {
-    url: trimmed,
-    format: extMatch[1].toLowerCase() === 'mp4' ? 'mp4' : 'hls',
-  };
+export function validateDirectStreamUrl(url, publicUrl = isPublicHttpUrl) {
+  if (!publicUrl(url)) throw Error('Blocked stream host');
+  const path = url.split('?', 1)[0].slice(url.indexOf('://') + 3);
+  const ext = path.includes('/') && path.match(/\.(m3u8|mp4)$/i);
+  if (!ext) throw Error('Stream URL is not a direct m3u8/mp4 media stream');
+  return { url, format: ext[1].toLowerCase() === 'mp4' ? 'mp4' : 'hls' };
 }
 
 export async function decodePlayerAaaaUrl(payload, base64Decode) {
@@ -212,7 +133,7 @@ export async function decodePlayerAaaaUrl(payload, base64Decode) {
 
   let decoded;
   if (encrypt === '0' || encrypt === '') {
-    decoded = payload.url.trim();
+    decoded = payload.url;
   } else if (encrypt === '1') {
     decoded = safeUnescape(payload.url.trim());
   } else if (encrypt === '2') {
@@ -239,7 +160,7 @@ export async function extractDirectStreamFromPlayPage(html, { base64Decode = def
 }
 
 // Self-contained pure-JS runtime helper bundle serialized into QuickJS plugins (zero eval / Function).
-export function createPlayerAaaaRuntime(base64Decode) {
+export function createPlayerAaaaRuntime(base64Decode, validateDirectStream = validateDirectStreamUrl) {
   function safeUnescape(input) {
     if (typeof input !== 'string') return '';
     let out = '';
@@ -314,43 +235,6 @@ export function createPlayerAaaaRuntime(base64Decode) {
     return null;
   }
 
-  function isBlockedHost(rawHost) {
-    if (!rawHost) return true;
-    const host = rawHost.toLowerCase();
-    if (host.includes('%')) return true;
-    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return true;
-    if (host.startsWith('[') && host.endsWith(']')) {
-      const ip6 = host.slice(1, -1);
-      if (ip6 === '::1' || ip6 === '::' || ip6 === '0:0:0:0:0:0:0:1' || ip6 === '0:0:0:0:0:0:0:0' ||
-          /^f[cd][0-9a-f]{2}:/i.test(ip6) || /^fe[89ab][0-9a-f]:/i.test(ip6) || ip6.startsWith('::ffff:')) return true;
-      return false;
-    }
-    if (/^(?:0x[0-9a-f]+|0[0-7]+|\d+)$/i.test(host)) return true;
-    const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-    if (m) {
-      const a = Number(m[1]), b = Number(m[2]), c = Number(m[3]), d = Number(m[4]);
-      if (a > 255 || b > 255 || c > 255 || d > 255) return true;
-      if (a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) ||
-          (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224) return true;
-    }
-    return false;
-  }
-
-  function validateDirectStream(rawUrl) {
-    if (typeof rawUrl !== 'string') throw Error('Invalid stream URL');
-    const trimmed = rawUrl.trim();
-    if (!trimmed || /[\x00-\x1f\x7f\s\\#]/.test(trimmed)) throw Error('Invalid stream URL');
-    const m = trimmed.match(/^(https?):\/\/([^/?#]+)(\/[^?#]*)?(?:\?[^#]*)?$/i);
-    if (!m) throw Error('Non-HTTP stream URL');
-    const authority = m[2];
-    if (authority.includes('@')) throw Error('Forbidden stream URL credentials');
-    const host = authority.startsWith('[') ? authority.slice(0, authority.indexOf(']') + 1) : authority.split(':')[0];
-    if (!host || isBlockedHost(host)) throw Error('Blocked stream host');
-    const ext = (m[3] || '').match(/\.(m3u8|mp4)$/i);
-    if (!ext) throw Error('Non-direct stream URL');
-    return { url: trimmed, format: ext[1].toLowerCase() === 'mp4' ? 'mp4' : 'hls' };
-  }
-
   async function extractFromHtml(html) {
     if (typeof html !== 'string' || !html) throw Error('Empty play page');
     const re = /\b(?:var\s+|window\.)?(?:player_aaaa|player_data)\s*=/g;
@@ -363,7 +247,7 @@ export function createPlayerAaaaRuntime(base64Decode) {
       if (!payload || typeof payload !== 'object' || Array.isArray(payload) || typeof payload.url !== 'string') continue;
       const enc = payload.encrypt === undefined || payload.encrypt === null ? '0' : String(payload.encrypt).trim();
       let decoded;
-      if (enc === '0' || enc === '') decoded = payload.url.trim();
+      if (enc === '0' || enc === '') decoded = payload.url;
       else if (enc === '1') decoded = safeUnescape(payload.url.trim());
       else if (enc === '2') decoded = safeUnescape(await base64Decode(normalizeBase64(payload.url.trim())));
       else throw Error('Unsupported player_aaaa encrypt mode');

@@ -322,6 +322,7 @@ export function normalizeHeaders(headers) {
   if (!headers || typeof headers !== 'object' || Array.isArray(headers)) return out;
   for (const [key, value] of Object.entries(headers)) {
     if (typeof key !== 'string' || !key.trim() || /[\s:\r\n]/.test(key)) continue;
+    if (/cookie|authorization|token|api[-_]?key|secret|^host$/i.test(key)) continue;
     if (typeof value !== 'string') continue;
     const trimmed = value.trim();
     if (/[\r\n]/.test(trimmed)) continue;

@@ -110,21 +110,19 @@ function matchesSimpleSelector(el, simple) {
 }
 
 function matchesSelectorChain(el, parts, root) {
-  if (!matchesSimpleSelector(el, parts[parts.length - 1])) return false;
-  if (parts.length === 1) return true;
-  let cur = el.parent;
-  let idx = parts.length - 2;
-  while (cur && cur !== root) {
-    if (matchesSimpleSelector(cur, parts[idx])) {
-      idx--;
-      if (idx < 0) return true;
+  let index = parts.length - 1;
+  if (!matchesSimpleSelector(el, parts[index])) return false;
+  while (index > 0) {
+    const direct = parts[--index] === '>';
+    if (direct) index--;
+    if (index < 0 || el === root) return false;
+    el = el.parent;
+    while (!matchesSimpleSelector(el, parts[index])) {
+      if (direct || el === root) return false;
+      el = el.parent;
     }
-    cur = cur.parent;
   }
-  if (cur === root && idx === 0 && !root.tag.startsWith('#') && matchesSimpleSelector(root, parts[0])) {
-    return true;
-  }
-  return false;
+  return true;
 }
 
 function queryMiniDom(root, css) {
@@ -147,7 +145,7 @@ function queryMiniDom(root, css) {
   const matched = [];
   const seen = new Set();
   for (const sel of selectors) {
-    const parts = sel.split(/\s+/).filter(Boolean);
+    const parts = sel.match(/>|(?:\[[^\]]*\]|:contains\([^)]*\)|[^\s>])+/gi);
     for (const el of all) {
       if (!seen.has(el) && matchesSelectorChain(el, parts, root)) {
         seen.add(el);

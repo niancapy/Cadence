@@ -316,3 +316,48 @@ test('verify-only checks repo, duplicate ids, path, byte digest and exact manife
   writeFileSync(join(dir, entry.scriptUrl), code + ' ');
   assert.throws(() => verifyIndexBundle(dir), /Digest mismatch/);
 });
+
+test('mixed category ids and descriptions cover restricted material even on cold joins', async () => {
+  const restricted = ['写真热舞', '两性课堂', '擦边短剧', '擦边剧', '偷拍', '自拍', '约炮', '情欲', '黄片', '爆乳', '人妻', '乱伦'];
+  for (const type_name of restricted) {
+    const rating = classifySiteNsfw({ categories: [...categories.slice(0, 2), { type_id: 61, type_name }] });
+    assert.deepEqual(rating.blockedCategoryIds, ['61'], type_name);
+    assert.equal(rating.contentWarning, 'mixed');
+  }
+});
+
+test('mixed runtime filters descriptions, lines and episode titles without renumbering', async () => {
+  const row = { ...movie, vod_content: '日本无码AV色情成人影片' };
+  const runtime = host(compileMacCmsSite(site, { categories }), () => ({ list: [row] }));
+  assert.equal((await runtime.getPopular()).items.length, 0);
+  await assert.rejects(runtime.getStream('v1:NDI', 'v1:MTow'), /Video unavailable/);
+  row.vod_content = '普通剧情';
+  row.vod_play_from = '首页$$$线路二$$$两性课堂';
+  row.vod_play_url = movie.vod_play_url.replace('正片', '擦边剧');
+  const { lines } = await runtime.getDetail('v1:NDI');
+  assert.deepEqual(plain(lines.map(l => l.episodes.map(e => decodeKey(e.epId)))), [['1:1']]);
+  await assert.rejects(runtime.getStream('v1:NDI', 'v1:MTow'), /Episode unavailable/);
+});
+
+test('AppYsV2 skips malformed lines while keeping the original playable coordinate', async () => {
+  const data = { ...movie, vod_url_with_player: [{ url: null }, { url: 7 }, null,
+    { name: 'Good', url: 'EP1$https://mock.invalid/full.mp4' }] };
+  const runtime = host(compileMacCmsSite({ ...site, engine: 'appysv2' }), () => ({ data }));
+  const { lines } = await runtime.getDetail('v1:NDI');
+  assert.equal(lines[0].name, 'Good');
+  assert.equal(decodeKey(lines[0].episodes[0].epId), '3:0');
+  assert.equal((await runtime.getStream('v1:NDI', lines[0].episodes[0].epId)).format, 'mp4');
+});
+
+test('MacCMS XML rejects overlapping comment and PI delimiters', () => {
+  for (const raw of ['<!-->', '<!--->', '<?>', '<!--x--y-->']) {
+    assert.throws(() => parseMacCmsXml('<rss>' + raw + '</rss>'), /Invalid XML/);
+  }
+});
+
+test('MacCMS XML preserves enclosing attributes and decodes upper-case hex entities', () => {
+  const data = parseMacCmsXml('<rss><!--ok--><?pi test?><ty id="19"><span id="8"/>福&#X5229;</ty>' +
+    '<video><dd flag="&#X41;" other=\' flag="wrong"\'><span flag="wrong">ignored</span>EP1$https://mock.invalid/v.mp4</dd></video></rss>');
+  assert.deepEqual(data.class, [{ type_id: '19', type_name: '福利' }]);
+  assert.deepEqual(data.list[0].lines, [{ name: 'A', urls: 'EP1$https://mock.invalid/v.mp4' }]);
+});

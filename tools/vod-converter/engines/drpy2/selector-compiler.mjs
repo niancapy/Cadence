@@ -391,7 +391,10 @@ export function createSelectorRuntime(resolveUrl) {
     if (!raw) return '';
     if (isImage && /^data:/i.test(raw.trim())) return '';
     if (isUrl) {
-      return node.absUrl(attrName) || resolveUrl(raw.trim());
+      // Check the raw authority before the host can normalize it.
+      const checked = resolveUrl(raw);
+      if (!checked) return '';
+      return resolveUrl(node.absUrl(attrName) || checked);
     }
     return raw.trim();
   }

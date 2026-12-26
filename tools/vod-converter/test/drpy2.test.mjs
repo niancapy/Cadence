@@ -1,4 +1,6 @@
 import { createProbeHtml } from '../cadence-plugin-check.mjs';
+import { createPlayerAaaaRuntime } from '../engines/drpy2/player-aaaa.mjs';
+import { verifyVideoPlugin } from '../lib/verifier.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -467,10 +469,11 @@ test('custom declarative rule with play_parse: false supports direct stream href
   assertValidV1LogicalKey(directEpId);
   assertValidV1LogicalKey(htmlEpId);
 
-  // Line 0 episode href was already a direct .m3u8 -> getStream resolves without extra HTTP request
+  // A direct episode still rechecks membership but does not fetch the play page.
   const reqCountBefore = host.requests.length;
   const s1 = await ctx.getStream(list.items[0].mediaId, directEpId);
-  assert.equal(host.requests.length, reqCountBefore);
+  assert.equal(host.requests.length, reqCountBefore + 1);
+  assert.equal(host.requests.at(-1).url, host.requests[reqCountBefore - 1].url);
   assert.equal(s1.url, 'https://cdn.example.test/direct/801.m3u8');
   assert.equal(s1.format, 'hls');
 
@@ -572,6 +575,7 @@ test('dynamic class_parse skips adult category, POST search works, forged SSRF e
   const res = await postCtx.search('安全', 2);
   assert.equal(res.items.length, 1);
   assert.equal(postHost.requests[0].method, 'POST');
+  assert.equal(postHost.requests[0].options.followRedirects, false);
   assert.equal(postHost.requests[0].body, 'wd=%E5%AE%89%E5%85%A8&page=2');
 
   const unlistedAdultId = 'v1:' + Buffer.from('/voddetail/404.html', 'utf8').toString('base64url');
@@ -582,4 +586,121 @@ test('dynamic class_parse skips adult category, POST search works, forged SSRF e
   const decoded = await extractDirectStreamFromPlayPage(unicodeHtml);
   assert.equal(decoded.url, 'https://cdn.example.test/中文/ep1.m3u8');
   assert.equal(decoded.format, 'hls');
+});
+
+const mxBase = 'https://mxpro.example.test';
+const keyFor = path => 'v1:' + Buffer.from(path).toString('base64url');
+
+test('drpy2 rejects unsafe hosts, request templates and first-page overrides before installation', () => {
+  const invalid = [
+    MXPRO_RULE_JS.replace(mxBase, 'http://127.0.0.1:8080'),
+    ...["homeUrl: 'http://169.254.169.254/'", "url: '//127.1/internal'",
+      "url: '/list[http://10.0.0.1/first]'", "searchUrl: 'https://other.example.test/?q=**'",
+      "url: 'http://%31%32%37.0.0.1/list'"].map(field => MXPRO_RULE_JS.replace('lazy:', field + ', lazy:')),
+  ];
+  assert.deepEqual(invalid.map(raw => compileDrpy2Site({}, raw).status), invalid.map(() => 'blocked'));
+});
+
+test('verifyVideoPlugin rejects tampered embedded request targets', () => {
+  const { code } = compileDrpy2Site({}, MXPRO_RULE_JS);
+  verifyVideoPlugin(code);
+  for (const field of ['"homeUrl": "/"', '"/vodshow/fyclass--------fypage---.html"',
+    '"/vodsearch/**----------fypage---.html"']) {
+    assert.ok(code.includes(field));
+    assert.throws(() => verifyVideoPlugin(code.replace(field, field.replace('"/', '"http://127.1/'))),
+      /Invalid request URL/);
+  }
+});
+
+test('drpy2 blocks private covers and disables redirects on page requests', async () => {
+  const pages = { ...MXPRO_PAGES };
+  for (const path of ['/', '/voddetail/101.html']) {
+    pages[mxBase + path] = pages[mxBase + path].replace('https://cdn.example.test', 'http://169.254.169.254');
+  }
+  const { ctx, host } = loadAndVerifyGeneratedPlugin(compileDrpy2Site({}, MXPRO_RULE_JS).code, pages);
+  const { items } = await ctx.getPopular();
+  const detail = await ctx.getDetail(items[0].mediaId);
+  assert.deepEqual([items[0].cover, detail.cover], ['', '']);
+  assert.ok(host.requests.every(r => r.options.followRedirects === false));
+});
+
+test('player_aaaa Node and serialized runtime enforce the same public authority rules', async () => {
+  const hosts = ['127.1', '127.0.1', '0177.0.0.1', '012.0.0.1', '0x7f.0.0.1', '127.0.0.1.', 'localhost.',
+    '198.18.0.1', '198.19.255.254', '192.0.2.1', '[0::1]', '[::0:1]', '[0000:0000:0000:0000:0000:0000:0000:0001]',
+    '[0:0:0:0:0:ffff:127.0.0.1]', '[0::ffff:169.254.169.254]', '[2002:7f00:1::1]', '[64:ff9b::127.0.0.1]',
+    'foo.lan', 'foo.home', 'foo.localdomain', '1.0.0.127.in-addr.arpa', '%31%32%37.0.0.1', 'cdn.example.test:0'];
+  const runtime = createPlayerAaaaRuntime();
+  for (const check of [validateDirectStreamUrl, runtime.validateDirectStream]) {
+    for (const host of hosts) assert.throws(() => check('http://' + host + '/a.m3u8'), /stream/i, host);
+  }
+  const pages = { ...MXPRO_PAGES };
+  const { ctx } = loadAndVerifyGeneratedPlugin(compileDrpy2Site({}, MXPRO_RULE_JS).code, pages);
+  for (const host of hosts) {
+    pages[mxBase + '/vodplay/101-1-1.html'] = buildPlayerAaaaHtml({ encrypt: 2, url: 'http://' + host + '/a.mp4' });
+    await assert.rejects(ctx.getStream(keyFor('/voddetail/101.html'), keyFor('p:/vodplay/101-1-1.html')), /stream/i);
+  }
+});
+
+test('cold drpy2 stream checks detail and membership before resolving either form of episode', async () => {
+  const { ctx, host } = loadAndVerifyGeneratedPlugin(compileDrpy2Site({}, MXPRO_RULE_JS).code, MXPRO_PAGES);
+  const ep = keyFor('p:/vodplay/101-1-1.html');
+  await assert.rejects(ctx.getStream(keyFor('/voddetail/999.html'), ep), /Content unavailable/);
+  await assert.rejects(ctx.getStream(keyFor('/voddetail/101.html'), keyFor('u:https://cdn.example.test/a.mp4')),
+    /Episode unavailable/);
+  assert.ok(host.requests.every(r => r.url.includes('/voddetail/')));
+});
+
+test('drpy2 filters tabs and episodes and refuses their logical keys', async () => {
+  const path = '/voddetail/101.html';
+  const pages = { ...MXPRO_PAGES, [mxBase + path]: MXPRO_PAGES[mxBase + path]
+    .replace('备用线路', '伦理福利专线').replace('第01集', '擦边短剧') };
+  const { ctx } = loadAndVerifyGeneratedPlugin(compileDrpy2Site({}, MXPRO_RULE_JS).code, pages);
+  const { lines } = await ctx.getDetail(keyFor(path));
+  assert.equal(lines.length, 1);
+  assert.deepEqual(Array.from(lines[0].episodes, ep => ep.title), ['第02集']);
+  await assert.rejects(ctx.getStream(keyFor(path), keyFor('p:/vodplay/101-1-1.html')), /Episode unavailable/);
+});
+
+test('standalone drpy2 compiler strips sensitive headers before serialization', () => {
+  const rule = MXPRO_RULE_JS.replace("'Cookie':", "'Authorization':'hidden', 'Proxy-Authorization':'hidden', 'cOoKiE':");
+  const result = compileDrpy2Site({}, rule);
+  assert.equal(result.status, 'passed');
+  assert.equal(/secret_session_value|hidden/.test(result.code), false);
+  assert.ok(result.code.includes('"User-Agent"'));
+});
+
+test('probe HTML distinguishes direct children from descendants and preserves quoted values', async () => {
+  const doc = await createProbeHtml().parse('<ul><li title="a&gt;b">first</li><div><li>nested</li></div></ul>', mxBase);
+  assert.equal((await doc.select('ul li')).length, 2);
+  for (const css of ['ul > li', 'ul>li', 'ul > li[title="a>b"]']) {
+    assert.deepEqual((await doc.select(css)).map(node => node.text()), ['first']);
+  }
+});
+
+test('static leading muban spread and compact boolean flags retain hook restrictions', () => {
+  const rule = "var rule = {...muban.mxpro, host:'https://mxpro.example.test', play_parse:!0, double:!1};";
+  const parsed = parseDrpy2Rule(rule);
+  assert.equal(parsed.status, 'ok');
+  assert.equal(parsed.template, 'mxpro');
+  assert.equal(parsed.rule.play_parse, true);
+  assert.equal(parsed.rule.double, false);
+  for (const replacement of ['...getTemplate()', '...muban[key]', '...muban.mxpro, sniffer:!0',
+    '...muban.mxpro, lazy:!hook()']) {
+    assert.equal(parseDrpy2Rule(rule.replace('...muban.mxpro', replacement)).status, 'blocked');
+  }
+});
+
+test('old scripts cannot register private embedded JSON targets through verify-only', () => {
+  const { manifest } = compileDrpy2Site({}, MXPRO_RULE_JS);
+  const source = 'globalThis.manifest = ' + JSON.stringify(manifest) + ';\n' +
+    'globalThis.getPopular = globalThis.getLatest = globalThis.search = globalThis.getDetail = ' +
+    'globalThis.getStream = async () => config.homeUrl;';
+  assert.throws(() => verifyVideoPlugin(source + 'const config = {"homeUrl":"//127.1/"};'), /Invalid request URL/);
+});
+
+test('drpy2 checks raw cover authority before the HTML host normalizes it', async () => {
+  const pages = { ...MXPRO_PAGES };
+  pages[mxBase + '/'] = pages[mxBase + '/'].replace('cdn.example.test', '%63dn.example.test');
+  const { ctx } = loadAndVerifyGeneratedPlugin(compileDrpy2Site({}, MXPRO_RULE_JS).code, pages);
+  assert.equal((await ctx.getPopular()).items[0].cover, '');
 });

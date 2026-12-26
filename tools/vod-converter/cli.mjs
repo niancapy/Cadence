@@ -12,7 +12,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { createProbeHtml } from './cadence-plugin-check.mjs';
-import { compileDrpy2Site, DEFAULT_ADULT_PATTERN } from './engines/drpy2/index.mjs';
+import { compileDrpy2Site } from './engines/drpy2/index.mjs';
 import { compileMacCmsSite, parseMacCmsXml } from './engines/maccms.mjs';
 import { compileType4Site } from './engines/type4.mjs';
 import { isPublicHttpUrl, parseTvboxBytes } from './lib/config-loader.mjs';
@@ -59,23 +59,27 @@ function publicUrl(raw, base) {
   return url;
 }
 
-export async function download(raw, { headers = {}, media = false, followRedirects = true } = {}) {
+export async function download(raw, { headers = {}, media = false, followRedirects = true, form } = {}) {
   const signal = AbortSignal.timeout(10000);
   let url = publicUrl(raw);
   const safeHeaders = { 'User-Agent': 'Mozilla/5.0', 'Accept-Encoding': 'identity' };
   for (const [key, value] of Object.entries(headers)) {
     if (/^(?:user-agent|accept|accept-language|referer|origin)$/i.test(key)) safeHeaders[key] = value;
   }
+  if (form !== undefined) safeHeaders['Content-Type'] = 'application/x-www-form-urlencoded';
   if (media) safeHeaders.Range = 'bytes=0-1023';
   for (let hop = 0; hop <= 5; hop++) {
     const client = url.protocol === 'https:' ? https : http;
     const response = await new Promise((accept, reject) => {
-      client.get(url, {
-        agent: false, autoSelectFamily: false, lookup: pinnedLookup, signal, headers: safeHeaders,
-      }, accept).on('error', reject);
+      const options = { agent: false, autoSelectFamily: false, lookup: pinnedLookup, signal, headers: safeHeaders };
+      if (form === undefined) {
+        client.get(url, options, accept).on('error', reject);
+      } else {
+        client.request(url, { ...options, method: 'POST' }, accept).on('error', reject).end(form);
+      }
     });
     const status = response.statusCode;
-    if (followRedirects && [301, 302, 303, 307, 308].includes(status) && response.headers.location) {
+    if (form === undefined && followRedirects && [301, 302, 303, 307, 308].includes(status) && response.headers.location) {
       response.destroy();
       const next = publicUrl(response.headers.location, url);
       if (next.origin !== url.origin) {
@@ -270,16 +274,20 @@ async function ratingSamples(site) {
 }
 
 async function probeLive({ code, manifest }) {
-  async function request({ url, query, headers, followRedirects }) {
+  async function request({ url, query, headers, followRedirects, form }) {
     const target = publicUrl(url);
     for (const [key, value] of Object.entries(query ?? {})) target.searchParams.set(key, value);
     const response = await download(target.href, {
-      followRedirects, headers: { Referer: manifest.baseUrl + '/', ...headers },
+      form, followRedirects, headers: { Referer: manifest.baseUrl + '/', ...headers },
     });
     return { ...response, body: utf8.decode(response.body) };
   }
   const cadence = {
-    http: { request, get: (url, options) => request({ url, ...options }) },
+    http: {
+      request,
+      get: (url, options) => request({ ...options, url }),
+      post: (url, form, options) => request({ ...options, url, form, followRedirects: false }),
+    },
     html: createProbeHtml(),
     crypto: {
       base64UrlEncode: async text => Buffer.from(text).toString('base64url'),
@@ -317,8 +325,7 @@ async function probeLive({ code, manifest }) {
 
 async function compileAll(candidates, live, skip) {
   const usedIds = new Set();
-  const hosts = new Set();
-  const compiled = [];
+  const hosts = new Map();
   const samples = await batch(candidates, async ({ site, rule, sourceLabel }) => {
     try {
       if (rule) return { raw: utf8.decode((await readSource(rule)).body) };
@@ -335,7 +342,6 @@ async function compileAll(candidates, live, skip) {
       const options = { usedIds, makePluginId, classifySiteNsfw, ...sample };
       let result;
       if (rule) {
-        options.blockedCategoryPattern = DEFAULT_ADULT_PATTERN + '|' + classifySiteNsfw({}).blockedCategoryPattern;
         result = compileDrpy2Site(site, sample.raw, options);
       } else {
         result = site.type === 4 ? compileType4Site(site, options) : compileMacCmsSite(site, options);
@@ -344,30 +350,40 @@ async function compileAll(candidates, live, skip) {
         skip(result.reason, sourceLabel);
         continue;
       }
-      const host = result.manifest.baseUrl;
-      if (rule && hosts.has(host)) {
-        skip('duplicate_host', sourceLabel);
-        continue;
-      }
       if (/"(?:cookie|authorization|proxy-authorization|x-api-key|x-auth-token)"\s*:|[?&](?:token|api[_-]?key|access_token|signature)=/i.test(result.code)) {
         skip('private_config', sourceLabel);
         continue;
       }
       const entry = verifyVideoPlugin(result.code);
-      if (rule) hosts.add(host);
-      compiled.push({ ...result, sourceLabel, entry: { ...entry, scriptUrl: './plugins/' + entry.id + '.js' } });
+      // A live host can have several broken variants. Try them in input order until one passes.
+      const endpoint = new URL(rule ? entry.baseUrl : site.apiUrl);
+      let key = endpoint.hostname;
+      if (!live && !rule) {
+        endpoint.searchParams.delete('ac', 'list');
+        endpoint.searchParams.delete('from');
+        key += endpoint.pathname.replace(/\/from\/.*$/i, '').replace(/\/+$/, '') + endpoint.search;
+      }
+      if (!hosts.has(key)) hosts.set(key, []);
+      hosts.get(key).push({ ...result, sourceLabel, entry: { ...entry, scriptUrl: './plugins/' + entry.id + '.js' } });
     } catch (error) {
       skip('compile_failed', sourceLabel, error);
     }
   }
-  if (!live) return compiled;
-  const tested = await batch(compiled, async result => {
-    try {
-      await probeLive(result);
-      return result;
-    } catch (error) {
-      skip('probe_failed', result.sourceLabel, error);
+  const tested = await batch([...hosts.values()], async group => {
+    let selected;
+    for (const result of group) {
+      if (selected) {
+        skip('duplicate_host', result.sourceLabel);
+        continue;
+      }
+      try {
+        if (live) await probeLive(result);
+        selected = result;
+      } catch (error) {
+        skip('probe_failed', result.sourceLabel, error);
+      }
     }
+    return selected;
   });
   return tested.filter(Boolean);
 }

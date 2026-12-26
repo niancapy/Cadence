@@ -5,7 +5,7 @@ import { isDeepStrictEqual, types } from 'node:util';
 import { Script, createContext } from 'node:vm';
 import { fixtureMatcher } from '../../../scripts/schema-fixture.mjs';
 import { verifyPlugin as verifyComicPlugin } from '../../keiyoushi-converter/lib/verifier.mjs';
-import { isPublicHttpUrl } from './config-loader.mjs';
+import { isPublicHttpUrl, resolveUrl } from './config-loader.mjs';
 
 const schema = JSON.parse(readFileSync(
   new URL('../../../shared/protocol/extension-index.v2.schema.json', import.meta.url),
@@ -45,6 +45,13 @@ export function verifyVideoPlugin(sourceBytesOrString) {
   run(source);
   const manifest = JSON.parse(run('JSON.stringify(globalThis.manifest)'));
   validateVideoManifest(manifest);
+  // Older generated scripts did not check embedded request targets at installation.
+  const targets = /"(?:apiUrl|homeUrl|url|firstPageUrl|searchUrl)"\s*:\s*("(?:[^"\\]|\\.)*")/g;
+  const origin = new URL(manifest.baseUrl).origin;
+  for (const [, literal] of source.matchAll(targets)) {
+    const url = resolveUrl(JSON.parse(literal), manifest.baseUrl);
+    if (!url || new URL(url).origin !== origin) throw Error('Invalid request URL');
+  }
   const names = Object.values(methods);
   const exports = run('[' + names.map(name => 'globalThis.' + name).join(',') + ']');
   for (const [index, method] of names.entries()) {

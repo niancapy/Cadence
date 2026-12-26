@@ -1,6 +1,8 @@
 // Zero-eval static lexer and parser for drpy2 `var rule = { ... }` scripts.
 // Strictly never executes untrusted JS (no eval, no new Function, no vm).
 
+import { isPublicHttpUrl } from '../../lib/config-loader.mjs';
+import { compileUrlTemplate } from './selector-compiler.mjs';
 import { getMubanTemplate, normalizeHeaders, resolveMubanRule, STANDARD_UA } from './muban-catalog.mjs';
 
 const BLOCKED_REASONS = Object.freeze({
@@ -241,6 +243,12 @@ function tokenize(source) {
       continue;
     }
 
+    if (source.startsWith('...', i)) {
+      tokens.push({ type: 'punct', value: '...' });
+      i += 3;
+      continue;
+    }
+
     // Two-char punctuators
     const two = source.slice(i, i + 2);
     if (two === '=>' || two === '==' || two === '!=' || two === '<=' || two === '>=' || two === '&&' || two === '||') {
@@ -442,6 +450,14 @@ class StaticRuleParser {
   parseObjectLiteral(parentKey) {
     this.expectPunct('{');
     const obj = {};
+    if (parentKey === null && this.peek()?.type === 'punct' && this.peek().value === '...') {
+      this.consume();
+      obj.模板 = this.parseMubanRef();
+      if (!getMubanTemplate(obj.模板)) {
+        throw new ParseRejectError(BLOCKED_REASONS.MISSING_HOST_OR_SELECTORS, 'Unknown muban');
+      }
+      if (this.peek()?.value !== '}') this.expectPunct(',');
+    }
     while (this.pos < this.tokens.length) {
       if (this.peek()?.type === 'punct' && this.peek().value === '}') {
         this.consume();
@@ -543,6 +559,12 @@ class StaticRuleParser {
       return value;
     }
 
+    if (t.type === 'punct' && t.value === '!' && this.peek(1)?.type === 'number' &&
+        [0, 1].includes(this.peek(1).value)) {
+      this.consume();
+      return !this.consume().value;
+    }
+
     // Numeric literal (including unary +/-)
     if (t.type === 'number') {
       const value = this.consume().value;
@@ -626,17 +648,28 @@ function containsJsHookString(value) {
   return parts.some(part => /^\s*js:/i.test(part));
 }
 
-function isValidHttpHost(value) {
-  if (typeof value !== 'string') return false;
-  const trimmed = value.trim();
-  if (!/^https?:\/\/[^\s@/?#\\]+(?::\d{1,5})?(?:\/[^\s?#\\]*)?$/i.test(trimmed)) return false;
-  if (/[\x00-\x1f\x7f\\#]/.test(trimmed)) return false;
-  try {
-    const parsed = new URL(trimmed);
-    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password && !parsed.hash;
-  } catch {
-    return false;
+// Also serialized into QuickJS. Check templates at installation and recheck after substitution.
+export function createDrpyUrls(base, { homeUrl, listUrl, searchUrl }, publicUrl) {
+  if (!publicUrl(base) || base.includes('?')) return;
+  const origin = base.match(/^https?:\/\/[^/]+/i)[0];
+  function absoluteUrl(value) {
+    if (typeof value !== 'string' || !value) return '';
+    let url = value;
+    if (value.startsWith('//')) url = origin.split(':')[0] + ':' + value;
+    else if (value.startsWith('/')) url = origin + value;
+    else if (!/^[a-z][\w+.-]*:/i.test(value)) url = base + '/' + value.replace(/^\.\//, '');
+    return publicUrl(url) ? url : '';
   }
+  function requestUrl(value) {
+    const url = absoluteUrl(value);
+    return url === origin || url.startsWith(origin + '/') || url.startsWith(origin + '?') ? url : '';
+  }
+  if (!requestUrl(homeUrl)) return;
+  for (const template of [listUrl, searchUrl]) {
+    if (!template || !requestUrl(template.url) ||
+        (template.firstPageUrl != null && !requestUrl(template.firstPageUrl))) return;
+  }
+  return { origin, absoluteUrl, requestUrl };
 }
 
 function isDeclarativeListRule(value) {
@@ -749,10 +782,19 @@ export function parseDrpy2Rule(rawJsText) {
   }
 
   // 4. Validate host and required declarative selectors
-  if (!isValidHttpHost(rule.host)) {
+  if (!isPublicHttpUrl(rule.host)) {
     return { status: 'blocked', reason: BLOCKED_REASONS.MISSING_HOST_OR_SELECTORS, detail: 'Missing or invalid http(s) host' };
   }
   rule.host = rule.host.trim().replace(/\/+$/, '');
+
+  const urls = {
+    homeUrl: rule.homeUrl || '/',
+    listUrl: compileUrlTemplate(rule.url || rule.homeUrl || '/'),
+    searchUrl: compileUrlTemplate(rule.searchUrl),
+  };
+  if (!createDrpyUrls(rule.host, urls, isPublicHttpUrl)) {
+    return { status: 'blocked', reason: BLOCKED_REASONS.MISSING_HOST_OR_SELECTORS, detail: 'Invalid request URL' };
+  }
 
   // Reject non-CSS list protocols like json: or xpath: in selector fields
   for (const key of SELECTOR_RULE_KEYS) {
@@ -793,6 +835,7 @@ export function parseDrpy2Rule(rawJsText) {
     tier: template ? 'drpy2-muban' : 'drpy2-selector',
     template,
     rule,
+    urls,
   };
 }
 

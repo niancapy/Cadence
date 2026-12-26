@@ -6,6 +6,7 @@ import { validateVideoManifest } from '../lib/verifier.mjs';
 // Serialized into a standalone QuickJS plugin. Only the host and the supplied arguments exist there.
 function install(config, publicUrl, api, parseXml) {
   const { manifest, apiUrl, prefix } = config;
+  if (!publicUrl(apiUrl)) throw Error('Invalid request URL');
   globalThis.manifest = manifest;
   const BLOCKED_TYPE_IDS = new Set(config.blockedCategoryIds);
   const adult = new RegExp(config.blockedCategoryPattern, 'i');
@@ -14,7 +15,7 @@ function install(config, publicUrl, api, parseXml) {
     if (/直播|iptv|#genre#/i.test([row.type_name, row.vod_class, row.vod_name].join(' '))) return false;
     if (manifest.nsfw) return true;
     return !BLOCKED_TYPE_IDS.has(String(row.type_id).trim()) &&
-      ![row.type_name, row.vod_class, row.vod_name, row.vod_remarks].some(value => adult.test(value));
+      ![row.type_name, row.vod_class, row.vod_name, row.vod_remarks, row.vod_content].some(value => adult.test(value));
   }
 
   async function request(query, path = '') {
@@ -87,7 +88,7 @@ function install(config, publicUrl, api, parseXml) {
     if (parseXml) return row.lines;
     if (config.engine === 'appysv2' && Array.isArray(row.vod_url_with_player)) {
       return row.vod_url_with_player.map(line => ({
-        name: line.name || line.code, urls: line.url, parse: line.parse,
+        name: line?.name || line?.code, urls: line?.url, parse: line?.parse,
       }));
     }
     const names = (row.vod_play_from || '').split('$$$');
@@ -102,14 +103,15 @@ function install(config, publicUrl, api, parseXml) {
     if (Number(row.parse) === 1 || row.playUrl) throw Error('Playback requires external parsing');
     const lines = [];
     for (const [lineIndex, line] of playbackLines(row).entries()) {
-      if (Number(line.parse) === 1) continue;
+      if (typeof line.urls !== 'string' || !line.urls || Number(line.parse) === 1) continue;
       const name = line.name || '线路 ' + (lineIndex + 1);
+      if (!manifest.nsfw && adult.test(name)) continue;
       const episodes = [];
       for (const [index, entry] of line.urls.split(/(?<!&)#/).entries()) {
         const split = entry.indexOf('$');
         const raw = entry.slice(split + 1).trim();
         const title = split > 0 ? entry.slice(0, split).trim() : '第 ' + (index + 1) + ' 集';
-        if (!raw || (!manifest.nsfw && (adult.test(name) || adult.test(title)))) continue;
+        if (!raw || (!manifest.nsfw && adult.test(title))) continue;
         if (!format(raw) && !(config.type === 4 && (publicUrl(raw) || /^[\w.-]+$/.test(raw)))) continue;
         episodes.push({ raw, title, coordinate: lineIndex + ':' + index });
       }

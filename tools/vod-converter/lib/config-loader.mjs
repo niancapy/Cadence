@@ -26,7 +26,7 @@ export function isPublicHttpUrl(value) {
   return !/\.(?:localhost|local|internal|lan|home|intranet|localdomain|corp|arpa)$/.test(host);
 }
 
-function resolveUrl(raw, baseUrl) {
+export function resolveUrl(raw, baseUrl) {
   if (typeof raw !== 'string' || !raw || /[\s\\#\x00-\x1f\x7f]/.test(raw)) return;
   const absolute = /^[a-z][\w+.-]*:/i.test(raw);
   if (absolute && !isPublicHttpUrl(raw)) return;

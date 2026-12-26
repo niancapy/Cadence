@@ -218,3 +218,46 @@ test('live probe executes generated JSON and drpy2 lifecycles, checks media and 
   assert.equal(requests.filter(s => s.includes('ids=42')).length, 2);
   assert.equal(requests.filter(s => s.includes('.m3u8')).length, 2);
 });
+
+test('equivalent provider paths, transport schemes and from variants yield one host', async t => {
+  const dir = workspace(t);
+  const out = join(dir, 'out');
+  const sites = [apiUrl.slice(0, -1), apiUrl + '?ac=list', apiUrl.replace('https:', 'http:') + 'from/demo/',
+    apiUrl + '?from=demo', apiUrl.replace('example.test', 'other.example.test')].map(api => ({ api, type: 1 }));
+  write(join(dir, 'sites.json'), { sites });
+  await convert([dir], out, false);
+  const plugins = read(join(out, 'index.v2.json')).plugins;
+  assert.deepEqual(plugins.map(p => new URL(p.baseUrl).hostname), ['example.test', 'other.example.test']);
+});
+
+test('probeLive posts the list form with pinned DNS and no redirects', async t => {
+  const dir = workspace(t);
+  const out = join(dir, 'out');
+  write(join(dir, 'sites.json'), { sites: [{ type: 3, api: 'rule.js' }] });
+  writeFileSync(join(dir, 'rule.js'), rule.replace('lazy:', "url:'/list;post;id=fyclass&page=fypage', lazy:"));
+  t.mock.method(dns, 'lookup', async () => [address]);
+  const posts = [];
+  t.mock.method(https, 'request', (url, options, callback) => {
+    const client = new EventEmitter();
+    client.end = body => {
+      options.lookup(url.hostname, {}, (error, ip) => {
+        assert.ifError(error);
+        assert.equal(ip, address.address);
+        posts.push([url.pathname, options.method, options.headers['Content-Type'], body]);
+        const html = MXPRO_PAGES['https://mxpro.example.test/vodshow/1--------1---.html'].replace('/201.', '/101.');
+        const response = Readable.from([Buffer.from(html)]);
+        response.statusCode = 200;
+        callback(response);
+      });
+    };
+    return client;
+  });
+  transport(t, url => {
+    if (url.pathname === '/') return { body: '<html></html>' };
+    if (url.pathname.endsWith('.m3u8')) return { body: '#EXTM3U\n' };
+    return { body: MXPRO_PAGES[url.href] };
+  });
+  await convert([dir], out, true);
+  assert.deepEqual(posts, [['/list', 'POST', 'application/x-www-form-urlencoded', 'id=1&page=1']]);
+  assert.equal(read(join(out, 'report.json')).passed, 1);
+});

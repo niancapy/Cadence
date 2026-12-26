@@ -4,13 +4,14 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
+import { isPublicHttpUrl } from '../../lib/config-loader.mjs';
+import { adult } from '../../lib/nsfw-classifier.mjs';
 import { MUBAN_CATALOG, MUBAN_NAMES } from './muban-catalog.mjs';
-import { BLOCKED_REASONS, parseDrpy2Rule } from './rule-parser.mjs';
+import { BLOCKED_REASONS, createDrpyUrls, parseDrpy2Rule } from './rule-parser.mjs';
 import {
   compileClassParse,
   compileDetailRule,
   compileListRule,
-  compileUrlTemplate,
   createSelectorRuntime,
 } from './selector-compiler.mjs';
 import {
@@ -27,10 +28,7 @@ const INVALID_COMIC_KEY_RE = new RegExp(PROTOCOL_DEFS.ComicKey.not.pattern, 'u')
 const INVALID_PLAIN_TEXT_PATTERNS = ['SafeText', 'DisplayText', 'PlainText'].map(k => PROTOCOL_DEFS[k].not.pattern);
 const INVALID_PLAIN_TEXT_RES = INVALID_PLAIN_TEXT_PATTERNS.map(p => new RegExp(p, 'u'));
 
-// Conservative adult content detection patterns aligned with Cadence NSFW 3-tier isolation.
-export const DEFAULT_ADULT_PATTERN = '(?:伦理|福利|三级|成人|里番|情色|无码|有码|麻豆|18\\+|AV女优|色情|情欲|黄片|偷拍|自拍|约炮)';
-const ADULT_SITE_RE = /(?:伦理|福利|三级|成人|里番|情色|无码|有码|麻豆|18\+|AV女优|色情|黄片|porn|hentai|xxx|\bjav\b)/i;
-const ADULT_CATEGORY_RE = new RegExp(DEFAULT_ADULT_PATTERN, 'i');
+export const DEFAULT_ADULT_PATTERN = adult.source;
 
 function sanitizePlainText(raw, fallback = 'VOD Source', maxLen = 240) {
   let text = typeof raw === 'string' ? raw : '';
@@ -115,14 +113,14 @@ function classifyDrpyNsfw({ name = '', url = '', categories = [], sampleTitles =
   for (const cat of categories) {
     const catName = String(cat?.name || cat?.type_name || '');
     const catId = String(cat?.id || cat?.type_id || '');
-    if (ADULT_CATEGORY_RE.test(catName)) {
+    if (adult.test(catName)) {
       adultCatCount++;
       if (catId) blockedCategoryIds.push(catId);
     }
   }
 
-  const adultSamples = sampleTitles.filter(t => ADULT_CATEGORY_RE.test(String(t || ''))).length;
-  const siteHit = ADULT_SITE_RE.test(String(name || '')) || ADULT_SITE_RE.test(String(url || ''));
+  const adultSamples = sampleTitles.filter(t => adult.test(String(t || ''))).length;
+  const siteHit = adult.test(String(name || '')) || adult.test(String(url || ''));
   const majorityAdultCategories = categories.length > 0 && adultCatCount / categories.length >= 0.5;
   const majorityAdultSamples = sampleTitles.length > 0 && adultSamples / sampleTitles.length >= 0.5;
 
@@ -152,13 +150,14 @@ function classifyDrpyNsfw({ name = '', url = '', categories = [], sampleTitles =
 
 // Runtime installer serialized into QuickJS.
 // Strictly uses only cadence.http, cadence.html, cadence.crypto — zero forbidden APIs.
-function installDrpy2(manifest, config, createSelectorRt, createPlayerRt, invalidTextSource) {
+function installDrpy2(manifest, config, createSelectorRt, createPlayerRt, invalidTextSource, createUrls, publicUrl, validateStream) {
   'use strict';
   globalThis.manifest = manifest;
 
   const base = manifest.baseUrl.replace(/\/+$/, '');
-  const originMatch = base.match(/^https?:\/\/[^/]+/i);
-  const origin = originMatch ? originMatch[0] : base;
+  const urls = createUrls(base, config, publicUrl);
+  if (!urls) throw Error('Invalid request URL');
+  const { origin, absoluteUrl, requestUrl } = urls;
   const baseHeaders = { Referer: base + '/', ...config.headers };
   const invalidTextRe = new RegExp(invalidTextSource, 'u');
   const adultRe = !manifest.nsfw && config.blockedCategoryPattern
@@ -177,17 +176,6 @@ function installDrpy2(manifest, config, createSelectorRt, createPlayerRt, invali
     const label = cleanText(value);
     if (!label) return '';
     return invalidTextRe.test(label) ? '' : label;
-  }
-
-  function absoluteUrl(value) {
-    if (typeof value !== 'string') return '';
-    let raw = value.trim();
-    if (!raw || /[\x00-\x1f\x7f\\]/.test(raw)) return '';
-    if (raw.startsWith('//')) raw = origin.split(':')[0] + ':' + raw;
-    else if (raw.startsWith('/')) raw = origin + raw;
-    else if (!/^[a-zA-Z][\w+.-]*:/.test(raw)) raw = base + '/' + raw.replace(/^\.\//, '');
-    if (!/^https?:\/\/[^/?#@\s\\]+(?:[/?][^\s#\\]*)?$/i.test(raw)) return '';
-    return raw;
   }
 
   function validateRelPath(path) {
@@ -222,27 +210,24 @@ function installDrpy2(manifest, config, createSelectorRt, createPlayerRt, invali
     return raw;
   }
 
-  function headersFor(url, media) {
+  function mediaHeaders(url) {
     const copy = { ...baseHeaders };
-    if (!url || (!url.startsWith(origin + '/') && url !== origin)) {
+    if (!requestUrl(url)) {
       for (const key of Object.keys(copy)) {
-        const allowed = media
-          ? /^(?:referer|origin|accept|accept-language|user-agent)$/i.test(key)
-          : !/cookie|authorization|token|api-key|secret/i.test(key);
-        if (!allowed) delete copy[key];
+        if (!/^(?:referer|origin|accept|accept-language|user-agent)$/i.test(key)) delete copy[key];
       }
     }
     return copy;
   }
 
-  async function sendHttp(url, body, extra) {
-    const abs = absoluteUrl(url);
+  async function sendHttp(url, body) {
+    const abs = requestUrl(url);
     if (!abs) throw Error('Invalid request URL');
-    const hdrs = { ...headersFor(abs, false), ...(extra || {}) };
     const response = body === undefined
-      ? await cadence.http.get(abs, { headers: hdrs })
+      ? await cadence.http.get(abs, { headers: baseHeaders, followRedirects: false })
       : await cadence.http.post(abs, body, {
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...hdrs },
+          followRedirects: false,
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...baseHeaders },
         });
     if (!response || response.status < 200 || response.status >= 300) {
       throw Error('HTTP ' + (response ? response.status : 'error'));
@@ -250,8 +235,8 @@ function installDrpy2(manifest, config, createSelectorRt, createPlayerRt, invali
     return response;
   }
 
-  async function loadHtml(url, body, extra) {
-    const res = await sendHttp(url, body, extra);
+  async function loadHtml(url, body) {
+    const res = await sendHttp(url, body);
     return cadence.html.parse(res.body, res.url || absoluteUrl(url));
   }
 
@@ -268,7 +253,7 @@ function installDrpy2(manifest, config, createSelectorRt, createPlayerRt, invali
   }
 
   const selectorRt = createSelectorRt(absoluteUrl);
-  const playerRt = createPlayerRt(b64 => cadence.crypto.base64Decode(b64));
+  const playerRt = createPlayerRt(b64 => cadence.crypto.base64Decode(b64), url => validateStream(url, publicUrl));
 
   let cachedSafeClassId = null;
 
@@ -381,7 +366,7 @@ function installDrpy2(manifest, config, createSelectorRt, createPlayerRt, invali
           remark: safePlain(remark) || remark,
         };
         if (cover) {
-          row.coverHeaders = headersFor(cover, true);
+          row.coverHeaders = mediaHeaders(cover);
         }
         items.push(row);
       }
@@ -482,7 +467,7 @@ function installDrpy2(manifest, config, createSelectorRt, createPlayerRt, invali
       const tabName = tabNodes.length > 0
         ? cleanText(await selectorRt.extractValue(tabNodes[t], d.tabText, t)) || ('线路 ' + (t + 1))
         : '默认线路';
-      if (tabExcludeRe && tabExcludeRe.test(tabName)) continue;
+      if (isAdultText(tabName) || tabExcludeRe?.test(tabName)) continue;
 
       const epNodes = await selectorRt.queryElements(doc, d.lists, t);
       const episodes = [];
@@ -491,6 +476,7 @@ function installDrpy2(manifest, config, createSelectorRt, createPlayerRt, invali
       for (let e = 0; e < epNodes.length; e++) {
         const epNode = epNodes[e];
         const epTitle = cleanText(await selectorRt.extractValue(epNode, d.listText, t)) || ('第' + (e + 1) + '集');
+        if (isAdultText(epTitle)) continue;
         const epHref = await selectorRt.extractValue(epNode, d.listUrl, t);
         if (!epHref) continue;
 
@@ -531,16 +517,16 @@ function installDrpy2(manifest, config, createSelectorRt, createPlayerRt, invali
   };
 
   globalThis.getStream = async (mediaId, epId) => {
-    // Validate mediaId logical key format as well
-    validateRelPath(await decodeKey(mediaId));
     const payload = await decodeKey(epId);
+    const direct = payload.startsWith('u:') ? playerRt.validateDirectStream(payload.slice(2)) : null;
+    const { lines } = await globalThis.getDetail(mediaId);
+    if (!lines.some(line => line.episodes.some(ep => ep.epId === epId))) throw Error('Episode unavailable');
 
-    if (payload.startsWith('u:')) {
-      const direct = playerRt.validateDirectStream(payload.slice(2));
+    if (direct) {
       return {
         url: direct.url,
         format: direct.format,
-        httpHeaders: headersFor(direct.url, true),
+        httpHeaders: mediaHeaders(direct.url),
       };
     }
 
@@ -556,7 +542,7 @@ function installDrpy2(manifest, config, createSelectorRt, createPlayerRt, invali
       return {
         url: stream.url,
         format: stream.format,
-        httpHeaders: headersFor(stream.url, true),
+        httpHeaders: mediaHeaders(stream.url),
       };
     } catch (err) {
       if (config.playParse) {
@@ -565,12 +551,13 @@ function installDrpy2(manifest, config, createSelectorRt, createPlayerRt, invali
       // For play_parse: false play pages without player_aaaa, check declarative <video>/<source> tags only.
       const doc = await cadence.html.parse(res.body, res.url || (origin + playPath));
       const mediaEl = await doc.selectFirst('video source[src], video[src], source[src]');
-      const candidate = mediaEl ? (mediaEl.absUrl('src') || absoluteUrl(mediaEl.attr('src'))) : '';
+      const raw = mediaEl && absoluteUrl(mediaEl.attr('src'));
+      const candidate = raw && (mediaEl.absUrl('src') || raw);
       const direct = playerRt.validateDirectStream(candidate);
       return {
         url: direct.url,
         format: direct.format,
-        httpHeaders: headersFor(direct.url, true),
+        httpHeaders: mediaHeaders(direct.url),
       };
     }
   };
@@ -596,8 +583,7 @@ export function compileDrpy2Site(site, rawJsText, options = {}) {
   const search = compileListRule(rule.搜索 || rule.一级, { double: false, isRecommend: false });
   const detail = compileDetailRule(rule.二级);
   const classParse = compileClassParse(rule.class_parse);
-  const listUrl = compileUrlTemplate(rule.url || rule.homeUrl || '/');
-  const searchUrl = compileUrlTemplate(rule.searchUrl);
+  const { homeUrl, listUrl, searchUrl } = parsed.urls;
 
   if ((!level1 && !recommend) || !detail || !detail.lists || detail.title.length === 0 || !search || !searchUrl) {
     return {
@@ -694,7 +680,7 @@ export function compileDrpy2Site(site, rawJsText, options = {}) {
 
   const runtimeConfig = {
     template,
-    homeUrl: typeof rule.homeUrl === 'string' && rule.homeUrl.trim() ? rule.homeUrl.trim() : '/',
+    homeUrl,
     headers: rule.headers || {},
     playParse: rule.play_parse,
     limit: typeof rule.limit === 'number' && rule.limit > 0 ? rule.limit : 6,
@@ -725,7 +711,10 @@ export function compileDrpy2Site(site, rawJsText, options = {}) {
     ',\n' +
     createPlayerAaaaRuntime.toString() +
     ',\n' +
-    JSON.stringify(invalidTextSource) +
+    JSON.stringify(invalidTextSource) + ',\n' +
+    createDrpyUrls.toString() + ',\n' +
+    isPublicHttpUrl.toString() + ',\n' +
+    validateDirectStreamUrl.toString() +
     '\n);\n';
 
   return {

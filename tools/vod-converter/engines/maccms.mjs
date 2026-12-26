@@ -9,15 +9,17 @@ export function parseMacCmsXml(xml) {
     note: 'vod_remarks', des: 'vod_content', class: 'vod_class',
   };
   const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-  const decode = text => text.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#x[\da-fA-F]{1,6});/g, (_, key) => {
+  const decode = text => text.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#[xX][\da-fA-F]{1,6});/g, (_, key) => {
     if (key[0] !== '#') return entities[key];
-    const code = key[1] === 'x' ? parseInt(key.slice(2), 16) : Number(key.slice(1));
+    const code = key[1].toLowerCase() === 'x' ? parseInt(key.slice(2), 16) : Number(key.slice(1));
     return code <= 0x10ffff ? String.fromCodePoint(code) : '\ufffd';
   });
   const stack = [];
   let video;
   let value = '';
-  let attr;
+  const tagName = /([a-zA-Z_:][\w.:-]*)/y;
+  const attribute = /\s+([a-zA-Z_:][\w.:-]*)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y;
+  const tagEnd = /\s*(\/?)>/y;
   let pos = 0;
   function take(delimiter) {
     const end = xml.indexOf(delimiter, pos);
@@ -42,20 +44,25 @@ export function parseMacCmsXml(xml) {
       continue;
     }
     if (xml.startsWith('<!--', pos)) {
-      take('-->');
+      pos += 4;
+      const comment = take('-->');
+      if (comment.includes('--') || comment.endsWith('-')) throw Error('Invalid XML');
       continue;
     }
     if (xml.startsWith('<?', pos)) {
-      take('?>');
+      pos += 2;
+      if (!/^[a-zA-Z_:][\w.:-]*(?:\s|$)/.test(take('?>'))) throw Error('Invalid XML');
       continue;
     }
     pos++;
-    const tag = take('>').trim();
-    if (tag.startsWith('!')) throw Error('Invalid XML');
-    if (tag.startsWith('/')) {
-      const key = tag.slice(1);
-      if (stack.pop() !== key) throw Error('Invalid XML');
+    if (xml[pos] === '/') {
+      pos++;
+      const key = take('>').trimEnd();
+      const frame = stack.pop();
+      if (frame?.key !== key) throw Error('Invalid XML');
+      const { attr } = frame;
       const text = value.trim();
+      value = frame.parentText;
       if (key === 'ty') data.class.push({ type_id: attr, type_name: text });
       if (key === 'video') {
         data.list.push(video);
@@ -65,18 +72,31 @@ export function parseMacCmsXml(xml) {
       } else if (video && Object.hasOwn(fields, key)) {
         video[fields[key]] = text;
       }
-    } else if (!tag.endsWith('/')) {
-      const key = tag.split(/\s/, 1)[0];
-      stack.push(key);
+    } else {
+      tagName.lastIndex = pos;
+      const key = tagName.exec(xml)?.[1];
+      if (!key) throw Error('Invalid XML');
+      pos = tagName.lastIndex;
       const attributes = Object.create(null);
-      for (const match of tag.matchAll(/\s(id|flag|pagecount)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+      while (true) {
+        attribute.lastIndex = pos;
+        const match = attribute.exec(xml);
+        if (!match) break;
+        if (Object.hasOwn(attributes, match[1])) throw Error('Invalid XML');
         attributes[match[1]] = decode(match[2] ?? match[3]);
+        pos = attribute.lastIndex;
       }
+      tagEnd.lastIndex = pos;
+      const end = tagEnd.exec(xml);
+      if (!end) throw Error('Invalid XML');
+      pos = tagEnd.lastIndex;
+      if (end[1]) continue;
+      const attr = key === 'ty' ? attributes.id : attributes.flag;
+      stack.push({ key, attr, parentText: value });
+      value = '';
       if (key === 'list') data.pagecount = attributes.pagecount;
       if (key === 'video') video = { lines: [] };
-      attr = key === 'ty' ? attributes.id : attributes.flag;
     }
-    value = '';
   }
   if (stack.length) throw Error('Invalid XML');
   return data;
