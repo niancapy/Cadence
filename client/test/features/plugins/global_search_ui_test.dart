@@ -13,6 +13,7 @@ import 'package:cadence_client/theme/material_compat.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../fixtures/demo_catalog_fixtures.dart';
 
 const _repoUrl = 'https://search.cadence.test/index.v2.json';
 
@@ -107,7 +108,6 @@ void main() {
         );
         addTearDown(hub.dispose);
         await hub.loadSavedRepositories();
-        await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
         await hub.togglePluginPin(comicPinned);
 
         final openedComics = <ComicShelfEntry>[];
@@ -283,7 +283,6 @@ void main() {
         );
         addTearDown(hub.dispose);
         await hub.loadSavedRepositories();
-        await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
 
         await tester.binding.setSurfaceSize(const Size(900, 760));
         addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -355,7 +354,6 @@ void main() {
         );
         addTearDown(hub.dispose);
         await hub.loadSavedRepositories();
-        await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
 
         // 1. Default showNsfw == false: adult source NEVER queried or displayed
         await tester.binding.setSurfaceSize(const Size(900, 760));
@@ -486,7 +484,6 @@ void main() {
         );
         addTearDown(hub.dispose);
         await hub.loadSavedRepositories();
-        await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
 
         await tester.binding.setSurfaceSize(const Size(1000, 760));
         hub.showNsfw = true;
@@ -588,6 +585,7 @@ void main() {
             );
             addTearDown(hub.dispose);
             await hub.loadSavedRepositories();
+            await installDemoVideo(hub);
             hub.showNsfw = true;
             await hub.togglePluginPin(src);
 
@@ -627,8 +625,8 @@ void main() {
             expect(find.text('English'), findsNWidgets(2));
             if (viewport.size.height >= 760) {
               expect(
-                  find.byKey(
-                      const ValueKey('ext_badge_lang_gs_::mock_vod_demo')),
+                  find.byKey(const ValueKey(
+                      'ext_badge_lang_gs_local://custom::mock_vod_demo')),
                   findsOneWidget);
               expect(find.text('多语言'), findsNWidgets(2));
             }

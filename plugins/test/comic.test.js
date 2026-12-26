@@ -10,7 +10,7 @@ const sdk = {};
 runInNewContext(source, sdk);
 const plain = value => JSON.parse(JSON.stringify(value));
 
-test('comic index and the offline Flutter copy match the standalone script', () => {
+test('comic index and the offline Flutter fixture match the standalone script', () => {
   const index = JSON.parse(readFileSync(join(repo, 'comic-index.json'), 'utf8'));
   const manifest = {
     id: 'mock_comic_demo', name: '离线漫画演示源', version: '1.0.0', type: 'comic',
@@ -20,7 +20,7 @@ test('comic index and the offline Flutter copy match the standalone script', () 
     ...manifest, script_url: './examples/mock_comic_demo.js',
     description: '内嵌原创 PNG，断网可读《沿河》和《星夜列车》。',
   }]);
-  const embedded = readFileSync(join(__dirname, '../../client/lib/core/plugin/comic_demo.dart'), 'utf8');
+  const embedded = readFileSync(join(__dirname, '../../client/test/fixtures/comic_demo_fixture.dart'), 'utf8');
   assert.equal(embedded.split("'''")[1].trim().replaceAll('\r\n', '\n'),
     source.trim().replaceAll('\r\n', '\n'));
 });

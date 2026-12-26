@@ -877,9 +877,8 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
         );
 
       case ExtensionsInstalledItemEntry(:final plugin):
-        final isBuiltIn = PluginHubController.isBuiltInPlugin(plugin);
         final isLocal = PluginHubController.isLocalPlugin(plugin);
-        final canUninstall = !isBuiltIn && (isLocal || plugin.schemaVersion == 2);
+        final canUninstall = isLocal || plugin.schemaVersion == 2;
         final scopedKey =
             PluginHubController.pluginKey(plugin.repoUrl, plugin.id);
         final selected = widget.selectedDetailKey == scopedKey;

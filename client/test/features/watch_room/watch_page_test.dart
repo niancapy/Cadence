@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/sync/test_socket.dart';
 import '../test_helpers.dart';
+import '../../fixtures/demo_catalog_fixtures.dart';
 
 class _FakePlayerFullscreenAdapter extends PlayerFullscreenAdapter {
   bool _fullscreen = false;
@@ -1001,9 +1002,8 @@ void main() {
         initialMedia: null,
       );
       final session = TestSyncSessionController(localPlayer: localPlayer);
-      final hub = PluginHubController();
+      final hub = await demoVideoHub();
       addTearDown(() async {
-        hub.dispose();
         session.dispose();
         localPlayer.dispose();
         await player.dispose();
@@ -1067,8 +1067,12 @@ void main() {
       expect(initCount, 1);
       expect(disposeCount, 0);
 
+      expect(find.textContaining('Sintel'), findsNothing);
+      expect(find.text('搜索已启用的影视源，或前往扩展页安装'), findsOneWidget);
+      await searchSintel(tester);
       await tester.tap(
-        find.byKey(const ValueKey('switcher_video_builtin_sintel_demo')),
+        find.byKey(const ValueKey(
+            'switcher_video_local://custom_mock_vod_demo_sintel_demo')),
       );
       await tester.pumpAndSettle();
       await tester.tap(

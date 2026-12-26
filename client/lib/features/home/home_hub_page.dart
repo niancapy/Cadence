@@ -57,6 +57,7 @@ class HomeHubPage extends StatefulWidget {
   final DuoSpaceSummary? initialDuoSummary;
   final LocalHistoryStore? historyStore;
   final PluginHubController? pluginHub;
+  final List<LocalCatalogItem> localCatalog;
   final PluginRepositoryService? pluginRepositoryService;
   final String? initialServerUrl;
   final WidgetBuilder? videoSurfaceBuilder;
@@ -96,6 +97,7 @@ class HomeHubPage extends StatefulWidget {
     this.initialDuoSummary,
     this.historyStore,
     this.pluginHub,
+    this.localCatalog = const [],
     this.pluginRepositoryService,
     this.initialServerUrl,
     this.videoSurfaceBuilder,
@@ -429,10 +431,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
       return;
     }
 
-    final enabledNonBuiltIn = _pluginHub.enabledVideoPlugins
-        .where((p) => !PluginHubController.isBuiltInPlugin(p))
-        .toList();
-    if (enabledNonBuiltIn.isEmpty && _pluginHub.onSearchPlugin == null) {
+    if (_pluginHub.enabledVideoPlugins.isEmpty &&
+        _pluginHub.onSearchPlugin == null) {
       if (mounted) {
         setState(() {
           _homeExternalSearching = false;
@@ -466,12 +466,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
       });
       return;
     }
-    final externalOnly = result.hits
-        .where((h) => !PluginHubController.isBuiltInPlugin(h.plugin))
-        .toList();
     setState(() {
       _homeExternalSearching = false;
-      _homeExternalHits = externalOnly;
+      _homeExternalHits = result.hits;
       _homePartialFailures =
           result.hasPartialFailure ? result.failures : const [];
       _homeSearchError = null;
@@ -681,9 +678,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
     return next;
   }
 
-  static bool _isBuiltInVideoDescriptor(SharedMediaDescriptor descriptor) =>
-      descriptor.pluginId == PluginHubController.builtInDemoManifest.id &&
-      descriptor.repoUrl.isEmpty;
+  bool _isLocalCatalogVideo(SharedMediaDescriptor descriptor) =>
+      widget.localCatalog.any((item) => item.descriptor.sameTitle(descriptor));
 
   static String _externalFavoriteKey(
     String repoUrl,
@@ -719,7 +715,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   bool _isVideoFavorited(SharedMediaDescriptor descriptor) {
-    if (_isBuiltInVideoDescriptor(descriptor)) {
+    if (_isLocalCatalogVideo(descriptor)) {
       return _favoriteVideoIds.contains(descriptor.mediaId);
     }
     return _externalFavoriteVideos.containsKey(
@@ -733,7 +729,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   Future<void> _toggleVideoFavoriteItem(LocalCatalogItem item) async {
     final desc = item.descriptor;
-    if (_isBuiltInVideoDescriptor(desc)) {
+    if (_isLocalCatalogVideo(desc)) {
       final next = Set<String>.from(_favoriteVideoIds);
       if (!next.remove(desc.mediaId)) {
         next.add(desc.mediaId);
@@ -833,10 +829,6 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   bool _isVideoSourceEnabled(SharedMediaDescriptor descriptor) {
-    if (_isBuiltInVideoDescriptor(descriptor)) {
-      return _pluginHub
-          .isPluginEnabled(PluginHubController.builtInDemoManifest);
-    }
     final catalog = _findCatalogPlugin(descriptor.repoUrl, descriptor.pluginId);
     final installed =
         _findInstalledPlugin(descriptor.repoUrl, descriptor.pluginId);
@@ -885,7 +877,6 @@ class _HomeHubPageState extends State<HomeHubPage> {
   List<SoloHistoryEntry> get _visibleRecentHistory {
     return _recentHistory.where((entry) {
       final desc = entry.descriptor;
-      if (_isBuiltInVideoDescriptor(desc)) return true;
       final catalog = _findCatalogPlugin(desc.repoUrl, desc.pluginId);
       final installed = _findInstalledPlugin(desc.repoUrl, desc.pluginId);
       if ((_isPluginManifestAdult(installed) ||
@@ -1078,7 +1069,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           DateTime.now().millisecondsSinceEpoch,
           duo.hasResumeMedia && !duo.isComic
               ? SharedMediaDescriptor(
-                  pluginId: 'mock_vod_demo',
+                  pluginId: 'preview',
                   repoUrl: '',
                   mediaId: duo.spaceId,
                   lineIndex: 0,
@@ -2700,8 +2691,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
     final horizontalPad = isDesktop ? 28.0 : 12.0;
     final topPad = isCompactLandscape ? 8.0 : 12.0;
     final bottomPad = isCompactLandscape ? 20.0 : 32.0;
-    final builtInEnabled =
-        _pluginHub.isPluginEnabled(PluginHubController.builtInDemoManifest);
+    final videos = widget.localCatalog
+        .where((item) => _isVideoSourceEnabled(item.descriptor))
+        .toList();
     final hasAnyEnabled = _pluginHub.enabledVideoPlugins.isNotEmpty;
 
     return SingleChildScrollView(
@@ -2720,15 +2712,22 @@ class _HomeHubPageState extends State<HomeHubPage> {
               if (_discoveryFilter == DiscoveryMediaFilter.all)
                 _buildUnifiedAllWall(
                   context,
-                  builtInEnabled: builtInEnabled,
+                  videos: videos,
                   hasAnyEnabled: hasAnyEnabled,
                 )
+              else if (_discoveryFilter == DiscoveryMediaFilter.video &&
+                  _searchCtrl.text.trim().isEmpty &&
+                  videos.isEmpty &&
+                  _visibleRecentHistory.isEmpty &&
+                  _hasVisibleVideoFavorites)
+                _buildFavoritesWall(context)
               else if (_discoveryFilter == DiscoveryMediaFilter.video)
                 SoloHeroSection(
                   savedSoloMedia: _savedSoloMedia,
                   recentHistory: _visibleRecentHistory,
                   searchQuery: _searchCtrl.text,
-                  builtInEnabled: builtInEnabled,
+                  localCatalog: videos,
+                  isSourceEnabled: _isVideoSourceEnabled,
                   hasAnyEnabledSources: hasAnyEnabled,
                   externalSearching: _homeExternalSearching,
                   externalHits: _homeExternalHits
@@ -2769,19 +2768,29 @@ class _HomeHubPageState extends State<HomeHubPage> {
                       setState(() => _activeTab = _HomeTab.sources),
                 )
               else if (_discoveryFilter == DiscoveryMediaFilter.comic)
-                ComicShelfSection(
-                  controller: _comicHub,
-                  searchQuery: _searchCtrl.text,
-                  sortOrder: _sortOrder,
-                  gridDensity: _gridDensity,
-                  onOpenDetail: (comic) => unawaited(_openComicDetail(comic)),
-                  onQuickResume: (comic) => unawaited(_openComicReader(comic)),
-                  onCoRead: (comic) => unawaited(
-                    _openComicReader(comic, initialMode: SessionMode.duoPrivate),
-                  ),
-                  onClearSearch: () => _collapseSearch(clear: true),
-                  onOpenSourcesTab: () =>
-                      setState(() => _activeTab = _HomeTab.sources),
+                ListenableBuilder(
+                  listenable: _comicHub,
+                  builder: (context, _) {
+                    if (_searchCtrl.text.trim().isEmpty &&
+                        _comicHub.allComics.isEmpty) {
+                      return DiscoveryEmptyCard(
+                          onOpenPluginTab: () => _selectTab(_HomeTab.sources));
+                    }
+                    return ComicShelfSection(
+                      controller: _comicHub,
+                      searchQuery: _searchCtrl.text,
+                      sortOrder: _sortOrder,
+                      gridDensity: _gridDensity,
+                      onOpenDetail: (comic) => unawaited(_openComicDetail(comic)),
+                      onQuickResume: (comic) => unawaited(_openComicReader(comic)),
+                      onCoRead: (comic) => unawaited(
+                        _openComicReader(comic, initialMode: SessionMode.duoPrivate),
+                      ),
+                      onClearSearch: () => _collapseSearch(clear: true),
+                      onOpenSourcesTab: () =>
+                          setState(() => _activeTab = _HomeTab.sources),
+                    );
+                  },
                 )
               else
                 _buildFavoritesWall(context),
@@ -2794,7 +2803,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   Widget _buildUnifiedAllWall(
     BuildContext context, {
-    required bool builtInEnabled,
+    required List<LocalCatalogItem> videos,
     required bool hasAnyEnabled,
   }) {
     final query = _searchCtrl.text.trim();
@@ -2806,7 +2815,6 @@ class _HomeHubPageState extends State<HomeHubPage> {
             savedSoloMedia: _savedSoloMedia,
             recentHistory: _visibleRecentHistory,
             searchQuery: query,
-            builtInEnabled: builtInEnabled,
             hasAnyEnabledSources: hasAnyEnabled,
             externalSearching: _homeExternalSearching,
             externalHits: _homeExternalHits
@@ -2882,15 +2890,6 @@ class _HomeHubPageState extends State<HomeHubPage> {
         final hasVideoHistory = videoHistory.isNotEmpty;
         final hasComicHistory = comicHistory.isNotEmpty;
 
-        // P1-8: Respect plugin enabled state on empty-query poster wall.
-        // Disabled built-in catalog items are omitted unless present in user's
-        // favorites or history (where they render a disabled badge + recovery).
-        final videos = LocalCatalogItem.builtInCatalog.where((item) {
-          if (builtInEnabled) return true;
-          final id = item.descriptor.mediaId;
-          return _favoriteVideoIds.contains(id) ||
-              videoHistory.any((h) => h.descriptor.mediaId == id);
-        }).toList();
         final comics = List<ComicShelfEntry>.from(_comicHub.allComics);
 
         final entries = _buildSortedMixedEntries(
@@ -2899,6 +2898,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
           videoHistory: videoHistory,
         );
 
+        if (entries.isEmpty && !hasVideoHistory && _hasVisibleVideoFavorites) {
+          return _buildFavoritesWall(context);
+        }
         var attachedPrimaryCta = hasVideoHistory;
 
         return Column(
@@ -2954,36 +2956,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
               ),
               const SizedBox(height: 20),
             ],
-            if (entries.isEmpty)
-              Container(
-                key: const ValueKey('home_disabled_video_sources_card'),
-                width: double.infinity,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Column(
-                  children: [
-                    Icon(
-                      Icons.extension_off_outlined,
-                      size: 30,
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(height: 10),
-                    Text('当前没有已启用的扩展', style: theme.textTheme.titleSmall),
-                    const SizedBox(height: 14),
-                    FilledButton.tonal(
-                      key: const ValueKey('home_disabled_source_manage_btn'),
-                      onPressed: () =>
-                          setState(() => _activeTab = _HomeTab.sources),
-                      child: const Text('前往扩展开启'),
-                    ),
-                  ],
-                ),
-              )
-            else
+            if (entries.isEmpty && !hasVideoHistory && !hasComicHistory)
+              DiscoveryEmptyCard(
+                  onOpenPluginTab: () => _selectTab(_HomeTab.sources))
+            else if (entries.isNotEmpty)
               LayoutBuilder(
                 builder: (context, constraints) {
                   final (:isDesktop, :gap, :cardWidth) = mihonGridLayout(
@@ -3251,6 +3227,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
     );
   }
 
+  bool get _hasVisibleVideoFavorites => _externalFavoriteVideos.values
+      .any((fav) => _resolveAuthorizedExternalFavorite(fav) != null);
+
   Widget _buildFavoritesWall(BuildContext context) {
     return AnimatedBuilder(
       animation: _comicHub,
@@ -3258,7 +3237,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
         final theme = Theme.of(context);
         final colorScheme = theme.colorScheme;
         final q = _searchCtrl.text.trim().toLowerCase();
-        final favVideos = LocalCatalogItem.builtInCatalog.where((v) {
+        final favVideos = widget.localCatalog.where((v) {
           if (!_favoriteVideoIds.contains(v.descriptor.mediaId)) return false;
           if (q.isEmpty) return true;
           return v.descriptor.title.toLowerCase().contains(q);
@@ -3282,6 +3261,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           ));
         }
         final favComics = _comicHub.shelfComics.where((c) {
+          if (_discoveryFilter == DiscoveryMediaFilter.video) return false;
           if (q.isEmpty) return true;
           return c.title.toLowerCase().contains(q) ||
               c.author.toLowerCase().contains(q);

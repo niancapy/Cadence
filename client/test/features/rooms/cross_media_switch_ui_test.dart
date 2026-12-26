@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:cadence_client/core/comic/comic_models.dart';
 import 'package:cadence_client/core/comic/local_comic_controller.dart';
 import 'package:cadence_client/core/player/player_fullscreen_adapter.dart';
-import 'package:cadence_client/core/plugin/comic_demo.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/storage/local_comic_store.dart';
@@ -26,6 +25,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/sync/test_socket.dart';
 import '../test_helpers.dart';
+import '../../fixtures/demo_catalog_fixtures.dart';
+import '../../fixtures/comic_demo_fixture.dart';
 
 class _FakeFullscreenAdapter extends PlayerFullscreenAdapter {
   bool _fullscreen = false;
@@ -125,7 +126,11 @@ LocalComicController _createFakeLocalComic() {
 }
 
 Future<PluginHubController> _comicPlugins() async {
-  final plugins = PluginHubController();
+  final plugins = PluginHubController(
+    onSearchPlugin: (_, query) async => searchDemo(query),
+    onGetDetail: (_, id) async => demoDetail(id)!,
+  );
+  await installDemoVideo(plugins);
   await plugins.importLocalPlugin(
     id: 'mock_comic_demo',
     name: '离线漫画演示源',
@@ -505,8 +510,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('room_media_tab_video')));
       await tester.pumpAndSettle();
+      await searchSintel(tester);
       await tester.tap(
-        find.byKey(const ValueKey('switcher_video_builtin_sintel_demo')),
+        find.byKey(const ValueKey(
+            'switcher_video_local://custom_mock_vod_demo_sintel_demo')),
       );
       await tester.pumpAndSettle();
       await tester.tap(
@@ -954,8 +961,9 @@ void main() {
         await enter(tester);
         await tap(tester, 'watch_switch_content_btn');
         if (!video) await tap(tester, 'room_media_tab_comic');
+        if (video) await searchSintel(tester);
         final row = video
-            ? 'switcher_video_builtin_sintel_demo'
+            ? 'switcher_video_local://custom_mock_vod_demo_sintel_demo'
             : 'switcher_comic_${comic.bookKey}';
         final detail = video
             ? 'switcher_video_ep_sintel_demo_0_sintel_ep01'
@@ -963,10 +971,7 @@ void main() {
         await tap(tester, row);
         final submit = tester.widget<ListTile>(key(detail)).onTap!;
         await plugins.setPluginEnabled(
-            video
-                ? PluginHubController.builtInDemoManifest
-                : plugins.enabledComicPlugins.single,
-            false);
+            video ? demoVideo : plugins.enabledComicPlugins.single, false);
         await tester.pumpAndSettle();
         submit();
         await tester.pumpAndSettle();
@@ -1068,7 +1073,7 @@ void main() {
       await tap(tester, 'room_media_switcher_search_btn');
       for (final item in [
         search,
-        key('switcher_video__mock_vod_demo_sintel_demo')
+        key('switcher_video_local://custom_mock_vod_demo_sintel_demo')
       ]) {
         final bounds = tester.getRect(item);
         expect(bounds.top, greaterThanOrEqualTo(0));
@@ -1168,7 +1173,9 @@ void main() {
           seq: 3);
       await tester.pumpAndSettle();
       expect(videoDisposals, 1);
-      await tap(tester, 'switcher_video_builtin_sintel_demo');
+      await searchSintel(tester);
+      await tap(
+          tester, 'switcher_video_local://custom_mock_vod_demo_sintel_demo');
       await tap(tester, 'switcher_video_ep_sintel_demo_0_sintel_ep01');
       expect(socket.sent.where((m) => m.$1 == 'LOAD_MEDIA').single.$2['ep_id'],
           'sintel_ep01');
@@ -1228,7 +1235,9 @@ void main() {
         (tester) async {
       await enter(tester);
       await tap(tester, 'watch_switch_content_btn');
-      await tap(tester, 'switcher_video_builtin_sintel_demo');
+      await searchSintel(tester);
+      await tap(
+          tester, 'switcher_video_local://custom_mock_vod_demo_sintel_demo');
       socket.receive('ROOM_MODE', {'control_mode': 'HOST_ONLY'}, seq: 4);
       await tester.pumpAndSettle();
       expect(key('room_media_switcher_readonly_notice'), findsOneWidget);

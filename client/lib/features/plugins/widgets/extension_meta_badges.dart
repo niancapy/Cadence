@@ -51,7 +51,6 @@ class ExtensionMetaBadges extends StatelessWidget {
   final bool showNsfw;
   final bool allowAdultPreview;
   final bool isGuoapp;
-  final bool isBuiltIn;
   final bool isLocal;
   final bool showMediaType;
   final bool showLanguage;
@@ -71,7 +70,6 @@ class ExtensionMetaBadges extends StatelessWidget {
     required this.showNsfw,
     this.allowAdultPreview = false,
     this.isGuoapp = false,
-    this.isBuiltIn = false,
     this.isLocal = false,
     this.showMediaType = true,
     this.showLanguage = true,
@@ -102,8 +100,6 @@ class ExtensionMetaBadges extends StatelessWidget {
     List<Widget> extraBadges = const [],
     Widget? trailingMeta,
   }) {
-    final isBuiltIn =
-        plugin.id == PluginManifest.builtInDemoId && plugin.repoUrl.isEmpty;
     final isLocal = plugin.isLocalCustom;
     return ExtensionMetaBadges(
       key: key,
@@ -114,8 +110,7 @@ class ExtensionMetaBadges extends StatelessWidget {
       showNsfw: showNsfw,
       allowAdultPreview: allowAdultPreview,
       isGuoapp: (showGuoapp ?? !singleLine) && plugin.isGuoapp,
-      isBuiltIn: showSourceOrigin && isBuiltIn,
-      isLocal: showSourceOrigin && !isBuiltIn && isLocal,
+      isLocal: showSourceOrigin && isLocal,
       showMediaType: showMediaType,
       showLanguage: showLanguage,
       singleLine: singleLine,
@@ -271,15 +266,7 @@ class ExtensionMetaBadges extends StatelessWidget {
         ),
       );
     }
-    if (isBuiltIn) {
-      items.add(
-        pill(
-          label: '内置',
-          background: cs.surfaceContainerHighest,
-          foreground: cs.onSurfaceVariant,
-        ),
-      );
-    } else if (isLocal) {
+    if (isLocal) {
       items.add(
         pill(
           label: '本地',

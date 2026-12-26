@@ -22,8 +22,6 @@ enum DiscoverySortOrder {
       };
 }
 
-/// Built-in local demo media catalog so Solo viewing works immediately offline
-/// without any relay server or external plugin download.
 class LocalCatalogItem {
   final SharedMediaDescriptor descriptor;
   final String sourceLabel;
@@ -60,164 +58,7 @@ class LocalCatalogItem {
   int get totalEpisodeCount =>
       lines.isEmpty ? 1 : lines.first.episodes.length;
 
-  static const List<LocalCatalogItem> builtInCatalog = [
-    LocalCatalogItem(
-      descriptor: SharedMediaDescriptor(
-        pluginId: 'mock_vod_demo',
-        repoUrl: '',
-        mediaId: 'bbb_demo',
-        lineIndex: 0,
-        epId: 'bbb_hls_1080p',
-        title: 'Big Buck Bunny 开源测试片',
-        episodeTitle: '第01集 · 1080P 正片',
-      ),
-      sourceLabel: '内置片库',
-      subtitle: 'Blender 开源动画短片，描绘清晨草地上温柔大兔与顽皮松鼠之间的轻松日常。',
-      year: '2008',
-      tags: ['动画', '治愈', '1080P'],
-      duration: Duration(minutes: 9, seconds: 56),
-      updatedAtMs: 1766188800000,
-      lines: [
-        PlayLine(
-          name: '超清线路',
-          episodes: [
-            EpisodeItem(epId: 'bbb_hls_1080p', title: '第01集 · 1080P 正片'),
-            EpisodeItem(epId: 'bbb_hls_720p', title: '第02集 · 导演剪辑版'),
-            EpisodeItem(epId: 'bbb_hls_bonus', title: '第03集 · 制作花絮'),
-          ],
-        ),
-        PlayLine(
-          name: '流畅备用',
-          episodes: [
-            EpisodeItem(epId: 'bbb_backup_720p', title: '第01集 · 720P 流畅'),
-            EpisodeItem(epId: 'bbb_backup_480p', title: '第02集 · 480P 省流'),
-          ],
-        ),
-      ],
-    ),
-    LocalCatalogItem(
-      descriptor: SharedMediaDescriptor(
-        pluginId: 'mock_vod_demo',
-        repoUrl: '',
-        mediaId: 'sintel_demo',
-        lineIndex: 0,
-        epId: 'sintel_ep01',
-        title: 'Sintel 寻龙奇旅',
-        episodeTitle: '第01集 · 剧场版',
-      ),
-      sourceLabel: '内置片库',
-      subtitle: '奇幻冒险动画短片，少女踏上跨越风雪与荒原的旅途，寻找失散的小幼龙。',
-      year: '2010',
-      tags: ['奇幻', '冒险', '剧场版'],
-      duration: Duration(minutes: 14, seconds: 48),
-      updatedAtMs: 1766016000000,
-      lines: [
-        PlayLine(
-          name: '原画线路',
-          episodes: [
-            EpisodeItem(epId: 'sintel_ep01', title: '第01集 · 剧场版'),
-            EpisodeItem(epId: 'sintel_ep02', title: '第02集 · 概念原画集'),
-          ],
-        ),
-      ],
-    ),
-    LocalCatalogItem(
-      descriptor: SharedMediaDescriptor(
-        pluginId: 'mock_vod_demo',
-        repoUrl: '',
-        mediaId: 'tos_demo',
-        lineIndex: 0,
-        epId: 'tos_ep01',
-        title: 'Tears of Steel 钢铁之泪',
-        episodeTitle: '第01集 · 科幻样片',
-      ),
-      sourceLabel: '内置片库',
-      subtitle: '实拍科幻特效短片，在近未来阿姆斯特丹展开关于记忆重塑与救赎的实验。',
-      year: '2012',
-      tags: ['科幻', '实拍', '特效'],
-      duration: Duration(minutes: 12, seconds: 14),
-      updatedAtMs: 1765756800000,
-      lines: [
-        PlayLine(
-          name: '原画线路',
-          episodes: [
-            EpisodeItem(epId: 'tos_ep01', title: '第01集 · 科幻样片'),
-          ],
-        ),
-        PlayLine(
-          name: '备用线路',
-          episodes: [
-            EpisodeItem(epId: 'tos_backup_720p', title: '第01集 · 720P 备用'),
-          ],
-        ),
-      ],
-    ),
-  ];
-
-  // Every built-in episode & play-line resolves to a distinct, HTTP 200 verified
-  // open-source test stream while keeping ep_id strictly logical (Red Line 3).
-  static const Map<String, PlayStreamSource> _builtInStreamMap = {
-    'bbb_hls_1080p': PlayStreamSource(
-      url:
-          'https://test-streams.mux.dev/x36xhzz/url_8/193039199_mp4_h264_aac_fhd_7.m3u8',
-      format: 'hls',
-      headers: {'User-Agent': 'Cadence/0.3'},
-    ),
-    'bbb_hls_720p': PlayStreamSource(
-      url:
-          'https://test-streams.mux.dev/x36xhzz/url_0/193039199_mp4_h264_aac_hd_7.m3u8',
-      format: 'hls',
-      headers: {'User-Agent': 'Cadence/0.3'},
-    ),
-    'bbb_hls_bonus': PlayStreamSource(
-      url: 'https://media.w3.org/2010/05/bunny/trailer.mp4',
-      format: 'mp4',
-      headers: {'User-Agent': 'Cadence/0.3'},
-    ),
-    'bbb_backup_720p': PlayStreamSource(
-      url: 'https://media.w3.org/2010/05/bunny/movie.mp4',
-      format: 'mp4',
-      headers: {'User-Agent': 'Cadence/0.3'},
-    ),
-    'bbb_backup_480p': PlayStreamSource(
-      url:
-          'https://test-streams.mux.dev/x36xhzz/url_6/193039199_mp4_h264_aac_hq_7.m3u8',
-      format: 'hls',
-      headers: {'User-Agent': 'Cadence/0.3'},
-    ),
-    'bbb_demo_ep1': PlayStreamSource(
-      url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-      format: 'hls',
-      headers: {'User-Agent': 'Cadence/0.3'},
-    ),
-    'sintel_ep01': PlayStreamSource(
-      url: 'https://media.w3.org/2010/05/sintel/trailer_hd.mp4',
-      format: 'mp4',
-      headers: {'User-Agent': 'Cadence/0.3'},
-    ),
-    'sintel_ep02': PlayStreamSource(
-      url: 'https://media.w3.org/2010/05/sintel/trailer.mp4',
-      format: 'mp4',
-      headers: {'User-Agent': 'Cadence/0.3'},
-    ),
-    'sintel_demo_ep1': PlayStreamSource(
-      url: 'https://media.w3.org/2010/05/sintel/trailer.webm',
-      format: 'webm',
-      headers: {'User-Agent': 'Cadence/0.3'},
-    ),
-    'tos_ep01': PlayStreamSource(
-      url:
-          'https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8',
-      format: 'hls',
-      headers: {'User-Agent': 'Cadence/0.3'},
-    ),
-    'tos_backup_720p': PlayStreamSource(
-      url:
-          'https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.mp4/.m3u8',
-      format: 'hls',
-      headers: {'User-Agent': 'Cadence/0.3'},
-    ),
-  };
+  static const List<LocalCatalogItem> builtInCatalog = [];
 
   static List<PlayLine> linesForMedia(String mediaId) {
     for (final item in builtInCatalog) {
@@ -232,46 +73,6 @@ class LocalCatalogItem {
     }
     return null;
   }
-
-  static List<MediaSearchItem> searchBuiltIn(String keyword) {
-    final q = keyword.trim().toLowerCase();
-    return builtInCatalog
-        .where((item) {
-          if (q.isEmpty) return true;
-          return item.descriptor.title.toLowerCase().contains(q) ||
-              item.descriptor.episodeTitle.toLowerCase().contains(q) ||
-              item.subtitle.toLowerCase().contains(q) ||
-              item.sourceLabel.toLowerCase().contains(q);
-        })
-        .map(
-          (item) => MediaSearchItem(
-            mediaId: item.descriptor.mediaId,
-            title: item.descriptor.title,
-            cover: '',
-            remark: item.descriptor.episodeTitle,
-          ),
-        )
-        .toList();
-  }
-
-  static MediaDetail? detailForBuiltIn(String mediaId) {
-    for (final item in builtInCatalog) {
-      if (item.descriptor.mediaId == mediaId) {
-        return MediaDetail(
-          title: item.descriptor.title,
-          cover: '',
-          desc: item.subtitle,
-          lines: item.lines,
-          year: item.year,
-          tags: item.tags,
-        );
-      }
-    }
-    return null;
-  }
-
-  static PlayStreamSource? resolveBuiltInStream(String epId) =>
-      _builtInStreamMap[epId];
 }
 
 /// Mihon-grade Watch discovery section using unified 2:3 posters and compact
@@ -283,7 +84,8 @@ class SoloHeroSection extends StatelessWidget {
   final SharedMediaDescriptor? savedSoloMedia;
   final List<SoloHistoryEntry> recentHistory;
   final String searchQuery;
-  final bool builtInEnabled;
+  final List<LocalCatalogItem> localCatalog;
+  final bool Function(SharedMediaDescriptor)? isSourceEnabled;
   final bool hasAnyEnabledSources;
   final bool externalSearching;
   final List<PluginSearchHit> externalHits;
@@ -311,7 +113,8 @@ class SoloHeroSection extends StatelessWidget {
     required this.savedSoloMedia,
     this.recentHistory = const [],
     required this.searchQuery,
-    this.builtInEnabled = true,
+    this.localCatalog = const [],
+    this.isSourceEnabled,
     this.hasAnyEnabledSources = true,
     this.externalSearching = false,
     this.externalHits = const [],
@@ -375,19 +178,6 @@ class SoloHeroSection extends StatelessWidget {
     return item.descriptor;
   }
 
-  List<LocalCatalogItem> get _filteredCatalog {
-    if (!builtInEnabled) return const [];
-    final q = searchQuery.trim().toLowerCase();
-    final matches = q.isEmpty
-        ? LocalCatalogItem.builtInCatalog
-        : LocalCatalogItem.builtInCatalog.where((item) {
-            return item.descriptor.title.toLowerCase().contains(q) ||
-                item.descriptor.episodeTitle.toLowerCase().contains(q) ||
-                item.subtitle.toLowerCase().contains(q);
-          }).toList();
-    return _sortCatalog(matches);
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -398,10 +188,7 @@ class SoloHeroSection extends StatelessWidget {
     }
 
     final hasHistory = recentHistory.isNotEmpty;
-    final catalog = builtInEnabled
-        ? _sortCatalog(LocalCatalogItem.builtInCatalog)
-        : const <LocalCatalogItem>[];
-    final colorScheme = theme.colorScheme;
+    final catalog = _sortCatalog(localCatalog);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -423,41 +210,9 @@ class SoloHeroSection extends StatelessWidget {
           _buildContinueWatchingStrip(context),
           const SizedBox(height: 22),
         ],
-        if (catalog.isEmpty)
-          Container(
-            key: const ValueKey('home_disabled_video_sources_card'),
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Column(
-              children: [
-                Icon(
-                  Icons.extension_off_outlined,
-                  size: 30,
-                  color: colorScheme.onSurfaceVariant,
-                ),
-                const SizedBox(height: 10),
-                Text('内置示例库已停用', style: theme.textTheme.titleSmall),
-                const SizedBox(height: 4),
-                Text(
-                  '前往扩展重新开启，或添加新的影视订阅',
-                  style: theme.textTheme.bodySmall,
-                ),
-                if (onOpenPluginTab != null) ...[
-                  const SizedBox(height: 14),
-                  FilledButton.tonal(
-                    key: const ValueKey('home_disabled_source_manage_btn'),
-                    onPressed: onOpenPluginTab,
-                    child: const Text('前往扩展开启'),
-                  ),
-                ],
-              ],
-            ),
-          )
-        else
+        if (!hasHistory && catalog.isEmpty)
+          DiscoveryEmptyCard(onOpenPluginTab: onOpenPluginTab)
+        else if (catalog.isNotEmpty)
           _buildCatalogGrid(
             context,
             items: catalog,
@@ -470,9 +225,7 @@ class SoloHeroSection extends StatelessWidget {
   Widget _buildSearchResults(BuildContext context, String query) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final builtInResults =
-        searchError != null ? const <LocalCatalogItem>[] : _filteredCatalog;
-    final totalCount = builtInResults.length + externalHits.length;
+    final totalCount = externalHits.length;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -657,14 +410,7 @@ class SoloHeroSection extends StatelessWidget {
             ),
           )
         else ...[
-          if (builtInResults.isNotEmpty)
-            _buildCatalogGrid(
-              context,
-              items: builtInResults,
-              attachPrimaryKey: false,
-            ),
           if (externalHits.isNotEmpty) ...[
-            if (builtInResults.isNotEmpty) const SizedBox(height: 18),
             Material(
               key: const ValueKey('home_external_search_results'),
               color: colorScheme.surfaceContainerLow,
@@ -797,7 +543,8 @@ class SoloHeroSection extends StatelessWidget {
               entry: visible[i],
               paletteIndex: i,
               isPrimaryCta: i == 0,
-              builtInEnabled: builtInEnabled,
+              isDisabled:
+                  !(isSourceEnabled?.call(visible[i].descriptor) ?? true),
               onOpenPluginTab: onOpenPluginTab,
               onTap: () => onPlaySolo(visible[i].descriptor),
             ),
@@ -855,11 +602,47 @@ class SoloHeroSection extends StatelessWidget {
   }
 }
 
+class DiscoveryEmptyCard extends StatelessWidget {
+  final VoidCallback? onOpenPluginTab;
+
+  const DiscoveryEmptyCard({super.key, required this.onOpenPluginTab});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card.filled(
+      key: const ValueKey('home_disabled_video_sources_card'),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+        child: Column(
+          children: [
+            Text('还没有浏览或收藏的内容', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 8),
+            Text(
+              '已内置官方扩展仓库，前往「扩展」安装喜欢的影视或漫画源即可开始浏览',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium,
+            ),
+            if (onOpenPluginTab != null) ...[
+              const SizedBox(height: 16),
+              FilledButton.tonal(
+                key: const ValueKey('home_disabled_source_manage_btn'),
+                onPressed: onOpenPluginTab,
+                child: const Text('前往扩展探索'),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _ContinueWatchingCard extends StatelessWidget {
   final SoloHistoryEntry entry;
   final int paletteIndex;
   final bool isPrimaryCta;
-  final bool builtInEnabled;
+  final bool isDisabled;
   final VoidCallback? onOpenPluginTab;
   final VoidCallback onTap;
 
@@ -867,7 +650,7 @@ class _ContinueWatchingCard extends StatelessWidget {
     required this.entry,
     required this.paletteIndex,
     required this.isPrimaryCta,
-    required this.builtInEnabled,
+    required this.isDisabled,
     this.onOpenPluginTab,
     required this.onTap,
   });
@@ -875,9 +658,6 @@ class _ContinueWatchingCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final media = entry.descriptor;
-    final isDisabled = !builtInEnabled &&
-        media.pluginId == PluginHubController.builtInDemoManifest.id &&
-        media.repoUrl.isEmpty;
     final posStr = CadenceTypography.formatDuration(
       Duration(milliseconds: media.startPositionMs),
     );

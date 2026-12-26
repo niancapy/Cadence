@@ -16,7 +16,6 @@ import 'package:cadence_client/features/comic/comic_reader_page.dart';
 import 'package:cadence_client/features/comic/comic_ui_models.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
 import 'package:cadence_client/features/home/video_detail_page.dart';
-import 'package:cadence_client/features/home/widgets/solo_hero_section.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
@@ -27,6 +26,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/sync/test_socket.dart';
 import '../test_helpers.dart';
+import '../../fixtures/demo_catalog_fixtures.dart';
+import '../../fixtures/demo_comic_fixtures.dart';
 
 class _TestRoomPreferences extends RoomPreferencesController {
   bool failWrite = false;
@@ -156,6 +157,8 @@ void main() {
         MaterialApp(
           theme: buildCadenceLightTheme(SessionMode.solo),
           home: HomeHubPage(
+            localCatalog: demoCatalog,
+            pluginHub: await demoVideoHub(),
             localPlayer: localPlayer,
             syncSession: session,
             deviceId: 'dev_host',
@@ -267,6 +270,8 @@ void main() {
         MaterialApp(
           theme: buildCadenceLightTheme(SessionMode.solo),
           home: HomeHubPage(
+            localCatalog: demoCatalog,
+            pluginHub: await demoVideoHub(),
             localPlayer: localPlayer,
             syncSession: session,
             deviceId: 'dev_host',
@@ -313,7 +318,7 @@ void main() {
     testWidgets(
         'P1-3: VideoDetailPage primary CTA, mobile FAB, and「一起看」strictly respect selected play line across all 4 viewport sizes',
         (tester) async {
-      final bbb = LocalCatalogItem.builtInCatalog.first;
+      final bbb = demoCatalog.first;
 
       for (final size in const [
         Size(1280, 800),
@@ -401,6 +406,8 @@ void main() {
         MaterialApp(
           theme: buildCadenceLightTheme(SessionMode.solo),
           home: HomeHubPage(
+            localCatalog: demoCatalog,
+            pluginHub: await demoVideoHub(),
             localPlayer: localPlayer,
             syncSession: session,
             deviceId: 'dev_p1_4',
@@ -599,6 +606,7 @@ void main() {
           return const [];
         },
       );
+      await installDemoVideo(pluginHub);
       addTearDown(() async {
         comicHub.dispose();
         pluginHub.dispose();
@@ -650,7 +658,7 @@ void main() {
       final player = FakePlayer();
       final localPlayer = createTestLocalPlayer(player: player);
       final session = TestSyncSessionController(localPlayer: localPlayer);
-      final comicHub = ComicHubController();
+      final comicHub = ComicHubController(initialComics: demoComics);
       addTearDown(() async {
         comicHub.dispose();
         session.dispose();
@@ -722,7 +730,7 @@ void main() {
     });
 
     testWidgets(
-        'P1-8: disabling built-in video source hides unplayable catalog posters from Discover empty-query wall',
+        'P1-8: disabling fixture video source hides unplayable catalog posters from Discover empty-query wall',
         (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -735,6 +743,7 @@ void main() {
       final localPlayer = createTestLocalPlayer(player: player);
       final session = TestSyncSessionController(localPlayer: localPlayer);
       final hub = PluginHubController();
+      await installDemoVideo(hub);
       addTearDown(() async {
         hub.dispose();
         session.dispose();
@@ -749,6 +758,7 @@ void main() {
             localPlayer: localPlayer,
             syncSession: session,
             deviceId: 'dev_p1_8',
+            localCatalog: demoCatalog,
             pluginHub: hub,
             videoSurfaceBuilder: (_) => const SizedBox.expand(),
           ),
@@ -758,12 +768,13 @@ void main() {
 
       expect(find.byKey(const ValueKey('home_catalog_card_bbb_demo')), findsOneWidget);
 
-      // Go to 扩展 -> 扩展段 -> disable built-in demo source
+      // Go to 扩展 -> 扩展段 -> disable fixture demo source
       await tester.tap(find.text('扩展'));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('plugin_tab_extensions')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('plugin_switch__mock_vod_demo')));
+      await tester.tap(find
+          .byKey(const ValueKey('plugin_switch_local://custom_mock_vod_demo')));
       await tester.pumpAndSettle();
 
       // Return to 发现 -> BBB poster is hidden in 全部 and 影视 shows recovery card
@@ -982,7 +993,7 @@ void main() {
         MaterialApp(
           theme: buildCadenceLightTheme(SessionMode.solo),
           home: VideoDetailPage(
-            item: LocalCatalogItem.builtInCatalog.first,
+            item: demoCatalog.first,
             onPlayEpisode: (_, __) {},
           ),
         ),
@@ -1007,7 +1018,7 @@ void main() {
         MaterialApp(
           theme: buildCadenceLightTheme(SessionMode.solo),
           home: ComicDetailPage(
-            comic: ComicHubController.builtInDemoComics.first,
+            comic: demoComics.first,
           ),
         ),
       );
@@ -1075,7 +1086,7 @@ void main() {
         tester.view.resetPadding();
       });
 
-      final comic = ComicHubController.builtInDemoComics.first;
+      final comic = demoComics.first;
       final adapter = ComicReaderAdapter(
         comic: comic,
         initialChapter: comic.chapters[1],
@@ -1171,7 +1182,7 @@ void main() {
       final player = FakePlayer(playing: false);
       final localPlayer = createTestLocalPlayer(
         player: player,
-        initialMedia: LocalCatalogItem.builtInCatalog.first.descriptor,
+        initialMedia: demoCatalog.first.descriptor,
       );
       final session = TestSyncSessionController(localPlayer: localPlayer);
       addTearDown(() async {
@@ -1187,7 +1198,7 @@ void main() {
             localPlayer: localPlayer,
             syncSession: session,
             deviceId: 'dev_p1_13',
-            availableLines: LocalCatalogItem.builtInCatalog.first.lines,
+            availableLines: demoCatalog.first.lines,
             videoSurfaceBuilder: (_) => _TrackedVideoSurface(
               onInit: () => initCount++,
               onDispose: () => disposeCount++,

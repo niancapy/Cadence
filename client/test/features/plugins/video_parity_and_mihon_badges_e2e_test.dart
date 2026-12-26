@@ -22,6 +22,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../test_helpers.dart';
+import '../../fixtures/demo_catalog_fixtures.dart';
 
 const _repoA = 'https://repo-a.cadence.test/index.v2.json';
 const _repoB = 'https://repo-b.cadence.test/index.v2.json';
@@ -981,6 +982,7 @@ void main() {
       '0x0 and 10x10 warmup frames recover cleanly to 390x844 and 1280x800 on HomeHubPage, VideoDetailPage, and SettingsHubPage',
       (tester) async {
         final hub = PluginHubController();
+        await installDemoVideo(hub);
         final player = FakePlayer();
         final localPlayer = createTestLocalPlayer(player: player);
         final syncSession = TestSyncSessionController(localPlayer: localPlayer);
@@ -1001,7 +1003,7 @@ void main() {
               MaterialApp(
                 theme: buildCadenceLightTheme(SessionMode.solo),
                 home: VideoDetailPage(
-                  item: LocalCatalogItem.builtInCatalog.first,
+                  item: demoCatalog.first,
                   pluginHub: hub,
                   onPlayEpisode: (_, __) {},
                 ),

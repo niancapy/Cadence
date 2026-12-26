@@ -12,7 +12,6 @@ import '../../core/plugin/plugin_models.dart';
 import '../../core/plugin/plugin_repository_service.dart';
 import '../../core/plugin/source_preferences.dart';
 import '../../core/protocol/ws_models.dart';
-import '../home/widgets/solo_hero_section.dart';
 import 'widgets/guoapp_import_sheet.dart'
     show
         GuoappCommitImportCallback,
@@ -316,8 +315,7 @@ typedef GuoappManifestReadBridge = Future<GuoappManifest?> Function(
   PluginManifest plugin,
 );
 
-/// Feature-layer coordinator bridging `PluginRepositoryService`, built-in
-/// offline demo catalog, UI search/detail panels, local script imports,
+/// Coordinates plugin repositories, UI search/detail panels, local imports,
 /// enable/disable toggles, read-only update checks, and `LocalPlayerController`.
 class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   static const String _reposStorageKey = 'cadence_subscribed_plugin_repos_v1';
@@ -329,14 +327,6 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   /// Canonical namespace for user-imported standalone JS scripts, aligned with
   /// the core plugin runtime convention.
   static const String localPluginRepoUrl = 'local://custom';
-
-  static const PluginManifest builtInDemoManifest = PluginManifest(
-    id: PluginManifest.builtInDemoId,
-    name: '公开测试流演示源',
-    version: '1.1.0',
-    type: 'video',
-    repoUrl: '',
-  );
 
   PluginRepositoryService? _repositoryService;
   bool _ownsRepositoryService = false;
@@ -553,7 +543,6 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   /// Returns the subscribed catalog manifest for the same `(repoUrl, id)` scope,
   /// if present.
   PluginManifest? catalogManifestFor(PluginManifest plugin) {
-    if (isBuiltInPlugin(plugin)) return builtInDemoManifest;
     if (isLocalPlugin(plugin)) {
       return _localPlugins
           .where((item) => item.manifest.id == plugin.id)
@@ -710,17 +699,15 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   String buildSanitizedDiagnostics(PluginManifest plugin) {
     final normalizedLang = ExtensionLanguageCatalog.normalizeTag(plugin.lang);
     final langLabel = ExtensionLanguageCatalog.displayName(normalizedLang);
-    final repoLine = isBuiltInPlugin(plugin)
-        ? '内置演示源'
-        : isLocalPlugin(plugin)
-            ? '本地自定义脚本'
-            : () {
-                final meta = metadataForRepo(plugin.repoUrl);
-                final host = Uri.tryParse(plugin.repoUrl)?.host ?? '';
-                return host.isEmpty || host == meta.displayName
-                    ? meta.displayName
-                    : '${meta.displayName} ($host)';
-              }();
+    final repoLine = isLocalPlugin(plugin)
+        ? '本地自定义脚本'
+        : () {
+            final meta = metadataForRepo(plugin.repoUrl);
+            final host = Uri.tryParse(plugin.repoUrl)?.host ?? '';
+            return host.isEmpty || host == meta.displayName
+                ? meta.displayName
+                : '${meta.displayName} ($host)';
+          }();
     final statusParts = <String>[
       isPluginInstalled(plugin) ? '已安装' : '未安装',
       isPluginEnabled(plugin) ? '已启用' : '已停用',
@@ -786,10 +773,9 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
         for (final repo in _repositories) ...repo.plugins,
       ];
 
-  /// Only installed plugins: built-in demo, locally imported, all subscribed v1
+  /// Only installed plugins: locally imported, all subscribed v1
   /// repo entries, and explicitly installed v2 repo entries (pinned version).
   List<PluginManifest> get installedPlugins => [
-        builtInDemoManifest,
         for (final local in _localPlugins) local.manifest,
         for (final repo in _repositories)
           for (final plugin in repo.plugins)
@@ -800,9 +786,8 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
               _installedRemotePlugins[pluginKey(repo.repoUrl, plugin.id)]!,
       ];
 
-  /// All known plugins across built-in, local, and subscribed catalogs.
+  /// All known plugins across local and subscribed catalogs.
   List<PluginManifest> get allPlugins => [
-        builtInDemoManifest,
         for (final local in _localPlugins) local.manifest,
         for (final repo in _repositories) ...repo.plugins,
       ];
@@ -822,9 +807,6 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   List<PluginManifest> get enabledPlugins =>
       installedPlugins.where(isPluginEnabled).toList();
 
-  static bool isBuiltInPlugin(PluginManifest manifest) =>
-      manifest.repoUrl.isEmpty && manifest.id == builtInDemoManifest.id;
-
   static bool isLocalPlugin(PluginManifest manifest) =>
       manifest.repoUrl == localPluginRepoUrl;
 
@@ -841,9 +823,6 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       isVisible(manifest) && !_disabledPlugins.contains(_toggleKey(manifest));
 
   PluginManifest? installedManifestFor(PluginManifest manifest) {
-    if (isBuiltInPlugin(manifest)) {
-      return builtInDemoManifest;
-    }
     if (isLocalPlugin(manifest)) {
       return _localPlugins
           .where((item) => item.manifest.id == manifest.id)
@@ -864,9 +843,6 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   }
 
   bool isPluginInstalled(PluginManifest manifest) {
-    if (isBuiltInPlugin(manifest)) {
-      return true;
-    }
     if (isLocalPlugin(manifest)) {
       return _localPlugins.any((item) => item.manifest.id == manifest.id);
     }
@@ -1100,7 +1076,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       ..clear()
       ..addEntries(
         installed
-            .where((p) => !isLocalPlugin(p) && !isBuiltInPlugin(p))
+            .where((p) => !isLocalPlugin(p))
             .map((p) => MapEntry(pluginKey(p.repoUrl, p.id), p)),
       );
     final v2CatalogKeys = {
@@ -1133,12 +1109,12 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       ..clear()
       ..addEntries(
         installed
-            .where((p) => !isLocalPlugin(p) && !isBuiltInPlugin(p))
+            .where((p) => !isLocalPlugin(p))
             .map((p) => MapEntry(pluginKey(p.repoUrl, p.id), p)),
       );
     final v2Keys = {
       for (final p in catalog)
-        if (p.schemaVersion == 2 && !isLocalPlugin(p) && !isBuiltInPlugin(p))
+        if (p.schemaVersion == 2 && !isLocalPlugin(p))
           pluginKey(p.repoUrl, p.id),
     };
     _verifiedRemotePlugins.removeWhere(
@@ -1155,8 +1131,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
           ? await repositoryService.subscribedUrls()
           : {
               for (final p in catalog)
-                if (!isLocalPlugin(p) && !isBuiltInPlugin(p) && p.repoUrl.isNotEmpty)
-                  p.repoUrl,
+                if (!isLocalPlugin(p) && p.repoUrl.isNotEmpty) p.repoUrl,
             };
       final dates = {
         for (final repo in _repositories) repo.repoUrl: repo.subscribedAtMs
@@ -1281,7 +1256,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
 
   PluginToggleBridge? _toggleFor(PluginManifest plugin) {
     final service = _repositoryService;
-    if (service == null || !isBuiltInPlugin(plugin)) return onPluginToggle;
+    if (service == null || !isLocalPlugin(plugin)) return onPluginToggle;
     return onPluginToggle ??
         (source, enabled) => service.setPluginEnabled(source.id, enabled,
             repoUrl: source.repoUrl);
@@ -1301,9 +1276,9 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       final recorded =
           await service.recordedEnablement(plugin.id, repoUrl: plugin.repoUrl);
       if (recorded == null &&
-          isBuiltInPlugin(plugin) &&
+          isLocalPlugin(plugin) &&
           _disabledPlugins.contains(key)) {
-        enabled = await service.migrateBuiltInDisable();
+        enabled = await service.migrateLocalDisable(plugin.id);
       } else {
         enabled = recorded ?? true;
       }
@@ -1319,7 +1294,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       if (toggle == null) continue;
       final key = _toggleKey(plugin);
       // Migrate a pre-bridge UI disable only when core has no recorded choice.
-      if (!isBuiltInPlugin(plugin) && _disabledPlugins.contains(key)) {
+      if (!isLocalPlugin(plugin) && _disabledPlugins.contains(key)) {
         final recorded = await repositoryService.hasEnablementSetting(plugin.id,
             repoUrl: plugin.repoUrl);
         if (!recorded && _disabledPlugins.contains(key)) {
@@ -1363,7 +1338,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     final key = _toggleKey(manifest);
     final wasDisabled = _disabledPlugins.contains(key);
     if (wasDisabled == !enabled) {
-      if (_repositoryService == null || !isBuiltInPlugin(manifest)) return;
+      if (_repositoryService == null || !isLocalPlugin(manifest)) return;
       // A different service may have changed the persisted switch.
       await _readEnablement(manifest, notify: true);
       if (_disabledPlugins.contains(key) == !enabled) return;
@@ -1428,8 +1403,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
         '扩展标识需为 2–48 位字母、数字、下划线或连字符',
       );
     }
-    if (trimmedId == builtInDemoManifest.id ||
-        _localPlugins.any((item) => item.manifest.id == trimmedId)) {
+    if (_localPlugins.any((item) => item.manifest.id == trimmedId)) {
       return LocalPluginDraftValidation.invalid('已存在相同标识的扩展，请更换标识');
     }
 
@@ -1643,10 +1617,6 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       throw const PluginHubException('当前未开启「显示 18+」，已禁止导入限制级模块');
     }
     final id = bundle.manifest.id;
-    if (id == builtInDemoManifest.id) {
-      throw const PluginHubException('已存在相同标识的内置扩展，请更换标识');
-    }
-
     final startVisibility = visibilityRevision;
     final oldKey = pluginKey(localPluginRepoUrl, id);
     final prevRecords = List<LocalPluginRecord>.from(_localPlugins);
@@ -1931,9 +1901,6 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   /// verifying integrity via core `PluginRepositoryService.installPlugin`.
   /// Never writes dirty state on SHA-256 or manifest validation failure.
   Future<PluginManifest> installPlugin(PluginManifest plugin) async {
-    if (isBuiltInPlugin(plugin)) {
-      return plugin;
-    }
     if (isLocalPlugin(plugin)) {
       final existing = installedManifestFor(plugin);
       if (existing == null) {
@@ -2006,9 +1973,6 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   /// registration FIRST so stale hits and room playback are invalidated
   /// immediately even if cache cleanup throws.
   Future<void> uninstallPlugin(PluginManifest plugin) async {
-    if (isBuiltInPlugin(plugin)) {
-      throw const PluginHubException('内置示例库不支持卸载，可通过开关停用');
-    }
     if (isLocalPlugin(plugin)) {
       await removeLocalPlugin(plugin.id);
       return;
@@ -2268,11 +2232,6 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       } else if (onSearchPlugin != null) {
         final items = await onSearchPlugin!(plugin, trimmed);
         result = MediaPageResult(items: items, hasNextPage: false);
-      } else if (isBuiltInPlugin(plugin)) {
-        result = MediaPageResult(
-          items: page == 1 ? LocalCatalogItem.searchBuiltIn(trimmed) : const [],
-          hasNextPage: false,
-        );
       } else if (isLocalPlugin(plugin) &&
           onImportLocalPlugin == null &&
           !(_repositoryService != null && plugin.isGuoapp)) {
@@ -2792,20 +2751,19 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     );
   }
 
-  /// Searches across the selected plugin (or built-in demo when null).
+  /// Searches only the selected plugin.
   Future<List<PluginSearchHit>> search(
     String keyword, {
     PluginManifest? plugin,
   }) async {
-    final target = plugin ?? builtInDemoManifest;
-    if (!isPluginEnabled(target)) return const [];
+    if (plugin == null || !isPluginEnabled(plugin)) return const [];
     final revision = _searchRevision;
     final trimmed = keyword.trim();
     try {
-      final items = await _searchSinglePlugin(target, trimmed);
+      final items = await _searchSinglePlugin(plugin, trimmed);
       if (revision != _searchRevision) return const [];
       return items
-          .map((item) => PluginSearchHit(plugin: target, item: item))
+          .map((item) => PluginSearchHit(plugin: plugin, item: item))
           .toList();
     } catch (e) {
       if (e is PluginHubException) rethrow;
@@ -2828,10 +2786,6 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       final items = await onSearchPlugin!(target, keyword);
       _markInstalled(target);
       return items;
-    }
-
-    if (isBuiltInPlugin(target)) {
-      return LocalCatalogItem.searchBuiltIn(keyword);
     }
 
     final revision = _searchRevision;
@@ -2881,14 +2835,6 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
 
   /// Loads media detail (description, play lines, episodes) for a search hit.
   Future<MediaDetail> getDetail(PluginManifest plugin, String mediaId) async {
-    if (isBuiltInPlugin(plugin)) {
-      final detail = LocalCatalogItem.detailForBuiltIn(mediaId);
-      if (detail == null) {
-        throw const PluginHubException('未在内置演示源中找到该剧目');
-      }
-      return detail;
-    }
-
     if (onGetDetail != null) {
       try {
         final detail = await onGetDetail!(plugin, mediaId);
@@ -2945,7 +2891,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   }
 
   /// Stream resolver wired directly into `LocalPlayerController.resolveStream`.
-  /// Supports built-in offline demo catalog, locally imported JS scripts, and
+  /// Supports locally imported JS scripts and
   /// subscribed QuickJS plugins, updating [resolveState] so `WatchPage` can
   /// display alignment & retry UI.
   Future<PlayStreamSource> resolveStream(SharedMediaDescriptor descriptor) async {
@@ -2953,45 +2899,25 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
         ? _legacyVideoRepo(descriptor.pluginId) ?? ''
         : descriptor.repoUrl;
 
-    // Built-in offline demo source (zero server / zero subscription required)
-    if (effectiveRepo.isEmpty && descriptor.pluginId == builtInDemoManifest.id) {
-      // Other service instances share storage but not enablement notifications.
+    final record = effectiveRepo == localPluginRepoUrl
+        ? _localPlugins
+            .where((item) => item.manifest.id == descriptor.pluginId)
+            .firstOrNull
+        : null;
+    if (record != null) {
       if (_repositoryService != null) {
-        await _readEnablement(builtInDemoManifest, notify: true);
+        await _readEnablement(record.manifest, notify: true);
       }
-      if (!isPluginEnabled(builtInDemoManifest)) {
+      if (!isPluginEnabled(record.manifest)) {
         throw PluginDisabledError(descriptor.pluginId);
       }
-      resolveState.value = MediaResolveState(
-        phase: MediaResolvePhase.resolvingStream,
-        descriptor: descriptor,
-        message: '正在解析内置演示扩展…',
-      );
-      final source = LocalCatalogItem.resolveBuiltInStream(descriptor.epId);
-      if (source == null) {
-        const msg = '内置演示源中未找到对应剧集，请重新选集或重试';
-        resolveState.value = MediaResolveState(
-          phase: MediaResolvePhase.error,
-          descriptor: descriptor,
-          message: msg,
-        );
-        throw StateError(msg);
-      }
-      resolveState.value = MediaResolveState.idle;
-      return source;
     }
 
     // Locally imported standalone JS script
     if (effectiveRepo == localPluginRepoUrl &&
         onResolveStream == null &&
-        !(_repositoryService != null &&
-            _localPlugins.any((item) =>
-                item.manifest.id == descriptor.pluginId &&
-                item.manifest.isGuoapp))) {
-      final record = _localPlugins
-          .where((item) => item.manifest.id == descriptor.pluginId)
-          .firstOrNull;
-      if (record == null) {
+        !(_repositoryService != null && record?.manifest.isGuoapp == true)) {
+      if (record == null || !_localPlugins.contains(record)) {
         final msg = '本地扩展「${descriptor.pluginId}」已被移除，请重新导入';
         resolveState.value = MediaResolveState(
           phase: MediaResolvePhase.error,
@@ -3122,7 +3048,6 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   }
 
   String? _legacyVideoRepo(String pluginId) {
-    if (pluginId == builtInDemoManifest.id) return '';
     if (_localPlugins.any((p) => p.manifest.id == pluginId)) {
       return localPluginRepoUrl;
     }

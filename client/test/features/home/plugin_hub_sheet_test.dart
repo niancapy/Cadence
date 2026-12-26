@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/plugin/test_runtime.dart';
+import '../../fixtures/demo_catalog_fixtures.dart';
 
 void main() {
   setUp(() {
@@ -52,9 +53,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Built-in demo source row is cleanly listed; URL input is tucked in dialog
+      // The empty source hint is shown; URL input is tucked in dialog
       expect(
-        find.byKey(const ValueKey('plugin_builtin_demo_card')),
+        find.byKey(const ValueKey('sources_empty_no_enabled')),
         findsOneWidget,
       );
       expect(find.byKey(const ValueKey('plugin_repo_url_input')), findsNothing);
@@ -205,7 +206,7 @@ void main() {
     });
 
     testWidgets(
-        'searches built-in source, handles empty search, opens detail/lines, and plays selected episode',
+        'searches fixture source, handles empty search, opens detail/lines, and plays selected episode',
         (tester) async {
       tester.view.physicalSize = const Size(1100, 860);
       tester.view.devicePixelRatio = 1.0;
@@ -214,15 +215,7 @@ void main() {
         tester.view.resetDevicePixelRatio();
       });
 
-      final dio = Dio();
-      final storage = MemoryStorage();
-      final repoService = PluginRepositoryService(dio: dio, storage: storage);
-      final hub = PluginHubController(repositoryService: repoService);
-      addTearDown(() {
-        hub.dispose();
-        repoService.dispose();
-        dio.close(force: true);
-      });
+      final hub = await demoVideoHub();
 
       SharedMediaDescriptor? playedDescriptor;
       List<PlayLine>? playedLines;
@@ -257,7 +250,8 @@ void main() {
       await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('global_search_card_::mock_vod_demo::bbb_demo')),
+        find.byKey(const ValueKey(
+            'global_search_card_local://custom::mock_vod_demo::bbb_demo')),
         findsNothing,
       );
       expect(find.textContaining('未找到匹配结果'), findsOneWidget);
@@ -271,19 +265,22 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         find.byKey(
-          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+          const ValueKey(
+              'global_search_card_local://custom::mock_vod_demo::bbb_demo'),
         ),
         findsOneWidget,
       );
 
       await tester.ensureVisible(
         find.byKey(
-          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+          const ValueKey(
+              'global_search_card_local://custom::mock_vod_demo::bbb_demo'),
         ),
       );
       await tester.tap(
         find.byKey(
-          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+          const ValueKey(
+              'global_search_card_local://custom::mock_vod_demo::bbb_demo'),
         ),
       );
       await tester.pumpAndSettle();
@@ -320,8 +317,7 @@ void main() {
         tester.view.resetDevicePixelRatio();
       });
 
-      final hub = PluginHubController();
-      addTearDown(hub.dispose);
+      final hub = await demoVideoHub();
 
       await tester.pumpWidget(
         MaterialApp(
@@ -336,7 +332,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Open Global Search -> built-in movies are returned
+      // Open Global Search -> fixture movies are returned
       await tester
           .tap(find.byKey(const ValueKey('plugin_open_global_search_btn')));
       await tester.pumpAndSettle();
@@ -348,25 +344,26 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         find.byKey(
-          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+          const ValueKey(
+              'global_search_card_local://custom::mock_vod_demo::bbb_demo'),
         ),
         findsOneWidget,
       );
       await tester.tap(find.byTooltip('返回'));
       await tester.pumpAndSettle();
 
-      // Switch to 扩展 tab and toggle built-in demo Switch OFF
+      // Switch to 扩展 tab and toggle fixture demo Switch OFF
       await tester.tap(find.byKey(const ValueKey('plugin_tab_extensions')));
       await tester.pumpAndSettle();
       final toggleFinder = find.byKey(
-        const ValueKey('plugin_switch__mock_vod_demo'),
+        const ValueKey('plugin_switch_local://custom_mock_vod_demo'),
       );
       expect(toggleFinder, findsOneWidget);
       await tester.tap(toggleFinder);
       await tester.pumpAndSettle();
 
       expect(
-        hub.isPluginEnabled(PluginHubController.builtInDemoManifest),
+        hub.isPluginEnabled(demoVideo),
         isFalse,
       );
       await tester
@@ -380,7 +377,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         find.byKey(
-          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+          const ValueKey(
+              'global_search_card_local://custom::mock_vod_demo::bbb_demo'),
         ),
         findsNothing,
       );
@@ -401,7 +399,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         find.byKey(
-          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+          const ValueKey(
+              'global_search_card_local://custom::mock_vod_demo::bbb_demo'),
         ),
         findsOneWidget,
       );
@@ -523,7 +522,7 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
         },
       );
       addTearDown(hub.dispose);
-
+      await installDemoVideo(hub);
       await hub.importLocalPlugin(
         name: '波动片源',
         id: 'flaky_local',
@@ -558,7 +557,8 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
       // Healthy source carousel renders normally; failing source shows sanitized error + per-source retry
       expect(
         find.byKey(
-          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+          const ValueKey(
+              'global_search_card_local://custom::mock_vod_demo::bbb_demo'),
         ),
         findsOneWidget,
       );
@@ -593,7 +593,8 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
       );
       expect(
         find.byKey(
-          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+          const ValueKey(
+              'global_search_card_local://custom::mock_vod_demo::bbb_demo'),
         ),
         findsOneWidget,
       );

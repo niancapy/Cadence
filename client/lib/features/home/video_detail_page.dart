@@ -103,16 +103,9 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     super.dispose();
   }
 
-  bool get _isBuiltInVideo =>
-      widget.item.descriptor.pluginId == PluginManifest.builtInDemoId &&
-      widget.item.descriptor.repoUrl.isEmpty;
-
   PluginManifest? _resolveSourcePlugin() {
     final hub = widget.pluginHub;
     if (hub == null) return null;
-    if (_isBuiltInVideo) {
-      return PluginHubController.builtInDemoManifest;
-    }
     final desc = widget.item.descriptor;
     for (final p in hub.installedPlugins) {
       if (p.id == desc.pluginId && p.repoUrl == desc.repoUrl) {
@@ -129,7 +122,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
 
   PluginManifest? _resolveCatalogPlugin() {
     final hub = widget.pluginHub;
-    if (hub == null || _isBuiltInVideo) return null;
+    if (hub == null) return null;
     final desc = widget.item.descriptor;
     for (final p in hub.allPlugins) {
       if (p.id == desc.pluginId && p.repoUrl == desc.repoUrl) {
@@ -144,9 +137,6 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
   bool get _isRevokedOrHidden {
     final hub = widget.pluginHub;
     if (hub == null) return false;
-    if (_isBuiltInVideo) {
-      return !hub.isPluginEnabled(PluginHubController.builtInDemoManifest);
-    }
     if (widget.item.sourceIsAdult && !hub.showNsfw) {
       return true;
     }
@@ -205,8 +195,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       isAdult: effectiveIsAdult,
       showNsfw: _effectiveShowNsfw,
       isGuoapp: sourcePlugin?.isGuoapp ?? false,
-      isBuiltIn: _isBuiltInVideo,
-      isLocal: !_isBuiltInVideo && (sourcePlugin?.isLocalCustom ?? false),
+      isLocal: sourcePlugin?.isLocalCustom ?? false,
       compact: compact,
       keyPrefix: keyPrefix,
     );

@@ -8,7 +8,6 @@ import 'package:cadence_client/core/sync/space_api_client.dart';
 import 'package:cadence_client/core/sync/space_credentials_store.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:cadence_client/core/sync/ws_client.dart';
-import 'package:cadence_client/features/home/widgets/solo_hero_section.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/main.dart' show createPluginHub;
 import 'package:crypto/crypto.dart';
@@ -20,6 +19,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'player/test_player.dart';
 import 'plugin/test_runtime.dart';
 import 'sync/test_socket.dart';
+import '../fixtures/demo_catalog_fixtures.dart';
 
 const repo = 'https://example.org/index.json';
 const other = 'https://z.test/index.json';
@@ -47,6 +47,8 @@ const room = SpaceCredentials(
 );
 
 class _LazyHub extends PluginHubController {
+  _LazyHub() : super(onResolveStream: (_) async => source);
+
   @override
   PluginRepositoryService createRepositoryService() =>
       PluginRepositoryService(storage: MemoryStorage());
@@ -1076,21 +1078,27 @@ void main() {
     expect(requests, [repo]);
   });
 
-  group('built-in disable migration', () {
-    const builtIn = PluginHubController.builtInDemoManifest;
-    final demo = LocalCatalogItem.builtInCatalog.first.descriptor;
+  group('local disable migration', () {
+    final demo = legacyDemoVideo;
     const disabledKey = 'cadence_disabled_plugins_v1';
-    final key = PluginHubController.pluginKey('', builtIn.id);
+    final key = PluginHubController.pluginKey(demoVideo.repoUrl, demoVideo.id);
     final disabled = throwsA(isA<PluginDisabledError>());
+
+    setUp(() async {
+      final seed = createPluginHub(repository);
+      await installDemoVideo(seed);
+      seed.dispose();
+    });
 
     for (final recorded in <bool?>[null, false, true]) {
       test('resolving while the catalog loads honors core setting $recorded',
           () async {
         final old = PluginHubController();
-        await old.setPluginEnabled(builtIn, false);
+        await old.setPluginEnabled(demoVideo, false);
         old.dispose();
         if (recorded != null) {
-          await repository.setPluginEnabled(builtIn.id, recorded, repoUrl: '');
+          await repository.setPluginEnabled(demoVideo.id, recorded,
+              repoUrl: demoVideo.repoUrl);
         }
         final hub = createPluginHub(repository);
         addTearDown(hub.dispose);
@@ -1099,40 +1107,45 @@ void main() {
         await storage.reading.future;
         final prefs = await SharedPreferences.getInstance();
         try {
-          expect(hub.isPluginEnabled(builtIn), isFalse);
+          expect(hub.isPluginEnabled(demoVideo), isFalse);
           if (recorded == true) {
             expect((await hub.resolveStream(demo)).url, isNotEmpty);
           } else {
             await expectLater(hub.resolveStream(demo), disabled);
             expect(prefs.getStringList(disabledKey), contains(key));
           }
-          expect(hub.isPluginEnabled(builtIn), recorded == true);
+          expect(hub.isPluginEnabled(demoVideo), recorded == true);
         } finally {
           storage.resumeRead.complete();
           await loading;
         }
-        expect(await repository.hasEnablementSetting(builtIn.id, repoUrl: ''),
+        expect(
+            await repository.hasEnablementSetting(demoVideo.id,
+                repoUrl: demoVideo.repoUrl),
             isTrue);
-        expect(await repository.isPluginEnabled(builtIn.id, repoUrl: ''),
+        expect(
+            await repository.isPluginEnabled(demoVideo.id,
+                repoUrl: demoVideo.repoUrl),
             recorded == true);
         expect(
             prefs.getStringList(disabledKey)!.contains(key), recorded != true);
         final restarted = createPluginHub(repository);
         addTearDown(restarted.dispose);
         await restarted.loadSavedRepositories();
-        expect(restarted.isPluginEnabled(builtIn), recorded == true);
+        expect(restarted.isPluginEnabled(demoVideo), recorded == true);
       });
     }
 
     test('resolution preserves a disable restored during the core read',
         () async {
       final old = PluginHubController();
-      await old.setPluginEnabled(builtIn, false);
+      await old.setPluginEnabled(demoVideo, false);
       old.dispose();
       final readingCatalog = Completer<void>();
       final resumeCatalog = Completer<void>();
       final hub = PluginHubController(
         repositoryService: repository,
+        onResolveStream: repository.resolve,
         onListCatalogPlugins: () async {
           readingCatalog.complete();
           await resumeCatalog.future;
@@ -1140,7 +1153,10 @@ void main() {
         },
       );
       addTearDown(hub.dispose);
-      storage.pauseRead.add('plugin.enabled:${builtIn.id}');
+      await installDemoVideo(hub);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(disabledKey, [key]);
+      storage.pauseRead.add('plugin.enabled:${demoVideo.id}');
       final pending = hub.resolveStream(demo);
       await storage.reading.future;
       final loading = hub.loadSavedRepositories();
@@ -1148,22 +1164,24 @@ void main() {
       storage.resumeRead.complete();
       try {
         await expectLater(pending, disabled);
-        expect(hub.isPluginEnabled(builtIn), isFalse);
+        expect(hub.isPluginEnabled(demoVideo), isFalse);
       } finally {
         resumeCatalog.complete();
         await loading;
       }
       expect(
-          await repository.isPluginEnabled(builtIn.id, repoUrl: ''), isFalse);
+          await repository.isPluginEnabled(demoVideo.id,
+              repoUrl: demoVideo.repoUrl),
+          isFalse);
     });
 
     test(
         'room checks the old disable before migration and skips same-ID remote',
         () async {
       final old = PluginHubController();
-      await old.setPluginEnabled(builtIn, false);
+      await old.setPluginEnabled(demoVideo, false);
       old.dispose();
-      await repository.setPluginEnabled(builtIn.id, true, repoUrl: repo);
+      await repository.setPluginEnabled(demoVideo.id, true, repoUrl: repo);
       final hub = createPluginHub(repository);
       addTearDown(hub.dispose);
       start(hub: hub);
@@ -1181,9 +1199,9 @@ void main() {
         await loading;
       }
       expect(
-          await repository.isPluginEnabled(builtIn.id, repoUrl: repo), isTrue);
-      expect(
-          await repository.isPluginEnabled(builtIn.id, repoUrl: ''), isFalse);
+          await repository.isPluginEnabled(demoVideo.id,
+              repoUrl: demoVideo.repoUrl),
+          isFalse);
     });
 
     test(
@@ -1192,59 +1210,78 @@ void main() {
       final hub = _LazyHub();
       addTearDown(hub.dispose);
       await hub.loadSavedRepositories();
-      await hub.setPluginEnabled(builtIn, false);
+      expect(hub.localPlugins.single.manifest.id, demoVideo.id);
+      await hub.setPluginEnabled(demoVideo, false);
       await expectLater(hub.resolveStream(demo), disabled);
       final core = hub.repositoryService;
       await core.listPlugins();
       await expectLater(hub.resolveStream(demo), disabled);
-      expect(hub.isPluginEnabled(builtIn), isFalse);
+      expect(hub.isPluginEnabled(demoVideo), isFalse);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getStringList(disabledKey), contains(key));
-      expect(await core.isPluginEnabled(builtIn.id, repoUrl: ''), isFalse);
-      await core.setPluginEnabled(builtIn.id, true, repoUrl: '');
+      expect(
+          await core.isPluginEnabled(demoVideo.id, repoUrl: demoVideo.repoUrl),
+          isFalse);
+      await core.setPluginEnabled(demoVideo.id, true,
+          repoUrl: demoVideo.repoUrl);
       expect((await hub.resolveStream(demo)).url, isNotEmpty);
-      expect(hub.isPluginEnabled(builtIn), isTrue);
+      expect(hub.isPluginEnabled(demoVideo), isTrue);
     });
   });
 
   test(
-      'an already open second hub rechecks built-in permission before skipping a toggle',
+      'an already open second hub rechecks local permission before skipping a toggle',
       () async {
-    const builtIn = PluginHubController.builtInDemoManifest;
     final primary = createPluginHub(repository);
     addTearDown(primary.dispose);
+    await installDemoVideo(primary);
     final reopened = PluginRepositoryService(dio: dio, storage: storage);
     addTearDown(reopened.dispose);
     final second = createPluginHub(reopened);
     addTearDown(second.dispose);
     await second.loadSavedRepositories();
-    await primary.setPluginEnabled(builtIn, false);
-    await second.setPluginEnabled(builtIn, true);
-    expect(await repository.isPluginEnabled(builtIn.id, repoUrl: ''), isTrue);
-    await primary.setPluginEnabled(builtIn, false);
-    expect(await reopened.isPluginEnabled(builtIn.id, repoUrl: ''), isFalse);
+    await primary.setPluginEnabled(demoVideo, false);
+    await second.setPluginEnabled(demoVideo, true);
+    expect(
+        await repository.isPluginEnabled(demoVideo.id,
+            repoUrl: demoVideo.repoUrl),
+        isTrue);
+    await primary.setPluginEnabled(demoVideo, false);
+    expect(
+        await reopened.isPluginEnabled(demoVideo.id,
+            repoUrl: demoVideo.repoUrl),
+        isFalse);
   });
 
-  test('built-in toggle reaches an attached repository without a toggle bridge',
+  test('local toggle reaches an attached repository without a toggle bridge',
       () async {
-    final hub = PluginHubController(repositoryService: repository);
+    final hub = PluginHubController(
+      repositoryService: repository,
+      onResolveStream: repository.resolve,
+    );
+    await installDemoVideo(hub);
+    await repository.importLocalPlugin(
+      id: demoVideo.id,
+      name: demoVideo.name,
+      version: demoVideo.version,
+      sourceCode: demoVideoScript,
+    );
     addTearDown(hub.dispose);
-    const builtIn = PluginHubController.builtInDemoManifest;
     final demo = SharedMediaDescriptor.fromJson({
       ...legacy.toJson(),
-      'plugin_id': builtIn.id,
+      'plugin_id': demoVideo.id,
       'ep_id': 'bbb_demo_ep1',
     });
     start(hub: hub);
     addTearDown(finish);
     session.attachSpace(room);
-    await hub.setPluginEnabled(builtIn, false);
+    await hub.setPluginEnabled(demoVideo, false);
     await session.loadMedia(demo);
     expect(socket.sent, isEmpty);
     expect(session.latestNotice, unavailable);
     await expectLater(
         hub.resolveStream(demo), throwsA(isA<PluginDisabledError>()));
-    await hub.setPluginEnabled(builtIn, true);
+    await hub.setPluginEnabled(demoVideo, true);
     await session.loadMedia(demo);
     expect(await socket.exchange('LOAD_MEDIA', socket.sent.single.$2),
         'CLIENT_READY');
@@ -1253,23 +1290,24 @@ void main() {
   for (final withRemote in [false, true]) {
     for (final viaHub in [false, true]) {
       test(
-          'built-in room echo uses shared storage after external toggles (same-ID remote: $withRemote, secondary hub: $viaHub)',
+          'local room echo uses shared storage after external toggles (same-ID remote: $withRemote, secondary hub: $viaHub)',
           () async {
-        const builtIn = PluginHubController.builtInDemoManifest;
-        pluginId = builtIn.id;
+        pluginId = demoVideo.id;
         final primary = createPluginHub(repository);
         addTearDown(primary.dispose);
+        await installDemoVideo(primary);
         if (withRemote) await primary.subscribeRepository(repo);
         final reopened = PluginRepositoryService(dio: dio, storage: storage);
         addTearDown(reopened.dispose);
         Future<void> toggle(bool enabled) async {
           if (!viaHub) {
-            return reopened.setPluginEnabled(pluginId, enabled, repoUrl: '');
+            return reopened.setPluginEnabled(pluginId, enabled,
+                repoUrl: demoVideo.repoUrl);
           }
           final second = createPluginHub(reopened);
           try {
             await second.loadSavedRepositories();
-            await second.setPluginEnabled(builtIn, enabled);
+            await second.setPluginEnabled(demoVideo, enabled);
           } finally {
             second.dispose();
           }
@@ -1283,7 +1321,7 @@ void main() {
           'plugin_id': pluginId,
           'ep_id': 'bbb_demo_ep1',
         });
-        await primary.setPluginEnabled(builtIn, false);
+        await primary.setPluginEnabled(demoVideo, false);
         await toggle(true);
         await session.loadMedia(demo);
         expect(socket.sent.single.$1, 'LOAD_MEDIA');
@@ -1292,7 +1330,7 @@ void main() {
         expect(reply, 'CLIENT_READY');
         expect(session.isDetached, isFalse);
         expect(session.mediaError, isNull);
-        expect(primary.isPluginEnabled(builtIn), isTrue);
+        expect(primary.isPluginEnabled(demoVideo), isTrue);
 
         socket.sent.clear();
         await toggle(false);
@@ -1301,7 +1339,7 @@ void main() {
         expect(session.latestNotice, unavailable);
         await expectLater(
             primary.resolveStream(demo), throwsA(isA<PluginDisabledError>()));
-        expect(primary.isPluginEnabled(builtIn), isFalse);
+        expect(primary.isPluginEnabled(demoVideo), isFalse);
         if (withRemote) {
           expect(
               primary.isPluginEnabled(primary.catalogPlugins.single), isTrue);
@@ -1311,18 +1349,21 @@ void main() {
     }
   }
 
-  test('legacy video ID-only enablement includes the built-in across restart',
+  test(
+      'legacy video ID-only enablement includes the local source across restart',
       () async {
-    const builtIn = PluginHubController.builtInDemoManifest;
-    pluginId = builtIn.id;
+    pluginId = demoVideo.id;
     final hub = createPluginHub(repository);
     addTearDown(hub.dispose);
+    await installDemoVideo(hub);
     final remote = (await hub.subscribeRepository(repo)).single;
-    await hub.setPluginEnabled(builtIn, false);
+    await hub.setPluginEnabled(demoVideo, false);
     final reopened = PluginRepositoryService(dio: dio, storage: storage);
     addTearDown(reopened.dispose);
     for (final service in [repository, reopened]) {
-      expect(await service.isPluginEnabled(pluginId, repoUrl: ''), isFalse);
+      expect(
+          await service.isPluginEnabled(pluginId, repoUrl: demoVideo.repoUrl),
+          isFalse);
       expect(await service.isPluginEnabled(pluginId, repoUrl: repo), isTrue);
       expect(await service.isPluginEnabled(pluginId), isFalse);
     }
@@ -1336,7 +1377,7 @@ void main() {
     });
     await session.loadMedia(demo);
     expect(socket.sent, isEmpty);
-    await hub.setPluginEnabled(builtIn, true);
+    await hub.setPluginEnabled(demoVideo, true);
     await hub.setPluginEnabled(remote, false);
     expect(await reopened.isPluginEnabled(pluginId), isFalse);
     await hub.resolveStream(demo);
@@ -1349,7 +1390,7 @@ void main() {
     expect(await reopened.isPluginEnabled(pluginId), isTrue);
   });
 
-  test('room submission checks the current built-in and repository permissions',
+  test('room submission rejects unregistered and disabled video sources',
       () async {
     start();
     await repository.subscribe(repo);

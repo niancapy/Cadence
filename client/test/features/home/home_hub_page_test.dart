@@ -11,7 +11,6 @@ import 'package:cadence_client/features/comic/comic_ui_models.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
 import 'package:cadence_client/features/home/video_detail_page.dart';
 import 'package:cadence_client/features/home/widgets/mihon_poster_card.dart';
-import 'package:cadence_client/features/home/widgets/solo_hero_section.dart';
 import 'package:cadence_client/features/home/widgets/space_cards.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
@@ -23,6 +22,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/sync/test_socket.dart';
 import '../test_helpers.dart';
+import '../../fixtures/demo_catalog_fixtures.dart';
+import '../../fixtures/demo_comic_fixtures.dart';
 
 class _StubSpaceApiClient extends SpaceApiClient {
   final SpaceCredentials? createResult;
@@ -102,6 +103,8 @@ void main() {
         darkTheme: buildCadenceDarkTheme(SessionMode.solo),
         themeMode: themeMode,
         home: HomeHubPage(
+          localCatalog: demoCatalog,
+          pluginHub: await demoVideoHub(),
           localPlayer: localPlayer,
           syncSession: syncSession,
           deviceId: 'dev_home_test',
@@ -110,7 +113,7 @@ void main() {
           apiClient: apiClient,
           initialServerUrl: initialServerUrl,
           themeController: themeController,
-          comicHub: comicHub,
+          comicHub: comicHub ?? ComicHubController(initialComics: demoComics),
           videoSurfaceBuilder: (_) => const SizedBox.expand(),
         ),
       ),
@@ -296,6 +299,12 @@ void main() {
       );
       SharedPreferences.setMockInitialValues({
         'cadence_solo_last_media': jsonEncode(savedMedia.toJson()),
+        'cadence_solo_recent_history_v1': jsonEncode([
+          {
+            'media': savedMedia.toJson(),
+            'duration_ms': demoCatalog[1].duration.inMilliseconds
+          },
+        ]),
       });
 
       await pumpHomeHub(
@@ -910,9 +919,10 @@ void main() {
               ),
             ];
           }
-          return LocalCatalogItem.searchBuiltIn(keyword);
+          return searchDemo(keyword);
         },
       );
+      await installDemoVideo(hub);
       await hub.importLocalPlugin(
         name: '故障片源',
         id: 'broken_ext',
@@ -948,7 +958,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Expand Mihon inline search on Discover tab -> healthy built-in + healthy external shown + soft degradation bar
+      // Expand Mihon inline search on Discover tab -> healthy fixture + healthy external shown + soft degradation bar
       await tester.tap(find.byKey(const ValueKey('home_search_toggle_btn')));
       await tester.pumpAndSettle();
       await tester.enterText(
@@ -965,8 +975,8 @@ void main() {
       );
       expect(find.text('部分扩展暂不可用'), findsOneWidget);
 
-      // Disable built-in source via plugin Switch -> built-in card filtered out from Home search
-      await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
+      // Disable fixture source via plugin Switch -> fixture card filtered out from Home search
+      await hub.setPluginEnabled(demoVideo, false);
       await tester.pumpAndSettle();
       expect(find.text('Sintel 寻龙奇旅'), findsNothing);
       expect(find.text('外部扩展 Sintel 特别篇'), findsOneWidget);
@@ -1422,6 +1432,8 @@ void main() {
         MaterialApp(
           theme: buildCadenceDarkTheme(SessionMode.solo),
           home: HomeHubPage(
+            localCatalog: demoCatalog,
+            pluginHub: await demoVideoHub(),
             localPlayer: localPlayer,
             syncSession: syncSession,
             deviceId: 'dev_mobile_video_detail',

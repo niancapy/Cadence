@@ -20,6 +20,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'core/player/test_player.dart';
 import 'core/plugin/test_runtime.dart';
 import 'loopback_server.dart';
+import 'fixtures/comic_demo_fixture.dart';
 
 SyncSessionController participant(PluginRepositoryService repository,
     {SpaceCredentialsStore? credentials}) {
@@ -52,7 +53,7 @@ void main() {
     final plugins = createPluginHub(repository);
     addTearDown(plugins.dispose);
     await plugins.loadSavedRepositories();
-    await initializeComicDemo(plugins);
+    await repository.importComicDemo();
   });
 
   test(
@@ -63,7 +64,10 @@ void main() {
     final hub = createComicHub(repository, reader);
     addTearDown(hub.dispose);
     await restoreComicLibrary(hub, reader.store, repository);
-    expect(hub.allComics.map((book) => book.mediaId), ['river', 'train']);
+    expect(hub.allComics, isEmpty);
+    final available = await repository.searchComics(
+        repoUrl: 'local://custom', pluginId: 'mock_comic_demo', keyword: '');
+    expect(available.map((book) => book.mediaId), ['river', 'train']);
     await hub.search('沿河');
     final book = await hub.loadDetail(hub.resultsForQuery('沿河').single);
     expect(book.unreadCount, 2);
@@ -97,11 +101,11 @@ void main() {
     expect(plugins.enabledVideoPlugins.map((p) => p.id),
         isNot(contains('mock_comic_demo')));
     await plugins.setPluginEnabled(demo, false);
-    await initializeComicDemo(plugins);
+    await cleanupLegacyAutoComicDemo(plugins);
     expect(await repository.isPluginEnabled(demo.id), isFalse);
     expect(await reader.openChapter(reader.current!), isFalse);
     await plugins.removeLocalPlugin(demo.id);
-    await initializeComicDemo(plugins);
+    await cleanupLegacyAutoComicDemo(plugins);
     expect(await repository.listPlugins(), isEmpty);
   });
 

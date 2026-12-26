@@ -19,6 +19,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'test_runtime.dart';
+import '../../fixtures/demo_catalog_fixtures.dart';
 
 String _sha(String value) => sha256.convert(utf8.encode(value)).toString();
 
@@ -522,7 +523,8 @@ async function getStream() { return { url: 'https://cdn.test/a.m3u8', format: 'h
   });
 
   group('LocalCatalogItem defaults (V2 / V6)', () {
-    test('defaults year to empty string instead of 2026 while preserving built-ins',
+    test(
+        'defaults year to empty string instead of 2026 while preserving fixture years',
         () {
       const extItem = LocalCatalogItem(
         descriptor: SharedMediaDescriptor(
@@ -544,10 +546,10 @@ async function getStream() { return { url: 'https://cdn.test/a.m3u8', format: 'h
       expect(extItem.sourceIsAdult, isFalse);
 
       expect(
-        LocalCatalogItem.builtInCatalog.map((e) => e.year).toList(),
+        demoCatalog.map((e) => e.year).toList(),
         ['2008', '2010', '2012'],
       );
-      final detail = LocalCatalogItem.detailForBuiltIn('bbb_demo');
+      final detail = demoDetail('bbb_demo');
       expect(detail?.year, '2008');
       expect(detail?.tags, ['动画', '治愈', '1080P']);
     });
@@ -903,7 +905,6 @@ async function getStream() { return { url: 'https://cdn.test/a.m3u8', format: 'h
                   child: SoloHeroSection(
                     savedSoloMedia: null,
                     searchQuery: '测试',
-                    builtInEnabled: false,
                     hasAnyEnabledSources: true,
                     externalHits: [hit],
                     showNsfw: showNsfw,

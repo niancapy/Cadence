@@ -18,6 +18,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/plugin/test_runtime.dart';
+import '../../fixtures/demo_catalog_fixtures.dart';
 
 const _repoAUrl = 'https://repo-a.cadence.test/index.v2.json';
 const _repoBUrl = 'https://repo-b.cadence.test/index.v2.json';
@@ -188,6 +189,7 @@ Future<({PluginHubController hub, PluginRepositoryService repoService, List<Stri
         repoService.uninstallPlugin(repoUrl: p.repoUrl, pluginId: p.id),
   );
   await hub.loadSavedRepositories();
+  await installDemoVideo(hub);
   await hub.subscribeRepository(_repoAUrl);
   return (hub: hub, repoService: repoService, requests: requests, dio: dio);
 }
@@ -265,7 +267,7 @@ void main() {
           debouncedQuery: '',
         );
         expect(cache.rebuildCount, 1);
-        // 1,243 catalog - 5 NSFW + 1 built-in demo = 1,239 visible total
+        // 1,243 catalog - 5 NSFW + 1 local fixture = 1,239 visible total
         expect(first.totalVisibleCount, 1239);
 
         // Identical resolve hits O(1) cache -> 0 recomputes

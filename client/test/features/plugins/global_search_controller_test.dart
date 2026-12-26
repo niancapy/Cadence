@@ -7,6 +7,7 @@ import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../fixtures/demo_catalog_fixtures.dart';
 
 PluginManifest _localPlugin(
   String id, {
@@ -70,8 +71,6 @@ void main() {
       },
     );
     addTearDown(hub.dispose);
-    // Disable built-in demo so exactly 12 comic sources are enabled
-    await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
     for (final p in plugins) {
       await hub.importLocalPlugin(
         name: p.name,
@@ -116,6 +115,7 @@ void main() {
       },
     );
     addTearDown(hub.dispose);
+    await installDemoVideo(hub);
 
     final search = GlobalSearchController(
       pluginHub: hub,
@@ -157,6 +157,7 @@ void main() {
       },
     );
     addTearDown(hub2.dispose);
+    await installDemoVideo(hub2);
     final search2 = GlobalSearchController(pluginHub: hub2);
     unawaited(search2.submitSearch('hang'));
     await Future<void>.delayed(Duration.zero);
@@ -202,7 +203,6 @@ void main() {
       },
     );
     addTearDown(hub.dispose);
-    await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
     for (final p in [pPinned, pNormal, pEmpty, pFlaky]) {
       await hub.importLocalPlugin(
         name: p.name,
@@ -293,7 +293,6 @@ void main() {
       },
     );
     addTearDown(hub.dispose);
-    await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
     await hub.importLocalPlugin(
       name: safeSrc.name,
       id: safeSrc.id,

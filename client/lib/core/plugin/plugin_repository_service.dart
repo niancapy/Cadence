@@ -10,7 +10,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../comic/comic_models.dart' as comic;
 import '../protocol/ws_models.dart';
-import 'comic_demo.dart';
 import 'guoapp_host_bridge.dart';
 import 'guoapp_models.dart';
 import 'guoapp_network_guard.dart';
@@ -787,12 +786,12 @@ class PluginRepositoryService extends ChangeNotifier {
     return settings[_repoKey(repoUrl)] ?? settings['*'];
   }
 
-  // An explicit choice from another service always wins over old UI preferences.
-  Future<bool> migrateBuiltInDisable() => _serialized(() async {
-        const id = PluginManifest.builtInDemoId;
-        final recorded = await recordedEnablement(id, repoUrl: '');
+  // A concurrent explicit choice takes precedence over the old UI preference.
+  Future<bool> migrateLocalDisable(String id) => _serialized(() async {
+        const repo = PluginManifest.localRepoUrl;
+        final recorded = await recordedEnablement(id, repoUrl: repo);
         if (recorded != null) return recorded;
-        await _writeEnablement(id, false, '');
+        await _writeEnablement(id, false, repo);
         return false;
       });
 
@@ -805,7 +804,6 @@ class PluginRepositoryService extends ChangeNotifier {
     // An ID-only read must not report success for a partially disabled ID.
     if (settings.values.every((value) => value == fallback)) return fallback;
     final sources = [
-      if (pluginId == PluginManifest.builtInDemoId) '',
       for (final plugin in await listCatalogPlugins())
         if (plugin.id == pluginId) plugin.repoUrl,
     ];
@@ -855,9 +853,6 @@ class PluginRepositoryService extends ChangeNotifier {
     required String sourceHint,
   }) async {
     final id = bundle.manifest.id;
-    if (id == PluginManifest.builtInDemoId) {
-      throw const FormatException('Invalid guoapp module id');
-    }
     var willOverwrite = false;
     String? existingVersion;
     final raw = await _storage.getString('$_localPrefix$id');
@@ -975,9 +970,6 @@ class PluginRepositoryService extends ChangeNotifier {
       repoUrl: PluginManifest.localRepoUrl,
       mainJsSha256: bundle.mainJsSha256,
     );
-    if (manifest.id == PluginManifest.builtInDemoId) {
-      throw const FormatException('Invalid guoapp module id');
-    }
     final isAdult = _isAdultPlugin(manifest) || bundle.manifest.adult;
     if (isAdult && !showNsfw) {
       throw PluginDisabledError(manifest.id);
@@ -1115,13 +1107,6 @@ class PluginRepositoryService extends ChangeNotifier {
       return null;
     }
   }
-
-  Future<PluginManifest> importComicDemo() => importLocalComicPlugin(
-        id: 'mock_comic_demo',
-        name: '离线漫画演示源',
-        version: '1.0.0',
-        sourceCode: comicDemoSource,
-      );
 
   Future<PluginManifest> _importLocal(String id, String name, String version,
       String sourceCode, String type) async {
@@ -1339,25 +1324,22 @@ class PluginRepositoryService extends ChangeNotifier {
       final String? selected;
       if (catalog != null) {
         selected = catalog.legacyVideoSource(id)?.repoUrl;
-      } else if (media.repoUrl.isEmpty && id != PluginManifest.builtInDemoId) {
+      } else if (media.repoUrl.isEmpty) {
         selected = await _catalogVideoRepo(id);
       } else {
         selected = media.repoUrl;
       }
       final repo = selected ?? (throw RepositoryNotSubscribedError());
-      var useLegacySwitch = false;
-      if (repo.isEmpty && id == PluginManifest.builtInDemoId) {
-        final recorded = await recordedEnablement(id, repoUrl: repo);
-        if (recorded == false) throw PluginDisabledError(id);
-        useLegacySwitch = recorded == null;
-      } else {
-        await _authorizedManifest(repo, id, 'video');
-      }
+      // Before migration the playing hub may still own the only disable.
+      final useLocalSwitch = repo == PluginManifest.localRepoUrl &&
+          catalog != null &&
+          await recordedEnablement(id, repoUrl: repo) == null;
+      await _authorizedManifest(repo, id, 'video');
       bool current() {
         final source = catalog?.legacyVideoSource(id);
         return catalog?.catalogRevision == revision &&
             (catalog == null || source?.repoUrl == repo) &&
-            (!useLegacySwitch || source?.enabled != false) &&
+            (!useLocalSwitch || source?.enabled != false) &&
             registrationGeneration(repo, id) <= requestedAt;
       }
 
