@@ -14,6 +14,7 @@ import '../../home/widgets/solo_hero_section.dart';
 import '../global_search_controller.dart';
 import '../plugin_hub_controller.dart';
 import 'extension_browse_page.dart' show OpenPluginVideoCallback;
+import 'extension_meta_badges.dart';
 import 'extension_store_widgets.dart';
 
 /// Mihon-grade cross-source Global Search page:
@@ -148,23 +149,44 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
           episodeTitle: firstEp.title,
         ),
         sourceLabel: plugin.name,
+        sourceLang: plugin.lang,
+        sourceIsAdult: plugin.nsfw || plugin.contentWarning == 'nsfw',
+        year: detail.year,
+        tags: detail.tags,
         subtitle: detail.desc,
         duration: Duration.zero,
         coverUrl: detail.cover.isNotEmpty ? detail.cover : item.cover,
-        coverHeaders:
-            inheritedCoverHeaders(item.cover, detail.cover, item.coverHeaders),
-        coverTransform: inheritedCoverTransform(
-            item.cover, detail.cover, item.coverTransform),
+        coverHeaders: detail.coverHeaders.isNotEmpty
+            ? detail.coverHeaders
+            : inheritedCoverHeaders(
+                item.cover, detail.cover, item.coverHeaders),
+        coverTransform: detail.coverTransform ??
+            inheritedCoverTransform(
+                item.cover, detail.cover, item.coverTransform),
         lines: detail.lines,
       );
-      await Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => VideoDetailPage(
-            item: catalogItem,
-            onPlayEpisode: widget.onPlayEpisode,
-          ),
+      final hub = widget.pluginHub;
+      final navigator = Navigator.of(context);
+      final route = MaterialPageRoute<void>(
+        builder: (_) => VideoDetailPage(
+          item: catalogItem,
+          onPlayEpisode: widget.onPlayEpisode,
         ),
       );
+      void closeRevokedDetail() {
+        if (route.isActive && (!mounted || !_isAuthorized(plugin))) {
+          // The source sheet is a separate route above the fallback detail.
+          navigator.popUntil((top) => top is! ModalBottomSheetRoute);
+          navigator.removeRoute(route);
+        }
+      }
+
+      hub.addListener(closeRevokedDetail);
+      try {
+        await navigator.push(route);
+      } finally {
+        hub.removeListener(closeRevokedDetail);
+      }
     } on Object catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -403,7 +425,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
                               materialTapTargetSize:
                                   MaterialTapTargetSize.shrinkWrap,
                               label: Text(
-                                ExtensionLanguageCatalog.shortBadgeLabel(lang),
+                                ExtensionLanguageCatalog.mihonBadgeLabel(lang),
                               ),
                               onSelected: (_) => _controller.setLangFilter(
                                 _controller.langFilter == lang ? null : lang,
@@ -566,6 +588,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
                     final result = visibleResults[index];
                     return _GlobalSearchSourceSection(
                       result: result,
+                      showNsfw: widget.pluginHub.showNsfw,
                       isPinned: widget.pluginHub.isPluginPinned(result.plugin),
                       cardWidth: cardWidth,
                       cardHeight: cardHeight,
@@ -587,6 +610,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
 
 class _GlobalSearchSourceSection extends StatelessWidget {
   final GlobalSearchSourceResult result;
+  final bool showNsfw;
   final bool isPinned;
   final double cardWidth;
   final double cardHeight;
@@ -596,6 +620,7 @@ class _GlobalSearchSourceSection extends StatelessWidget {
 
   const _GlobalSearchSourceSection({
     required this.result,
+    required this.showNsfw,
     required this.isPinned,
     required this.cardWidth,
     required this.cardHeight,
@@ -653,12 +678,15 @@ class _GlobalSearchSourceSection extends StatelessWidget {
                             ),
                           ],
                           const SizedBox(width: 6),
-                          ExtensionMicroBadge.mediaType(context, plugin.type),
-                          if (plugin.schemaVersion == 2 ||
-                              plugin.lang != 'all') ...[
-                            const SizedBox(width: 5),
-                            ExtensionMicroBadge.language(context, plugin.lang),
-                          ],
+                          Flexible(
+                            flex: 2,
+                            child: ExtensionMetaBadges.fromManifest(
+                              plugin,
+                              showNsfw: showNsfw,
+                              singleLine: true,
+                              keyPrefix: 'gs_$scopedKey',
+                            ),
+                          ),
                         ],
                       ),
                     ),

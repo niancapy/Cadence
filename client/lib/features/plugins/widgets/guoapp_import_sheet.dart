@@ -12,6 +12,7 @@ import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../home/widgets/space_cards.dart';
 import '../plugin_hub_controller.dart';
+import 'extension_meta_badges.dart';
 import 'extension_store_widgets.dart';
 
 const int _maxManifestUtf8Bytes = 64 * 1024;
@@ -186,7 +187,7 @@ String sanitizeGuoappImportError(Object error) {
   if (error is StateError) {
     final lower = error.message.toLowerCase();
     if (lower.contains('nsfw') || lower.contains('adult')) {
-      return '当前未开启「显示 NSFW」，已禁止导入限制级模块';
+      return '当前未开启「显示 18+」，已禁止导入限制级模块';
     }
     return '当前状态不允许导入该模块，请稍后重试';
   }
@@ -282,7 +283,7 @@ String _mapFormatError(String rawMessage) {
     return '仅支持 HTTPS 链接，请检查地址后重试';
   }
   if (msg.contains('adult') || msg.contains('nsfw')) {
-    return '当前未开启「显示 NSFW」，已禁止导入限制级模块';
+    return '当前未开启「显示 18+」，已禁止导入限制级模块';
   }
   if (msg.contains('utf-8')) {
     return '模块文件编码无效，请确认 manifest.json 与 main.js 为 UTF-8 编码';
@@ -387,12 +388,17 @@ class GuoappModulePreviewCard extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 4),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        ExtensionMicroBadge.mediaType(context, 'video'),
+                    ExtensionMetaBadges(
+                      mediaType: 'video',
+                      lang: manifest.lang,
+                      isAdult: manifest.adult,
+                      showNsfw: showNsfw,
+                      allowAdultPreview: true,
+                      languageBadgeKey:
+                          const ValueKey('guoapp_preview_lang_badge'),
+                      adultBadgeKey:
+                          const ValueKey('guoapp_preview_nsfw_badge'),
+                      extraBadges: [
                         ExtensionMicroBadge(
                           label: '小果 API v${manifest.api}',
                           background: cs.secondaryContainer,
@@ -403,27 +409,6 @@ class GuoappModulePreviewCard extends StatelessWidget {
                           background: cs.surfaceContainerHigh,
                           foreground: cs.onSurfaceVariant,
                         ),
-                        if (manifest.adult)
-                          Container(
-                            key: const ValueKey('guoapp_preview_nsfw_badge'),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: cs.errorContainer,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              '限制级 · NSFW',
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                color: cs.onErrorContainer,
-                                height: 1.2,
-                              ),
-                            ),
-                          ),
                       ],
                     ),
                   ],
@@ -701,7 +686,7 @@ class GuoappModulePreviewCard extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '当前未开启「显示 NSFW」，已禁止导入该限制级影视源。请先开启「显示 NSFW」后再试。',
+                      '已阻止导入该限制级影视源。请先开启「显示 18+」后再试。',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: cs.onErrorContainer,
                         fontWeight: FontWeight.w500,
@@ -792,7 +777,7 @@ class _GuoappImportPanelState extends State<GuoappImportPanel> {
         (_preview?.bundle.manifest.adult ?? false)) {
       _operationGen++;
       _committing = false;
-      _bannerError = '当前未开启「显示 NSFW」，已中止导入限制级模块';
+      _bannerError = '当前未开启「显示 18+」，已中止导入限制级模块';
     }
   }
 
@@ -951,7 +936,7 @@ class _GuoappImportPanelState extends State<GuoappImportPanel> {
     if (preview == null) return;
     if (preview.bundle.manifest.adult && !widget.showNsfw) {
       setState(() {
-        _bannerError = '当前未开启「显示 NSFW」，已禁止导入限制级模块';
+        _bannerError = '当前未开启「显示 18+」，已禁止导入限制级模块';
       });
       return;
     }
@@ -968,7 +953,7 @@ class _GuoappImportPanelState extends State<GuoappImportPanel> {
       if (preview.bundle.manifest.adult && !widget.showNsfw) {
         setState(() {
           _committing = false;
-          _bannerError = '当前未开启「显示 NSFW」，已中止导入限制级模块';
+          _bannerError = '当前未开启「显示 18+」，已中止导入限制级模块';
         });
         return;
       }
