@@ -554,38 +554,44 @@ class LocalPlayerController extends ChangeNotifier {
       if (id != _openId) return;
       final wasAdultSameTitle =
           _currentMediaAdult && currentMedia?.sameTitle(descriptor) == true;
-      if (solo &&
-          !retry &&
-          descriptor.startPositionMs == 0 &&
-          (videoPreferences?.value.rememberSoloProgress ?? true)) {
+      if (solo && !retry) {
         final ({SharedMediaDescriptor media, bool isAdult})? savedRecord;
         if (historyStore.runtimeType == LocalHistoryStore) {
           savedRecord = await LocalHistoryStore.loadRecord();
-        } else {
+        } else if (descriptor.startPositionMs == 0 &&
+            (videoPreferences?.value.rememberSoloProgress ?? true)) {
           final loaded = await historyStore.load();
           savedRecord =
               loaded == null ? null : (media: loaded, isAdult: false);
+        } else {
+          savedRecord = null;
         }
-        if (savedRecord != null && descriptor.sameEpisode(savedRecord.media)) {
-          bool showNsfw;
-          try {
-            showNsfw =
-                repository?.showNsfw ?? videoCatalog?.showNsfw ?? false;
-          } on UnimplementedError {
-            showNsfw = videoCatalog?.showNsfw ?? false;
+        bool showNsfw;
+        try {
+          showNsfw = repository?.showNsfw ?? videoCatalog?.showNsfw ?? false;
+        } on UnimplementedError {
+          showNsfw = videoCatalog?.showNsfw ?? false;
+        }
+        final checkAdultPrefs =
+            !showNsfw && historyStore.runtimeType == LocalHistoryStore;
+        final hiddenAdult = checkAdultPrefs &&
+            ((savedRecord != null &&
+                    descriptor.sameTitle(savedRecord.media) &&
+                    savedRecord.isAdult) ||
+                await LocalHistoryStore.isMarkedAdultInRecentHistory(
+                  descriptor,
+                ));
+        if (hiddenAdult) {
+          if (descriptor.startPositionMs > 0) {
+            descriptor = descriptor.copyWith(startPositionMs: 0);
           }
-          final checkAdultPrefs =
-              !showNsfw && historyStore.runtimeType == LocalHistoryStore;
-          final hiddenAdult = checkAdultPrefs &&
-              (savedRecord.isAdult ||
-                  await LocalHistoryStore.isMarkedAdultInRecentHistory(
-                    savedRecord.media,
-                  ));
-          if (!hiddenAdult) {
-            descriptor = descriptor.copyWith(
-              startPositionMs: savedRecord.media.startPositionMs,
-            );
-          }
+        } else if (descriptor.startPositionMs == 0 &&
+            (videoPreferences?.value.rememberSoloProgress ?? true) &&
+            savedRecord != null &&
+            descriptor.sameEpisode(savedRecord.media)) {
+          descriptor = descriptor.copyWith(
+            startPositionMs: savedRecord.media.startPositionMs,
+          );
         }
       }
       if (id != _openId) return;

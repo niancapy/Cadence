@@ -321,6 +321,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     final currentVisibilityRevision = _pluginHub.visibilityRevision;
     if (currentRevision != _lastObservedCatalogRevision ||
         currentVisibilityRevision != _lastObservedVisibilityRevision) {
+      _soloOpenGeneration++;
       _lastObservedCatalogRevision = currentRevision;
       _lastObservedVisibilityRevision = currentVisibilityRevision;
       _homeSearchGeneration++;
@@ -346,6 +347,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   void _selectTab(_HomeTab next) {
     if (_activeTab == next) return;
+    _soloOpenGeneration++;
     setState(() => _activeTab = next);
     if (next == _HomeTab.rooms) {
       unawaited(_refreshRooms(fetchSummaries: true));
@@ -1136,7 +1138,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     final watchedEpIds = matching.map((e) => e.descriptor.epId).toSet();
     await Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => VideoDetailPage(
+        builder: (detailContext) => VideoDetailPage(
           item: item,
           initialFavorited: _isVideoFavorited(item.descriptor),
           lastWatchedEpId: lastEntry?.descriptor.epId,
@@ -1149,6 +1151,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
               desc,
               lines: lines,
               forceAdult: item.sourceIsAdult,
+              resumeFromHistory: desc.startPositionMs > 0,
+              callerRoute: ModalRoute.of(detailContext),
             ));
           },
           onCoWatch: (desc, lines) {
@@ -1157,6 +1161,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
               lines: lines,
               autoOpenHotPromote: true,
               forceAdult: item.sourceIsAdult,
+              resumeFromHistory: desc.startPositionMs > 0,
+              callerRoute: ModalRoute.of(detailContext),
             ));
           },
         ),
@@ -1344,11 +1350,16 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   int _historyRefreshGeneration = 0;
+  int _soloOpenGeneration = 0;
+  bool _soloOpenInFlight = false;
+  bool _watchRouteActive = false;
 
-  Future<void> _refreshSoloHistory() async {
+  Future<void> _refreshSoloHistory({bool flushPending = true}) async {
     final generation = ++_historyRefreshGeneration;
-    await widget.localPlayer.flushPendingHistoryPersist();
-    if (!mounted || generation != _historyRefreshGeneration) return;
+    if (flushPending) {
+      await widget.localPlayer.flushPendingHistoryPersist();
+      if (!mounted || generation != _historyRefreshGeneration) return;
+    }
     final entries = await _historyController.loadEntries();
     if (!mounted || generation != _historyRefreshGeneration) return;
     setState(() {
@@ -1363,32 +1374,123 @@ class _HomeHubPageState extends State<HomeHubPage> {
     List<PlayLine>? lines,
     bool autoOpenHotPromote = false,
     bool forceAdult = false,
+    bool? resumeFromHistory,
+    ModalRoute<dynamic>? callerRoute,
   }) async {
-    widget.syncSession.detachToSoloMode();
-    final mediaKey =
-        _externalFavoriteKey(item.repoUrl, item.pluginId, item.mediaId);
-    final catalog = _findCatalogPlugin(item.repoUrl, item.pluginId);
-    final installed = _findInstalledPlugin(item.repoUrl, item.pluginId);
-    final savedFav = _externalFavoriteVideos[mediaKey];
-    final isAdultAtSave = forceAdult ||
-        _confirmedAdultMediaKeys.contains(mediaKey) ||
-        savedFav?.isAdult == true ||
-        (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
-        (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
-    if (isAdultAtSave) {
-      _confirmedAdultMediaKeys.add(mediaKey);
+    if (_soloOpenInFlight || _watchRouteActive) return;
+    _soloOpenInFlight = true;
+    final openGen = ++_soloOpenGeneration;
+    final startTab = _activeTab;
+    final startCatalogRev = _pluginHub.catalogRevision;
+    final startVisibilityRev = _pluginHub.visibilityRevision;
+    final expectedRoute = callerRoute ?? ModalRoute.of(context);
+    final shouldRefreshResumePos =
+        resumeFromHistory ?? (item.startPositionMs > 0);
+
+    bool canStillOpen(SharedMediaDescriptor candidate) {
+      if (!mounted) return false;
+      if (openGen != _soloOpenGeneration) return false;
+      if (_activeTab != startTab) return false;
+      if (startCatalogRev != _pluginHub.catalogRevision ||
+          startVisibilityRev != _pluginHub.visibilityRevision) {
+        return false;
+      }
+      if (expectedRoute != null && !expectedRoute.isCurrent) {
+        return false;
+      }
+      final catalog = _findCatalogPlugin(candidate.repoUrl, candidate.pluginId);
+      final installed =
+          _findInstalledPlugin(candidate.repoUrl, candidate.pluginId);
+      final sourceIsAdultNow = forceAdult ||
+          (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
+          (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
+      if (sourceIsAdultNow && !_pluginHub.showNsfw) return false;
+      if (shouldRefreshResumePos && !_pluginHub.showNsfw) {
+        final mediaKey = _externalFavoriteKey(
+          candidate.repoUrl,
+          candidate.pluginId,
+          candidate.mediaId,
+        );
+        final savedFav = _externalFavoriteVideos[mediaKey];
+        final entryAdult = _recentHistory.any(
+          (e) => e.descriptor.sameTitle(candidate) && e.isAdult == true,
+        );
+        if (entryAdult ||
+            _confirmedAdultMediaKeys.contains(mediaKey) ||
+            savedFav?.isAdult == true) {
+          return false;
+        }
+      }
+      if (!_isVideoSourceEnabled(candidate)) return false;
+      return true;
     }
-    await _historyController.recordWatch(
-      item,
-      isAdult: isAdultAtSave ? true : null,
-    );
-    await _refreshSoloHistory();
-    if (!mounted) return;
-    await _pushWatchPage(
-      lines: lines,
-      pendingMedia: item,
-      autoOpenHotPromote: autoOpenHotPromote,
-    );
+
+    late final SharedMediaDescriptor readyItem;
+    try {
+      await widget.localPlayer.flushPendingHistoryPersist();
+      if (!canStillOpen(item)) return;
+
+      var effectiveItem = item;
+      if (shouldRefreshResumePos) {
+        final latestRecord = await LocalHistoryStore.loadRecord();
+        if (!canStillOpen(item)) return;
+        if (latestRecord != null && item.sameEpisode(latestRecord.media)) {
+          final isHiddenAdultRecord = !_pluginHub.showNsfw &&
+              (latestRecord.isAdult ||
+                  await LocalHistoryStore.isMarkedAdultInRecentHistory(
+                    latestRecord.media,
+                  ));
+          if (isHiddenAdultRecord) return;
+          effectiveItem = item.copyWith(
+            startPositionMs: latestRecord.media.startPositionMs,
+          );
+        }
+      }
+      if (!canStillOpen(effectiveItem)) return;
+
+      widget.syncSession.detachToSoloMode();
+      final mediaKey = _externalFavoriteKey(
+        effectiveItem.repoUrl,
+        effectiveItem.pluginId,
+        effectiveItem.mediaId,
+      );
+      final catalog =
+          _findCatalogPlugin(effectiveItem.repoUrl, effectiveItem.pluginId);
+      final installed =
+          _findInstalledPlugin(effectiveItem.repoUrl, effectiveItem.pluginId);
+      final savedFav = _externalFavoriteVideos[mediaKey];
+      final isAdultAtSave = forceAdult ||
+          _confirmedAdultMediaKeys.contains(mediaKey) ||
+          savedFav?.isAdult == true ||
+          (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
+          (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
+      if (isAdultAtSave) {
+        _confirmedAdultMediaKeys.add(mediaKey);
+      }
+      await _historyController.recordWatch(
+        effectiveItem,
+        isAdult: isAdultAtSave ? true : null,
+      );
+      if (!canStillOpen(effectiveItem)) return;
+
+      await _refreshSoloHistory(flushPending: false);
+      if (!canStillOpen(effectiveItem)) return;
+
+      readyItem = effectiveItem;
+      _watchRouteActive = true;
+    } finally {
+      _soloOpenInFlight = false;
+    }
+
+    try {
+      await _pushWatchPage(
+        lines: lines,
+        pendingMedia: readyItem,
+        autoOpenHotPromote: autoOpenHotPromote,
+      );
+    } finally {
+      _watchRouteActive = false;
+    }
     if (mounted) await _refreshSoloHistory();
   }
 
@@ -3342,7 +3444,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           : (showTypeBadge ? '影视' : null),
       progress: entry.progressFraction,
       onTap: sourceEnabled
-          ? () => _openSolo(media)
+          ? () => _openSolo(media, resumeFromHistory: true)
           : () => _handleDisabledSourceTap(
                 media.title.isNotEmpty ? media.title : media.mediaId,
               ),
