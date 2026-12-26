@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show immutable;
 
 import '../comic/comic_models.dart' show comicId, comicText;
 import 'plugin_image_transform.dart';
+import 'source_preferences.dart';
 
 /// Compares dotted numeric plugin versions (e.g. `1.2.10` > `1.2.2`).
 /// Returns `true` strictly when [latest] is newer than [current].
@@ -158,12 +159,47 @@ class PluginManifest {
               repoUrl.isEmpty ? json['repo_url'] as String? ?? '' : repoUrl);
     }
     final engine = _parseEngine(json['engine']);
+    final lang =
+        ExtensionLanguageCatalog.tryNormalizeOptionalTag(json['lang']) ?? 'all';
+    final rawNsfw = json['nsfw'];
+    if (rawNsfw != null && rawNsfw is! bool) {
+      throw const FormatException('Invalid plugin nsfw flag');
+    }
+    final rawWarning = json['contentWarning'];
+    if (rawWarning != null &&
+        (rawWarning is! String ||
+            !const ['safe', 'mixed', 'nsfw'].contains(rawWarning))) {
+      throw const FormatException('Invalid plugin contentWarning');
+    }
+    final nsfw = rawNsfw is bool ? rawNsfw : (rawWarning == 'nsfw');
+    if (rawWarning != null && (rawWarning == 'nsfw') != nsfw) {
+      throw const FormatException('Conflicting plugin nsfw rating');
+    }
+    final contentWarning = (rawWarning as String?) ?? (nsfw ? 'nsfw' : 'safe');
+    var description = '';
+    if (json.containsKey('description') && json['description'] != null) {
+      final rawDesc = json['description'];
+      if (rawDesc is! String) {
+        throw const FormatException('Invalid plugin description');
+      }
+      final trimmedDesc = rawDesc.trim();
+      if (trimmedDesc.isNotEmpty) {
+        description = comicText(trimmedDesc);
+        if (description.runes.length > 240) {
+          throw const FormatException('Plugin description exceeds limit');
+        }
+      }
+    }
     return PluginManifest(
       id: json['id'] as String,
       name: json['name'] as String,
       version: json['version'] as String? ?? '1.0.0',
       type: (json['mediaType'] ?? json['type']) as String? ?? 'video',
       repoUrl: repoUrl.isEmpty ? json['repo_url'] as String? ?? '' : repoUrl,
+      lang: lang,
+      nsfw: nsfw,
+      contentWarning: contentWarning,
+      description: description,
       engine: engine,
     );
   }
@@ -309,6 +345,12 @@ class PluginManifest {
         'type': type,
         'repo_url': repoUrl,
         if (engine != 'cadence') 'engine': engine,
+        if (schemaVersion == 1) ...{
+          if (lang != 'all') 'lang': lang,
+          if (nsfw) 'nsfw': nsfw,
+          if (contentWarning != 'safe') 'contentWarning': contentWarning,
+          if (description.isNotEmpty) 'description': description,
+        },
         if (schemaVersion == 2) ...{
           'schemaVersion': schemaVersion,
           'mediaType': type,
@@ -625,17 +667,83 @@ class PlayLine {
 }
 
 class MediaDetail {
+  static final RegExp _metaControlChars = RegExp(r'[\x00-\x1f\x7f]');
+
   final String title;
   final String cover;
   final String desc;
   final List<PlayLine> lines;
+  final Map<String, String> coverHeaders;
+  final PluginImageTransform? coverTransform;
+  final String year;
+  final List<String> tags;
+  final String? status;
 
   const MediaDetail({
     required this.title,
     required this.cover,
     required this.desc,
     required this.lines,
+    this.coverHeaders = const {},
+    this.coverTransform,
+    this.year = '',
+    this.tags = const [],
+    this.status,
   });
+
+  static String _parseYear(Object? raw) {
+    if (raw == null) return '';
+    if (raw is int) {
+      if (raw < 0 || raw > 9999) {
+        throw const FormatException('Invalid media detail year');
+      }
+      return raw == 0 ? '' : raw.toString();
+    }
+    if (raw is! String || _metaControlChars.hasMatch(raw)) {
+      throw const FormatException('Invalid media detail year');
+    }
+    final trimmed = raw.trim();
+    if (trimmed.runes.length > 32) {
+      throw const FormatException('Invalid media detail year');
+    }
+    return trimmed;
+  }
+
+  static List<String> _parseTags(Object? raw) {
+    if (raw == null) return const [];
+    if (raw is! List) {
+      throw const FormatException('Invalid media detail tags');
+    }
+    final result = <String>[];
+    final seen = <String>{};
+    for (final entry in raw) {
+      if (entry is! String || _metaControlChars.hasMatch(entry)) {
+        throw const FormatException('Invalid media detail tag');
+      }
+      final trimmed = entry.trim();
+      if (trimmed.isEmpty) continue;
+      if (trimmed.runes.length > 64) {
+        throw const FormatException('Invalid media detail tag');
+      }
+      if (seen.add(trimmed)) {
+        result.add(trimmed);
+      }
+    }
+    return List.unmodifiable(result);
+  }
+
+  static String? _parseStatus(Object? raw) {
+    if (raw == null) return null;
+    if (raw is! String || _metaControlChars.hasMatch(raw)) {
+      throw const FormatException('Invalid media detail status');
+    }
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.runes.length > 64) {
+      throw const FormatException('Invalid media detail status');
+    }
+    return trimmed;
+  }
 
   factory MediaDetail.fromJson(Map<String, dynamic> json) => MediaDetail(
         title: json['title'] as String? ?? '',
@@ -644,6 +752,11 @@ class MediaDetail {
         lines: ((json['lines'] as List?) ?? const [])
             .map((e) => PlayLine.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList(),
+        coverHeaders: Map.unmodifiable(pluginHeaders(json['coverHeaders'])),
+        coverTransform: _coverTransform(json),
+        year: _parseYear(json['year']),
+        tags: _parseTags(json['tags']),
+        status: _parseStatus(json['status']),
       );
 
   Map<String, dynamic> toJson() => {
@@ -651,6 +764,9 @@ class MediaDetail {
         'cover': cover,
         'desc': desc,
         'lines': lines.map((line) => line.toJson()).toList(),
+        if (year.isNotEmpty) 'year': year,
+        if (tags.isNotEmpty) 'tags': tags,
+        if (status != null && status!.isNotEmpty) 'status': status,
       };
 }
 

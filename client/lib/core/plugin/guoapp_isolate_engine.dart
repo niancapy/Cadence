@@ -20,6 +20,7 @@ import 'js_plugin_runtime.dart' show PluginCallError, PluginResultError;
 import 'plugin_crypto.dart';
 import 'plugin_html.dart';
 import 'plugin_http.dart';
+import 'plugin_image_transform.dart';
 import 'plugin_models.dart';
 
 const _detailCacheMaxEntries = 16;
@@ -935,11 +936,84 @@ class GuoappIsolateEngine {
       ),
     );
 
+    Map<String, String> coverHeaders = const {};
+    final rawCoverHeaders = drama['coverHeaders'] ?? data['coverHeaders'];
+    if (rawCoverHeaders is Map) {
+      try {
+        coverHeaders = pluginHeaders(
+          Map<String, dynamic>.from(rawCoverHeaders),
+        );
+      } on FormatException {
+        coverHeaders = const {};
+      }
+    }
+    final coverReferer = _firstNonEmptyString([
+      drama['coverReferer'],
+      data['coverReferer'],
+      drama['referer'],
+      data['referer'],
+    ]);
+    if (coverReferer != null &&
+        !coverHeaders.keys.any((k) => k.toLowerCase() == 'referer')) {
+      try {
+        coverHeaders = pluginHeaders({
+          ...coverHeaders,
+          'Referer': coverReferer,
+        });
+      } on FormatException {
+        // Keep previously validated coverHeaders if referer is malformed.
+      }
+    }
+
+    PluginImageTransform? coverTransform;
+    if (cover.isNotEmpty) {
+      final rawTransform = drama['coverTransform'] ?? data['coverTransform'];
+      if (rawTransform is Map) {
+        try {
+          coverTransform = PluginImageTransform.fromJson(
+            Map<String, dynamic>.from(rawTransform),
+          );
+        } on FormatException {
+          coverTransform = null;
+        }
+      }
+    }
+
+    final rawYear = _sanitizeOptionalMetaText(
+      _firstNonEmptyString([
+        drama['year'],
+        data['year'],
+        drama['releaseYear'],
+        data['releaseYear'],
+      ]),
+      maxRunes: 32,
+    );
+    final year = rawYear == '0' ? '' : rawYear;
+    final tags = _extractOptionalMetaTags(
+      drama['tags'] ?? data['tags'] ?? drama['genres'] ?? data['genres'],
+    );
+    final rawStatus = _sanitizeOptionalMetaText(
+      _firstNonEmptyString([
+        drama['status'],
+        data['status'],
+        drama['remark'],
+        data['remark'],
+        drama['updateStatus'],
+        data['updateStatus'],
+      ]),
+      maxRunes: 64,
+    );
+
     return MediaDetail(
       title: title,
       cover: cover,
       desc: desc,
       lines: List.unmodifiable(playLines),
+      coverHeaders: Map.unmodifiable(coverHeaders),
+      coverTransform: coverTransform,
+      year: year,
+      tags: List.unmodifiable(tags),
+      status: rawStatus.isEmpty ? null : rawStatus,
     );
   }
 
@@ -1187,6 +1261,44 @@ class GuoappIsolateEngine {
     } on FormatException {
       return '';
     }
+  }
+
+  static final RegExp _metaControlChars = RegExp(r'[\x00-\x1f\x7f]');
+
+  static String _sanitizeOptionalMetaText(
+    String? raw, {
+    required int maxRunes,
+  }) {
+    if (raw == null || raw.isEmpty || _metaControlChars.hasMatch(raw)) {
+      return '';
+    }
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    if (trimmed.runes.length <= maxRunes) return trimmed;
+    return String.fromCharCodes(trimmed.runes.take(maxRunes));
+  }
+
+  static List<String> _extractOptionalMetaTags(Object? raw) {
+    final result = <String>[];
+    final seen = <String>{};
+    void addCandidate(Object? entry) {
+      if (result.length >= 24 || entry is! String) return;
+      final cleaned = _sanitizeOptionalMetaText(entry, maxRunes: 32);
+      if (cleaned.isNotEmpty && seen.add(cleaned)) {
+        result.add(cleaned);
+      }
+    }
+
+    if (raw is List) {
+      for (final entry in raw) {
+        addCandidate(entry);
+      }
+    } else if (raw is String && !_metaControlChars.hasMatch(raw)) {
+      for (final part in raw.split(RegExp(r'[,，/、|]'))) {
+        addCandidate(part);
+      }
+    }
+    return result;
   }
 }
 

@@ -155,6 +155,47 @@ class ExtensionLanguageCatalog {
     };
   }
 
+  static final RegExp _optionalLangControlChars = RegExp(
+    r'[\x00-\x1f\x7f\u00A0\u1680\u2000-\u200B\u2028\u2029\u202F\u205F\u3000\uFEFF]',
+  );
+  static final RegExp _optionalLangTagPattern = RegExp(
+    r'^[A-Za-z]{2,8}(?:[-_][A-Za-z0-9]{1,8})*$',
+  );
+
+  /// Mihon-style concise badge label:
+  /// `zh`->`中文`, `zh-Hans`->`简中`, `zh-Hant`->`繁中`, `ja`->`日本語`,
+  /// `en`->`English`, `ko`->`한국어`, `all`->`多语言`, others -> `displayName(tag)`.
+  static String mihonBadgeLabel(String rawLang) {
+    final normalized = normalizeTag(rawLang);
+    return switch (normalized) {
+      allLanguagesSentinel || 'all' => '多语言',
+      'zh' => '中文',
+      'zh-Hans' => '简中',
+      'zh-Hant' => '繁中',
+      'ja' => '日本語',
+      'en' => 'English',
+      'ko' => '한국어',
+      _ => displayName(normalized),
+    };
+  }
+
+  /// Strictly validates an optional BCP-47-like language field from third-party
+  /// manifests (`guoapp` / v1). Returns `null` if null/empty, normalized tag if
+  /// valid, or throws [FormatException] on non-string / control chars / illegal
+  /// syntax.
+  static String? tryNormalizeOptionalTag(Object? raw) {
+    if (raw == null) return null;
+    if (raw is! String || _optionalLangControlChars.hasMatch(raw)) {
+      throw const FormatException('Invalid language tag');
+    }
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.length > 35 || !_optionalLangTagPattern.hasMatch(trimmed)) {
+      throw const FormatException('Invalid language tag');
+    }
+    return normalizeTag(trimmed);
+  }
+
   /// Stable Mihon-style sort rank prioritizing Chinese -> Multi -> EN -> JA -> KO -> alpha.
   static int sortRank(String rawLang) {
     final normalized = normalizeTag(rawLang);

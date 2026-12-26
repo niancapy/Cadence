@@ -693,7 +693,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       if (plugin.isGuoapp) '引擎：小果兼容引擎 (guoapp)',
       '类型：${plugin.type == 'comic' ? '漫画' : '影视'}',
       '语言：$langLabel ($normalizedLang)',
-      '分级：${_isAdultManifest(plugin) ? 'nsfw' : plugin.contentWarning}',
+      '分级：${_isAdultManifest(plugin) ? '18+ (nsfw)' : plugin.contentWarning}',
       '所属仓库：$repoLine',
       '状态：${statusParts.join(' / ')}',
       '能力：${plugin.capabilities.join(', ')}',
@@ -1402,7 +1402,9 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     }
     if (!_hasRequiredExports(trimmedCode)) {
       return LocalPluginDraftValidation.invalid(
-        declaresComic(trimmedCode) ? '漫画脚本须提供 search / getDetail / getChapterPages' : '脚本缺少必需的检索或解析函数（search / getDetail / getPlayUrl）',
+        declaresComic(trimmedCode)
+            ? '漫画脚本须提供 search / getDetail / getChapterPages'
+            : '脚本缺少必需的检索或解析函数（search / getDetail / getPlayUrl 或 getStream）',
       );
     }
 
@@ -1470,6 +1472,18 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
               version: manifest.version,
               type: manifest.type,
               repoUrl: localPluginRepoUrl,
+              schemaVersion: manifest.schemaVersion,
+              lang: manifest.lang,
+              nsfw: manifest.nsfw,
+              contentWarning: manifest.contentWarning,
+              baseUrl: manifest.baseUrl,
+              iconUrl: manifest.iconUrl,
+              mirrors: manifest.mirrors,
+              capabilities: manifest.capabilities,
+              sha256: manifest.sha256,
+              origin: manifest.origin,
+              description: manifest.description,
+              engine: manifest.engine,
             );
 
       final record = LocalPluginRecord(
@@ -1586,7 +1600,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     }
     final isAdult = bundle.manifest.adult;
     if (isAdult && !showNsfw) {
-      throw const PluginHubException('当前未开启「显示 NSFW」，已禁止导入限制级模块');
+      throw const PluginHubException('当前未开启「显示 18+」，已禁止导入限制级模块');
     }
     final id = bundle.manifest.id;
     if (id == builtInDemoManifest.id) {

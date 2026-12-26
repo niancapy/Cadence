@@ -78,6 +78,83 @@ void main() {
       expect(ExtensionLanguageCatalog.shortBadgeLabel('ko'), 'KO');
     });
 
+    test('mihonBadgeLabel provides unified Mihon badge labels without raw BCP-47',
+        () {
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel(''), '多语言');
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('all'), '多语言');
+      expect(
+        ExtensionLanguageCatalog.mihonBadgeLabel(
+          ExtensionLanguageCatalog.allLanguagesSentinel,
+        ),
+        '多语言',
+      );
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('zh'), '中文');
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('zh-Hans'), '简中');
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('zh_CN'), '简中');
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('zh-Hant'), '繁中');
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('zh_TW'), '繁中');
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('ja'), '日本語');
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('jp'), '日本語');
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('en'), 'English');
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('en-US'), 'English');
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('ko'), '한국어');
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('ko-KR'), '한국어');
+      // 30+ other languages delegate to readable Chinese displayName
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('fr'), '法语');
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('ru'), '俄语');
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('th'), '泰语');
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('pt-BR'), '巴西葡萄牙语');
+      expect(ExtensionLanguageCatalog.mihonBadgeLabel('es-419'), '拉美西班牙语');
+    });
+
+    test('tryNormalizeOptionalTag validates optional tags and rejects malformed inputs',
+        () {
+      expect(ExtensionLanguageCatalog.tryNormalizeOptionalTag(null), isNull);
+      expect(ExtensionLanguageCatalog.tryNormalizeOptionalTag(''), isNull);
+      expect(ExtensionLanguageCatalog.tryNormalizeOptionalTag('   '), isNull);
+      expect(ExtensionLanguageCatalog.tryNormalizeOptionalTag('ja'), 'ja');
+      expect(ExtensionLanguageCatalog.tryNormalizeOptionalTag('en-US'), 'en');
+      expect(
+        ExtensionLanguageCatalog.tryNormalizeOptionalTag('zh_TW'),
+        'zh-Hant',
+      );
+      expect(
+        ExtensionLanguageCatalog.tryNormalizeOptionalTag('zh-cn'),
+        'zh-Hans',
+      );
+      expect(ExtensionLanguageCatalog.tryNormalizeOptionalTag('multi'), 'all');
+      expect(
+        ExtensionLanguageCatalog.tryNormalizeOptionalTag('pt_BR'),
+        'pt-BR',
+      );
+
+      for (final invalid in <Object>[
+        123,
+        true,
+        ['zh'],
+        {'lang': 'zh'},
+        'zh\n',
+        'en\r\nX-Inject: 1',
+        'zh\x00',
+        'zh\t',
+        'zh\u00A0',
+        'zh\u200B',
+        '__all__',
+        'zh/Hans',
+        'a',
+        '123',
+        'en us',
+        '中文',
+        'en-${'a' * 40}',
+      ]) {
+        expect(
+          () => ExtensionLanguageCatalog.tryNormalizeOptionalTag(invalid),
+          throwsFormatException,
+          reason: 'Should reject invalid tag: $invalid',
+        );
+      }
+    });
+
     test('ranks Chinese, multi, EN, JA, KO ahead of other languages', () {
       final tags = ['vi', 'ko', 'en', 'zh-Hant', 'all', 'de', 'ja', 'zh-Hans', 'zh'];
       tags.sort(ExtensionLanguageCatalog.compareLangs);
