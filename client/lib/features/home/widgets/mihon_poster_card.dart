@@ -165,11 +165,12 @@ class VideoPosterArtwork extends StatelessWidget {
   }
 }
 
-/// Signature Mihon-style clean 2:3 poster card shared across Video & Comic:
-/// - Clean `12px` rounded 2:3 poster with zero outer border or external clutter
-/// - Top-left restrained tonal unread/episode badge
+/// Signature Apple TV / Apple Books 2:3 poster card shared across Video & Comic:
+/// - Clean `12px` rounded 2:3 poster with subtle `0.5px` inner hairline for
+///   crisp separation on both Light (`#F2F2F7`) and OLED Dark (`#000000`)
+/// - Top-left restrained unread/episode badge with tabular figures
 /// - Optional top-right micro type badge (`影视` / `漫画`) ONLY in mixed "全部" view
-/// - Natural soft dark bottom scrim carrying crisp 2-line title
+/// - Soft multi-stop dark bottom scrim carrying crisp 2-line title
 /// - Desktop hover: subtle lift + translucent quick-action micro buttons
 class MihonPosterCard extends StatefulWidget {
   final Widget artwork;
@@ -213,6 +214,7 @@ class _MihonPosterCardState extends State<MihonPosterCard> {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final hasHoverActions = widget.enableDesktopHoverActions &&
         (widget.onQuickAction != null || widget.onCoWatch != null);
 
@@ -242,12 +244,18 @@ class _MihonPosterCardState extends State<MihonPosterCard> {
                     padding: const EdgeInsets.symmetric(horizontal: 6),
                     decoration: BoxDecoration(
                       color: widget.topLeftBadgeTonal
-                          ? const Color(0xB811141B)
+                          ? const Color(0xBF161618)
                           : colorScheme.primary,
                       borderRadius: BorderRadius.circular(6),
+                      border: widget.topLeftBadgeTonal
+                          ? Border.all(
+                              color: Colors.white.withValues(alpha: 0.14),
+                              width: CadenceTokens.hairlineWidth,
+                            )
+                          : null,
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.20),
+                          color: Colors.black.withValues(alpha: 0.22),
                           blurRadius: 6,
                           offset: const Offset(0, 2),
                         ),
@@ -259,7 +267,7 @@ class _MihonPosterCardState extends State<MihonPosterCard> {
                       style: CadenceTypography.tabular(
                         TextStyle(
                           color: widget.topLeftBadgeTonal
-                              ? const Color(0xFFF3F5FA)
+                              ? const Color(0xFFF5F5F7)
                               : colorScheme.onPrimary,
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
@@ -281,13 +289,17 @@ class _MihonPosterCardState extends State<MihonPosterCard> {
                       vertical: 3,
                     ),
                     decoration: BoxDecoration(
-                      color: const Color(0x9E0E1117),
+                      color: const Color(0xAD161618),
                       borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.14),
+                        width: CadenceTokens.hairlineWidth,
+                      ),
                     ),
                     child: Text(
                       widget.mediaTypeBadge!,
                       style: const TextStyle(
-                        color: Color(0xE6F4F6FA),
+                        color: Color(0xF0F5F5F7),
                         fontSize: 10,
                         fontWeight: FontWeight.w600,
                         height: 1.1,
@@ -302,16 +314,17 @@ class _MihonPosterCardState extends State<MihonPosterCard> {
                 bottom: 0,
                 child: IgnorePointer(
                   child: Container(
-                    padding: const EdgeInsets.fromLTRB(9, 30, 9, 9),
+                    padding: const EdgeInsets.fromLTRB(9, 32, 9, 9),
                     decoration: const BoxDecoration(
                       gradient: LinearGradient(
                         begin: Alignment.bottomCenter,
                         end: Alignment.topCenter,
-                        stops: [0.0, 0.56, 1.0],
+                        stops: [0.0, 0.36, 0.72, 1.0],
                         colors: [
-                          Color(0xDE0B0D12),
-                          Color(0x730B0D12),
-                          Color(0x000B0D12),
+                          Color(0xE008090C),
+                          Color(0xA608090C),
+                          Color(0x3808090C),
+                          Color(0x0008090C),
                         ],
                       ),
                     ),
@@ -320,15 +333,16 @@ class _MihonPosterCardState extends State<MihonPosterCard> {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: Color(0xFFF6F7FA),
+                        color: Color(0xFFFFFFFF),
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
+                        letterSpacing: -0.1,
                         height: 1.24,
                         fontFamilyFallback: CadenceTypography.fontFallback,
                         shadows: [
                           Shadow(
-                            color: Color(0x66000000),
-                            blurRadius: 4,
+                            color: Color(0x7A000000),
+                            blurRadius: 6,
                             offset: Offset(0, 1),
                           ),
                         ],
@@ -354,7 +368,7 @@ class _MihonPosterCardState extends State<MihonPosterCard> {
                             _HoverMicroAction(
                               icon: Icons.people_outline_rounded,
                               tooltip: widget.coWatchTooltip,
-                              background: const Color(0xCC161A23),
+                              background: const Color(0xD41C1C1E),
                               foreground: Colors.white,
                               onTap: widget.onCoWatch!,
                             ),
@@ -374,6 +388,21 @@ class _MihonPosterCardState extends State<MihonPosterCard> {
                     ),
                   ),
                 ),
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: isDark
+                            ? Colors.white.withValues(alpha: 0.10)
+                            : Colors.black.withValues(alpha: 0.07),
+                        width: CadenceTokens.hairlineWidth,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -446,12 +475,19 @@ class MihonContinueCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
 
     return CadenceHoverSurface(
       onTap: onTap,
-      borderRadius: 12,
+      borderRadius: 14,
+      showBorder: true,
+      borderColor: colorScheme.outlineVariant.withValues(
+        alpha: isDark ? 0.45 : 0.50,
+      ),
       backgroundColor: colorScheme.surfaceContainerLow,
-      hoverBackgroundColor: colorScheme.surfaceContainer,
+      hoverBackgroundColor: isDark
+          ? colorScheme.surfaceContainer
+          : colorScheme.surfaceContainerLowest,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -459,13 +495,32 @@ class MihonContinueCard extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(10, 9, 10, 8),
             child: Row(
               children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(7),
-                  child: SizedBox(
-                    width: 40,
-                    height: 56,
-                    child: thumbnail,
-                  ),
+                Stack(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: SizedBox(
+                        width: 40,
+                        height: 56,
+                        child: thumbnail,
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: isDark
+                                  ? Colors.white.withValues(alpha: 0.10)
+                                  : Colors.black.withValues(alpha: 0.08),
+                              width: CadenceTokens.hairlineWidth,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(width: 11),
                 Expanded(
@@ -479,7 +534,9 @@ class MihonContinueCard extends StatelessWidget {
                             child: Text(
                               title,
                               style: theme.textTheme.titleSmall?.copyWith(
-                                fontSize: 13.5,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -0.15,
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -493,7 +550,7 @@ class MihonContinueCard extends StatelessWidget {
                                 vertical: 2,
                               ),
                               decoration: BoxDecoration(
-                                color: colorScheme.surfaceContainerHigh,
+                                color: colorScheme.surfaceContainer,
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Text(
@@ -513,7 +570,7 @@ class MihonContinueCard extends StatelessWidget {
                         style: CadenceTypography.tabular(
                           (theme.textTheme.bodySmall ?? const TextStyle())
                               .copyWith(
-                            fontSize: 12,
+                            fontSize: 12.5,
                             color: colorScheme.onSurfaceVariant,
                           ),
                         ),
@@ -527,7 +584,7 @@ class MihonContinueCard extends StatelessWidget {
                 Icon(
                   Icons.play_circle_filled_rounded,
                   size: 24,
-                  color: colorScheme.primary.withValues(alpha: 0.86),
+                  color: colorScheme.primary,
                 ),
               ],
             ),
@@ -535,7 +592,7 @@ class MihonContinueCard extends StatelessWidget {
           LinearProgressIndicator(
             value: progress.clamp(0.04, 1.0),
             minHeight: 2.5,
-            backgroundColor: colorScheme.surfaceContainerHigh,
+            backgroundColor: colorScheme.surfaceContainer,
             valueColor: AlwaysStoppedAnimation<Color>(colorScheme.primary),
           ),
         ],

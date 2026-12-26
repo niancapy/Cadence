@@ -3,15 +3,21 @@ import 'dart:ui' as ui;
 
 import 'package:cadence_client/core/comic/comic_models.dart';
 import 'package:cadence_client/core/comic/local_comic_controller.dart';
+import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/storage/local_comic_store.dart';
 import 'package:cadence_client/core/sync/space_api_client.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
+import 'package:cadence_client/features/comic/comic_detail_page.dart';
 import 'package:cadence_client/features/comic/comic_hub_controller.dart';
 import 'package:cadence_client/features/comic/comic_reader_adapter.dart';
 import 'package:cadence_client/features/comic/comic_reader_page.dart';
 import 'package:cadence_client/features/comic/comic_ui_models.dart';
 import 'package:cadence_client/features/comic/connected_comic_reader.dart';
+import 'package:cadence_client/features/home/video_detail_page.dart';
+import 'package:cadence_client/features/home/widgets/solo_hero_section.dart';
+import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
+import 'package:cadence_client/theme/apple_hig_widgets.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -442,5 +448,213 @@ void main() {
     tester.view.resetViewPadding();
     tester.view.resetPadding();
     adapter.dispose();
+  });
+
+  testWidgets(
+      'Apple HIG Track C: VideoDetailPage & ComicDetailPage render Inset Grouped lists cleanly across 4 viewports (incl. 48dp Android nav), Light/OLED Dark themes, 0x0/10x10 warm-up, real metadata, 「发起一起看」copy, and instant NSFW revocation',
+      (tester) async {
+    const sizes = [
+      Size(390, 844),
+      Size(844, 390),
+      Size(768, 1024),
+      Size(1280, 800),
+    ];
+
+    const adultManifest = PluginManifest(
+      id: 'adult_vod_src',
+      repoUrl: 'https://repo.example.com/index.v2.json',
+      name: '深夜剧场源',
+      version: '1.0.0',
+      type: 'video',
+      schemaVersion: 2,
+      lang: 'zh-Hans',
+      nsfw: true,
+      contentWarning: 'nsfw',
+    );
+
+    final hub = PluginHubController(
+      onListCatalogPlugins: () async => const [adultManifest],
+      onListInstalledPlugins: () async => const [adultManifest],
+    );
+    addTearDown(hub.dispose);
+    await hub.loadSavedRepositories();
+    hub.showNsfw = true;
+
+    const videoItem = LocalCatalogItem(
+      descriptor: SharedMediaDescriptor(
+        pluginId: 'adult_vod_src',
+        repoUrl: 'https://repo.example.com/index.v2.json',
+        mediaId: 'vid_hig_1',
+        lineIndex: 0,
+        epId: 'ep_1',
+        title: '星海漫游指南',
+        episodeTitle: '第 1 集',
+      ),
+      sourceLabel: '深夜剧场源',
+      subtitle: '一部关于跨星系漫游的科幻短片合集，呈现克制留白与高清音画体验。',
+      tags: ['科幻', '冒险'],
+      duration: Duration.zero,
+      sourceLang: 'zh-Hans',
+      sourceIsAdult: true,
+      lines: [
+        PlayLine(
+          name: '主线路',
+          episodes: [
+            EpisodeItem(epId: 'ep_1', title: '第 1 集 · 启程'),
+            EpisodeItem(epId: 'ep_2', title: '第 2 集 · 跃迁'),
+          ],
+        ),
+        PlayLine(
+          name: '备用线路',
+          episodes: [
+            EpisodeItem(epId: 'ep_b1', title: '第 1 集 · 备用'),
+          ],
+        ),
+      ],
+    );
+
+    final comic = shelfEntry();
+
+    // 0x0 and 10x10 warm-up recovery for both VideoDetailPage & ComicDetailPage.
+    for (final tiny in const [Size.zero, Size(10, 10)]) {
+      tester.view.physicalSize = tiny;
+      tester.view.devicePixelRatio = 1.0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: VideoDetailPage(
+            item: videoItem,
+            pluginHub: hub,
+            onPlayEpisode: (_, __) {},
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull, reason: 'video tiny=$tiny');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceDarkTheme(SessionMode.solo),
+          home: ComicDetailPage(comic: comic),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull, reason: 'comic tiny=$tiny');
+    }
+
+    for (final brightness in Brightness.values) {
+      final theme = brightness == Brightness.dark
+          ? buildCadenceDarkTheme(SessionMode.solo)
+          : buildCadenceLightTheme(SessionMode.solo);
+      for (final size in sizes) {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        if (size.width == 390 && size.height == 844) {
+          tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 48);
+          tester.view.padding = const FakeViewPadding(top: 24, bottom: 0);
+        } else {
+          tester.view.resetViewPadding();
+          tester.view.resetPadding();
+        }
+
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('hig_video_${brightness}_$size'),
+            theme: theme,
+            home: VideoDetailPage(
+              item: videoItem,
+              pluginHub: hub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull,
+            reason: 'video $brightness @ $size');
+        // Real metadata only: no fake year or 00:00 duration.
+        expect(find.textContaining('2026'), findsNothing);
+        expect(find.textContaining('00:00'), findsNothing);
+        if (size.width == 390 && size.height == 844) {
+          final fabRect = tester.getRect(
+            find.byKey(const ValueKey('video_detail_mobile_play_fab')),
+          );
+          expect(fabRect.bottom, lessThanOrEqualTo(size.height - 48));
+        }
+        if (size.width < 900 && size.height < 500) {
+          await tester.drag(
+            find.byType(CustomScrollView),
+            const Offset(0, -400),
+          );
+          await tester.pumpAndSettle();
+        }
+        expect(find.byType(AppleGroupedSliverTile), findsWidgets,
+            reason: 'video grouped tiles $brightness @ $size');
+
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('hig_comic_${brightness}_$size'),
+            theme: theme,
+            home: ComicDetailPage(comic: comic),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull,
+            reason: 'comic $brightness @ $size');
+        if (size.width < 900 && size.height < 500) {
+          await tester.drag(
+            find.byType(CustomScrollView),
+            const Offset(0, -400),
+          );
+          await tester.pumpAndSettle();
+        }
+        expect(find.byType(AppleGroupedSliverTile), findsWidgets,
+            reason: 'comic grouped tiles $brightness @ $size');
+      }
+    }
+
+    // Verify ComicDetailPage co-read sheet uses「发起一起看」(zero「发起同看」).
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 48);
+    tester.view.padding = const FakeViewPadding(top: 24, bottom: 0);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildCadenceLightTheme(SessionMode.solo),
+        home: ComicDetailPage(comic: comic),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('comic_detail_invite_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('发起一起看'), findsOneWidget);
+    expect(find.text('发起同看'), findsNothing);
+    await tester.tap(
+      find.byKey(const ValueKey('comic_detail_co_read_cancel_btn')),
+    );
+    await tester.pumpAndSettle();
+
+    // Flip showNsfw -> false immediately converges VideoDetailPage to revoked state.
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildCadenceDarkTheme(SessionMode.solo),
+        home: VideoDetailPage(
+          item: videoItem,
+          pluginHub: hub,
+          onPlayEpisode: (_, __) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    hub.showNsfw = false;
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('video_detail_revoked_state')),
+      findsOneWidget,
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    tester.view.resetPhysicalSize();
+    tester.view.resetDevicePixelRatio();
+    tester.view.resetViewPadding();
+    tester.view.resetPadding();
   });
 }

@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 
 import '../../core/plugin/plugin_models.dart';
 import '../../core/protocol/ws_models.dart';
+import '../../theme/apple_hig_widgets.dart';
 import '../../theme/cadence_theme.dart';
 import '../../theme/material_compat.dart';
 import '../plugins/plugin_hub_controller.dart';
@@ -346,6 +347,61 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     widget.onToggleFavorite?.call();
   }
 
+  static AppleGroupedTilePosition _groupedPosition(int index, int count) {
+    if (count <= 1) return AppleGroupedTilePosition.single;
+    if (index == 0) return AppleGroupedTilePosition.first;
+    if (index == count - 1) return AppleGroupedTilePosition.last;
+    return AppleGroupedTilePosition.middle;
+  }
+
+  Widget _buildFramedPoster({
+    required double width,
+    required double height,
+    required bool isDark,
+  }) {
+    return Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.14),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: VideoPosterArtwork(
+              mediaId: widget.item.descriptor.mediaId,
+              coverUrl: widget.item.coverUrl,
+              coverHeaders: widget.item.coverHeaders,
+              coverTransform: widget.item.coverTransform,
+            ),
+          ),
+          IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.12)
+                      : Colors.black.withValues(alpha: 0.08),
+                  width: CadenceTokens.hairlineWidth,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _showSourceSheet() {
     if (_isRevokedOrHidden) return;
     final scopeKey = PluginHubController.pluginKey(
@@ -358,60 +414,89 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
       useSafeArea: true,
       builder: (sheetCtx) {
         _sourceSheetContext = sheetCtx;
-        final theme = Theme.of(sheetCtx);
+        final colorScheme = Theme.of(sheetCtx).colorScheme;
         final extraBottom = cadenceExtraBottomClearance(sheetCtx);
         final maxHeight = MediaQuery.sizeOf(sheetCtx).height * 0.85;
         return ConstrainedBox(
           constraints: BoxConstraints(maxHeight: maxHeight),
           child: SafeArea(
             top: false,
-            child: SingleChildScrollView(
-              key: const ValueKey('video_source_sheet_scroll'),
-              padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + extraBottom),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('影片来源与线路', style: theme.textTheme.titleMedium),
-                  const SizedBox(height: 12),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.layers_outlined),
-                    title: Text(widget.item.sourceLabel),
-                    subtitle: Text(
-                      '插件标识：${widget.item.descriptor.pluginId} · 共 ${widget.item.lines.length} 条线路',
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: _buildSourceMetaBadges(
-                      badgeBarKey:
-                          const ValueKey('video_detail_sheet_source_badges'),
-                      keyPrefix: 'detail_sheet_$scopeKey',
-                      compact: false,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (var i = 0; i < widget.item.lines.length; i++)
-                        ChoiceChip(
-                          key: ValueKey('video_source_line_chip_$i'),
-                          selected: _selectedLineIndex == i,
-                          label: Text(
-                            '${widget.item.lines[i].name} (${widget.item.lines[i].episodes.length} 集)',
-                          ),
-                          onSelected: (_) {
-                            _selectLine(i);
-                            Navigator.of(sheetCtx).pop();
-                          },
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                AppleSheetHeader(
+                  title: '影片来源与线路',
+                  showGrabber: false,
+                  onClose: () => Navigator.of(sheetCtx).pop(),
+                ),
+                Flexible(
+                  child: SingleChildScrollView(
+                    key: const ValueKey('video_source_sheet_scroll'),
+                    padding: EdgeInsets.fromLTRB(16, 14, 16, 20 + extraBottom),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        AppleGroupedSection(
+                          children: [
+                            AppleGroupedRow(
+                              icon: Icons.layers_outlined,
+                              iconBackground: colorScheme.primary,
+                              title: widget.item.sourceLabel,
+                              subtitle:
+                                  '插件标识：${widget.item.descriptor.pluginId} · 共 ${widget.item.lines.length} 条线路',
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                              child: _buildSourceMetaBadges(
+                                badgeBarKey: const ValueKey(
+                                  'video_detail_sheet_source_badges',
+                                ),
+                                keyPrefix: 'detail_sheet_$scopeKey',
+                                compact: false,
+                              ),
+                            ),
+                          ],
                         ),
-                    ],
+                        if (widget.item.lines.isNotEmpty) ...[
+                          const SizedBox(height: 14),
+                          AppleGroupedSection(
+                            header: '切换播放线路',
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.all(14),
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    for (var i = 0;
+                                        i < widget.item.lines.length;
+                                        i++)
+                                      ChoiceChip(
+                                        key: ValueKey(
+                                          'video_source_line_chip_$i',
+                                        ),
+                                        selected: _selectedLineIndex == i,
+                                        label: Text(
+                                          '${widget.item.lines[i].name} (${widget.item.lines[i].episodes.length} 集)',
+                                        ),
+                                        onSelected: (_) {
+                                          _selectLine(i);
+                                          Navigator.of(sheetCtx).pop();
+                                        },
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         );
@@ -431,8 +516,9 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
         if (_isRevokedOrHidden) {
           return const Scaffold(
             key: ValueKey('video_detail_revoked_state'),
-            body: Center(
-              child: Text('该内容所属扩展已停用或隐藏'),
+            body: AppleEmptyState(
+              icon: Icons.visibility_off_outlined,
+              title: '该内容所属扩展已停用或隐藏',
             ),
           );
         }
@@ -482,43 +568,55 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
 
   Widget _buildDesktopSplitLayout(BuildContext context) {
     final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final (ambientStart, ambientEnd, _, _) =
         videoPosterPaletteFor(widget.item.descriptor.mediaId);
     final episodes = _visibleEpisodes;
     final hasProgress = _hasProgressOnActiveLine;
+    final hasInfoSection =
+        widget.item.subtitle.isNotEmpty || widget.item.tags.isNotEmpty;
 
     return Scaffold(
       key: const ValueKey('video_detail_desktop_layout'),
       body: SafeArea(
         child: Column(
           children: [
-            SizedBox(
-              height: 54,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(
-                  children: [
-                    TextButton.icon(
-                      key: const ValueKey('video_detail_back_btn'),
-                      onPressed: () => Navigator.of(context).maybePop(),
-                      icon: const Icon(Icons.arrow_back_rounded, size: 19),
-                      label: const Text('返回'),
-                    ),
-                    const Spacer(),
-                    FilledButton.icon(
-                      onPressed: () => widget.onPlayEpisode(
-                        _primaryDescriptor,
-                        widget.item.lines,
+            AppleFrostedBar(
+              showBottomBorder: true,
+              child: SizedBox(
+                height: 52,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      TextButton.icon(
+                        key: const ValueKey('video_detail_back_btn'),
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        icon: const Icon(Icons.chevron_left_rounded, size: 22),
+                        label: const Text('返回'),
                       ),
-                      icon: const Icon(Icons.play_arrow_rounded, size: 19),
-                      label: Text(hasProgress ? '继续观看' : '开始观看'),
-                    ),
-                  ],
+                      const Spacer(),
+                      FilledButton.icon(
+                        onPressed: () => widget.onPlayEpisode(
+                          _primaryDescriptor,
+                          widget.item.lines,
+                        ),
+                        style: FilledButton.styleFrom(
+                          shape: const StadiumBorder(),
+                          minimumSize: const Size(48, 36),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 8,
+                          ),
+                        ),
+                        icon: const Icon(Icons.play_arrow_rounded, size: 19),
+                        label: Text(hasProgress ? '继续观看' : '开始观看'),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-            const Divider(height: 1),
             Expanded(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -526,136 +624,142 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                   SizedBox(
                     key: const ValueKey('video_detail_desktop_left_pane'),
                     width: 356,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: Border(
-                          right: BorderSide(
-                            color: colorScheme.outlineVariant
-                                .withValues(alpha: 0.6),
-                          ),
-                        ),
-                      ),
-                      child: SingleChildScrollView(
-                        child: Stack(
-                          children: [
-                            Positioned(
-                              top: 0,
-                              left: 0,
-                              right: 0,
-                              child: MihonAmbientBackdrop(
-                                startColor: ambientStart,
-                                endColor: ambientEnd,
-                                height: 180,
-                              ),
+                    child: SingleChildScrollView(
+                      child: Stack(
+                        children: [
+                          Positioned(
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            child: MihonAmbientBackdrop(
+                              startColor: ambientStart,
+                              endColor: ambientEnd,
+                              height: 196,
                             ),
-                            Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      ClipRRect(
-                                        borderRadius: BorderRadius.circular(12),
-                                        child: SizedBox(
-                                          width: 112,
-                                          height: 168,
-                                          child: VideoPosterArtwork(
-                                            mediaId:
-                                                widget.item.descriptor.mediaId,
-                                            coverUrl: widget.item.coverUrl,
-                                            coverHeaders:
-                                                widget.item.coverHeaders,
-                                            coverTransform:
-                                                widget.item.coverTransform,
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    _buildFramedPoster(
+                                      width: 112,
+                                      height: 168,
+                                      isDark: isDark,
+                                    ),
+                                    const SizedBox(width: 16),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            widget.item.descriptor.title,
+                                            style: theme.textTheme.titleLarge,
                                           ),
-                                        ),
+                                          if (_formatPrimaryMetaLine()
+                                              .isNotEmpty) ...[
+                                            const SizedBox(height: 6),
+                                            Text(
+                                              _formatPrimaryMetaLine(),
+                                              style: theme.textTheme.bodySmall,
+                                            ),
+                                          ],
+                                          if (_formatSecondaryMetaLine(
+                                            includeLinesWithDuration: true,
+                                          ).isNotEmpty) ...[
+                                            const SizedBox(height: 6),
+                                            Text(
+                                              _formatSecondaryMetaLine(
+                                                includeLinesWithDuration: true,
+                                              ),
+                                              style: CadenceTypography.tabular(
+                                                theme.textTheme.bodySmall ??
+                                                    const TextStyle(),
+                                              ),
+                                            ),
+                                          ],
+                                          const SizedBox(height: 8),
+                                          _buildSourceMetaBadges(
+                                            badgeBarKey: const ValueKey(
+                                              'video_detail_source_badges',
+                                            ),
+                                            keyPrefix:
+                                                'detail_${PluginHubController.pluginKey(widget.item.descriptor.repoUrl, widget.item.descriptor.pluginId)}',
+                                          ),
+                                        ],
                                       ),
-                                      const SizedBox(width: 16),
-                                      Expanded(
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 16),
+                                AppleGroupedSection(
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 2,
+                                      ),
+                                      child: MihonDetailActionBar(
+                                        actions: _buildActions(context),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (hasInfoSection) ...[
+                                  const SizedBox(height: 16),
+                                  AppleGroupedSection(
+                                    header: '简介',
+                                    children: [
+                                      Padding(
+                                        padding: const EdgeInsets.all(14),
                                         child: Column(
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: [
-                                            const SizedBox(height: 4),
-                                            Text(
-                                              widget.item.descriptor.title,
-                                              style: theme.textTheme.titleLarge,
-                                            ),
-                                            if (_formatPrimaryMetaLine()
-                                                .isNotEmpty) ...[
-                                              const SizedBox(height: 6),
-                                              Text(
-                                                _formatPrimaryMetaLine(),
-                                                style:
-                                                    theme.textTheme.bodySmall,
-                                              ),
-                                            ],
-                                            if (_formatSecondaryMetaLine(
-                                              includeLinesWithDuration: true,
-                                            ).isNotEmpty) ...[
-                                              const SizedBox(height: 6),
-                                              Text(
-                                                _formatSecondaryMetaLine(
-                                                  includeLinesWithDuration:
-                                                      true,
-                                                ),
-                                                style:
-                                                    CadenceTypography.tabular(
-                                                  theme.textTheme.bodySmall ??
-                                                      const TextStyle(),
+                                            if (widget
+                                                .item.subtitle.isNotEmpty)
+                                              MihonCollapsibleSynopsis(
+                                                text: widget.item.subtitle,
+                                                expanded: _synopsisExpanded,
+                                                onToggle: () => setState(
+                                                  () => _synopsisExpanded =
+                                                      !_synopsisExpanded,
                                                 ),
                                               ),
-                                            ],
-                                            const SizedBox(height: 8),
-                                            _buildSourceMetaBadges(
-                                              badgeBarKey: const ValueKey(
-                                                'video_detail_source_badges',
+                                            if (widget
+                                                    .item.subtitle.isNotEmpty &&
+                                                widget.item.tags.isNotEmpty)
+                                              const SizedBox(height: 10),
+                                            if (widget.item.tags.isNotEmpty)
+                                              MihonTagWrap(
+                                                tags: widget.item.tags,
                                               ),
-                                              keyPrefix:
-                                                  'detail_${PluginHubController.pluginKey(widget.item.descriptor.repoUrl, widget.item.descriptor.pluginId)}',
-                                            ),
                                           ],
                                         ),
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 16),
-                                  MihonDetailActionBar(
-                                    actions: _buildActions(context),
-                                  ),
-                                  if (widget.item.subtitle.isNotEmpty) ...[
-                                    const SizedBox(height: 12),
-                                    MihonCollapsibleSynopsis(
-                                      text: widget.item.subtitle,
-                                      expanded: _synopsisExpanded,
-                                      onToggle: () => setState(
-                                        () => _synopsisExpanded =
-                                            !_synopsisExpanded,
-                                      ),
-                                    ),
-                                  ],
-                                  if (widget.item.tags.isNotEmpty) ...[
-                                    const SizedBox(height: 12),
-                                    MihonTagWrap(tags: widget.item.tags),
-                                  ],
                                 ],
-                              ),
+                              ],
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
+                  const AppleHairlineDivider(axis: Axis.vertical),
                   Expanded(
                     key: const ValueKey('video_detail_desktop_right_pane'),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(24, 16, 20, 12),
+                          padding: const EdgeInsets.fromLTRB(24, 14, 20, 12),
                           child: Wrap(
                             spacing: 12,
                             runSpacing: 8,
@@ -689,7 +793,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                                         i < widget.item.lines.length;
                                         i++) ...[
                                       ChoiceChip(
-                                        key: ValueKey('video_detail_line_chip_$i'),
+                                        key:
+                                            ValueKey('video_detail_line_chip_$i'),
                                         selected: _selectedLineIndex == i,
                                         label: Text(widget.item.lines[i].name),
                                         visualDensity: VisualDensity.compact,
@@ -714,42 +819,55 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                             ],
                           ),
                         ),
-                        const Divider(height: 1),
+                        const AppleHairlineDivider(),
                         Expanded(
-                          child: ListView.separated(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 18,
-                              vertical: 10,
-                            ),
-                            itemCount: episodes.length,
-                            separatorBuilder: (_, __) => const Divider(
-                              height: 1,
-                              indent: 14,
-                              endIndent: 14,
-                            ),
-                            itemBuilder: (context, index) {
-                              final (epIdx, ep) = episodes[index];
-                              final isWatched = _watchedEpIds.contains(ep.epId);
-                              final isCurrent = _lastWatchedEpId == ep.epId;
-                              return MihonListRow(
-                                rowKey: ValueKey('video_episode_row_${ep.epId}'),
-                                title: ep.title,
-                                subtitle: isCurrent
-                                    ? '上次观看到此集'
-                                    : isWatched
-                                        ? '已看'
-                                        : _activeLine.name,
-                                trailingDate:
-                                    'EP ${(epIdx + 1).toString().padLeft(2, '0')}',
-                                isCompleted: isWatched,
-                                isCurrent: isCurrent,
-                                onTap: () => widget.onPlayEpisode(
-                                  _descriptorFor(ep),
-                                  widget.item.lines,
+                          child: episodes.isEmpty
+                              ? AppleEmptyState(
+                                  icon: Icons.movie_filter_outlined,
+                                  title: _unwatchedOnly ? '所有剧集均已看完' : '暂无可播剧集',
+                                )
+                              : ListView.builder(
+                                  padding: const EdgeInsets.fromLTRB(
+                                    24,
+                                    14,
+                                    24,
+                                    24,
+                                  ),
+                                  itemCount: episodes.length,
+                                  itemBuilder: (context, index) {
+                                    final (epIdx, ep) = episodes[index];
+                                    final isWatched =
+                                        _watchedEpIds.contains(ep.epId);
+                                    final isCurrent =
+                                        _lastWatchedEpId == ep.epId;
+                                    return AppleGroupedSliverTile(
+                                      position: _groupedPosition(
+                                        index,
+                                        episodes.length,
+                                      ),
+                                      dividerIndent: 16,
+                                      child: MihonListRow(
+                                        rowKey: ValueKey(
+                                          'video_episode_row_${ep.epId}',
+                                        ),
+                                        title: ep.title,
+                                        subtitle: isCurrent
+                                            ? '上次观看到此集'
+                                            : isWatched
+                                                ? '已看'
+                                                : _activeLine.name,
+                                        trailingDate:
+                                            'EP ${(epIdx + 1).toString().padLeft(2, '0')}',
+                                        isCompleted: isWatched,
+                                        isCurrent: isCurrent,
+                                        onTap: () => widget.onPlayEpisode(
+                                          _descriptorFor(ep),
+                                          widget.item.lines,
+                                        ),
+                                      ),
+                                    );
+                                  },
                                 ),
-                              );
-                            },
-                          ),
                         ),
                       ],
                     ),
@@ -765,14 +883,18 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
 
   Widget _buildMobileVerticalLayout(BuildContext context) {
     final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final extraBottom = cadenceExtraBottomClearance(context);
     final compactHeight = MediaQuery.sizeOf(context).height < 500;
-    final coverWidth = compactHeight ? 72.0 : 100.0;
-    final coverHeight = compactHeight ? 108.0 : 150.0;
+    final coverWidth = compactHeight ? 72.0 : 104.0;
+    final coverHeight = compactHeight ? 108.0 : 156.0;
     final (ambientStart, ambientEnd, _, _) =
         videoPosterPaletteFor(widget.item.descriptor.mediaId);
     final episodes = _visibleEpisodes;
     final hasProgress = _hasProgressOnActiveLine;
+    final hasInfoSection =
+        widget.item.subtitle.isNotEmpty || widget.item.tags.isNotEmpty;
 
     return Scaffold(
       key: const ValueKey('video_detail_mobile_layout'),
@@ -798,7 +920,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             Row(
                               children: [
@@ -811,7 +933,8 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                                   ),
                                   onPressed: () =>
                                       Navigator.of(context).maybePop(),
-                                  icon: const Icon(Icons.arrow_back_rounded),
+                                  icon: const Icon(Icons.chevron_left_rounded,
+                                      size: 28),
                                 ),
                                 const Spacer(),
                               ],
@@ -820,19 +943,10 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(12),
-                                  child: SizedBox(
-                                    width: coverWidth,
-                                    height: coverHeight,
-                                    child: VideoPosterArtwork(
-                                      mediaId: widget.item.descriptor.mediaId,
-                                      coverUrl: widget.item.coverUrl,
-                                      coverHeaders: widget.item.coverHeaders,
-                                      coverTransform:
-                                          widget.item.coverTransform,
-                                    ),
-                                  ),
+                                _buildFramedPoster(
+                                  width: coverWidth,
+                                  height: coverHeight,
+                                  isDark: isDark,
                                 ),
                                 const SizedBox(width: 16),
                                 Expanded(
@@ -880,23 +994,50 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                                 ),
                               ],
                             ),
-                            SizedBox(height: compactHeight ? 6 : 14),
-                            MihonDetailActionBar(
-                              actions: _buildActions(context),
-                            ),
-                            if (widget.item.subtitle.isNotEmpty) ...[
-                              const SizedBox(height: 10),
-                              MihonCollapsibleSynopsis(
-                                text: widget.item.subtitle,
-                                expanded: _synopsisExpanded,
-                                onToggle: () => setState(
-                                  () => _synopsisExpanded = !_synopsisExpanded,
+                            SizedBox(height: compactHeight ? 8 : 16),
+                            AppleGroupedSection(
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 2,
+                                  ),
+                                  child: MihonDetailActionBar(
+                                    actions: _buildActions(context),
+                                  ),
                                 ),
+                              ],
+                            ),
+                            if (hasInfoSection) ...[
+                              const SizedBox(height: 14),
+                              AppleGroupedSection(
+                                header: '简介',
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.all(14),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        if (widget.item.subtitle.isNotEmpty)
+                                          MihonCollapsibleSynopsis(
+                                            text: widget.item.subtitle,
+                                            expanded: _synopsisExpanded,
+                                            onToggle: () => setState(
+                                              () => _synopsisExpanded =
+                                                  !_synopsisExpanded,
+                                            ),
+                                          ),
+                                        if (widget.item.subtitle.isNotEmpty &&
+                                            widget.item.tags.isNotEmpty)
+                                          const SizedBox(height: 10),
+                                        if (widget.item.tags.isNotEmpty)
+                                          MihonTagWrap(tags: widget.item.tags),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ],
-                            if (widget.item.tags.isNotEmpty) ...[
-                              const SizedBox(height: 10),
-                              MihonTagWrap(tags: widget.item.tags),
                             ],
                           ],
                         ),
@@ -907,7 +1048,7 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
               ),
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 12, 6),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 12, 8),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -958,37 +1099,46 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                 ),
               ),
               SliverPadding(
-                padding: EdgeInsets.fromLTRB(10, 0, 10, 96 + extraBottom),
-                sliver: SliverList.separated(
-                  itemCount: episodes.length,
-                  separatorBuilder: (_, __) => const Divider(
-                    height: 1,
-                    indent: 14,
-                    endIndent: 14,
-                  ),
-                  itemBuilder: (context, index) {
-                    final (epIdx, ep) = episodes[index];
-                    final isWatched = _watchedEpIds.contains(ep.epId);
-                    final isCurrent = _lastWatchedEpId == ep.epId;
-                    return MihonListRow(
-                      rowKey: ValueKey('video_episode_row_${ep.epId}'),
-                      title: ep.title,
-                      subtitle: isCurrent
-                          ? '上次观看到此集'
-                          : isWatched
-                              ? '已看'
-                              : _activeLine.name,
-                      trailingDate:
-                          'EP ${(epIdx + 1).toString().padLeft(2, '0')}',
-                      isCompleted: isWatched,
-                      isCurrent: isCurrent,
-                      onTap: () => widget.onPlayEpisode(
-                        _descriptorFor(ep),
-                        widget.item.lines,
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 96 + extraBottom),
+                sliver: episodes.isEmpty
+                    ? SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 28),
+                          child: AppleEmptyState(
+                            icon: Icons.movie_filter_outlined,
+                            title: _unwatchedOnly ? '所有剧集均已看完' : '暂无可播剧集',
+                          ),
+                        ),
+                      )
+                    : SliverList.builder(
+                        itemCount: episodes.length,
+                        itemBuilder: (context, index) {
+                          final (epIdx, ep) = episodes[index];
+                          final isWatched = _watchedEpIds.contains(ep.epId);
+                          final isCurrent = _lastWatchedEpId == ep.epId;
+                          return AppleGroupedSliverTile(
+                            position: _groupedPosition(index, episodes.length),
+                            dividerIndent: 16,
+                            child: MihonListRow(
+                              rowKey: ValueKey('video_episode_row_${ep.epId}'),
+                              title: ep.title,
+                              subtitle: isCurrent
+                                  ? '上次观看到此集'
+                                  : isWatched
+                                      ? '已看'
+                                      : _activeLine.name,
+                              trailingDate:
+                                  'EP ${(epIdx + 1).toString().padLeft(2, '0')}',
+                              isCompleted: isWatched,
+                              isCurrent: isCurrent,
+                              onTap: () => widget.onPlayEpisode(
+                                _descriptorFor(ep),
+                                widget.item.lines,
+                              ),
+                            ),
+                          );
+                        },
                       ),
-                    );
-                  },
-                ),
               ),
             ],
           ),
@@ -1001,6 +1151,10 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                 padding: EdgeInsets.only(bottom: 16 + extraBottom),
                 child: FloatingActionButton.extended(
                   key: const ValueKey('video_detail_mobile_play_fab'),
+                  shape: const StadiumBorder(),
+                  elevation: 2,
+                  backgroundColor: colorScheme.primary,
+                  foregroundColor: colorScheme.onPrimary,
                   onPressed: () => widget.onPlayEpisode(
                     _primaryDescriptor,
                     widget.item.lines,

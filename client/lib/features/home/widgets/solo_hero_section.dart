@@ -1,6 +1,7 @@
 import '../../../core/plugin/plugin_image_transform.dart';
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/protocol/ws_models.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../plugins/plugin_hub_controller.dart';
@@ -196,12 +197,12 @@ class SoloHeroSection extends StatelessWidget {
         if (hasHistory) ...[
           Row(
             children: [
-              Text('继续观看', style: theme.textTheme.titleSmall),
+              Text('继续观看', style: theme.textTheme.titleMedium),
               const Spacer(),
               Text(
                 '${recentHistory.length} 部',
                 style: CadenceTypography.tabular(
-                  theme.textTheme.labelSmall ?? const TextStyle(),
+                  theme.textTheme.bodySmall ?? const TextStyle(),
                 ),
               ),
             ],
@@ -235,7 +236,9 @@ class SoloHeroSection extends StatelessWidget {
             Expanded(
               child: Text(
                 '搜索「$query」($totalCount)',
-                style: theme.textTheme.titleSmall,
+                style: CadenceTypography.tabular(
+                  theme.textTheme.titleMedium ?? const TextStyle(),
+                ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -337,34 +340,19 @@ class SoloHeroSection extends StatelessWidget {
             ),
           )
         else if (!hasAnyEnabledSources)
-          Container(
+          Padding(
             key: const ValueKey('home_empty_search_state'),
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Column(
-              children: [
-                Icon(
-                  Icons.extension_off_outlined,
-                  size: 30,
-                  color: colorScheme.onSurfaceVariant,
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  '当前未启用任何扩展',
-                  style: theme.textTheme.titleSmall,
-                ),
-                if (onOpenPluginTab != null) ...[
-                  const SizedBox(height: 14),
-                  FilledButton.tonal(
-                    onPressed: onOpenPluginTab,
-                    child: const Text('前往扩展开启'),
-                  ),
-                ],
-              ],
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: AppleEmptyState(
+              icon: Icons.extension_off_outlined,
+              title: '当前未启用任何扩展',
+              description: '前往「扩展」启用内容源后即可搜索影片与剧集',
+              primaryAction: onOpenPluginTab != null
+                  ? FilledButton(
+                      onPressed: onOpenPluginTab,
+                      child: const Text('前往扩展开启'),
+                    )
+                  : null,
             ),
           )
         else if (totalCount == 0 && externalSearching)
@@ -379,34 +367,19 @@ class SoloHeroSection extends StatelessWidget {
             ),
           )
         else if (totalCount == 0)
-          Container(
+          Padding(
             key: const ValueKey('home_empty_search_state'),
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Column(
-              children: [
-                Icon(
-                  Icons.search_off_rounded,
-                  size: 30,
-                  color: colorScheme.onSurfaceVariant,
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  '媒体库中未找到「$query」',
-                  style: theme.textTheme.titleSmall,
-                ),
-                if (onOpenPluginTab != null) ...[
-                  const SizedBox(height: 14),
-                  FilledButton.tonal(
-                    onPressed: onOpenPluginTab,
-                    child: const Text('前往扩展搜索'),
-                  ),
-                ],
-              ],
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: AppleEmptyState(
+              icon: Icons.search_off_rounded,
+              title: '媒体库中未找到「$query」',
+              description: '试试更换关键词，或前往扩展浏览更多内容源',
+              primaryAction: onOpenPluginTab != null
+                  ? FilledButton.tonal(
+                      onPressed: onOpenPluginTab,
+                      child: const Text('前往扩展搜索'),
+                    )
+                  : null,
             ),
           )
         else ...[
@@ -414,16 +387,16 @@ class SoloHeroSection extends StatelessWidget {
             Material(
               key: const ValueKey('home_external_search_results'),
               color: colorScheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(14),
               clipBehavior: Clip.antiAlias,
               child: Column(
                 children: [
                   for (int i = 0; i < externalHits.length; i++) ...[
-                    if (i > 0)
-                      const Divider(height: 1, indent: 16, endIndent: 16),
+                    if (i > 0) const AppleHairlineDivider(indent: 66),
                     Builder(
                       builder: (context) {
                         final hit = externalHits[i];
+                        final isDark = theme.brightness == Brightness.dark;
                         final scopeKey = PluginHubController.pluginKey(
                           hit.plugin.repoUrl,
                           hit.plugin.id,
@@ -446,20 +419,44 @@ class SoloHeroSection extends StatelessWidget {
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: SizedBox(
-                                    width: 40,
-                                    height: 60,
-                                    child: VideoPosterArtwork(
-                                      mediaId: hit.item.mediaId,
-                                      coverUrl: hit.item.cover,
-                                      coverHeaders: hit.item.coverHeaders,
-                                      coverTransform: hit.item.coverTransform,
-                                      paletteIndex: i,
-                                      showMonogram: false,
+                                Stack(
+                                  children: [
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: SizedBox(
+                                        width: 40,
+                                        height: 60,
+                                        child: VideoPosterArtwork(
+                                          mediaId: hit.item.mediaId,
+                                          coverUrl: hit.item.cover,
+                                          coverHeaders: hit.item.coverHeaders,
+                                          coverTransform:
+                                              hit.item.coverTransform,
+                                          paletteIndex: i,
+                                          showMonogram: false,
+                                        ),
+                                      ),
                                     ),
-                                  ),
+                                    Positioned.fill(
+                                      child: IgnorePointer(
+                                        child: DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            border: Border.all(
+                                              color: isDark
+                                                  ? Colors.white
+                                                      .withValues(alpha: 0.10)
+                                                  : Colors.black
+                                                      .withValues(alpha: 0.08),
+                                              width:
+                                                  CadenceTokens.hairlineWidth,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                                 const SizedBox(width: 12),
                                 Expanded(
@@ -499,7 +496,8 @@ class SoloHeroSection extends StatelessWidget {
                                 Icon(
                                   Icons.chevron_right_rounded,
                                   size: 20,
-                                  color: colorScheme.onSurfaceVariant,
+                                  color: colorScheme.onSurfaceVariant
+                                      .withValues(alpha: 0.58),
                                 ),
                               ],
                             ),
@@ -609,30 +607,23 @@ class DiscoveryEmptyCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Card.filled(
+    return Padding(
       key: const ValueKey('home_disabled_video_sources_card'),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-        child: Column(
-          children: [
-            Text('还没有浏览或收藏的内容', style: theme.textTheme.titleMedium),
-            const SizedBox(height: 8),
-            Text(
-              '已内置官方扩展仓库，前往「扩展」安装喜欢的影视或漫画源即可开始浏览',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodyMedium,
-            ),
-            if (onOpenPluginTab != null) ...[
-              const SizedBox(height: 16),
-              FilledButton.tonal(
+      padding: const EdgeInsets.symmetric(vertical: 28),
+      child: AppleEmptyState(
+        icon: Icons.explore_outlined,
+        title: '还没有浏览或收藏的内容',
+        description: '已内置官方扩展仓库，前往「扩展」安装喜欢的影视或漫画源即可开始浏览',
+        primaryAction: onOpenPluginTab != null
+            ? FilledButton(
                 key: const ValueKey('home_disabled_source_manage_btn'),
                 onPressed: onOpenPluginTab,
+                style: FilledButton.styleFrom(
+                  shape: const StadiumBorder(),
+                ),
                 child: const Text('前往扩展探索'),
-              ),
-            ],
-          ],
-        ),
+              )
+            : null,
       ),
     );
   }

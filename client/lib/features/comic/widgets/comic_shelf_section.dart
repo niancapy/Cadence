@@ -1,3 +1,4 @@
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../home/widgets/mihon_poster_card.dart';
@@ -86,7 +87,6 @@ class ComicShelfSection extends StatelessWidget {
 
   Widget _buildShelfView(BuildContext context) {
     final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
     final continueItems = controller.continueReadingComics;
     final shelf = _sortComics(controller.shelfComics);
     final suggestions = _sortComics(
@@ -96,49 +96,22 @@ class ComicShelfSection extends StatelessWidget {
     );
     if (controller.libraryError != null) return Text(controller.libraryError!);
     if (shelf.isEmpty && continueItems.isEmpty && suggestions.isEmpty) {
-      return Center(
-        child: Container(
-          key: const ValueKey('comic_empty_shelf_state'),
-          constraints: const BoxConstraints(maxWidth: 400),
-          margin: const EdgeInsets.symmetric(vertical: 40),
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-          decoration: BoxDecoration(
-            color: colorScheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(18),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 52,
-                height: 52,
-                decoration: BoxDecoration(
-                  color: colorScheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Icon(
-                  Icons.auto_stories_outlined,
-                  size: 26,
-                  color: colorScheme.onPrimaryContainer,
-                ),
-              ),
-              const SizedBox(height: 14),
-              Text('书架还是空的', style: theme.textTheme.titleMedium),
-              const SizedBox(height: 6),
-              Text(
-                '去发现喜欢的漫画，或前往扩展添加漫画订阅',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodySmall,
-              ),
-              if (onOpenSourcesTab != null) ...[
-                const SizedBox(height: 18),
-                FilledButton.tonal(
+      return Padding(
+        key: const ValueKey('comic_empty_shelf_state'),
+        padding: const EdgeInsets.symmetric(vertical: 28),
+        child: AppleEmptyState(
+          icon: Icons.auto_stories_outlined,
+          title: '书架还是空的',
+          description: '去发现喜欢的漫画，或前往扩展添加漫画订阅',
+          primaryAction: onOpenSourcesTab != null
+              ? FilledButton(
                   onPressed: onOpenSourcesTab,
+                  style: FilledButton.styleFrom(
+                    shape: const StadiumBorder(),
+                  ),
                   child: const Text('管理扩展'),
-                ),
-              ],
-            ],
-          ),
+                )
+              : null,
         ),
       );
     }
@@ -150,12 +123,12 @@ class ComicShelfSection extends StatelessWidget {
         if (continueItems.isNotEmpty) ...[
           Row(
             children: [
-              Text('继续阅读', style: theme.textTheme.titleSmall),
+              Text('继续阅读', style: theme.textTheme.titleMedium),
               const Spacer(),
               Text(
                 '${continueItems.length} 部在读',
                 style: CadenceTypography.tabular(
-                  theme.textTheme.labelSmall ?? const TextStyle(),
+                  theme.textTheme.bodySmall ?? const TextStyle(),
                 ),
               ),
             ],
@@ -167,12 +140,12 @@ class ComicShelfSection extends StatelessWidget {
         if (shelf.isNotEmpty) ...[
           Row(
             children: [
-              Text('我的书架', style: theme.textTheme.titleSmall),
+              Text('我的书架', style: theme.textTheme.titleMedium),
               const Spacer(),
               Text(
                 '共 ${shelf.length} 部',
                 style: CadenceTypography.tabular(
-                  theme.textTheme.labelSmall ?? const TextStyle(),
+                  theme.textTheme.bodySmall ?? const TextStyle(),
                 ),
               ),
             ],
@@ -182,7 +155,7 @@ class ComicShelfSection extends StatelessWidget {
         ],
         if (suggestions.isNotEmpty) ...[
           if (shelf.isNotEmpty) const SizedBox(height: 22),
-          Text('发现漫画', style: theme.textTheme.titleSmall),
+          Text('发现漫画', style: theme.textTheme.titleMedium),
           const SizedBox(height: 10),
           _buildCoverGrid(context, suggestions),
         ],
@@ -271,7 +244,9 @@ class ComicShelfSection extends StatelessWidget {
             Expanded(
               child: Text(
                 '搜索漫画「$query」(${hits.length})',
-                style: theme.textTheme.titleSmall,
+                style: CadenceTypography.tabular(
+                  theme.textTheme.titleMedium ?? const TextStyle(),
+                ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -329,31 +304,19 @@ class ComicShelfSection extends StatelessWidget {
             ),
           )
         else if (hits.isEmpty)
-          Container(
+          Padding(
             key: const ValueKey('comic_empty_search_state'),
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Column(
-              children: [
-                Icon(
-                  Icons.search_off_rounded,
-                  size: 30,
-                  color: colorScheme.onSurfaceVariant,
-                ),
-                const SizedBox(height: 10),
-                Text('未找到与「$query」相关的漫画', style: theme.textTheme.titleSmall),
-                if (onOpenSourcesTab != null) ...[
-                  const SizedBox(height: 14),
-                  FilledButton.tonal(
-                    onPressed: onOpenSourcesTab,
-                    child: const Text('前往扩展管理'),
-                  ),
-                ],
-              ],
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: AppleEmptyState(
+              icon: Icons.search_off_rounded,
+              title: '未找到与「$query」相关的漫画',
+              description: '试试更换关键词，或前往扩展管理添加更多漫画源',
+              primaryAction: onOpenSourcesTab != null
+                  ? FilledButton.tonal(
+                      onPressed: onOpenSourcesTab,
+                      child: const Text('前往扩展管理'),
+                    )
+                  : null,
             ),
           )
         else

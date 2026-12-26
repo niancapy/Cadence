@@ -1,4 +1,5 @@
 import '../../../core/protocol/ws_models.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../home/widgets/mihon_detail_components.dart';
@@ -217,6 +218,56 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
     adapter.dispose();
   }
 
+  static AppleGroupedTilePosition _groupedPosition(int index, int count) {
+    if (count <= 1) return AppleGroupedTilePosition.single;
+    if (index == 0) return AppleGroupedTilePosition.first;
+    if (index == count - 1) return AppleGroupedTilePosition.last;
+    return AppleGroupedTilePosition.middle;
+  }
+
+  Widget _buildFramedCover({
+    required double width,
+    required double height,
+    required bool isDark,
+  }) {
+    return Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.14),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: ComicCoverArtwork(comic: _comic),
+          ),
+          IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.12)
+                      : Colors.black.withValues(alpha: 0.08),
+                  width: CadenceTokens.hairlineWidth,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _openCoReadSheet() async {
     final chapter = _primaryChapter;
     if (chapter == null) return;
@@ -225,53 +276,65 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
       isScrollControlled: true,
       useSafeArea: true,
       builder: (sheetCtx) {
-        final theme = Theme.of(sheetCtx);
-        final colorScheme = theme.colorScheme;
+        final colorScheme = Theme.of(sheetCtx).colorScheme;
         final extraBottom = cadenceExtraBottomClearance(sheetCtx);
         return SafeArea(
           top: false,
-          child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + extraBottom),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text('发起同看', style: theme.textTheme.titleLarge),
-                const SizedBox(height: 6),
-                Text(
-                  '从「${_comic.title} · ${_comic.chapterDisplayTitle(chapter)}」开启共读',
-                  style: theme.textTheme.bodySmall,
-                ),
-                const SizedBox(height: 18),
-                FilledButton.tonalIcon(
-                  key: const ValueKey('comic_detail_start_duo_btn'),
-                  onPressed: () =>
-                      Navigator.of(sheetCtx).pop(SessionMode.duoPrivate),
-                  icon: Icon(
-                    Icons.favorite_outline_rounded,
-                    color: colorScheme.tertiary,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AppleSheetHeader(
+                title: '发起一起看',
+                subtitle:
+                    '从「${_comic.title} · ${_comic.chapterDisplayTitle(chapter)}」开启共读',
+                showGrabber: false,
+                onClose: () => Navigator.of(sheetCtx).pop(),
+              ),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(16, 14, 16, 20 + extraBottom),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      AppleGroupedSection(
+                        dividerIndent: 56,
+                        children: [
+                          AppleGroupedRow(
+                            key: const ValueKey('comic_detail_start_duo_btn'),
+                            icon: Icons.favorite_rounded,
+                            iconBackground: colorScheme.tertiary,
+                            title: '私密双人共读',
+                            subtitle: '专属情侣空间，支持同屏跟随与心意互动',
+                            showChevron: true,
+                            onTap: () => Navigator.of(sheetCtx)
+                                .pop(SessionMode.duoPrivate),
+                          ),
+                          AppleGroupedRow(
+                            key:
+                                const ValueKey('comic_detail_start_party_btn'),
+                            icon: Icons.groups_rounded,
+                            iconBackground: colorScheme.secondary,
+                            title: '好友多人共读',
+                            subtitle: '多人同步或自由浏览，支持主持人控场',
+                            showChevron: true,
+                            onTap: () => Navigator.of(sheetCtx)
+                                .pop(SessionMode.partyRoom),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton(
+                        key: const ValueKey('comic_detail_co_read_cancel_btn'),
+                        onPressed: () => Navigator.of(sheetCtx).pop(),
+                        child: const Text('取消'),
+                      ),
+                    ],
                   ),
-                  label: const Text('私密双人共读'),
                 ),
-                const SizedBox(height: 10),
-                FilledButton.tonalIcon(
-                  key: const ValueKey('comic_detail_start_party_btn'),
-                  onPressed: () =>
-                      Navigator.of(sheetCtx).pop(SessionMode.partyRoom),
-                  icon: Icon(
-                    Icons.groups_outlined,
-                    color: colorScheme.secondary,
-                  ),
-                  label: const Text('好友多人共读'),
-                ),
-                const SizedBox(height: 10),
-                OutlinedButton(
-                  key: const ValueKey('comic_detail_co_read_cancel_btn'),
-                  onPressed: () => Navigator.of(sheetCtx).pop(),
-                  child: const Text('取消'),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         );
       },
@@ -288,41 +351,49 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
       isScrollControlled: true,
       useSafeArea: true,
       builder: (sheetCtx) {
-        final theme = Theme.of(sheetCtx);
+        final colorScheme = Theme.of(sheetCtx).colorScheme;
         final extraBottom = cadenceExtraBottomClearance(sheetCtx);
         final maxHeight = MediaQuery.sizeOf(sheetCtx).height * 0.85;
         return ConstrainedBox(
           constraints: BoxConstraints(maxHeight: maxHeight),
           child: SafeArea(
             top: false,
-            child: SingleChildScrollView(
-              key: const ValueKey('comic_source_sheet_scroll'),
-              padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + extraBottom),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('漫画来源与信息', style: theme.textTheme.titleMedium),
-                  const SizedBox(height: 10),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.layers_outlined),
-                    title: Text(_comic.sourceLabel),
-                    subtitle: Text('插件标识：${_comic.pluginId}'),
-                  ),
-                  ListTile(
-                    key: const ValueKey('comic_source_mode_tile'),
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.chrome_reader_mode_outlined),
-                    title: Text('推荐阅读方式：${_comic.defaultMode.fullLabel}'),
-                    subtitle: Text(
-                      _comic.unreadCount > 0
-                          ? '未读 ${_comic.unreadCount} 话 · 共 ${_comic.chapters.length} 话'
-                          : '全部已读 · 共 ${_comic.chapters.length} 话',
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                AppleSheetHeader(
+                  title: '漫画来源与信息',
+                  showGrabber: false,
+                  onClose: () => Navigator.of(sheetCtx).pop(),
+                ),
+                Flexible(
+                  child: SingleChildScrollView(
+                    key: const ValueKey('comic_source_sheet_scroll'),
+                    padding: EdgeInsets.fromLTRB(16, 14, 16, 20 + extraBottom),
+                    child: AppleGroupedSection(
+                      dividerIndent: 56,
+                      children: [
+                        AppleGroupedRow(
+                          icon: Icons.layers_outlined,
+                          iconBackground: colorScheme.primary,
+                          title: _comic.sourceLabel,
+                          subtitle: '插件标识：${_comic.pluginId}',
+                        ),
+                        AppleGroupedRow(
+                          key: const ValueKey('comic_source_mode_tile'),
+                          icon: Icons.chrome_reader_mode_outlined,
+                          iconBackground: colorScheme.secondary,
+                          title: '推荐阅读方式：${_comic.defaultMode.fullLabel}',
+                          subtitle: _comic.unreadCount > 0
+                              ? '未读 ${_comic.unreadCount} 话 · 共 ${_comic.chapters.length} 话'
+                              : '全部已读 · 共 ${_comic.chapters.length} 话',
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         );
@@ -385,49 +456,63 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
   Widget _buildDesktopSplitLayout(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final primaryChapter = _primaryChapter;
     final displayTitles = ComicChapterItem.resolveDisplayTitles(_comic.chapters);
     final chapters = _visibleChapters(displayTitles);
     final (ambientStart, ambientEnd, _, _) =
         comicCoverPaletteFor(_comic.coverSeed);
+    final hasInfoSection =
+        _comic.description.isNotEmpty || _comic.tags.isNotEmpty;
 
     return Scaffold(
       key: const ValueKey('comic_detail_desktop_layout'),
       body: SafeArea(
         child: Column(
           children: [
-            SizedBox(
-              height: 54,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(
-                  children: [
-                    TextButton.icon(
-                      key: const ValueKey('comic_detail_back_btn'),
-                      onPressed: () => Navigator.of(context).maybePop(),
-                      icon: const Icon(Icons.arrow_back_rounded, size: 19),
-                      label: const Text('返回书架'),
-                    ),
-                    const Spacer(),
-                    if (primaryChapter != null)
-                      Flexible(
-                        child: FilledButton.icon(
-                          onPressed: () => _launchReader(primaryChapter),
-                          icon: const Icon(Icons.play_arrow_rounded, size: 19),
-                          label: Text(
-                            _comic.hasProgress
-                                ? '继续阅读 ${displayTitles[primaryChapter.chapterId] ?? primaryChapter.displayTitle}'
-                                : '开始阅读',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+            AppleFrostedBar(
+              showBottomBorder: true,
+              child: SizedBox(
+                height: 52,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      TextButton.icon(
+                        key: const ValueKey('comic_detail_back_btn'),
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        icon: const Icon(Icons.chevron_left_rounded, size: 22),
+                        label: const Text('返回书架'),
+                      ),
+                      const Spacer(),
+                      if (primaryChapter != null)
+                        Flexible(
+                          child: FilledButton.icon(
+                            onPressed: () => _launchReader(primaryChapter),
+                            style: FilledButton.styleFrom(
+                              shape: const StadiumBorder(),
+                              minimumSize: const Size(48, 36),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 8,
+                              ),
+                            ),
+                            icon:
+                                const Icon(Icons.play_arrow_rounded, size: 19),
+                            label: Text(
+                              _comic.hasProgress
+                                  ? '继续阅读 ${displayTitles[primaryChapter.chapterId] ?? primaryChapter.displayTitle}'
+                                  : '开始阅读',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                         ),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
-            const Divider(height: 1),
             Expanded(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -435,116 +520,127 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                   SizedBox(
                     key: const ValueKey('comic_detail_desktop_left_pane'),
                     width: 356,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        border: Border(
-                          right: BorderSide(
-                            color: colorScheme.outlineVariant
-                                .withValues(alpha: 0.6),
-                          ),
-                        ),
-                      ),
-                      child: SingleChildScrollView(
-                        child: Stack(
-                          children: [
-                            Positioned(
-                              top: 0,
-                              left: 0,
-                              right: 0,
-                              child: MihonAmbientBackdrop(
-                                startColor: ambientStart,
-                                endColor: ambientEnd,
-                                height: 180,
-                              ),
+                    child: SingleChildScrollView(
+                      child: Stack(
+                        children: [
+                          Positioned(
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            child: MihonAmbientBackdrop(
+                              startColor: ambientStart,
+                              endColor: ambientEnd,
+                              height: 196,
                             ),
-                            Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      ClipRRect(
-                                        borderRadius: BorderRadius.circular(12),
-                                        child: SizedBox(
-                                          width: 112,
-                                          height: 168,
-                                          child:
-                                              ComicCoverArtwork(comic: _comic),
-                                        ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    _buildFramedCover(
+                                      width: 112,
+                                      height: 168,
+                                      isDark: isDark,
+                                    ),
+                                    const SizedBox(width: 16),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            _comic.title,
+                                            style: theme.textTheme.titleLarge,
+                                          ),
+                                          if (_comic.author.isNotEmpty) ...[
+                                            const SizedBox(height: 6),
+                                            Text(
+                                              _comic.author,
+                                              style: theme.textTheme.bodyMedium
+                                                  ?.copyWith(
+                                                color: colorScheme
+                                                    .onSurfaceVariant,
+                                              ),
+                                            ),
+                                          ],
+                                          const SizedBox(height: 8),
+                                          Text(
+                                            '${_comic.statusText} · ${_comic.sourceLabel}',
+                                            style: theme.textTheme.bodySmall,
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            _comic.unreadCount > 0
+                                                ? '未读 ${_comic.unreadCount} 话 / 共 ${_comic.chapters.length} 话'
+                                                : '全部已读 · 共 ${_comic.chapters.length} 话',
+                                            style: CadenceTypography.tabular(
+                                              theme.textTheme.bodySmall ??
+                                                  const TextStyle(),
+                                            ),
+                                          ),
+                                        ],
                                       ),
-                                      const SizedBox(width: 16),
-                                      Expanded(
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 16),
+                                AppleGroupedSection(
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                        vertical: 2,
+                                      ),
+                                      child: MihonDetailActionBar(
+                                        actions: _buildFourActions(context),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (hasInfoSection) ...[
+                                  const SizedBox(height: 16),
+                                  AppleGroupedSection(
+                                    header: '简介',
+                                    children: [
+                                      Padding(
+                                        padding: const EdgeInsets.all(14),
                                         child: Column(
                                           crossAxisAlignment:
                                               CrossAxisAlignment.start,
                                           children: [
-                                            const SizedBox(height: 4),
-                                            Text(
-                                              _comic.title,
-                                              style: theme.textTheme.titleLarge,
-                                            ),
-                                            if (_comic.author.isNotEmpty) ...[
-                                              const SizedBox(height: 6),
-                                              Text(
-                                                _comic.author,
-                                                style: theme
-                                                    .textTheme.bodyMedium
-                                                    ?.copyWith(
-                                                  color: colorScheme
-                                                      .onSurfaceVariant,
+                                            if (_comic.description.isNotEmpty)
+                                              MihonCollapsibleSynopsis(
+                                                text: _comic.description,
+                                                expanded: _synopsisExpanded,
+                                                onToggle: () => setState(
+                                                  () => _synopsisExpanded =
+                                                      !_synopsisExpanded,
                                                 ),
                                               ),
-                                            ],
-                                            const SizedBox(height: 8),
-                                            Text(
-                                              '${_comic.statusText} · ${_comic.sourceLabel}',
-                                              style: theme.textTheme.bodySmall,
-                                            ),
-                                            const SizedBox(height: 4),
-                                            Text(
-                                              _comic.unreadCount > 0
-                                                  ? '未读 ${_comic.unreadCount} 话 / 共 ${_comic.chapters.length} 话'
-                                                  : '全部已读 · 共 ${_comic.chapters.length} 话',
-                                              style: CadenceTypography.tabular(
-                                                theme.textTheme.bodySmall ??
-                                                    const TextStyle(),
-                                              ),
-                                            ),
+                                            if (_comic.description.isNotEmpty &&
+                                                _comic.tags.isNotEmpty)
+                                              const SizedBox(height: 10),
+                                            if (_comic.tags.isNotEmpty)
+                                              MihonTagWrap(tags: _comic.tags),
                                           ],
                                         ),
                                       ),
                                     ],
                                   ),
-                                  const SizedBox(height: 16),
-                                  MihonDetailActionBar(
-                                    actions: _buildFourActions(context),
-                                  ),
-                                  if (_comic.description.isNotEmpty) ...[
-                                    const SizedBox(height: 12),
-                                    MihonCollapsibleSynopsis(
-                                      text: _comic.description,
-                                      expanded: _synopsisExpanded,
-                                      onToggle: () => setState(
-                                        () => _synopsisExpanded =
-                                            !_synopsisExpanded,
-                                      ),
-                                    ),
-                                  ],
-                                  if (_comic.tags.isNotEmpty) ...[
-                                    const SizedBox(height: 12),
-                                    MihonTagWrap(tags: _comic.tags),
-                                  ],
                                 ],
-                              ),
+                              ],
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
+                  const AppleHairlineDivider(axis: Axis.vertical),
                   Expanded(
                     key: const ValueKey('comic_detail_desktop_right_pane'),
                     child: Column(
@@ -579,20 +675,13 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                                   child: ConstrainedBox(
                                     constraints:
                                         const BoxConstraints(maxWidth: 220),
-                                    child: TextField(
-                                      key: const ValueKey(
+                                    child: AppleSearchField(
+                                      fieldKey: const ValueKey(
                                         'comic_detail_chapter_filter',
                                       ),
                                       controller: _chapterFilterCtrl,
+                                      hintText: '筛选话次…',
                                       onChanged: (_) => setState(() {}),
-                                      decoration: const InputDecoration(
-                                        hintText: '筛选话次…',
-                                        isDense: true,
-                                        prefixIcon: Icon(
-                                          Icons.search_rounded,
-                                          size: 18,
-                                        ),
-                                      ),
                                     ),
                                   ),
                                 ),
@@ -611,35 +700,35 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                             ],
                           ),
                         ),
-                        const Divider(height: 1),
+                        const AppleHairlineDivider(),
                         Expanded(
                           child: chapters.isEmpty
-                              ? Center(
-                                  child: Text(
-                                    _unreadOnly ? '所有话次均已读完' : '未找到匹配话次',
-                                    style: theme.textTheme.bodyMedium?.copyWith(
-                                      color: colorScheme.onSurfaceVariant,
-                                    ),
-                                  ),
+                              ? AppleEmptyState(
+                                  icon: Icons.auto_stories_outlined,
+                                  title: _unreadOnly ? '所有话次均已读完' : '未找到匹配话次',
                                 )
-                              : ListView.separated(
+                              : ListView.builder(
                                   key: const ValueKey(
                                     'comic_detail_chapter_list',
                                   ),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 18,
-                                    vertical: 10,
+                                  padding: const EdgeInsets.fromLTRB(
+                                    24,
+                                    14,
+                                    24,
+                                    24,
                                   ),
                                   itemCount: chapters.length,
-                                  separatorBuilder: (_, __) => const Divider(
-                                    height: 1,
-                                    indent: 14,
-                                    endIndent: 14,
-                                  ),
                                   itemBuilder: (context, index) =>
-                                      _buildChapterRow(
-                                    chapters[index],
-                                    displayTitles,
+                                      AppleGroupedSliverTile(
+                                    position: _groupedPosition(
+                                      index,
+                                      chapters.length,
+                                    ),
+                                    dividerIndent: 16,
+                                    child: _buildChapterRow(
+                                      chapters[index],
+                                      displayTitles,
+                                    ),
                                   ),
                                 ),
                         ),
@@ -658,15 +747,18 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
   Widget _buildMobileVerticalLayout(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
     final primaryChapter = _primaryChapter;
     final displayTitles = ComicChapterItem.resolveDisplayTitles(_comic.chapters);
     final chapters = _visibleChapters(displayTitles);
     final extraBottom = cadenceExtraBottomClearance(context);
     final compactHeight = MediaQuery.sizeOf(context).height < 500;
-    final coverWidth = compactHeight ? 72.0 : 100.0;
-    final coverHeight = compactHeight ? 108.0 : 150.0;
+    final coverWidth = compactHeight ? 72.0 : 104.0;
+    final coverHeight = compactHeight ? 108.0 : 156.0;
     final (ambientStart, ambientEnd, _, _) =
         comicCoverPaletteFor(_comic.coverSeed);
+    final hasInfoSection =
+        _comic.description.isNotEmpty || _comic.tags.isNotEmpty;
 
     return Scaffold(
       key: const ValueKey('comic_detail_mobile_layout'),
@@ -692,7 +784,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             Row(
                               children: [
@@ -705,7 +797,8 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                                   ),
                                   onPressed: () =>
                                       Navigator.of(context).maybePop(),
-                                  icon: const Icon(Icons.arrow_back_rounded),
+                                  icon: const Icon(Icons.chevron_left_rounded,
+                                      size: 28),
                                 ),
                                 const Spacer(),
                               ],
@@ -714,13 +807,10 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(12),
-                                  child: SizedBox(
-                                    width: coverWidth,
-                                    height: coverHeight,
-                                    child: ComicCoverArtwork(comic: _comic),
-                                  ),
+                                _buildFramedCover(
+                                  width: coverWidth,
+                                  height: coverHeight,
+                                  isDark: isDark,
                                 ),
                                 const SizedBox(width: 16),
                                 Expanded(
@@ -753,23 +843,50 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                                 ),
                               ],
                             ),
-                            SizedBox(height: compactHeight ? 6 : 14),
-                            MihonDetailActionBar(
-                              actions: _buildFourActions(context),
-                            ),
-                            if (_comic.description.isNotEmpty) ...[
-                              const SizedBox(height: 10),
-                              MihonCollapsibleSynopsis(
-                                text: _comic.description,
-                                expanded: _synopsisExpanded,
-                                onToggle: () => setState(
-                                  () => _synopsisExpanded = !_synopsisExpanded,
+                            SizedBox(height: compactHeight ? 8 : 16),
+                            AppleGroupedSection(
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 2,
+                                  ),
+                                  child: MihonDetailActionBar(
+                                    actions: _buildFourActions(context),
+                                  ),
                                 ),
+                              ],
+                            ),
+                            if (hasInfoSection) ...[
+                              const SizedBox(height: 14),
+                              AppleGroupedSection(
+                                header: '简介',
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.all(14),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        if (_comic.description.isNotEmpty)
+                                          MihonCollapsibleSynopsis(
+                                            text: _comic.description,
+                                            expanded: _synopsisExpanded,
+                                            onToggle: () => setState(
+                                              () => _synopsisExpanded =
+                                                  !_synopsisExpanded,
+                                            ),
+                                          ),
+                                        if (_comic.description.isNotEmpty &&
+                                            _comic.tags.isNotEmpty)
+                                          const SizedBox(height: 10),
+                                        if (_comic.tags.isNotEmpty)
+                                          MihonTagWrap(tags: _comic.tags),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ],
-                            if (_comic.tags.isNotEmpty) ...[
-                              const SizedBox(height: 10),
-                              MihonTagWrap(tags: _comic.tags),
                             ],
                           ],
                         ),
@@ -780,7 +897,7 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
               ),
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 12, 6),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 12, 8),
                   child: Row(
                     children: [
                       Text(
@@ -809,31 +926,26 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                 ),
               ),
               SliverPadding(
-                padding: EdgeInsets.fromLTRB(10, 0, 10, 96 + extraBottom),
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 96 + extraBottom),
                 sliver: chapters.isEmpty
                     ? SliverToBoxAdapter(
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 32),
-                          child: Center(
-                            child: Text(
-                              _unreadOnly ? '所有话次均已读完' : '暂无章节',
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
-                              ),
-                            ),
+                          padding: const EdgeInsets.symmetric(vertical: 28),
+                          child: AppleEmptyState(
+                            icon: Icons.auto_stories_outlined,
+                            title: _unreadOnly ? '所有话次均已读完' : '暂无章节',
                           ),
                         ),
                       )
-                    : SliverList.separated(
+                    : SliverList.builder(
                         itemCount: chapters.length,
-                        separatorBuilder: (_, __) => const Divider(
-                          height: 1,
-                          indent: 14,
-                          endIndent: 14,
-                        ),
-                        itemBuilder: (context, index) => _buildChapterRow(
-                          chapters[index],
-                          displayTitles,
+                        itemBuilder: (context, index) => AppleGroupedSliverTile(
+                          position: _groupedPosition(index, chapters.length),
+                          dividerIndent: 16,
+                          child: _buildChapterRow(
+                            chapters[index],
+                            displayTitles,
+                          ),
                         ),
                       ),
               ),
@@ -849,6 +961,10 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
                   padding: EdgeInsets.only(bottom: 16 + extraBottom),
                   child: FloatingActionButton.extended(
                     key: const ValueKey('comic_detail_mobile_read_fab'),
+                    shape: const StadiumBorder(),
+                    elevation: 2,
+                    backgroundColor: colorScheme.primary,
+                    foregroundColor: colorScheme.onPrimary,
                     onPressed: () => _launchReader(primaryChapter),
                     icon: const Icon(Icons.play_arrow_rounded),
                     label: Text(_comic.hasProgress ? '继续阅读' : '开始阅读'),
