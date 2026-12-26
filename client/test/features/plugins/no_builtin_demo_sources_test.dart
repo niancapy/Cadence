@@ -44,6 +44,10 @@ void main() {
       final source = file.readAsStringSync();
       for (final marker in [
         ...titles,
+        'mock_vod_demo',
+        'bbb_demo',
+        'sintel_demo',
+        'tos_demo',
         'mux.dev',
         'media.w3.org/2010/05/',
         'unified-streaming.com',

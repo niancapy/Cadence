@@ -1423,6 +1423,18 @@ class _HomeHubPageState extends State<HomeHubPage> {
       unawaited(routeFullscreenAdapter.exitFullscreen());
     }
     if (!mounted) return;
+    if (!session.isSolo && session.credentialsSaveError != null) {
+      final creds = session.activeCredentials!;
+      _memorySpaces[creds.spaceId] = SavedSpace(
+        creds,
+        DateTime.now().millisecondsSinceEpoch,
+        null,
+      );
+      setState(() => _roomsError = '空间凭证保存失败，请重新连接重试');
+    }
+    session.detachToSoloMode(silent: true);
+    await widget.localPlayer.stopPlayback(reason: 'watch_route_popped');
+    if (!mounted) return;
     if (reading != null && session.localComic != null) {
       final reader = session.localComic!;
       await reader.flush();
@@ -1437,15 +1449,6 @@ class _HomeHubPageState extends State<HomeHubPage> {
         );
       }
       _settingsChangeTick.value++;
-    }
-    if (!session.isSolo && session.credentialsSaveError != null) {
-      final creds = session.activeCredentials!;
-      _memorySpaces[creds.spaceId] = SavedSpace(
-        creds,
-        DateTime.now().millisecondsSinceEpoch,
-        null,
-      );
-      setState(() => _roomsError = '空间凭证保存失败，请重新连接重试');
     }
     await _refreshRooms(fetchSummaries: _activeTab == _HomeTab.rooms);
   }

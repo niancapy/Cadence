@@ -10,6 +10,6 @@
 
 书与话使用逻辑 ID，话 ID 在插件内唯一。目录和页表非空，按下标从 0 连续排列。找不到书或话时抛出错误。每页可单独提供字符串请求头映射 `httpHeaders`，也接受 `headers`，二者只填一个。宽高为正整数。图片用 HTTP(S) 地址，封面、页表、图片和头仅供本机使用。房间与历史按仓库、插件、书和话的逻辑坐标定位。
 
-[离线演示源](repo/examples/mock_comic_demo.js) 使用内嵌 PNG 与空请求头。调用 `PluginRepositoryService.importComicDemo()` 将内置脚本导入本机，其他本地漫画脚本使用 `importLocalComicPlugin`。撤订、移除或禁用后，复用阅读页前调用 `checkComicAuthorization` 复核授权。用 `searchComicsAcrossEnabledPlugins` 聚合检索并读取 `items` 和 `failures`。单个源使用 `searchComics`、`getComicDetail` 和 `resolveComicChapterPages`。
+[离线演示源](repo/examples/mock_comic_demo.js) 使用内嵌 PNG 与空请求头。测试通过 `ComicDemoFixture.importComicDemo()` 导入样例，客户端通过 `importLocalComicPlugin` 导入本地漫画脚本。撤订、移除或禁用后，复用阅读页前调用 `checkComicAuthorization` 复核授权。用 `searchComicsAcrossEnabledPlugins` 聚合检索并读取 `items` 和 `failures`。单个源使用 `searchComics`、`getComicDetail` 和 `resolveComicChapterPages`。
 
-在根目录执行 `node --test plugins/test/comic.test.js`。修改样例时同步更新 [内置脚本](../client/lib/core/plugin/comic_demo.dart) 的原始字符串，契约测试会校验两份脚本一致。
+在根目录执行 `node --test plugins/test/comic.test.js`。修改样例时同步更新 [测试夹具](../client/test/fixtures/comic_demo_fixture.dart) 的原始字符串，契约测试会校验两份脚本一致。

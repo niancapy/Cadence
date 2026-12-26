@@ -182,24 +182,13 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
     }
   }
 
-  String _resolvedRepoDisplayName(String repoUrl) {
-    final hub = widget.pluginHub;
-    final allMeta = [
-      for (final r in hub.repositories) hub.metadataForRepo(r.repoUrl),
-    ];
-    return DefaultExtensionRepos.resolveDisplayName(
-      hub.metadataForRepo(repoUrl),
-      allMeta,
-    );
-  }
-
   Future<void> _refreshSingle(String repoUrl) async {
     if (widget.pluginHub.isSubscribing(repoUrl)) return;
     try {
       final manifests = await widget.pluginHub.subscribeRepository(repoUrl);
       if (!mounted) return;
       final visibleCount = manifests.where(widget.pluginHub.isVisible).length;
-      final displayName = _resolvedRepoDisplayName(repoUrl);
+      final displayName = widget.pluginHub.metadataForRepo(repoUrl).displayName;
       _report('已刷新「$displayName」（$visibleCount 个可见扩展）');
     } on PluginHubException catch (e) {
       if (mounted) _report(e.message, isError: true);
@@ -278,7 +267,7 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
   }
 
   Future<void> _confirmDeleteRepository(SubscribedRepoRecord repo) async {
-    final displayName = _resolvedRepoDisplayName(repo.repoUrl);
+    final displayName = widget.pluginHub.metadataForRepo(repo.repoUrl).displayName;
     final installedCount = _visibleInstalledCountForRepo(repo.repoUrl);
     final cs = Theme.of(context).colorScheme;
 
@@ -346,9 +335,6 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
     final cs = theme.colorScheme;
     final hub = widget.pluginHub;
     final repos = hub.repositories;
-    final allRepoMetadata = [
-      for (final r in repos) hub.metadataForRepo(r.repoUrl),
-    ];
     final allRepoUrls = [for (final r in repos) r.repoUrl];
     final narrow = constraints.maxWidth < 400;
 
@@ -641,10 +627,6 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
                     _RepoMetadataCard(
                       repo: repo,
                       metadata: hub.metadataForRepo(repo.repoUrl),
-                      displayName: DefaultExtensionRepos.resolveDisplayName(
-                        hub.metadataForRepo(repo.repoUrl),
-                        allRepoMetadata,
-                      ),
                       subtitle: DefaultExtensionRepos.formatRepoSubtitle(
                         repo.repoUrl,
                         allRepoUrls,
@@ -671,7 +653,6 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
 class _RepoMetadataCard extends StatelessWidget {
   final SubscribedRepoRecord repo;
   final RepoMetadata metadata;
-  final String displayName;
   final String subtitle;
   final int installedCount;
   final bool isSyncing;
@@ -683,7 +664,6 @@ class _RepoMetadataCard extends StatelessWidget {
   const _RepoMetadataCard({
     required this.repo,
     required this.metadata,
-    required this.displayName,
     required this.subtitle,
     required this.installedCount,
     required this.isSyncing,
@@ -754,7 +734,7 @@ class _RepoMetadataCard extends StatelessWidget {
                       children: [
                         Flexible(
                           child: Text(
-                            displayName,
+                            metadata.displayName,
                             key: ValueKey('extension_repo_title_${repo.repoUrl}'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,

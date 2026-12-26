@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/plugin/default_extension_repos.dart';
 import '../../core/plugin/guoapp_models.dart';
 import '../../core/plugin/js_plugin_runtime.dart';
 import '../../core/plugin/plugin_http.dart';
@@ -592,6 +593,18 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       );
 
   RepoMetadata metadataForRepo(String repoUrl) {
+    final metadata = _rawMetadataForRepo(repoUrl);
+    final displayName = DefaultExtensionRepos.resolveDisplayName(
+      metadata,
+      _repositories.map((r) =>
+          _repoMetadata[r.repoUrl] ?? RepoMetadata(repoUrl: r.repoUrl)),
+    );
+    return displayName == metadata.displayName
+        ? metadata
+        : metadata.copyWith(name: displayName);
+  }
+
+  RepoMetadata _rawMetadataForRepo(String repoUrl) {
     final stored = _repoMetadata[repoUrl];
     final record =
         _repositories.where((r) => r.repoUrl == repoUrl).firstOrNull;
@@ -1809,7 +1822,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
         }
       } else if (!isNew && _repositories.any((r) => r.repoUrl == normalizedUrl)) {
         final msg = e is PluginHubException ? e.message : formatPluginError(e);
-        _repoMetadata[normalizedUrl] = metadataForRepo(normalizedUrl).copyWith(
+        _repoMetadata[normalizedUrl] = _rawMetadataForRepo(normalizedUrl).copyWith(
           lastSyncError: msg,
         );
       }
@@ -1887,7 +1900,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
         failedRepos.add(url);
         final msg = e is PluginHubException ? e.message : formatPluginError(e);
         if (_repositories.any((r) => r.repoUrl == url)) {
-          _repoMetadata[url] = metadataForRepo(url).copyWith(
+          _repoMetadata[url] = _rawMetadataForRepo(url).copyWith(
             lastSyncError: msg,
           );
           notifyListeners();

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import 'core/comic/local_comic_controller.dart';
@@ -14,6 +15,7 @@ import 'core/player/local_history_store.dart';
 import 'core/player/local_player_controller.dart';
 import 'core/player/video_buffer_config.dart';
 import 'core/player/video_preferences.dart';
+import 'core/plugin/default_extension_repos.dart';
 import 'core/plugin/plugin_repository_service.dart';
 import 'core/sync/space_api_client.dart';
 import 'core/sync/space_credentials_store.dart';
@@ -165,10 +167,16 @@ PluginHubController createPluginHub(
 
 class CadenceApp extends StatefulWidget {
   final CadenceThemeController? themeController;
+  final bool enableDefaultRepoSeeding;
+  final Player? player;
+  final PluginRepositoryService? pluginRepository;
 
   const CadenceApp({
     super.key,
     this.themeController,
+    this.enableDefaultRepoSeeding = true,
+    this.player,
+    this.pluginRepository,
   });
 
   @override
@@ -197,14 +205,14 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
     _deviceId = 'dev_${const Uuid().v4().substring(0, 8)}';
     final config =
         VideoBufferConfig(VideoBufferProfile.standard, defaultTargetPlatform);
-    _player = Player(
-        configuration: PlayerConfiguration(bufferSize: config.bufferSize));
+    _player = widget.player ??
+        Player(configuration: PlayerConfiguration(bufferSize: config.bufferSize));
     _historyStore = const LocalHistoryStore();
     _videoPreferences = VideoPreferencesController();
     _roomPreferences = RoomPreferencesController();
     unawaited(_videoPreferences.load());
     unawaited(_roomPreferences.load());
-    _pluginRepository = PluginRepositoryService();
+    _pluginRepository = widget.pluginRepository ?? PluginRepositoryService();
     _localComic = createLocalComic(_pluginRepository);
     _pluginHub = createPluginHub(_pluginRepository, localComic: _localComic);
     _comicHub = createComicHub(_pluginRepository, _localComic);
@@ -248,6 +256,14 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
       if (!mounted) return;
       _pluginHub.addListener(_onCatalogChanged);
       _onCatalogChanged();
+      if (widget.enableDefaultRepoSeeding) {
+        await const DefaultExtensionRepoSeeder().seedIfNeeded(
+          prefsProvider: SharedPreferences.getInstance,
+          existingRepoUrls: _pluginHub.repositories.map((r) => r.repoUrl),
+          isStorageCorrupted: _pluginHub.hasCorruptedReposStorage,
+          subscribeRepository: _pluginHub.subscribeRepository,
+        );
+      }
     } on Object catch (error) {
       if (mounted) {
         _comicHub.reportError('漫画源初始化失败，请检查扩展设置（${error.runtimeType}）');

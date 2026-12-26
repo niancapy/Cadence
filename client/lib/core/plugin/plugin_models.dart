@@ -87,7 +87,6 @@ String logicalEpisodeId(Object? value) {
 }
 
 class PluginManifest {
-  static const builtInDemoId = 'mock_vod_demo';
   static const localRepoUrl = 'local://custom';
 
   final String id;

@@ -68,15 +68,10 @@ const List<(Color, Color, Color, IconData)> _kVideoPosterPalettes = [
 ];
 
 (Color, Color, Color, IconData) videoPosterPaletteFor(
-  String mediaId, {
+  String _, {
   int fallbackIndex = 0,
 }) {
-  return switch (mediaId) {
-    'bbb_demo' => _kVideoPosterPalettes[0],
-    'sintel_demo' => _kVideoPosterPalettes[1],
-    'tos_demo' => _kVideoPosterPalettes[2],
-    _ => _kVideoPosterPalettes[fallbackIndex.abs() % _kVideoPosterPalettes.length],
-  };
+  return _kVideoPosterPalettes[fallbackIndex.abs() % _kVideoPosterPalettes.length];
 }
 
 /// Clean 2:3 editorial poster artwork for video items (with optional network
