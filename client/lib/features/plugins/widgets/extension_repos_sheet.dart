@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
 
+import '../../../core/plugin/default_extension_repos.dart';
 import '../../../core/plugin/plugin_models.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
@@ -181,14 +182,25 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
     }
   }
 
+  String _resolvedRepoDisplayName(String repoUrl) {
+    final hub = widget.pluginHub;
+    final allMeta = [
+      for (final r in hub.repositories) hub.metadataForRepo(r.repoUrl),
+    ];
+    return DefaultExtensionRepos.resolveDisplayName(
+      hub.metadataForRepo(repoUrl),
+      allMeta,
+    );
+  }
+
   Future<void> _refreshSingle(String repoUrl) async {
     if (widget.pluginHub.isSubscribing(repoUrl)) return;
     try {
       final manifests = await widget.pluginHub.subscribeRepository(repoUrl);
       if (!mounted) return;
       final visibleCount = manifests.where(widget.pluginHub.isVisible).length;
-      final meta = widget.pluginHub.metadataForRepo(repoUrl);
-      _report('已刷新「${meta.displayName}」（$visibleCount 个可见扩展）');
+      final displayName = _resolvedRepoDisplayName(repoUrl);
+      _report('已刷新「$displayName」（$visibleCount 个可见扩展）');
     } on PluginHubException catch (e) {
       if (mounted) _report(e.message, isError: true);
     } catch (e) {
@@ -266,7 +278,7 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
   }
 
   Future<void> _confirmDeleteRepository(SubscribedRepoRecord repo) async {
-    final meta = widget.pluginHub.metadataForRepo(repo.repoUrl);
+    final displayName = _resolvedRepoDisplayName(repo.repoUrl);
     final installedCount = _visibleInstalledCountForRepo(repo.repoUrl);
     final cs = Theme.of(context).colorScheme;
 
@@ -276,8 +288,8 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
         title: const Text('删除扩展仓库'),
         content: Text(
           installedCount > 0
-              ? '确认删除「${meta.displayName}」？该仓库下有 $installedCount 个已安装扩展，删除后将立即撤销这些扩展的授权、清除本地脚本缓存与相关搜索命中，并移出置顶与最近使用。'
-              : '确认删除「${meta.displayName}」？删除后将移除该仓库索引并撤销相关订阅授权。',
+              ? '确认删除「$displayName」？该仓库下有 $installedCount 个已安装扩展，删除后将立即撤销这些扩展的授权、清除本地脚本缓存与相关搜索命中，并移出置顶与最近使用。'
+              : '确认删除「$displayName」？删除后将移除该仓库索引并撤销相关订阅授权。',
         ),
         actions: [
           TextButton(
@@ -302,7 +314,7 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
     try {
       await widget.pluginHub.removeRepository(repo.repoUrl);
       if (mounted) {
-        _report('已删除仓库「${meta.displayName}」并撤销相关扩展授权');
+        _report('已删除仓库「$displayName」并撤销相关扩展授权');
       }
     } on PluginHubException catch (e) {
       if (mounted) _report(e.message, isError: true);
@@ -334,6 +346,10 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
     final cs = theme.colorScheme;
     final hub = widget.pluginHub;
     final repos = hub.repositories;
+    final allRepoMetadata = [
+      for (final r in repos) hub.metadataForRepo(r.repoUrl),
+    ];
+    final allRepoUrls = [for (final r in repos) r.repoUrl];
     final narrow = constraints.maxWidth < 400;
 
     return Material(
@@ -625,7 +641,16 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
                     _RepoMetadataCard(
                       repo: repo,
                       metadata: hub.metadataForRepo(repo.repoUrl),
-                      installedCount: _visibleInstalledCountForRepo(repo.repoUrl),
+                      displayName: DefaultExtensionRepos.resolveDisplayName(
+                        hub.metadataForRepo(repo.repoUrl),
+                        allRepoMetadata,
+                      ),
+                      subtitle: DefaultExtensionRepos.formatRepoSubtitle(
+                        repo.repoUrl,
+                        allRepoUrls,
+                      ),
+                      installedCount:
+                          _visibleInstalledCountForRepo(repo.repoUrl),
                       isSyncing: hub.isSubscribing(repo.repoUrl),
                       isDeleting: _deletingUrls.contains(repo.repoUrl),
                       onCopy: () => unawaited(_copyUrl(repo.repoUrl)),
@@ -646,6 +671,8 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
 class _RepoMetadataCard extends StatelessWidget {
   final SubscribedRepoRecord repo;
   final RepoMetadata metadata;
+  final String displayName;
+  final String subtitle;
   final int installedCount;
   final bool isSyncing;
   final bool isDeleting;
@@ -656,6 +683,8 @@ class _RepoMetadataCard extends StatelessWidget {
   const _RepoMetadataCard({
     required this.repo,
     required this.metadata,
+    required this.displayName,
+    required this.subtitle,
     required this.installedCount,
     required this.isSyncing,
     required this.isDeleting,
@@ -668,7 +697,6 @@ class _RepoMetadataCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final host = Uri.tryParse(repo.repoUrl)?.host ?? repo.repoUrl;
     final busy = isSyncing || isDeleting;
 
     final fallbackIcon = Container(
@@ -726,7 +754,8 @@ class _RepoMetadataCard extends StatelessWidget {
                       children: [
                         Flexible(
                           child: Text(
-                            metadata.displayName,
+                            displayName,
+                            key: ValueKey('extension_repo_title_${repo.repoUrl}'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.titleSmall,
@@ -754,7 +783,8 @@ class _RepoMetadataCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      host,
+                      subtitle,
+                      key: ValueKey('extension_repo_subtitle_${repo.repoUrl}'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
