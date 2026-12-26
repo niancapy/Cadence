@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import '../../../core/comic/comic_models.dart' show ComicPreferences;
 import '../../../core/protocol/ws_models.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../rooms/widgets/duo_reaction_widgets.dart';
@@ -9,6 +10,37 @@ import '../comic_reader_adapter.dart';
 import '../comic_ui_models.dart';
 
 enum ComicReaderDrawerKind { none, chapters, settings, space }
+
+class _ReaderGlass extends StatelessWidget {
+  const _ReaderGlass({
+    super.key,
+    required this.padding,
+    required this.child,
+  });
+
+  final EdgeInsets padding;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(24),
+        side: BorderSide(
+          color: CadenceHudSurface.subtleBorder(scheme),
+          width: CadenceTokens.hairlineWidth,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: AppleFrostedBar(
+        tintColor: CadenceHudSurface.capsuleFill(scheme),
+        child: Padding(padding: padding, child: child),
+      ),
+    );
+  }
+}
 
 /// Unified top SafeArea vertical flow (`Column`) housing the reader top HUD
 /// toolbar and all stacked status banners (reconnect pill, Duo poke toast,
@@ -53,7 +85,6 @@ class ComicReaderTopHudColumn extends StatelessWidget {
     final tokens = context.cadence;
     final palette = tokens.modePalette;
     final sync = adapter.syncState;
-    final hudBg = CadenceHudSurface.capsuleFill(colorScheme);
     final isCompactHeight = MediaQuery.sizeOf(context).height < 500;
 
     final reconnectPill = (sync.reconnectStatus != null &&
@@ -290,173 +321,172 @@ class ComicReaderTopHudColumn extends StatelessWidget {
               duration: CadenceTokens.modeTransitionDuration,
               child: IgnorePointer(
                 ignoring: !hudVisible,
-                child: Container(
-                  key: const ValueKey('comic_reader_top_hud'),
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: isCompactHeight ? 2 : 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: hudBg,
-                    border: Border(
-                      bottom: BorderSide(
-                        color: CadenceHudSurface.subtleBorder(colorScheme),
-                      ),
+                child: Padding(
+                  padding:
+                      EdgeInsets.fromLTRB(12, isCompactHeight ? 4 : 8, 12, 0),
+                  child: _ReaderGlass(
+                    key: const ValueKey('comic_reader_top_hud'),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: isCompactHeight ? 2 : 4,
                     ),
-                  ),
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final isCompact = constraints.maxWidth < 900;
-                      final inlineModeStrip =
-                          !isCompact || (isCompactHeight && constraints.maxWidth >= 600);
-                      return Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(
-                            children: [
-                              IconButton(
-                                key: const ValueKey('comic_reader_back_btn'),
-                                tooltip: '返回',
-                                constraints: BoxConstraints(
-                                  minWidth: isCompactHeight ? 44 : 48,
-                                  minHeight: isCompactHeight ? 44 : 48,
-                                ),
-                                onPressed: onBack,
-                                icon: const Icon(Icons.arrow_back_rounded),
-                              ),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      adapter.comic.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.titleSmall,
-                                    ),
-                                    Text(
-                                      adapter.comic.chapterDisplayTitle(
-                                        adapter.currentChapter,
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.labelSmall,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              if (inlineModeStrip && !sync.isSolo) ...[
-                                const SizedBox(width: 8),
-                                Flexible(
-                                  flex: 2,
-                                  child: SingleChildScrollView(
-                                    scrollDirection: Axis.horizontal,
-                                    child:
-                                        _buildModeStrip(context, palette, sync),
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(width: 4),
-                              if (sync.isSolo)
-                                FilledButton.tonalIcon(
-                                  key: const ValueKey(
-                                    'comic_reader_promote_btn',
-                                  ),
-                                  onPressed: onOpenSpace,
-                                  icon: const Icon(
-                                    Icons.group_add_outlined,
-                                    size: 17,
-                                  ),
-                                  label: Text(isCompact ? '同看' : '邀请一起看'),
-                                )
-                              else
-                                OutlinedButton.icon(
-                                  key: const ValueKey(
-                                    'comic_reader_space_btn',
-                                  ),
-                                  onPressed: onOpenSpace,
-                                  style: OutlinedButton.styleFrom(
-                                    minimumSize: isCompactHeight
-                                        ? const Size(44, 36)
-                                        : null,
-                                    padding: isCompactHeight
-                                        ? const EdgeInsets.symmetric(
-                                            horizontal: 10,
-                                            vertical: 6,
-                                          )
-                                        : null,
-                                    side: BorderSide(
-                                      color: palette.accentBorder,
-                                    ),
-                                  ),
-                                  icon: Icon(
-                                    sync.isDuo
-                                        ? Icons.lock_outline_rounded
-                                        : Icons.groups_outlined,
-                                    size: 16,
-                                    color: palette.accent,
-                                  ),
-                                  label: Text(
-                                    sync.isDuo ? '2/2' : '${sync.members.length} 人',
-                                    style: CadenceTypography.tabular(
-                                      TextStyle(color: palette.accent),
-                                    ),
-                                  ),
-                                ),
-                              if (!sync.isSolo &&
-                                  adapter.onOpenContentSwitcher != null)
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final isCompact = constraints.maxWidth < 900;
+                        final inlineModeStrip = !isCompact ||
+                            (isCompactHeight && constraints.maxWidth >= 600);
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
                                 IconButton(
-                                  key: const ValueKey(
-                                    'comic_switch_content_btn',
-                                  ),
-                                  tooltip: sync.canControlRoom
-                                      ? '切换内容'
-                                      : '查看内容（由主持人控制）',
+                                  key: const ValueKey('comic_reader_back_btn'),
+                                  tooltip: '返回',
                                   constraints: BoxConstraints(
                                     minWidth: isCompactHeight ? 44 : 48,
                                     minHeight: isCompactHeight ? 44 : 48,
                                   ),
-                                  onPressed: adapter.onOpenContentSwitcher,
-                                  icon: const Icon(Icons.swap_horiz_rounded),
+                                  onPressed: onBack,
+                                  icon: const Icon(Icons.chevron_left_rounded),
                                 ),
-                              IconButton(
-                                key: const ValueKey(
-                                  'comic_reader_chapters_btn',
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        adapter.comic.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.titleSmall,
+                                      ),
+                                      Text(
+                                        adapter.comic.chapterDisplayTitle(
+                                          adapter.currentChapter,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.labelSmall,
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                                tooltip: '目录',
-                                constraints: BoxConstraints(
-                                  minWidth: isCompactHeight ? 44 : 48,
-                                  minHeight: isCompactHeight ? 44 : 48,
+                                if (inlineModeStrip && !sync.isSolo) ...[
+                                  const SizedBox(width: 8),
+                                  Flexible(
+                                    flex: 2,
+                                    child: SingleChildScrollView(
+                                      scrollDirection: Axis.horizontal,
+                                      child: _buildModeStrip(
+                                          context, palette, sync),
+                                    ),
+                                  ),
+                                ],
+                                const SizedBox(width: 4),
+                                if (sync.isSolo)
+                                  FilledButton.tonalIcon(
+                                    key: const ValueKey(
+                                      'comic_reader_promote_btn',
+                                    ),
+                                    onPressed: onOpenSpace,
+                                    icon: const Icon(
+                                      Icons.group_add_outlined,
+                                      size: 17,
+                                    ),
+                                    label: Text(isCompact ? '一起看' : '邀请一起看'),
+                                  )
+                                else
+                                  OutlinedButton.icon(
+                                    key: const ValueKey(
+                                      'comic_reader_space_btn',
+                                    ),
+                                    onPressed: onOpenSpace,
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: isCompactHeight
+                                          ? const Size(44, 36)
+                                          : null,
+                                      padding: isCompactHeight
+                                          ? const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 6,
+                                            )
+                                          : null,
+                                      side: BorderSide(
+                                        color: palette.accentBorder,
+                                      ),
+                                    ),
+                                    icon: Icon(
+                                      sync.isDuo
+                                          ? Icons.lock_outline_rounded
+                                          : Icons.groups_outlined,
+                                      size: 16,
+                                      color: palette.accent,
+                                    ),
+                                    label: Text(
+                                      sync.isDuo
+                                          ? '2/2'
+                                          : '${sync.members.length} 人',
+                                      style: CadenceTypography.tabular(
+                                        TextStyle(color: palette.accent),
+                                      ),
+                                    ),
+                                  ),
+                                if (!sync.isSolo &&
+                                    adapter.onOpenContentSwitcher != null)
+                                  IconButton(
+                                    key: const ValueKey(
+                                      'comic_switch_content_btn',
+                                    ),
+                                    tooltip: sync.canControlRoom
+                                        ? '切换内容'
+                                        : '查看内容（由主持人控制）',
+                                    constraints: BoxConstraints(
+                                      minWidth: isCompactHeight ? 44 : 48,
+                                      minHeight: isCompactHeight ? 44 : 48,
+                                    ),
+                                    onPressed: adapter.onOpenContentSwitcher,
+                                    icon: const Icon(Icons.swap_horiz_rounded),
+                                  ),
+                                IconButton(
+                                  key: const ValueKey(
+                                    'comic_reader_chapters_btn',
+                                  ),
+                                  tooltip: '目录',
+                                  constraints: BoxConstraints(
+                                    minWidth: isCompactHeight ? 44 : 48,
+                                    minHeight: isCompactHeight ? 44 : 48,
+                                  ),
+                                  onPressed: onOpenChapters,
+                                  icon: const Icon(Icons.list_rounded),
                                 ),
-                                onPressed: onOpenChapters,
-                                icon: const Icon(Icons.list_rounded),
-                              ),
-                              IconButton(
-                                key: const ValueKey(
-                                  'comic_reader_settings_btn',
+                                IconButton(
+                                  key: const ValueKey(
+                                    'comic_reader_settings_btn',
+                                  ),
+                                  tooltip: '阅读设置',
+                                  constraints: BoxConstraints(
+                                    minWidth: isCompactHeight ? 44 : 48,
+                                    minHeight: isCompactHeight ? 44 : 48,
+                                  ),
+                                  onPressed: onOpenSettings,
+                                  icon: const Icon(Icons.tune_rounded),
                                 ),
-                                tooltip: '阅读设置',
-                                constraints: BoxConstraints(
-                                  minWidth: isCompactHeight ? 44 : 48,
-                                  minHeight: isCompactHeight ? 44 : 48,
-                                ),
-                                onPressed: onOpenSettings,
-                                icon: const Icon(Icons.tune_rounded),
+                              ],
+                            ),
+                            if (!inlineModeStrip && !sync.isSolo) ...[
+                              const SizedBox(height: 6),
+                              SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: _buildModeStrip(context, palette, sync),
                               ),
                             ],
-                          ),
-                          if (!inlineModeStrip && !sync.isSolo) ...[
-                            const SizedBox(height: 6),
-                            SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: _buildModeStrip(context, palette, sync),
-                            ),
                           ],
-                        ],
-                      );
-                    },
+                        );
+                      },
+                    ),
                   ),
                 ),
               ),
@@ -773,6 +803,101 @@ class ComicReaderBottomBar extends StatelessWidget {
     final isRtlPaged = adapter.direction == ComicReadingDirection.rtl &&
         adapter.readingMode != ComicReadingMode.webtoon;
 
+    final pageStyle = CadenceTypography.tabular(
+      theme.textTheme.labelSmall ?? const TextStyle(),
+    );
+    final scrubber = SizedBox(
+      height: 44,
+      child: Row(
+        children: [
+          IconButton(
+            key: const ValueKey('comic_prev_chapter_btn'),
+            tooltip: '上一话',
+            onPressed:
+                adapter.previousChapter == null ? null : onPreviousChapter,
+            icon: const Icon(Icons.skip_previous_rounded, size: 21),
+          ),
+          if (total > 1) ...[
+            Text(isRtlPaged ? '$total' : '${current + 1}', style: pageStyle),
+            Expanded(
+              child: Directionality(
+                textDirection:
+                    isRtlPaged ? TextDirection.rtl : TextDirection.ltr,
+                child: SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    activeTrackColor: colorScheme.primary,
+                    inactiveTrackColor: colorScheme.surfaceContainerHigh,
+                    showValueIndicator: ShowValueIndicator.onDrag,
+                    thumbShape:
+                        const RoundSliderThumbShape(enabledThumbRadius: 6),
+                  ),
+                  child: Slider(
+                    key: const ValueKey('comic_reader_page_slider'),
+                    min: 0,
+                    max: (total - 1).toDouble(),
+                    divisions: total - 1,
+                    label: '第 ${current + 1} 页',
+                    value: current.clamp(0, total - 1).toDouble(),
+                    onChanged: (v) => onSeekPage(v.round()),
+                  ),
+                ),
+              ),
+            ),
+            Text(isRtlPaged ? '${current + 1}' : '$total', style: pageStyle),
+          ] else
+            Expanded(
+              child: Center(
+                child:
+                    Text(total == 1 ? '第 1 / 1 页' : '加载中…', style: pageStyle),
+              ),
+            ),
+          IconButton(
+            key: const ValueKey('comic_next_chapter_btn'),
+            tooltip: '下一话',
+            onPressed: adapter.nextChapter == null ? null : onNextChapter,
+            icon: const Icon(Icons.skip_next_rounded, size: 21),
+          ),
+        ],
+      ),
+    );
+
+    final actions = Row(
+      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      mainAxisSize: useSingleRowDock ? MainAxisSize.min : MainAxisSize.max,
+      children: [
+        _BottomActionItem(
+          buttonKey: const ValueKey('comic_bottom_chapters_btn'),
+          compact: useSingleRowDock,
+          icon: Icons.menu_book_outlined,
+          label: '目录',
+          onTap: onOpenChapters,
+        ),
+        _BottomActionItem(
+          buttonKey: const ValueKey('comic_mode_cycle_btn'),
+          compact: useSingleRowDock,
+          icon: Icons.chrome_reader_mode_outlined,
+          label: adapter.readingMode.label,
+          onTap: onCycleReadingMode,
+        ),
+        _BottomActionItem(
+          buttonKey: const ValueKey('comic_bottom_settings_btn'),
+          compact: useSingleRowDock,
+          icon: Icons.tune_rounded,
+          label: '设置',
+          onTap: onOpenSettings,
+        ),
+        if (onOpenSpace != null)
+          _BottomActionItem(
+            buttonKey: const ValueKey('comic_bottom_space_btn'),
+            compact: useSingleRowDock,
+            icon: sync.isSolo ? Icons.group_add_outlined : Icons.people_rounded,
+            label: sync.isSolo ? '一起看' : '共读',
+            onTap: onOpenSpace,
+          ),
+      ],
+    );
+
     final showReturnToLeader = !sync.isSolo &&
         (sync.isDetached ||
             (sync.followMode == ComicFollowMode.freeRead &&
@@ -792,9 +917,8 @@ class ComicReaderBottomBar extends StatelessWidget {
               padding: isCompactHeight
                   ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6)
                   : null,
-              tapTargetSize: isCompactHeight
-                  ? MaterialTapTargetSize.shrinkWrap
-                  : null,
+              tapTargetSize:
+                  isCompactHeight ? MaterialTapTargetSize.shrinkWrap : null,
               side: BorderSide(
                 color: tokens.semanticWarning.withValues(alpha: 0.55),
               ),
@@ -835,8 +959,7 @@ class ComicReaderBottomBar extends StatelessWidget {
 
     final nextChapter = adapter.nextChapter;
     final nearChapterEnd = total > 0 && current >= math.max(0, total - 2);
-    final showNextChapterReady =
-        nextChapter != null &&
+    final showNextChapterReady = nextChapter != null &&
         adapter.isNextChapterPrefetched &&
         nearChapterEnd;
     final canAdvanceNextChapter = sync.isSolo || sync.canControlRoom;
@@ -976,341 +1099,19 @@ class ComicReaderBottomBar extends StatelessWidget {
                       constraints: BoxConstraints(
                         maxWidth: useSingleRowDock ? 720 : 560,
                       ),
-                      child: Container(
+                      child: _ReaderGlass(
                         key: const ValueKey('comic_reader_bottom_bar'),
-                        padding: EdgeInsets.fromLTRB(
-                          10,
-                          useSingleRowDock ? 4 : 6,
-                          10,
-                          useSingleRowDock ? 4 : 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: hudBg,
-                          borderRadius: BorderRadius.circular(24),
-                          border: Border.all(
-                            color: CadenceHudSurface.subtleBorder(colorScheme),
-                          ),
-                          boxShadow: CadenceHudSurface.capsuleShadow(colorScheme),
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: useSingleRowDock ? 4 : 6,
                         ),
                         child: useSingleRowDock
-                            ? SizedBox(
-                                height: 44,
-                                child: Row(
-                                  children: [
-                                    IconButton(
-                                      key: const ValueKey(
-                                        'comic_prev_chapter_btn',
-                                      ),
-                                      tooltip: '上一话',
-                                      constraints: const BoxConstraints(
-                                        minWidth: 40,
-                                        minHeight: 40,
-                                      ),
-                                      onPressed: adapter.previousChapter == null
-                                          ? null
-                                          : onPreviousChapter,
-                                      icon: const Icon(
-                                        Icons.skip_previous_rounded,
-                                        size: 20,
-                                      ),
-                                    ),
-                                    if (total > 1) ...[
-                                      Text(
-                                        isRtlPaged
-                                            ? '$total'
-                                            : '${current + 1}',
-                                        style: CadenceTypography.tabular(
-                                          theme.textTheme.labelSmall ??
-                                              const TextStyle(),
-                                        ),
-                                      ),
-                                      Expanded(
-                                        child: Directionality(
-                                          textDirection: isRtlPaged
-                                              ? TextDirection.rtl
-                                              : TextDirection.ltr,
-                                          child: SliderTheme(
-                                            data: SliderTheme.of(context)
-                                                .copyWith(
-                                              trackHeight: 3.5,
-                                              showValueIndicator:
-                                                  ShowValueIndicator.onDrag,
-                                              thumbShape:
-                                                  const RoundSliderThumbShape(
-                                                enabledThumbRadius: 6,
-                                              ),
-                                            ),
-                                            child: Slider(
-                                              key: const ValueKey(
-                                                'comic_reader_page_slider',
-                                              ),
-                                              min: 0,
-                                              max: (total - 1).toDouble(),
-                                              divisions: total - 1,
-                                              label: '第 ${current + 1} 页',
-                                              value: current
-                                                  .clamp(0, total - 1)
-                                                  .toDouble(),
-                                              onChanged: (v) =>
-                                                  onSeekPage(v.round()),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                      Text(
-                                        isRtlPaged
-                                            ? '${current + 1}'
-                                            : '$total',
-                                        style: CadenceTypography.tabular(
-                                          theme.textTheme.labelSmall ??
-                                              const TextStyle(),
-                                        ),
-                                      ),
-                                    ] else
-                                      Expanded(
-                                        child: Center(
-                                          child: Text(
-                                            total == 1
-                                                ? '第 1 / 1 页'
-                                                : '加载中…',
-                                            style: CadenceTypography.tabular(
-                                              theme.textTheme.labelSmall ??
-                                                  const TextStyle(),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    IconButton(
-                                      key: const ValueKey(
-                                        'comic_next_chapter_btn',
-                                      ),
-                                      tooltip: '下一话',
-                                      constraints: const BoxConstraints(
-                                        minWidth: 40,
-                                        minHeight: 40,
-                                      ),
-                                      onPressed: adapter.nextChapter == null
-                                          ? null
-                                          : onNextChapter,
-                                      icon: const Icon(
-                                        Icons.skip_next_rounded,
-                                        size: 20,
-                                      ),
-                                    ),
-                                    IconButton(
-                                      key: const ValueKey(
-                                        'comic_bottom_chapters_btn',
-                                      ),
-                                      tooltip: '目录',
-                                      constraints: const BoxConstraints(
-                                        minWidth: 40,
-                                        minHeight: 40,
-                                      ),
-                                      onPressed: onOpenChapters,
-                                      icon: const Icon(
-                                        Icons.menu_book_outlined,
-                                        size: 19,
-                                      ),
-                                    ),
-                                    IconButton(
-                                      key: const ValueKey(
-                                        'comic_mode_cycle_btn',
-                                      ),
-                                      tooltip: adapter.readingMode.label,
-                                      constraints: const BoxConstraints(
-                                        minWidth: 40,
-                                        minHeight: 40,
-                                      ),
-                                      onPressed: onCycleReadingMode,
-                                      icon: const Icon(
-                                        Icons.chrome_reader_mode_outlined,
-                                        size: 19,
-                                      ),
-                                    ),
-                                    IconButton(
-                                      key: const ValueKey(
-                                        'comic_bottom_settings_btn',
-                                      ),
-                                      tooltip: '设置',
-                                      constraints: const BoxConstraints(
-                                        minWidth: 40,
-                                        minHeight: 40,
-                                      ),
-                                      onPressed: onOpenSettings,
-                                      icon: const Icon(
-                                        Icons.tune_rounded,
-                                        size: 19,
-                                      ),
-                                    ),
-                                    if (onOpenSpace != null)
-                                      IconButton(
-                                        key: const ValueKey(
-                                          'comic_bottom_space_btn',
-                                        ),
-                                        tooltip: sync.isSolo ? '一起看' : '同看',
-                                        constraints: const BoxConstraints(
-                                          minWidth: 40,
-                                          minHeight: 40,
-                                        ),
-                                        onPressed: onOpenSpace,
-                                        icon: Icon(
-                                          sync.isSolo
-                                              ? Icons.group_add_outlined
-                                              : Icons.people_rounded,
-                                          size: 19,
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              )
+                            ? Row(
+                                children: [Expanded(child: scrubber), actions])
                             : Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            // Mihon capsule row 1: prev chapter + page scrubber + next chapter
-                            SizedBox(
-                              height: 44,
-                              child: Row(
-                                children: [
-                                  IconButton(
-                                    key: const ValueKey('comic_prev_chapter_btn'),
-                                    tooltip: '上一话',
-                                    constraints: const BoxConstraints(
-                                      minWidth: 44,
-                                      minHeight: 44,
-                                    ),
-                                    onPressed: adapter.previousChapter == null
-                                        ? null
-                                        : onPreviousChapter,
-                                    icon: const Icon(
-                                      Icons.skip_previous_rounded,
-                                      size: 21,
-                                    ),
-                                  ),
-                                  if (total > 1) ...[
-                                    Padding(
-                                      padding: const EdgeInsets.only(left: 2),
-                                      child: Text(
-                                        isRtlPaged ? '$total' : '${current + 1}',
-                                        style: CadenceTypography.tabular(
-                                          theme.textTheme.labelSmall ??
-                                              const TextStyle(),
-                                        ),
-                                      ),
-                                    ),
-                                    Expanded(
-                                      child: Directionality(
-                                        textDirection: isRtlPaged
-                                            ? TextDirection.rtl
-                                            : TextDirection.ltr,
-                                        child: SliderTheme(
-                                          data: SliderTheme.of(context).copyWith(
-                                            trackHeight: 3.5,
-                                            showValueIndicator:
-                                                ShowValueIndicator.onDrag,
-                                            thumbShape:
-                                                const RoundSliderThumbShape(
-                                              enabledThumbRadius: 6,
-                                            ),
-                                          ),
-                                          child: Slider(
-                                            key: const ValueKey(
-                                              'comic_reader_page_slider',
-                                            ),
-                                            min: 0,
-                                            max: (total - 1).toDouble(),
-                                            divisions: total - 1,
-                                            label: '第 ${current + 1} 页',
-                                            value: current
-                                                .clamp(0, total - 1)
-                                                .toDouble(),
-                                            onChanged: (v) =>
-                                                onSeekPage(v.round()),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    Padding(
-                                      padding: const EdgeInsets.only(right: 2),
-                                      child: Text(
-                                        isRtlPaged ? '${current + 1}' : '$total',
-                                        style: CadenceTypography.tabular(
-                                          theme.textTheme.labelSmall ??
-                                              const TextStyle(),
-                                        ),
-                                      ),
-                                    ),
-                                  ] else
-                                    Expanded(
-                                      child: Center(
-                                        child: Text(
-                                          total == 1 ? '第 1 / 1 页' : '加载中…',
-                                          style: CadenceTypography.tabular(
-                                            theme.textTheme.labelSmall ??
-                                                const TextStyle(),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  IconButton(
-                                    key: const ValueKey('comic_next_chapter_btn'),
-                                    tooltip: '下一话',
-                                    constraints: const BoxConstraints(
-                                      minWidth: 44,
-                                      minHeight: 44,
-                                    ),
-                                    onPressed: adapter.nextChapter == null
-                                        ? null
-                                        : onNextChapter,
-                                    icon: const Icon(
-                                      Icons.skip_next_rounded,
-                                      size: 21,
-                                    ),
-                                  ),
-                                ],
+                                mainAxisSize: MainAxisSize.min,
+                                children: [scrubber, actions],
                               ),
-                            ),
-                            // Mihon capsule row 2: concise icon actions
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                              children: [
-                                _BottomActionItem(
-                                  buttonKey: const ValueKey(
-                                    'comic_bottom_chapters_btn',
-                                  ),
-                                  icon: Icons.menu_book_outlined,
-                                  label: '目录',
-                                  onTap: onOpenChapters,
-                                ),
-                                _BottomActionItem(
-                                  buttonKey:
-                                      const ValueKey('comic_mode_cycle_btn'),
-                                  icon: Icons.chrome_reader_mode_outlined,
-                                  label: adapter.readingMode.label,
-                                  onTap: onCycleReadingMode,
-                                ),
-                                _BottomActionItem(
-                                  buttonKey: const ValueKey(
-                                    'comic_bottom_settings_btn',
-                                  ),
-                                  icon: Icons.tune_rounded,
-                                  label: '设置',
-                                  onTap: onOpenSettings,
-                                ),
-                                if (onOpenSpace != null)
-                                  _BottomActionItem(
-                                    buttonKey: const ValueKey(
-                                      'comic_bottom_space_btn',
-                                    ),
-                                    icon: sync.isSolo
-                                        ? Icons.group_add_outlined
-                                        : Icons.people_rounded,
-                                    label: sync.isSolo ? '一起看' : '同看',
-                                    onTap: onOpenSpace,
-                                  ),
-                              ],
-                            ),
-                          ],
-                        ),
                       ),
                     ),
                   ),
@@ -1326,12 +1127,14 @@ class ComicReaderBottomBar extends StatelessWidget {
 
 class _BottomActionItem extends StatelessWidget {
   final Key buttonKey;
+  final bool compact;
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
 
   const _BottomActionItem({
     required this.buttonKey,
+    required this.compact,
     required this.icon,
     required this.label,
     required this.onTap,
@@ -1339,6 +1142,15 @@ class _BottomActionItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (compact) {
+      return IconButton(
+        key: buttonKey,
+        tooltip: label,
+        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+        onPressed: onTap,
+        icon: Icon(icon, size: 19),
+      );
+    }
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final enabled = onTap != null;
@@ -1501,8 +1313,9 @@ class _ComicPartyAvatarRailState extends State<ComicPartyAvatarRail> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              for (final entry in grouped.entries.toList()
-                ..sort((a, b) => a.key.compareTo(b.key)))
+              for (final entry
+                  in grouped.entries.toList()
+                    ..sort((a, b) => a.key.compareTo(b.key)))
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 4),
                   child: _buildAvatarNode(
@@ -1529,7 +1342,8 @@ class _ComicPartyAvatarRailState extends State<ComicPartyAvatarRail> {
     final isLeader = group.any((m) => m.deviceId == leaderId);
     final isMe = group.any((m) => m.deviceId == myDeviceId);
     final color = CadenceTypography.memberColorFor(lead.colorHex);
-    final initial = lead.nickname.isNotEmpty ? lead.nickname.substring(0, 1) : '?';
+    final initial =
+        lead.nickname.isNotEmpty ? lead.nickname.substring(0, 1) : '?';
 
     return Tooltip(
       message: '${lead.nickname} · 第 ${lead.pageIndex + 1} 页',
@@ -1608,9 +1422,7 @@ enum _ReaderSettingsTab { reading, display, coRead }
 /// Shared panel content for Desktop non-blocking right drawer (`340dp`) and
 /// Mobile `ModalBottomSheet` (`SafeArea(top: false)` + `cadenceExtraBottomClearance`).
 ///
-/// Features Mihon-style grouped settings tabs (`阅读` · `画面` · `同看`) so
-/// users can tweak reading layout, visual canvas, or co-read controls cleanly
-/// without vertical form overload.
+/// Reading, display, and co-reading controls share a single inspector.
 class ComicReaderDrawerContent extends StatefulWidget {
   final ComicReaderDrawerKind kind;
   final ComicReaderAdapter adapter;
@@ -1650,7 +1462,7 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
       ComicReaderDrawerKind.chapters => '目录选话',
       ComicReaderDrawerKind.settings => '阅读设置',
       ComicReaderDrawerKind.space =>
-        widget.adapter.syncState.isSolo ? '邀请一起看' : '同看空间',
+        widget.adapter.syncState.isSolo ? '邀请一起看' : '共读空间',
       ComicReaderDrawerKind.none => '',
     };
 
@@ -1663,6 +1475,7 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
               ? Border(
                   left: BorderSide(
                     color: CadenceHudSurface.subtleBorder(colorScheme),
+                    width: CadenceTokens.hairlineWidth,
                   ),
                 )
               : null,
@@ -1673,69 +1486,35 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Padding(
-                padding: EdgeInsets.fromLTRB(
-                  18,
-                  widget.isSideDrawer ? 10 : 2,
-                  8,
-                  8,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(title, style: theme.textTheme.titleMedium),
-                    ),
-                    IconButton(
-                      key: const ValueKey('comic_drawer_close_btn'),
-                      tooltip: '关闭',
-                      constraints: const BoxConstraints(
-                        minWidth: 48,
-                        minHeight: 48,
-                      ),
-                      onPressed: widget.onClose,
-                      icon: const Icon(Icons.close_rounded, size: 20),
-                    ),
-                  ],
+              AppleSheetHeader(
+                title: title,
+                showGrabber: !widget.isSideDrawer,
+                trailing: IconButton(
+                  key: const ValueKey('comic_drawer_close_btn'),
+                  tooltip: '关闭',
+                  onPressed: widget.onClose,
+                  icon: const Icon(Icons.cancel_rounded),
+                  color: colorScheme.onSurfaceVariant,
                 ),
               ),
               if (widget.kind == ComicReaderDrawerKind.settings)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                  child: SegmentedButton<_ReaderSettingsTab>(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: AppleSlidingSegmentedControl<_ReaderSettingsTab>(
                     key: const ValueKey('comic_settings_group_tabs'),
-                    showSelectedIcon: false,
-                    style: const ButtonStyle(
-                      visualDensity: VisualDensity.compact,
-                    ),
-                    segments: const [
-                      ButtonSegment(
-                        value: _ReaderSettingsTab.reading,
-                        label: Text(
-                          '阅读',
-                          key: ValueKey('comic_settings_tab_reading'),
-                        ),
-                      ),
-                      ButtonSegment(
-                        value: _ReaderSettingsTab.display,
-                        label: Text(
-                          '画面',
-                          key: ValueKey('comic_settings_tab_display'),
-                        ),
-                      ),
-                      ButtonSegment(
-                        value: _ReaderSettingsTab.coRead,
-                        label: Text(
-                          '同看',
-                          key: ValueKey('comic_settings_tab_coread'),
-                        ),
-                      ),
-                    ],
-                    selected: {_settingsTab},
-                    onSelectionChanged: (sel) =>
-                        setState(() => _settingsTab = sel.first),
+                    expand: true,
+                    groupValue: _settingsTab,
+                    children: const {
+                      _ReaderSettingsTab.reading: Text('阅读',
+                          key: ValueKey('comic_settings_tab_reading')),
+                      _ReaderSettingsTab.display: Text('画面',
+                          key: ValueKey('comic_settings_tab_display')),
+                      _ReaderSettingsTab.coRead: Text('共读',
+                          key: ValueKey('comic_settings_tab_coread')),
+                    },
+                    onValueChanged: (tab) => setState(() => _settingsTab = tab),
                   ),
                 ),
-              const Divider(height: 1),
               Expanded(
                 child: SingleChildScrollView(
                   padding: EdgeInsets.fromLTRB(16, 14, 16, 20 + extraBottom),
@@ -1767,11 +1546,10 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
     final chapters = widget.adapter.comic.chapters;
     final displayTitles = ComicChapterItem.resolveDisplayTitles(chapters);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return AppleGroupedSection(
+      dividerIndent: 12,
       children: [
-        for (var i = 0; i < chapters.length; i++) ...[
-          if (i > 0) const Divider(height: 1, indent: 12, endIndent: 12),
+        for (var i = 0; i < chapters.length; i++)
           Builder(
             builder: (context) {
               final chapter = chapters[i];
@@ -1784,8 +1562,6 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
                 color: isCurrent
                     ? colorScheme.primaryContainer.withValues(alpha: 0.72)
                     : Colors.transparent,
-                borderRadius: BorderRadius.circular(12),
-                clipBehavior: Clip.antiAlias,
                 child: InkWell(
                   onTap: () => widget.onSelectChapter(chapter),
                   child: Padding(
@@ -1836,7 +1612,6 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
               );
             },
           ),
-        ],
       ],
     );
   }
@@ -1850,28 +1625,16 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
       children: [
         Text('阅读方式', style: theme.textTheme.titleSmall),
         const SizedBox(height: 10),
-        SizedBox(
-          width: double.infinity,
-          child: SegmentedButton<ComicReadingMode>(
-            key: const ValueKey('comic_settings_mode_segmented'),
-            showSelectedIcon: false,
-            segments: const [
-              ButtonSegment(
-                value: ComicReadingMode.webtoon,
-                label: Text('条漫'),
-              ),
-              ButtonSegment(
-                value: ComicReadingMode.singlePage,
-                label: Text('单页'),
-              ),
-              ButtonSegment(
-                value: ComicReadingMode.doublePage,
-                label: Text('双页'),
-              ),
-            ],
-            selected: {adapter.readingMode},
-            onSelectionChanged: (sel) => adapter.setReadingMode(sel.first),
-          ),
+        AppleSlidingSegmentedControl<ComicReadingMode>(
+          key: const ValueKey('comic_settings_mode_segmented'),
+          expand: true,
+          groupValue: adapter.readingMode,
+          children: const {
+            ComicReadingMode.webtoon: Text('条漫'),
+            ComicReadingMode.singlePage: Text('单页'),
+            ComicReadingMode.doublePage: Text('双页'),
+          },
+          onValueChanged: adapter.setReadingMode,
         ),
         if (adapter.readingMode == ComicReadingMode.doublePage &&
             !widget.isWideViewport) ...[
@@ -1885,24 +1648,15 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
           const SizedBox(height: 20),
           Text('翻页方向', style: theme.textTheme.titleSmall),
           const SizedBox(height: 10),
-          SizedBox(
-            width: double.infinity,
-            child: SegmentedButton<ComicReadingDirection>(
-              key: const ValueKey('comic_settings_dir_segmented'),
-              showSelectedIcon: false,
-              segments: const [
-                ButtonSegment(
-                  value: ComicReadingDirection.ltr,
-                  label: Text('从左到右'),
-                ),
-                ButtonSegment(
-                  value: ComicReadingDirection.rtl,
-                  label: Text('从右到左'),
-                ),
-              ],
-              selected: {adapter.direction},
-              onSelectionChanged: (sel) => adapter.setDirection(sel.first),
-            ),
+          AppleSlidingSegmentedControl<ComicReadingDirection>(
+            key: const ValueKey('comic_settings_dir_segmented'),
+            expand: true,
+            groupValue: adapter.direction,
+            children: const {
+              ComicReadingDirection.ltr: Text('从左到右'),
+              ComicReadingDirection.rtl: Text('从右到左'),
+            },
+            onValueChanged: adapter.setDirection,
           ),
           if (adapter.readingMode == ComicReadingMode.doublePage) ...[
             const SizedBox(height: 8),
@@ -1919,21 +1673,15 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
         const SizedBox(height: 20),
         Text('预加载与缓存', style: theme.textTheme.titleSmall),
         const SizedBox(height: 10),
-        SizedBox(
-          width: double.infinity,
-          child: SegmentedButton<int>(
-            key: const ValueKey('comic_drawer_preload_ahead_segmented'),
-            showSelectedIcon: false,
-            segments: [
-              for (final count in ComicPreferences.supportedPreloadAheadPages)
-                ButtonSegment<int>(
-                  value: count,
-                  label: Text('$count 页'),
-                ),
-            ],
-            selected: {adapter.preloadAheadPages},
-            onSelectionChanged: (sel) => adapter.setPreloadAheadPages(sel.first),
-          ),
+        AppleSlidingSegmentedControl<int>(
+          key: const ValueKey('comic_drawer_preload_ahead_segmented'),
+          expand: true,
+          groupValue: adapter.preloadAheadPages,
+          children: {
+            for (final count in ComicPreferences.supportedPreloadAheadPages)
+              count: Text('$count 页'),
+          },
+          onValueChanged: adapter.setPreloadAheadPages,
         ),
         const SizedBox(height: 8),
         SwitchListTile(
@@ -2076,22 +1824,15 @@ class _ComicReaderDrawerContentState extends State<ComicReaderDrawerContent> {
           ),
         ),
         const SizedBox(height: 16),
-        SegmentedButton<ComicFollowMode>(
-          showSelectedIcon: false,
-          segments: [
-            ButtonSegment(
-              value: ComicFollowMode.viewportFollow,
-              label: Text(
-                ComicFollowMode.viewportFollow.labelFor(sync.mode),
-              ),
-            ),
-            const ButtonSegment(
-              value: ComicFollowMode.freeRead,
-              label: Text('自由翻页'),
-            ),
-          ],
-          selected: {sync.followMode},
-          onSelectionChanged: (sel) => adapter.requestFollowMode(sel.first),
+        AppleSlidingSegmentedControl<ComicFollowMode>(
+          expand: true,
+          groupValue: sync.followMode,
+          children: {
+            ComicFollowMode.viewportFollow:
+                Text(ComicFollowMode.viewportFollow.labelFor(sync.mode)),
+            ComicFollowMode.freeRead: const Text('自由翻页'),
+          },
+          onValueChanged: adapter.requestFollowMode,
         ),
         if (sync.isParty) ...[
           const SizedBox(height: 18),
@@ -2202,17 +1943,15 @@ class _ComicPromoteFormState extends State<_ComicPromoteForm> {
           ),
         ),
         const SizedBox(height: 12),
-        SegmentedButton<String>(
+        AppleSlidingSegmentedControl<String>(
           key: const ValueKey('comic_promote_control_mode_segmented'),
-          showSelectedIcon: false,
-          style: const ButtonStyle(visualDensity: VisualDensity.compact),
-          segments: const [
-            ButtonSegment(value: 'CO_CONTROL', label: Text('共同操作')),
-            ButtonSegment(value: 'HOST_ONLY', label: Text('主持人模式')),
-          ],
-          selected: {_partyControlMode},
-          onSelectionChanged: (sel) =>
-              setState(() => _partyControlMode = sel.first),
+          expand: true,
+          groupValue: _partyControlMode,
+          children: const {
+            'CO_CONTROL': Text('共同操作'),
+            'HOST_ONLY': Text('主持人模式'),
+          },
+          onValueChanged: (mode) => setState(() => _partyControlMode = mode),
         ),
         const SizedBox(height: 14),
         FilledButton.icon(
@@ -2399,7 +2138,7 @@ class _ComicPartyManageEmbeddedState extends State<_ComicPartyManageEmbedded> {
           ),
         if (sync.canManageRoom) ...[
           const SizedBox(height: 14),
-          const Divider(height: 1),
+          const AppleHairlineDivider(),
           const SizedBox(height: 14),
           Text(
             '房间设置',
@@ -2429,26 +2168,17 @@ class _ComicPartyManageEmbeddedState extends State<_ComicPartyManageEmbedded> {
             ),
           ),
           const SizedBox(height: 10),
-          SegmentedButton<String>(
+          AppleSlidingSegmentedControl<String>(
             key: const ValueKey('party_settings_control_mode_segmented'),
-            showSelectedIcon: false,
-            style: const ButtonStyle(visualDensity: VisualDensity.compact),
-            segments: const [
-              ButtonSegment(
-                value: 'CO_CONTROL',
-                label: Text('共同操作', key: ValueKey('party_settings_mode_co')),
-              ),
-              ButtonSegment(
-                value: 'HOST_ONLY',
-                label: Text(
-                  '主持人模式',
-                  key: ValueKey('party_settings_mode_host'),
-                ),
-              ),
-            ],
-            selected: {_draftControlMode},
-            onSelectionChanged: (sel) =>
-                setState(() => _draftControlMode = sel.first),
+            expand: true,
+            groupValue: _draftControlMode,
+            children: const {
+              'CO_CONTROL':
+                  Text('共同操作', key: ValueKey('party_settings_mode_co')),
+              'HOST_ONLY':
+                  Text('主持人模式', key: ValueKey('party_settings_mode_host')),
+            },
+            onValueChanged: (mode) => setState(() => _draftControlMode = mode),
           ),
           const SizedBox(height: 8),
           SwitchListTile(
@@ -2540,61 +2270,58 @@ class ComicReaderErrorOverlay extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 380),
-          child: Card(
+          child: _ReaderGlass(
             key: const ValueKey('comic_reader_error_overlay'),
-            margin: EdgeInsets.zero,
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 44,
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: colorScheme.errorContainer,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Icon(
-                      icon,
-                      color: colorScheme.onErrorContainer,
-                      size: 22,
-                    ),
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: colorScheme.errorContainer,
+                    borderRadius: BorderRadius.circular(14),
                   ),
-                  const SizedBox(height: 12),
-                  Text(
-                    error.title,
-                    style: theme.textTheme.titleMedium,
-                    textAlign: TextAlign.center,
+                  child: Icon(
+                    icon,
+                    color: colorScheme.onErrorContainer,
+                    size: 22,
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    error.message,
-                    style: theme.textTheme.bodySmall,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 16),
-                  Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: 10,
-                    runSpacing: 8,
-                    children: [
-                      if (error.canRetry)
-                        FilledButton(
-                          key: const ValueKey('comic_reader_retry_btn'),
-                          onPressed: onRetry,
-                          child: const Text('重试加载'),
-                        ),
-                      if (error.canOpenSources && onOpenSources != null)
-                        OutlinedButton(
-                          key: const ValueKey('comic_reader_open_sources_btn'),
-                          onPressed: onOpenSources,
-                          child: const Text('前往扩展'),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  error.title,
+                  style: theme.textTheme.titleMedium,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  error.message,
+                  style: theme.textTheme.bodySmall,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 16),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 10,
+                  runSpacing: 8,
+                  children: [
+                    if (error.canRetry)
+                      FilledButton(
+                        key: const ValueKey('comic_reader_retry_btn'),
+                        onPressed: onRetry,
+                        child: const Text('重试加载'),
+                      ),
+                    if (error.canOpenSources && onOpenSources != null)
+                      OutlinedButton(
+                        key: const ValueKey('comic_reader_open_sources_btn'),
+                        onPressed: onOpenSources,
+                        child: const Text('前往扩展'),
+                      ),
+                  ],
+                ),
+              ],
             ),
           ),
         ),

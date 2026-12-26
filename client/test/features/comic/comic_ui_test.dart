@@ -811,12 +811,9 @@ void main() {
     testWidgets(
         'RED LINE 1: ComicReaderPage preserves persistent reading canvas across Solo -> Duo -> Party -> Solo hot-promote/detach, Light/Dark theme switch, and desktop drawer toggle',
         (tester) async {
-      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.physicalSize = Size.zero;
       tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
+      addTearDown(tester.view.reset);
 
       var initCount = 0;
       var disposeCount = 0;
@@ -850,9 +847,44 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
-      expect(initCount, 1);
-      expect(disposeCount, 0);
+      const top = ValueKey('comic_reader_top_hud');
+      const bottom = ValueKey('comic_reader_bottom_bar');
+      for (final size in const [
+        Size.zero,
+        Size(10, 10),
+        Size(259, 844),
+        Size(844, 119),
+        Size(390, 844),
+        Size(844, 390),
+        Size(768, 1024),
+        Size(1280, 800),
+      ]) {
+        tester.view.physicalSize = size;
+        final navBar = size.width == 390 ? 48.0 : 0.0;
+        tester.view.viewPadding = FakeViewPadding(bottom: navBar);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '$size');
+        expect(initCount, 1);
+        expect(disposeCount, 0);
+        if (size.width < 260 || size.height < 120) {
+          expect(find.byKey(top), findsNothing);
+          expect(find.byKey(bottom), findsNothing);
+          continue;
+        }
+        for (final key in [top, bottom]) {
+          expect(
+            find.descendant(
+              of: find.byKey(key),
+              matching: find.byType(BackdropFilter),
+            ),
+            findsOneWidget,
+          );
+        }
+        expect(
+          tester.getBottomLeft(find.byKey(bottom)).dy,
+          lessThanOrEqualTo(size.height - navBar),
+        );
+      }
 
       // Open desktop non-blocking settings drawer -> canvas stays mounted
       await tester.tap(find.byKey(const ValueKey('comic_reader_settings_btn')));
@@ -1260,7 +1292,7 @@ void main() {
         initialOverlayError: const ComicReaderOverlayError(
           kind: ComicOverlayErrorKind.missingPlugin,
           title: '未找到漫画来源',
-          message: '请先在片源页订阅或导入对应漫画插件后重试',
+          message: '请先在扩展库安装对应漫画扩展后重试',
           canRetry: true,
           canOpenSources: true,
         ),
@@ -1362,7 +1394,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('正序'), findsOneWidget);
 
-      // Open Reader via primary action and test Mihon grouped settings tabs (阅读 · 画面 · 同看)
+      // Open the reader and switch between reading, display and co-reading.
       final adapter = ComicReaderAdapter(comic: comic);
       addTearDown(adapter.dispose);
       await tester.pumpWidget(
@@ -1383,6 +1415,7 @@ void main() {
       expect(find.byKey(const ValueKey('comic_paper_warmSepia')), findsOneWidget);
       expect(find.byKey(const ValueKey('comic_settings_corner_badge_switch')), findsOneWidget);
 
+      expect(find.text('共读'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('comic_settings_tab_coread')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('comic_promote_duo_btn')), findsOneWidget);

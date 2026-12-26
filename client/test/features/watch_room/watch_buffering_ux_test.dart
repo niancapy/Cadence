@@ -413,6 +413,18 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('缓冲中 42%'), findsOneWidget);
+    final indicator = find.byKey(const ValueKey('watch_buffering_indicator'));
+    expect(
+      find.descendant(of: indicator, matching: find.byType(BackdropFilter)),
+      findsOneWidget,
+    );
+    final ring = tester.widget<CircularProgressIndicator>(
+      find.descendant(
+        of: indicator,
+        matching: find.byType(CircularProgressIndicator),
+      ),
+    );
+    expect(ring.value, 0.42);
     expect(
       find.byKey(const ValueKey('watch_buffering_retry_btn')),
       findsNothing,
@@ -602,10 +614,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(resolveCalls, ['0:ep1', '0:ep2']);
     expect(localPlayer.hasPrefetchedNextEpisode, isTrue);
-    expect(
-      find.byKey(const ValueKey('watch_next_episode_ready_pill')),
-      findsOneWidget,
-    );
+    final next = find.byKey(const ValueKey('watch_next_episode_ready_pill'));
+    final dock = find.byKey(const ValueKey('watch_bottom_hud_opacity'));
+    expect(next, findsOneWidget);
+    expect(tester.getBottomLeft(next).dy, lessThan(tester.getTopLeft(dock).dy));
 
     // One-tap handoff consumes prefetched stream with ZERO redundant resolve call.
     await tester.tap(find.byKey(const ValueKey('watch_next_episode_play_btn')));
@@ -687,13 +699,18 @@ void main() {
       ),
     );
 
-    // Warm-up tiny viewports 0x0 and 10x10 first.
-    for (final tiny in const [Size.zero, Size(10, 10)]) {
+    for (final tiny in const [
+      Size.zero,
+      Size(10, 10),
+      Size(259, 844),
+      Size(844, 119),
+    ]) {
       tester.view.physicalSize = tiny;
       tester.view.devicePixelRatio = 1.0;
       await tester.pumpWidget(app);
       await tester.pump();
       expect(tester.takeException(), isNull, reason: 'tiny=$tiny');
+      expect(find.byKey(const ValueKey('watch_top_hud')), findsNothing);
     }
 
     // Trigger buffering + stalled + next-episode prefetched state.

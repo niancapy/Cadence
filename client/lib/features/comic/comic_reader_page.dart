@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
 
 import '../../core/comic/comic_models.dart' show ComicPageLoadPhase;
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../plugins/widgets/plugin_network_image.dart';
@@ -277,10 +278,14 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
+      showDragHandle: false,
       builder: (sheetCtx) {
-        final height = MediaQuery.sizeOf(sheetCtx).height;
+        final size = MediaQuery.sizeOf(sheetCtx);
+        if (size.width < 260 || size.height < 120) {
+          return const SizedBox.shrink();
+        }
         return SizedBox(
-          height: math.min(height * 0.68, 560),
+          height: math.min(size.height * 0.68, 560),
           child: AnimatedBuilder(
             animation: widget.adapter,
             builder: (context, _) => ComicReaderDrawerContent(
@@ -433,26 +438,31 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                           adapter.pages.isNotEmpty)
                         Positioned(
                           right: showDesktopDrawer ? 354 : 14,
-                          bottom:
-                              12 + MediaQuery.viewPaddingOf(themedCtx).bottom,
+                          bottom: 12 +
+                              MediaQuery.viewPaddingOf(themedCtx).bottom,
                           child: IgnorePointer(
-                            child: Container(
-                              key: const ValueKey('comic_corner_page_badge'),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.45),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                '${adapter.currentPageIndex + 1} / ${adapter.pages.length}',
-                                style: CadenceTypography.tabular(
-                                  const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w500,
+                            child: ClipRRect(
+                              key: const ValueKey(
+                                  'comic_corner_page_badge'),
+                              borderRadius: BorderRadius.circular(
+                                  themedCtx.cadence.radiusPill),
+                              child: AppleFrostedBar(
+                                tintColor: CadenceHudSurface.capsuleFill(
+                                    colorScheme),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  child: Text(
+                                    '${adapter.currentPageIndex + 1} / ${adapter.pages.length}',
+                                    style: CadenceTypography.tabular(
+                                      TextStyle(
+                                        color: colorScheme.onSurface,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1092,73 +1102,71 @@ class _ComicPageTileState extends State<_ComicPageTile> {
       _ => '加载中…',
     };
 
-    return DecoratedBox(
-      key: ValueKey('comic_page_loading_${page.index}'),
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (hasDeterminateProgress)
-                SizedBox(
-                  width: 46,
-                  height: 46,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: [
-                      CircularProgressIndicator(
-                        key: ValueKey('comic_page_progress_${page.index}'),
-                        value: progress.clamp(0.0, 1.0),
-                        strokeWidth: 2.8,
-                        backgroundColor: colorScheme.surfaceContainerHighest,
-                      ),
-                      Text(
-                        '$percent%',
-                        style: CadenceTypography.tabular(
-                          (theme.textTheme.labelSmall ?? const TextStyle())
-                              .copyWith(
-                            color: colorScheme.onSurface,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 10.5,
-                          ),
+    return Center(
+      child: Container(
+        key: ValueKey('comic_page_loading_${page.index}'),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(context.cadence.radiusSheet),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (hasDeterminateProgress)
+              SizedBox(
+                width: 46,
+                height: 46,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    CircularProgressIndicator(
+                      key: ValueKey('comic_page_progress_${page.index}'),
+                      value: progress.clamp(0.0, 1.0),
+                      strokeWidth: 2.8,
+                      backgroundColor: colorScheme.surfaceContainerHighest,
+                    ),
+                    Text(
+                      '$percent%',
+                      style: CadenceTypography.tabular(
+                        (theme.textTheme.labelSmall ?? const TextStyle())
+                            .copyWith(
+                          color: colorScheme.onSurface,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 10.5,
                         ),
                       ),
-                    ],
-                  ),
-                )
-              else
-                SizedBox(
-                  width: 28,
-                  height: 28,
-                  child: CircularProgressIndicator(
-                    key: ValueKey('comic_page_progress_${page.index}'),
-                    strokeWidth: 2.2,
-                  ),
+                    ),
+                  ],
                 ),
-              const SizedBox(height: 10),
-              Text(
-                '第 ${page.index + 1} 页',
-                style: CadenceTypography.tabular(
-                  (theme.textTheme.labelMedium ?? const TextStyle()).copyWith(
-                    color: colorScheme.onSurface,
-                    fontWeight: FontWeight.w500,
-                  ),
+              )
+            else
+              SizedBox(
+                width: 28,
+                height: 28,
+                child: CircularProgressIndicator(
+                  key: ValueKey('comic_page_progress_${page.index}'),
+                  strokeWidth: 2.2,
                 ),
               ),
-              const SizedBox(height: 3),
-              Text(
-                statusLabel,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
+            const SizedBox(height: 10),
+            Text(
+              '第 ${page.index + 1} 页',
+              style: CadenceTypography.tabular(
+                (theme.textTheme.labelMedium ?? const TextStyle()).copyWith(
+                  color: colorScheme.onSurface,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
-            ],
-          ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              statusLabel,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1198,47 +1206,46 @@ class _ComicPageTileState extends State<_ComicPageTile> {
     } else if (page.isLoading) {
       pageContent = _buildLoadingPlaceholder(context);
     } else if (page.isFailed) {
-      pageContent = DecoratedBox(
-        key: ValueKey('comic_page_failed_${page.index}'),
-        decoration: BoxDecoration(
-          color: colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.broken_image_outlined,
-                  size: 30,
+      pageContent = Center(
+        child: Container(
+          key: ValueKey('comic_page_failed_${page.index}'),
+          constraints: const BoxConstraints(maxWidth: 320),
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: colorScheme.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(context.cadence.radiusSheet),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.broken_image_outlined,
+                size: 30,
+                color: colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '第 ${page.index + 1} 页加载失败',
+                style: theme.textTheme.titleSmall,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                page.effectiveErrorMessage ?? '该页图源暂时受限，可尝试重试或切换线路',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(
                   color: colorScheme.onSurfaceVariant,
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  '第 ${page.index + 1} 页加载失败',
-                  style: theme.textTheme.titleSmall,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  page.effectiveErrorMessage ?? '该页图源暂时受限，可尝试重试或切换线路',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                FilledButton.tonalIcon(
-                  key: ValueKey('comic_page_retry_btn_${page.index}'),
-                  onPressed: () => adapter.retrySinglePage(page.index),
-                  icon: const Icon(Icons.refresh_rounded, size: 16),
-                  label: const Text('重试'),
-                ),
-              ],
-            ),
+              ),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                key: ValueKey('comic_page_retry_btn_${page.index}'),
+                onPressed: () => adapter.retrySinglePage(page.index),
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('重试'),
+              ),
+            ],
           ),
         ),
       );

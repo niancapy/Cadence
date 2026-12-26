@@ -5,6 +5,7 @@ import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
+import 'package:cadence_client/theme/apple_hig_widgets.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
 import 'package:flutter/gestures.dart';
@@ -1248,7 +1249,7 @@ void main() {
           matching: find.byType(Card),
         ),
       );
-      expect(darkGuideCard.color, const Color(0xFF252A35));
+      expect(darkGuideCard.color, const Color(0xFF3A3A3C));
       expect(initCount, 1);
       expect(disposeCount, 0);
     });
@@ -1340,6 +1341,16 @@ void main() {
         );
       }
 
+      for (final key in ['watch_top_hud', 'watch_bottom_hud_opacity']) {
+        expect(
+          find.descendant(
+            of: find.byKey(ValueKey(key)),
+            matching: find.byType(BackdropFilter),
+          ),
+          findsOneWidget,
+        );
+      }
+
       // Open Episode bottom drawer on portrait 390x844
       await tester.tap(find.byKey(const ValueKey('watch_episodes_btn')));
       await tester.pumpAndSettle();
@@ -1348,6 +1359,9 @@ void main() {
         find.byKey(const ValueKey('watch_episode_selector_panel')),
         findsOneWidget,
       );
+      final header = find.byType(AppleSheetHeader);
+      expect(header, findsOneWidget);
+      expect(tester.widget<AppleSheetHeader>(header).showGrabber, isTrue);
 
       // Rotate live to mobile landscape (844x390) with notch/home-indicator insets
       tester.view.physicalSize = const Size(844, 390);
@@ -1359,6 +1373,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
+      expect(tester.widget<AppleSheetHeader>(header).showGrabber, isFalse);
       // Red Line 1: rotation NEVER rebuilds the underlying Video surface
       expect(initCount, 1);
       expect(disposeCount, 0);

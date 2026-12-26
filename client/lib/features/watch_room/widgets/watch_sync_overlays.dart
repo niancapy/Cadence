@@ -1,12 +1,48 @@
 import '../../../core/protocol/ws_models.dart';
 import '../../../core/sync/sync_session_controller.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../plugins/plugin_hub_controller.dart';
 
-/// Z3 + Z4 synchronization overlays for `WatchPage`.
-/// Translucent video pills stay white-on-dark for legibility over video frames;
-/// Cards & Dialogs adapt cleanly to Light and Dark Material 3 surfaces.
+/// Clip the blur to each visible HUD surface, never the video canvas.
+class _CinemaGlass extends StatelessWidget {
+  const _CinemaGlass({
+    super.key,
+    this.padding = EdgeInsets.zero,
+    this.radius,
+    this.borderColor,
+    this.tint,
+    required this.child,
+  });
+
+  final EdgeInsets padding;
+  final double? radius;
+  final Color? borderColor;
+  final Color? tint;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.cadence;
+    return Material(
+      color: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(radius ?? tokens.radiusPill),
+        side: BorderSide(
+          color: borderColor ?? tokens.videoHudBorder,
+          width: CadenceTokens.hairlineWidth,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: AppleFrostedBar(
+        tintColor: tint ?? tokens.overlayHud,
+        child: Padding(padding: padding, child: child),
+      ),
+    );
+  }
+}
+
 class PartyBarrierHud extends StatelessWidget {
   final BarrierProgress? progress;
   final List<RoomMemberPresence> members;
@@ -23,7 +59,7 @@ class PartyBarrierHud extends StatelessWidget {
     required this.onForceStart,
   });
 
-  static const Color _hudPartyAccent = Color(0xFF9ACBE0);
+  static const Color _hudPartyAccent = Color(0xFFBDBBFF);
 
   @override
   Widget build(BuildContext context) {
@@ -49,107 +85,105 @@ class PartyBarrierHud extends StatelessWidget {
     final ratio = target > 0 ? (ready / target).clamp(0.08, 1.0) : 0.25;
     final safeCountdown = countdownSeconds.clamp(0, 10);
 
-    return Container(
-      key: const ValueKey('watch_party_barrier_hud'),
+    return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 660),
-      decoration: BoxDecoration(
-        color: tokens.overlayHudStrong,
-        borderRadius: BorderRadius.circular(tokens.radiusControl),
-        border: Border.all(color: _hudPartyAccent.withValues(alpha: 0.42)),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            child: Wrap(
-              spacing: 10,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        valueColor:
-                            AlwaysStoppedAnimation<Color>(_hudPartyAccent),
+      child: _CinemaGlass(
+        key: const ValueKey('watch_party_barrier_hud'),
+        radius: tokens.radiusCard,
+        borderColor: _hudPartyAccent.withValues(alpha: 0.45),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          valueColor:
+                              AlwaysStoppedAnimation<Color>(_hudPartyAccent),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '等待就绪 ($ready/$target)',
+                        style: CadenceTypography.tabular(
+                          CadenceTypography.bodyCompact(
+                            tokens,
+                            color: _hudPartyAccent,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    waitingSummary,
+                    style: CadenceTypography.labelCaption(
+                      tokens,
+                      color: tokens.videoHudForeground,
+                    ),
+                  ),
+                  if (exempted.isNotEmpty)
+                    Text(
+                      '（${exempted.take(2).join('、')}已切后台免等）',
+                      style: CadenceTypography.labelMicro(
+                        tokens,
+                        color: tokens.videoHudSecondary,
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '等待就绪 ($ready/$target)',
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white12,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      '${safeCountdown.toString().padLeft(2, '0')}s',
                       style: CadenceTypography.tabular(
-                        CadenceTypography.bodyCompact(
+                        CadenceTypography.labelMicro(
                           tokens,
-                          color: _hudPartyAccent,
+                          color: tokens.videoHudForeground,
                         ),
                       ),
                     ),
-                  ],
-                ),
-                Text(
-                  waitingSummary,
-                  style: CadenceTypography.labelCaption(
-                    tokens,
-                    color: tokens.videoHudForeground,
                   ),
-                ),
-                if (exempted.isNotEmpty)
-                  Text(
-                    '（${exempted.take(2).join('、')}已切后台免等）',
-                    style: CadenceTypography.labelMicro(
-                      tokens,
-                      color: tokens.videoHudSecondary,
-                    ),
-                  ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white12,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    '${safeCountdown.toString().padLeft(2, '0')}s',
-                    style: CadenceTypography.tabular(
-                      CadenceTypography.labelMicro(
-                        tokens,
-                        color: tokens.videoHudForeground,
+                  if (canForceStart)
+                    FilledButton(
+                      key: const ValueKey('watch_barrier_force_start_btn'),
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        minimumSize: const Size(0, 30),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
+                      onPressed: onForceStart,
+                      child: const Text('先开播'),
                     ),
-                  ),
-                ),
-                if (canForceStart)
-                  FilledButton(
-                    key: const ValueKey('watch_barrier_force_start_btn'),
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
-                      ),
-                      minimumSize: const Size(0, 30),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    onPressed: onForceStart,
-                    child: const Text('先开播'),
-                  ),
-              ],
+                ],
+              ),
             ),
-          ),
-          LinearProgressIndicator(
-            value: ratio,
-            minHeight: 2,
-            backgroundColor: Colors.white12,
-            valueColor: const AlwaysStoppedAnimation<Color>(_hudPartyAccent),
-          ),
-        ],
+            LinearProgressIndicator(
+              value: ratio,
+              minHeight: 2,
+              backgroundColor: Colors.white12,
+              valueColor: const AlwaysStoppedAnimation<Color>(_hudPartyAccent),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -170,13 +204,9 @@ class DetachedCatchUpPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = context.cadence;
     final lagStr = CadenceTypography.formatDuration(detachedDuration);
-    const pillBg = Color(0xFFFFB74D);
-    const pillFg = Color(0xFF1A1200);
-
-    return Material(
+    return _CinemaGlass(
       key: const ValueKey('watch_detached_catchup_pill'),
-      color: pillBg,
-      borderRadius: BorderRadius.circular(tokens.radiusPill),
+      borderColor: tokens.semanticWarning,
       child: InkWell(
         onTap: onResync,
         borderRadius: BorderRadius.circular(tokens.radiusPill),
@@ -185,7 +215,7 @@ class DetachedCatchUpPill extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.bolt_rounded, size: 17, color: pillFg),
+              Icon(Icons.bolt_rounded, size: 17, color: tokens.semanticWarning),
               const SizedBox(width: 6),
               Flexible(
                 child: Text(
@@ -193,7 +223,7 @@ class DetachedCatchUpPill extends StatelessWidget {
                   style: CadenceTypography.tabular(
                     CadenceTypography.bodyCompact(
                       tokens,
-                      color: pillFg,
+                      color: tokens.videoHudForeground,
                     ).copyWith(fontWeight: FontWeight.w600),
                   ),
                   maxLines: 1,
@@ -239,7 +269,7 @@ class FloatingBubbleOverlay extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: visible.map((item) {
             final color = mode == SessionMode.duoPrivate
-                ? const Color(0xFFEBA8B7)
+                ? const Color(0xFFFF9FB3)
                 : CadenceTypography.memberColorFor(item.colorHex);
             return Container(
               margin: const EdgeInsets.only(bottom: 8),
@@ -306,7 +336,7 @@ class DuoPokeRippleOverlay extends StatelessWidget {
     required this.toastText,
   });
 
-  static const Color _pokePrimary = Color(0xFFEBA8B7);
+  static const Color _pokePrimary = Color(0xFFFF9FB3);
   static const Color _pokeOuter = Color(0xFFFFD8E4);
 
   @override
@@ -462,7 +492,7 @@ class PartyMembersDialog extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       for (int index = 0; index < members.length; index++) ...[
-                        if (index > 0) const Divider(height: 1),
+                        if (index > 0) const AppleHairlineDivider(),
                         Builder(
                           builder: (context) {
                             final m = members[index];
@@ -471,11 +501,11 @@ class PartyMembersDialog extends StatelessWidget {
                             final fg = color.computeLuminance() > 0.45
                                 ? Colors.black87
                                 : Colors.white;
-                            final isHost =
-                                m.deviceId == session.ownerId ||
-                                    m.role == 'HOST';
-                            final isPresenter = session.presenterId.isNotEmpty &&
-                                m.deviceId == session.presenterId;
+                            final isHost = m.deviceId == session.ownerId ||
+                                m.role == 'HOST';
+                            final isPresenter =
+                                session.presenterId.isNotEmpty &&
+                                    m.deviceId == session.presenterId;
                             final isTimekeeper =
                                 m.deviceId == session.timekeeperId;
                             return ListTile(
@@ -520,8 +550,7 @@ class PartyMembersDialog extends StatelessWidget {
                                       label: '时间基准',
                                       background:
                                           colorScheme.surfaceContainerHigh,
-                                      foreground:
-                                          colorScheme.onSurfaceVariant,
+                                      foreground: colorScheme.onSurfaceVariant,
                                     ),
                                 ],
                               ),
@@ -604,19 +633,13 @@ class CinemaGestureIndicator extends StatelessWidget {
     final tokens = context.cadence;
     final hasProgress = progress != null;
     return IgnorePointer(
-      child: Container(
+      child: _CinemaGlass(
         key: const ValueKey('watch_gesture_indicator'),
         padding: EdgeInsets.symmetric(
           horizontal: 16,
           vertical: hasProgress ? 11 : 10,
         ),
-        decoration: BoxDecoration(
-          color: tokens.overlayHudStrong,
-          borderRadius: BorderRadius.circular(
-            hasProgress ? tokens.radiusControl : tokens.radiusPill,
-          ),
-          border: Border.all(color: tokens.videoHudBorder),
-        ),
+        radius: hasProgress ? tokens.radiusCard : tokens.radiusPill,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -673,14 +696,9 @@ class LongPressSpeedPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final tokens = context.cadence;
     return IgnorePointer(
-      child: Container(
+      child: _CinemaGlass(
         key: const ValueKey('watch_long_press_speed_pill'),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-        decoration: BoxDecoration(
-          color: tokens.overlayHudStrong,
-          borderRadius: BorderRadius.circular(tokens.radiusPill),
-          border: Border.all(color: tokens.videoHudBorder),
-        ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -744,9 +762,8 @@ class WatchScreenLockOverlay extends StatelessWidget {
                     width: 40,
                     height: 40,
                     decoration: BoxDecoration(
-                      color: locked
-                          ? tokens.overlayHudStrong
-                          : tokens.overlayHud,
+                      color:
+                          locked ? tokens.overlayHudStrong : tokens.overlayHud,
                       shape: BoxShape.circle,
                       border: Border.all(color: tokens.videoHudBorder),
                     ),
@@ -790,61 +807,59 @@ class HorizontalDragSeekPreview extends StatelessWidget {
         : 0.0;
 
     return IgnorePointer(
-      child: Container(
-        key: const ValueKey('watch_drag_seek_preview'),
+      child: SizedBox(
         width: 236,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-          color: tokens.overlayHudStrong,
-          borderRadius: BorderRadius.circular(tokens.radiusControl),
-          border: Border.all(color: tokens.videoHudBorder),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(
-                  deltaSeconds >= 0
-                      ? Icons.fast_forward_rounded
-                      : Icons.fast_rewind_rounded,
-                  size: 18,
-                  color: tokens.videoHudForeground,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  '$sign${CadenceTypography.formatDuration(absDelta)}',
-                  style: CadenceTypography.tabular(
-                    CadenceTypography.bodyCompact(
-                      tokens,
-                      color: tokens.videoHudForeground,
+        child: _CinemaGlass(
+          key: const ValueKey('watch_drag_seek_preview'),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          radius: tokens.radiusCard,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    deltaSeconds >= 0
+                        ? Icons.fast_forward_rounded
+                        : Icons.fast_rewind_rounded,
+                    size: 18,
+                    color: tokens.videoHudForeground,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '$sign${CadenceTypography.formatDuration(absDelta)}',
+                    style: CadenceTypography.tabular(
+                      CadenceTypography.bodyCompact(
+                        tokens,
+                        color: tokens.videoHudForeground,
+                      ),
                     ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              '${CadenceTypography.formatDuration(targetPosition)} / ${CadenceTypography.formatDuration(totalDuration)}',
-              style: CadenceTypography.tabular(
-                CadenceTypography.labelCaption(
-                  tokens,
-                  color: tokens.videoHudSecondary,
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '${CadenceTypography.formatDuration(targetPosition)} / ${CadenceTypography.formatDuration(totalDuration)}',
+                style: CadenceTypography.tabular(
+                  CadenceTypography.labelCaption(
+                    tokens,
+                    color: tokens.videoHudSecondary,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(tokens.radiusPill),
-              child: LinearProgressIndicator(
-                value: ratio,
-                minHeight: 3,
-                backgroundColor: Colors.white24,
-                valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(tokens.radiusPill),
+                child: LinearProgressIndicator(
+                  value: ratio,
+                  minHeight: 3,
+                  backgroundColor: Colors.white24,
+                  valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -860,37 +875,36 @@ class ReconnectStatusPill extends StatelessWidget {
     required this.message,
   });
 
-  static const Color _hudWarning = Color(0xFFFFC145);
-
   @override
   Widget build(BuildContext context) {
     final tokens = context.cadence;
+    final warning = tokens.semanticWarning;
     return IgnorePointer(
-      child: Container(
+      child: _CinemaGlass(
         key: const ValueKey('watch_reconnect_pill'),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: tokens.overlayHudStrong,
-          borderRadius: BorderRadius.circular(tokens.radiusPill),
-          border: Border.all(color: _hudWarning.withValues(alpha: 0.55)),
-        ),
+        borderColor: warning.withValues(alpha: 0.55),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const SizedBox(
+            SizedBox(
               width: 12,
               height: 12,
               child: CircularProgressIndicator(
                 strokeWidth: 1.8,
-                color: _hudWarning,
+                color: warning,
               ),
             ),
             const SizedBox(width: 7),
-            Text(
-              message,
-              style: CadenceTypography.labelCaption(
-                tokens,
-                color: _hudWarning,
+            Flexible(
+              child: Text(
+                message,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: CadenceTypography.labelCaption(
+                  tokens,
+                  color: warning,
+                ),
               ),
             ),
           ],
@@ -917,8 +931,6 @@ class VideoBufferingIndicator extends StatelessWidget {
     this.onRetry,
   });
 
-  static const Color _stalledAccent = Color(0xFFFFC145);
-
   @override
   Widget build(BuildContext context) {
     final tokens = context.cadence;
@@ -933,41 +945,27 @@ class VideoBufferingIndicator extends StatelessWidget {
             : (showPercent ? '缓冲中 $pct%' : '缓冲中…');
     final interactive = isStalled && onRetry != null;
 
-    final pill = Container(
+    final pill = _CinemaGlass(
       key: const ValueKey('watch_buffering_indicator'),
       padding: EdgeInsets.fromLTRB(
         14,
-        interactive ? 6 : 8,
-        interactive ? 8 : 14,
-        interactive ? 6 : 8,
+        interactive ? 4 : 9,
+        interactive ? 6 : 14,
+        interactive ? 4 : 9,
       ),
-      decoration: BoxDecoration(
-        color: tokens.overlayHudStrong,
-        borderRadius: BorderRadius.circular(tokens.radiusPill),
-        border: Border.all(
-          color: isStalled
-              ? _stalledAccent.withValues(alpha: 0.55)
-              : tokens.videoHudBorder,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.28),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
+      borderColor: isStalled ? tokens.semanticWarning : null,
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SizedBox(
-            width: 14,
-            height: 14,
+          SizedBox.square(
+            dimension: 16,
             child: CircularProgressIndicator(
+              value: showPercent && !retrying ? pct / 100 : null,
               strokeWidth: 2,
-              valueColor: AlwaysStoppedAnimation<Color>(
-                isStalled ? _stalledAccent : tokens.videoHudForeground,
-              ),
+              backgroundColor: Colors.white24,
+              color: isStalled
+                  ? tokens.semanticWarning
+                  : tokens.videoHudForeground,
             ),
           ),
           const SizedBox(width: 8),
@@ -998,7 +996,7 @@ class VideoBufferingIndicator extends StatelessWidget {
                   horizontal: 10,
                   vertical: 4,
                 ),
-                minimumSize: const Size(0, 30),
+                minimumSize: const Size(0, 36),
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
               icon: const Icon(Icons.refresh_rounded, size: 15),
@@ -1033,18 +1031,14 @@ class WatchNextEpisodeReadyPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = context.cadence;
-    final label =
-        episodeTitle.trim().isEmpty ? '下一集已就绪' : '下一集已就绪 · ${episodeTitle.trim()}';
+    final label = episodeTitle.trim().isEmpty
+        ? '下一集已就绪'
+        : '下一集已就绪 · ${episodeTitle.trim()}';
 
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 300),
-      child: Material(
+      child: _CinemaGlass(
         key: const ValueKey('watch_next_episode_ready_pill'),
-        color: tokens.overlayHudStrong,
-        shape: StadiumBorder(
-          side: BorderSide(color: tokens.videoHudBorder),
-        ),
-        clipBehavior: Clip.antiAlias,
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1131,87 +1125,82 @@ class PluginAlignLoadingOverlay extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 400),
-            child: Card(
+            child: _CinemaGlass(
               key: const ValueKey('watch_plugin_align_overlay'),
-              elevation: 4,
-              color: tokens.surfaceElevated,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(tokens.radiusSheet),
-                side: BorderSide(color: colorScheme.outlineVariant),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: colorScheme.primary,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            state.isMissingPluginAlignment
-                                ? '正在准备所需扩展'
-                                : '正在解析播放地址',
-                            style: theme.textTheme.titleMedium,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      state.message ?? '请稍候…',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                    const SizedBox(height: 16),
-                    for (int i = 0; i < _steps.length; i++)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Row(
-                          children: [
-                            Icon(
-                              i < activeStep
-                                  ? Icons.check_circle_rounded
-                                  : i == activeStep
-                                      ? Icons.radio_button_checked_rounded
-                                      : Icons.radio_button_unchecked_rounded,
-                              size: 16,
-                              color: i < activeStep
-                                  ? tokens.semanticSuccess
-                                  : i == activeStep
-                                      ? colorScheme.primary
-                                      : colorScheme.outline,
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              _steps[i],
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: i <= activeStep
-                                    ? colorScheme.onSurface
-                                    : colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
+              radius: tokens.radiusSheet,
+              borderColor: CadenceHudSurface.subtleBorder(colorScheme),
+              tint: CadenceHudSurface.capsuleFill(colorScheme),
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: colorScheme.primary,
                         ),
                       ),
-                    const SizedBox(height: 8),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        onPressed: onCancel,
-                        child: Text(isSolo ? '取消' : '退出房间'),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          state.isMissingPluginAlignment
+                              ? '正在准备所需扩展'
+                              : '正在解析播放地址',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    state.message ?? '请稍候…',
+                    style: theme.textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 16),
+                  for (int i = 0; i < _steps.length; i++)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        children: [
+                          Icon(
+                            i < activeStep
+                                ? Icons.check_circle_rounded
+                                : i == activeStep
+                                    ? Icons.radio_button_checked_rounded
+                                    : Icons.radio_button_unchecked_rounded,
+                            size: 16,
+                            color: i < activeStep
+                                ? tokens.semanticSuccess
+                                : i == activeStep
+                                    ? colorScheme.primary
+                                    : colorScheme.outline,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            _steps[i],
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: i <= activeStep
+                                  ? colorScheme.onSurface
+                                  : colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ],
-                ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: onCancel,
+                      child: Text(isSolo ? '取消' : '退出房间'),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -1247,57 +1236,52 @@ class MediaResolveErrorOverlay extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 400),
-            child: Card(
+            child: _CinemaGlass(
               key: const ValueKey('watch_media_error_overlay'),
-              elevation: 4,
-              color: tokens.surfaceElevated,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(tokens.radiusSheet),
-                side: BorderSide(color: colorScheme.outlineVariant),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.error_outline_rounded,
-                          size: 20,
-                          color: colorScheme.error,
+              radius: tokens.radiusSheet,
+              borderColor: CadenceHudSurface.subtleBorder(colorScheme),
+              tint: CadenceHudSurface.capsuleFill(colorScheme),
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.error_outline_rounded,
+                        size: 20,
+                        color: colorScheme.error,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '媒体解析失败',
+                          style: theme.textTheme.titleMedium,
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            '媒体解析失败',
-                            style: theme.textTheme.titleMedium,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Text(message, style: theme.textTheme.bodyMedium),
-                    const SizedBox(height: 20),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        OutlinedButton(
-                          onPressed: onFallback,
-                          child: Text(isSolo ? '返回' : '退出房间'),
-                        ),
-                        const SizedBox(width: 10),
-                        FilledButton.icon(
-                          key: const ValueKey('watch_media_retry_btn'),
-                          onPressed: onRetry,
-                          icon: const Icon(Icons.refresh_rounded, size: 17),
-                          label: const Text('重试'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(message, style: theme.textTheme.bodyMedium),
+                  const SizedBox(height: 20),
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 10,
+                    children: [
+                      OutlinedButton(
+                        onPressed: onFallback,
+                        child: Text(isSolo ? '返回' : '退出房间'),
+                      ),
+                      FilledButton.icon(
+                        key: const ValueKey('watch_media_retry_btn'),
+                        onPressed: onRetry,
+                        icon: const Icon(Icons.refresh_rounded, size: 17),
+                        label: const Text('重试'),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ),
           ),
