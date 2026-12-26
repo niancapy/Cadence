@@ -85,8 +85,12 @@ class LocalPlayerController extends ChangeNotifier {
   void Function(SharedMediaDescriptor media)? onStreamRevoked;
   void Function(int positionMs)? onUserSeek;
   void Function(double speed)? onUserSpeedChange;
-  void Function(SharedMediaDescriptor descriptor, bool isAdult)?
-      onSoloMediaOpened;
+  void Function(
+    SharedMediaDescriptor descriptor,
+    bool isAdult, {
+    SharedMediaDescriptor? previousMedia,
+    bool previousIsAdult,
+  })? onSoloMediaOpened;
 
   StreamSubscription? _playingSub;
   StreamSubscription<PlayerLog>? _gpuErrors;
@@ -94,6 +98,7 @@ class LocalPlayerController extends ChangeNotifier {
   Duration? Function()? _outputSeek;
   Timer? _historySaveTimer;
   Future<void>? _historyPersistQueue;
+  ({SharedMediaDescriptor media, bool isAdult})? _pendingPreviousSolo;
   final Set<String> _confirmedAdultTitleKeys = <String>{};
 
   static String _titleKey(SharedMediaDescriptor media) =>
@@ -310,6 +315,7 @@ class LocalPlayerController extends ChangeNotifier {
     _currentAuthorization = null;
     _currentRepository = null;
     _currentMediaAdult = false;
+    _pendingPreviousSolo = null;
     currentMedia = null;
     _unloaded = true;
     _cooldown?.cancel();
@@ -565,6 +571,23 @@ class LocalPlayerController extends ChangeNotifier {
       await _persistLocalProgress();
       if (_historyPersistQueue != null) await _historyPersistQueue;
       if (id != _openId) return;
+      final previousSolo = (solo && !retry)
+          ? (currentMedia != null && !_unloaded
+              ? (
+                  media: currentMedia!.copyWith(
+                    startPositionMs: currentPositionMs,
+                  ),
+                  isAdult: _isMediaAdult(
+                    currentMedia!,
+                    repository: _currentRepository,
+                    forceAdult: _currentMediaAdult,
+                  ),
+                )
+              : _pendingPreviousSolo)
+          : null;
+      if (previousSolo != null) {
+        _pendingPreviousSolo = previousSolo;
+      }
       final wasAdultSameTitle =
           _currentMediaAdult && currentMedia?.sameTitle(descriptor) == true;
       if (solo && !retry) {
@@ -706,7 +729,13 @@ class LocalPlayerController extends ChangeNotifier {
       }
       if (solo && id == _openId) {
         if (!retry) {
-          onSoloMediaOpened?.call(descriptor, _currentMediaAdult);
+          _pendingPreviousSolo = null;
+          onSoloMediaOpened?.call(
+            descriptor,
+            _currentMediaAdult,
+            previousMedia: previousSolo?.media,
+            previousIsAdult: previousSolo?.isAdult ?? false,
+          );
         }
         await _persistLocalProgress(
             positionMs: repository == null ? null : descriptor.startPositionMs);

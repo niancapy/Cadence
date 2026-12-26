@@ -58,28 +58,54 @@ class RecentActivityStore {
     }
   }
 
+  /// Reconciles the current [SharedPreferences] snapshot with any unconfirmed
+  /// pending writes on this same [prefs] instance so a same-instance
+  /// `prefs.reload()` can never revert unpersisted activity updates.
+  Map<String, _ActivityRecord> _reconcileMap(SharedPreferences prefs) {
+    final map = _decodeAll(prefs.getString(_prefsKey));
+    final dirtyState = _dirtyByPrefs[prefs];
+    if (dirtyState == null) return map;
+    for (final entry in dirtyState.pendingOverrides.entries) {
+      final existing = map[entry.key];
+      if (existing == null || entry.value.ts >= existing.ts) {
+        map[entry.key] = entry.value;
+      }
+    }
+    return map;
+  }
+
   Future<void> _writeAll(
     SharedPreferences prefs,
-    Map<String, _ActivityRecord> map,
-  ) async {
+    Map<String, _ActivityRecord> map, {
+    Map<String, _ActivityRecord> mutatedOverrides = const {},
+  }) async {
+    final existingDirty = _dirtyByPrefs[prefs];
+    final mergedOverrides = <String, _ActivityRecord>{
+      ...?existingDirty?.pendingOverrides,
+      ...mutatedOverrides,
+    };
+    final rev = (existingDirty?.revision ?? 0) + 1;
+    _dirtyByPrefs[prefs] = _ActivityPersistDirtyState(
+      revision: rev,
+      pendingOverrides: mergedOverrides,
+    );
+
     final payload = {
       for (final e in map.entries)
         e.key: {'ts': e.value.ts, 'sig': e.value.sig},
     };
-    await _writeRaw(prefs, jsonEncode(payload));
-  }
-
-  Future<void> _writeRaw(SharedPreferences prefs, String encoded) async {
+    final encoded = jsonEncode(payload);
     try {
       final ok = await prefs.setString(_prefsKey, encoded);
       if (ok) {
-        _dirtyByPrefs[prefs] = null;
+        final current = _dirtyByPrefs[prefs];
+        if (current != null && current.revision == rev) {
+          _dirtyByPrefs[prefs] = null;
+        }
       } else {
-        _dirtyByPrefs[prefs] = _ActivityPersistDirtyState(encoded);
         debugPrint('Cadence: failed to persist $_prefsKey (returned false)');
       }
     } on Object catch (error) {
-      _dirtyByPrefs[prefs] = _ActivityPersistDirtyState(encoded);
       debugPrint(
         'Cadence: failed to persist $_prefsKey (${error.runtimeType})',
       );
@@ -87,16 +113,17 @@ class RecentActivityStore {
   }
 
   /// Retries persisting any previously failed activity map write so the real
-  /// storage backend reconciles with the in-memory [SharedPreferences] cache.
+  /// storage backend reconciles with unconfirmed updates even after reload().
   Future<void> flushPendingPersist() async {
     final prefs = await SharedPreferences.getInstance();
     final dirtyState = _dirtyByPrefs[prefs];
     if (dirtyState == null) return;
-    final currentRaw = prefs.getString(_prefsKey);
-    final payload = (currentRaw != null && currentRaw.isNotEmpty)
-        ? currentRaw
-        : dirtyState.pendingPayload;
-    await _writeRaw(prefs, payload);
+    final reconciled = _reconcileMap(prefs);
+    await _writeAll(
+      prefs,
+      reconciled,
+      mutatedOverrides: dirtyState.pendingOverrides,
+    );
   }
 
   static int _nextMonotonicTs(
@@ -119,10 +146,11 @@ class RecentActivityStore {
     int? minTimestampMs,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final map = _decodeAll(prefs.getString(_prefsKey));
+    final map = _reconcileMap(prefs);
     final ts = _nextMonotonicTs(map, floor: minTimestampMs ?? 0);
-    map[key] = _ActivityRecord(ts: ts, sig: signature);
-    await _writeAll(prefs, map);
+    final updated = _ActivityRecord(ts: ts, sig: signature);
+    map[key] = updated;
+    await _writeAll(prefs, map, mutatedOverrides: {key: updated});
     return ts;
   }
 
@@ -139,7 +167,7 @@ class RecentActivityStore {
     int fallbackTimestampMs = 0,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final map = _decodeAll(prefs.getString(_prefsKey));
+    final map = _reconcileMap(prefs);
     final existing = map[key];
     if (existing != null && existing.sig == signature && existing.ts > 0) {
       if (_dirtyByPrefs[prefs] != null) {
@@ -150,8 +178,9 @@ class RecentActivityStore {
     final ts = (existing == null && fallbackTimestampMs > 0)
         ? fallbackTimestampMs
         : _nextMonotonicTs(map);
-    map[key] = _ActivityRecord(ts: ts, sig: signature);
-    await _writeAll(prefs, map);
+    final updated = _ActivityRecord(ts: ts, sig: signature);
+    map[key] = updated;
+    await _writeAll(prefs, map, mutatedOverrides: {key: updated});
     return ts;
   }
 
@@ -166,8 +195,8 @@ class RecentActivityStore {
       return const {};
     }
     final prefs = await SharedPreferences.getInstance();
-    final map = _decodeAll(prefs.getString(_prefsKey));
-    var dirty = false;
+    final map = _reconcileMap(prefs);
+    final mutated = <String, _ActivityRecord>{};
     for (var i = mostRecentFirst.length - 1; i >= 0; i--) {
       final item = mostRecentFirst[i];
       final existing = map[item.key];
@@ -177,11 +206,12 @@ class RecentActivityStore {
         continue;
       }
       final ts = _nextMonotonicTs(map);
-      map[item.key] = _ActivityRecord(ts: ts, sig: item.signature);
-      dirty = true;
+      final updated = _ActivityRecord(ts: ts, sig: item.signature);
+      map[item.key] = updated;
+      mutated[item.key] = updated;
     }
-    if (dirty || _dirtyByPrefs[prefs] != null) {
-      await _writeAll(prefs, map);
+    if (mutated.isNotEmpty || _dirtyByPrefs[prefs] != null) {
+      await _writeAll(prefs, map, mutatedOverrides: mutated);
     }
     return {
       for (final item in mostRecentFirst) item.key: map[item.key]?.ts ?? 0,
@@ -190,9 +220,13 @@ class RecentActivityStore {
 }
 
 class _ActivityPersistDirtyState {
-  final String pendingPayload;
+  final int revision;
+  final Map<String, _ActivityRecord> pendingOverrides;
 
-  const _ActivityPersistDirtyState(this.pendingPayload);
+  const _ActivityPersistDirtyState({
+    required this.revision,
+    required this.pendingOverrides,
+  });
 }
 
 class _ActivityRecord {

@@ -85,6 +85,39 @@ class SoloHistoryController {
     this.activityStore = const RecentActivityStore(),
   });
 
+  static String _titleKey(SharedMediaDescriptor d) =>
+      '${d.repoUrl}\u001f${d.pluginId}\u001f${d.mediaId}';
+
+  /// Reconciles the current [SharedPreferences] list snapshot with any
+  /// unconfirmed pending entries on this same [prefs] instance so a
+  /// same-instance `prefs.reload()` never drops pending progress or
+  /// monotonically confirmed adult ratings.
+  List<SoloHistoryEntry> _reconcileBaseEntries(SharedPreferences prefs) {
+    final diskEntries = _decodeStoredList(prefs.getString(_recentListKey));
+    final dirtyState = _dirtyByPrefs[prefs];
+    if (dirtyState == null) return diskEntries;
+
+    final adultTitles = <String>{...dirtyState.confirmedAdultTitleKeys};
+    for (final e in dirtyState.pendingEntries) {
+      if (e.isAdult == true) adultTitles.add(_titleKey(e.descriptor));
+    }
+    for (final e in diskEntries) {
+      if (e.isAdult == true) adultTitles.add(_titleKey(e.descriptor));
+    }
+
+    final base = dirtyState.pendingEntries.isNotEmpty
+        ? dirtyState.pendingEntries
+        : diskEntries;
+    return base
+        .map(
+          (e) => adultTitles.contains(_titleKey(e.descriptor))
+              ? e.copyWith(isAdult: true)
+              : e,
+        )
+        .take(_maxEntries)
+        .toList();
+  }
+
   /// Loads recent entries, merging the latest entry from [LocalHistoryStore]
   /// at index 0 while preserving its real persisted watch timestamp across
   /// reloads and cold restarts.
@@ -97,17 +130,12 @@ class SoloHistoryController {
       latestRecord = loaded == null ? null : (media: loaded, isAdult: false);
     }
     final prefs = await SharedPreferences.getInstance();
-    final stored = _decodeStoredList(prefs.getString(_recentListKey));
+    final stored = _reconcileBaseEntries(prefs);
 
     if (latestRecord == null) {
       await activityStore.flushPendingPersist();
-      final dirtyState = _dirtyByPrefs[prefs];
-      if (dirtyState != null) {
-        final raw = prefs.getString(_recentListKey);
-        final payload = (raw != null && raw.isNotEmpty)
-            ? raw
-            : dirtyState.pendingPayload;
-        await _writeRawList(prefs, payload);
+      if (_dirtyByPrefs[prefs] != null) {
+        return _writeStoredList(stored);
       }
       return stored;
     }
@@ -157,7 +185,7 @@ class SoloHistoryController {
         existing.isAdult != resolvedAdult ||
         existingIdx != 0;
     if (changed || _dirtyByPrefs[prefs] != null) {
-      await _writeStoredList(mergedList);
+      return _writeStoredList(mergedList);
     }
 
     return mergedList;
@@ -167,13 +195,52 @@ class SoloHistoryController {
     SharedMediaDescriptor media, {
     int? durationMs,
     bool? isAdult,
+    SharedMediaDescriptor? previousMedia,
+    bool? previousIsAdult,
   }) async {
-    final stored = await _readStoredList();
-    final existingIdx = stored.indexWhere(
+    final prefs = await SharedPreferences.getInstance();
+    var working = _reconcileBaseEntries(prefs);
+
+    if (previousMedia != null && !previousMedia.sameEpisode(media)) {
+      final prevIdx = working.indexWhere(
+        (entry) => entry.descriptor.sameEpisode(previousMedia),
+      );
+      final prevExisting = prevIdx >= 0 ? working[prevIdx] : null;
+      final prevTitleAdult = working.any(
+        (entry) =>
+            entry.descriptor.sameTitle(previousMedia) && entry.isAdult == true,
+      );
+      final prevDuration = prevExisting != null &&
+              prevExisting.estimatedDurationMs > 0
+          ? prevExisting.estimatedDurationMs
+          : LocalCatalogItem.estimatedDurationFor(previousMedia.mediaId)
+                  ?.inMilliseconds ??
+              0;
+      final prevAdult = (previousIsAdult == true ||
+              prevExisting?.isAdult == true ||
+              prevTitleAdult)
+          ? true
+          : (previousIsAdult ?? prevExisting?.isAdult);
+      final prevTs = await activityStore.record(
+        RecentActivityStore.videoKey(previousMedia),
+        RecentActivityStore.videoSignature(previousMedia),
+      );
+      working = [
+        SoloHistoryEntry(
+          descriptor: previousMedia,
+          estimatedDurationMs: prevDuration,
+          updatedAtMs: prevTs,
+          isAdult: prevAdult,
+        ),
+        ...working.where((entry) => !entry.descriptor.sameEpisode(previousMedia)),
+      ].take(_maxEntries).toList();
+    }
+
+    final existingIdx = working.indexWhere(
       (entry) => entry.descriptor.sameEpisode(media),
     );
-    final existing = existingIdx >= 0 ? stored[existingIdx] : null;
-    final titleHasAdultHistory = stored.any(
+    final existing = existingIdx >= 0 ? working[existingIdx] : null;
+    final titleHasAdultHistory = working.any(
       (entry) => entry.descriptor.sameTitle(media) && entry.isAdult == true,
     );
     final resolvedDuration = durationMs ??
@@ -196,19 +263,14 @@ class SoloHistoryController {
         updatedAtMs: recordedTs,
         isAdult: resolvedAdult,
       ),
-      ...stored.where((entry) => !entry.descriptor.sameEpisode(media)),
+      ...working.where((entry) => !entry.descriptor.sameEpisode(media)),
     ].take(_maxEntries).toList();
 
-    await _writeStoredList(updated);
-    return updated;
+    return _writeStoredList(updated);
   }
 
-  Future<void> persistEntries(List<SoloHistoryEntry> entries) =>
-      _writeStoredList(entries.take(_maxEntries).toList());
-
-  Future<List<SoloHistoryEntry>> _readStoredList() async {
-    final prefs = await SharedPreferences.getInstance();
-    return _decodeStoredList(prefs.getString(_recentListKey));
+  Future<void> persistEntries(List<SoloHistoryEntry> entries) async {
+    await _writeStoredList(entries.take(_maxEntries).toList());
   }
 
   List<SoloHistoryEntry> _decodeStoredList(String? raw) {
@@ -236,34 +298,68 @@ class SoloHistoryController {
     }
   }
 
-  Future<void> _writeStoredList(List<SoloHistoryEntry> entries) async {
+  Future<List<SoloHistoryEntry>> _writeStoredList(
+    List<SoloHistoryEntry> entries,
+  ) async {
     final prefs = await SharedPreferences.getInstance();
-    final payload = jsonEncode(entries.map((e) => e.toJson()).toList());
-    await _writeRawList(prefs, payload);
-  }
+    final existingDirty = _dirtyByPrefs[prefs];
+    final adultTitles = <String>{
+      ...?existingDirty?.confirmedAdultTitleKeys,
+    };
+    if (existingDirty != null) {
+      for (final e in existingDirty.pendingEntries) {
+        if (e.isAdult == true) adultTitles.add(_titleKey(e.descriptor));
+      }
+    }
+    for (final e in entries) {
+      if (e.isAdult == true) adultTitles.add(_titleKey(e.descriptor));
+    }
+    final normalized = entries
+        .map(
+          (e) => adultTitles.contains(_titleKey(e.descriptor))
+              ? e.copyWith(isAdult: true)
+              : e,
+        )
+        .take(_maxEntries)
+        .toList();
 
-  Future<void> _writeRawList(SharedPreferences prefs, String payload) async {
+    final rev = (existingDirty?.revision ?? 0) + 1;
+    _dirtyByPrefs[prefs] = _HistoryPersistDirtyState(
+      revision: rev,
+      pendingEntries: normalized,
+      confirmedAdultTitleKeys: adultTitles,
+    );
+
+    final payload = jsonEncode(normalized.map((e) => e.toJson()).toList());
     try {
       final ok = await prefs.setString(_recentListKey, payload);
       if (ok) {
-        _dirtyByPrefs[prefs] = null;
+        final current = _dirtyByPrefs[prefs];
+        if (current != null && current.revision == rev) {
+          _dirtyByPrefs[prefs] = null;
+        }
       } else {
-        _dirtyByPrefs[prefs] = _HistoryPersistDirtyState(payload);
         debugPrint(
           'Cadence: failed to persist $_recentListKey (returned false)',
         );
       }
     } on Object catch (error) {
-      _dirtyByPrefs[prefs] = _HistoryPersistDirtyState(payload);
       debugPrint(
         'Cadence: failed to persist $_recentListKey (${error.runtimeType})',
       );
     }
+    return normalized;
   }
 }
 
 class _HistoryPersistDirtyState {
-  final String pendingPayload;
+  final int revision;
+  final List<SoloHistoryEntry> pendingEntries;
+  final Set<String> confirmedAdultTitleKeys;
 
-  const _HistoryPersistDirtyState(this.pendingPayload);
+  const _HistoryPersistDirtyState({
+    required this.revision,
+    required this.pendingEntries,
+    required this.confirmedAdultTitleKeys,
+  });
 }

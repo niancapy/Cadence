@@ -1386,32 +1386,47 @@ class _HomeHubPageState extends State<HomeHubPage> {
     return next;
   }
 
-  void _handleSoloMediaOpened(SharedMediaDescriptor descriptor, bool isAdult) {
+  void _handleSoloMediaOpened(
+    SharedMediaDescriptor descriptor,
+    bool isAdult, {
+    SharedMediaDescriptor? previousMedia,
+    bool previousIsAdult = false,
+  }) {
     if (!mounted) return;
-    final mediaKey = _externalFavoriteKey(
-      descriptor.repoUrl,
-      descriptor.pluginId,
-      descriptor.mediaId,
-    );
-    final catalog =
-        _findCatalogPlugin(descriptor.repoUrl, descriptor.pluginId);
-    final installed =
-        _findInstalledPlugin(descriptor.repoUrl, descriptor.pluginId);
-    final savedFav = _externalFavoriteVideos[mediaKey];
-    final isAdultAtSave = isAdult ||
-        _confirmedAdultMediaKeys.contains(mediaKey) ||
-        savedFav?.isAdult == true ||
-        (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
-        (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
-    if (isAdultAtSave) {
-      _confirmedAdultMediaKeys.add(mediaKey);
-      widget.localPlayer.markMediaAdult(descriptor);
+    bool resolveAdult(SharedMediaDescriptor target, bool hint) {
+      final key = _externalFavoriteKey(
+        target.repoUrl,
+        target.pluginId,
+        target.mediaId,
+      );
+      final catalog = _findCatalogPlugin(target.repoUrl, target.pluginId);
+      final installed = _findInstalledPlugin(target.repoUrl, target.pluginId);
+      final savedFav = _externalFavoriteVideos[key];
+      final adult = hint ||
+          _confirmedAdultMediaKeys.contains(key) ||
+          savedFav?.isAdult == true ||
+          (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
+          (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
+      if (adult) {
+        _confirmedAdultMediaKeys.add(key);
+        widget.localPlayer.markMediaAdult(target);
+      }
+      return adult;
     }
+
+    final isAdultAtSave = resolveAdult(descriptor, isAdult);
+    final hasDistinctPrevious =
+        previousMedia != null && !previousMedia.sameEpisode(descriptor);
+    final prevAdultAtSave =
+        hasDistinctPrevious ? resolveAdult(previousMedia, previousIsAdult) : false;
+
     final commitRefreshGen = _historyRefreshGeneration;
     unawaited(_runSerializedHistoryIo(() async {
       final entries = await _historyController.recordWatch(
         descriptor,
         isAdult: isAdultAtSave ? true : null,
+        previousMedia: hasDistinctPrevious ? previousMedia : null,
+        previousIsAdult: prevAdultAtSave ? true : null,
       );
       if (!mounted || _historyRefreshGeneration != commitRefreshGen) return;
       setState(() {
