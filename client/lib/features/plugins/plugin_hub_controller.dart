@@ -528,7 +528,28 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   int get visibilityRevision =>
       _visibilityRevision + (_repositoryService?.visibilityRevision ?? 0);
 
+  @override
   bool get showNsfw => _repositoryService?.showNsfw ?? _showNsfw;
+
+  @override
+  bool isVideoSourceAdult(String repoUrl, String pluginId) {
+    for (final p in installedPlugins) {
+      if (p.repoUrl == repoUrl && p.id == pluginId && isEffectivelyAdult(p)) {
+        return true;
+      }
+    }
+    for (final p in allPlugins) {
+      if (p.repoUrl == repoUrl && p.id == pluginId && isEffectivelyAdult(p)) {
+        return true;
+      }
+    }
+    if (repoUrl.isEmpty) {
+      return installedPlugins
+              .any((p) => p.id == pluginId && isEffectivelyAdult(p)) ||
+          allPlugins.any((p) => p.id == pluginId && isEffectivelyAdult(p));
+    }
+    return false;
+  }
 
   set showNsfw(bool value) {
     if (showNsfw == value) return;

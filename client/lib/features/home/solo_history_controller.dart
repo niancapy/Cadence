@@ -94,10 +94,20 @@ class SoloHistoryController {
       return stored;
     }
 
+    final latestMarkedAdult =
+        await LocalHistoryStore.isLastMediaMarkedAdultFor(latest);
     final existingIdx = stored.indexWhere(
       (entry) => entry.descriptor.sameEpisode(latest),
     );
     final existing = existingIdx >= 0 ? stored[existingIdx] : null;
+    final titleHasAdultHistory = stored.any(
+      (entry) => entry.descriptor.sameTitle(latest) && entry.isAdult == true,
+    );
+    final resolvedAdult = (latestMarkedAdult ||
+            existing?.isAdult == true ||
+            titleHasAdultHistory)
+        ? true
+        : existing?.isAdult;
     final durationMs = existing != null && existing.estimatedDurationMs > 0
         ? existing.estimatedDurationMs
         : LocalCatalogItem.estimatedDurationFor(latest.mediaId)
@@ -116,7 +126,7 @@ class SoloHistoryController {
       descriptor: latest,
       estimatedDurationMs: durationMs,
       updatedAtMs: persistedTs,
-      isAdult: existing?.isAdult,
+      isAdult: resolvedAdult,
     );
 
     final mergedList = [
@@ -127,6 +137,7 @@ class SoloHistoryController {
     final changed = existing == null ||
         existing.descriptor.startPositionMs != latest.startPositionMs ||
         existing.updatedAtMs != persistedTs ||
+        existing.isAdult != resolvedAdult ||
         existingIdx != 0;
     if (changed) {
       await _writeStoredList(mergedList);
@@ -145,12 +156,15 @@ class SoloHistoryController {
       (entry) => entry.descriptor.sameEpisode(media),
     );
     final existing = existingIdx >= 0 ? stored[existingIdx] : null;
+    final titleHasAdultHistory = stored.any(
+      (entry) => entry.descriptor.sameTitle(media) && entry.isAdult == true,
+    );
     final resolvedDuration = durationMs ??
         existing?.estimatedDurationMs ??
         LocalCatalogItem.estimatedDurationFor(media.mediaId)?.inMilliseconds ??
         0;
     final resolvedAdult =
-        (isAdult == true || existing?.isAdult == true)
+        (isAdult == true || existing?.isAdult == true || titleHasAdultHistory)
             ? true
             : (isAdult ?? existing?.isAdult);
     final recordedTs = await activityStore.record(

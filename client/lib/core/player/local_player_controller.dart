@@ -45,6 +45,7 @@ class LocalPlayerController extends ChangeNotifier {
   bool get hasPrefetchedNextEpisode => _prefetch?.source != null;
   PluginRepositoryService? _currentRepository;
   VideoSourceAuthorization? _currentAuthorization;
+  bool _currentMediaAdult = false;
   bool _unloaded = false;
   // An externally supplied player can already hold media before our first open.
   bool get currentStreamAuthorized =>
@@ -294,6 +295,7 @@ class LocalPlayerController extends ChangeNotifier {
     _currentAuthorization?.changes.removeListener(_authorizationChanged);
     _currentAuthorization = null;
     _currentRepository = null;
+    _currentMediaAdult = false;
     currentMedia = null;
     _unloaded = true;
     _cooldown?.cancel();
@@ -475,6 +477,7 @@ class LocalPlayerController extends ChangeNotifier {
         _currentAuthorization?.current == false ? currentMedia : null;
     _currentAuthorization?.changes.removeListener(_authorizationChanged);
     _currentAuthorization = null;
+    _currentMediaAdult = false;
     _unloaded = true;
     _updateStall();
     _finishWaiting();
@@ -547,14 +550,31 @@ class LocalPlayerController extends ChangeNotifier {
       }
       await _persistLocalProgress();
       if (id != _openId) return;
+      final wasAdultSameTitle =
+          _currentMediaAdult && currentMedia?.sameTitle(descriptor) == true;
       if (solo &&
           !retry &&
           descriptor.startPositionMs == 0 &&
           (videoPreferences?.value.rememberSoloProgress ?? true)) {
         final saved = await historyStore.load();
         if (saved != null && descriptor.sameEpisode(saved)) {
-          descriptor =
-              descriptor.copyWith(startPositionMs: saved.startPositionMs);
+          bool showNsfw;
+          try {
+            showNsfw =
+                repository?.showNsfw ?? videoCatalog?.showNsfw ?? false;
+          } on UnimplementedError {
+            showNsfw = videoCatalog?.showNsfw ?? false;
+          }
+          final checkAdultPrefs =
+              !showNsfw && historyStore.runtimeType == LocalHistoryStore;
+          final hiddenAdult = checkAdultPrefs &&
+              (await LocalHistoryStore.isLastMediaMarkedAdultFor(saved) ||
+                  await LocalHistoryStore.isMarkedAdultInRecentHistory(saved));
+          if (!hiddenAdult) {
+            descriptor = descriptor.copyWith(
+              startPositionMs: saved.startPositionMs,
+            );
+          }
         }
       }
       if (id != _openId) return;
@@ -639,6 +659,11 @@ class LocalPlayerController extends ChangeNotifier {
         if (!stillOpening()) return;
         currentMedia = descriptor;
         _currentRepository = repository;
+        _currentMediaAdult = _isMediaAdult(
+          descriptor,
+          repository: repository,
+          forceAdult: wasAdultSameTitle,
+        );
         _playbackCycle = id;
         notifyListeners();
       });
@@ -741,12 +766,44 @@ class LocalPlayerController extends ChangeNotifier {
 
   Future<SharedMediaDescriptor?> loadSavedSoloProgress() => historyStore.load();
 
+  bool _isMediaAdult(
+    SharedMediaDescriptor media, {
+    PluginRepositoryService? repository,
+    bool forceAdult = false,
+  }) {
+    if (forceAdult) return true;
+    if (repository != null) {
+      try {
+        if (repository.isKnownAdultSource(media.repoUrl, media.pluginId)) {
+          return true;
+        }
+      } on UnimplementedError {
+        // Test Fake implements PluginRepositoryService without stubbing this method.
+      }
+    }
+    if (videoCatalog != null &&
+        videoCatalog!.isVideoSourceAdult(media.repoUrl, media.pluginId)) {
+      return true;
+    }
+    return false;
+  }
+
   Future<void> _persistLocalProgress({int? positionMs}) async {
     final media = currentMedia;
     if (media == null) return;
     final pos = positionMs ?? currentPositionMs;
     if (pos > 0 || positionMs == 0) {
-      await historyStore.save(media.copyWith(startPositionMs: pos));
+      final isAdult = _isMediaAdult(
+        media,
+        repository: _currentRepository,
+        forceAdult: _currentMediaAdult,
+      );
+      final updated = media.copyWith(startPositionMs: pos);
+      if (historyStore.runtimeType == LocalHistoryStore) {
+        await LocalHistoryStore.saveWithAdult(updated, isAdult: isAdult);
+      } else {
+        await historyStore.save(updated);
+      }
     }
   }
 

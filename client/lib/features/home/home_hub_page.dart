@@ -146,6 +146,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
   final ValueNotifier<List<SoloHistoryEntry>> _historyNotifier =
       ValueNotifier<List<SoloHistoryEntry>>(const []);
   Set<String> _favoriteVideoIds = <String>{};
+  final Set<String> _confirmedAdultMediaKeys = <String>{};
   Map<String, _ExternalFavoriteVideo> _externalFavoriteVideos =
       <String, _ExternalFavoriteVideo>{};
   Future<void> _externalFavPersistQueue = Future<void>.value();
@@ -903,6 +904,13 @@ class _HomeHubPageState extends State<HomeHubPage> {
   /// version never re-expose previously adult history while `showNsfw == false`.
   void _reconcileRecentHistoryRatings() {
     if (!_pluginHub.isCatalogReady || _recentHistory.isEmpty) return;
+    for (final entry in _recentHistory) {
+      if (entry.isAdult == true) {
+        final d = entry.descriptor;
+        _confirmedAdultMediaKeys
+            .add(_externalFavoriteKey(d.repoUrl, d.pluginId, d.mediaId));
+      }
+    }
     var changed = false;
     final updated = <SoloHistoryEntry>[];
     for (final entry in _recentHistory) {
@@ -911,14 +919,17 @@ class _HomeHubPageState extends State<HomeHubPage> {
         continue;
       }
       final desc = entry.descriptor;
+      final mediaKey =
+          _externalFavoriteKey(desc.repoUrl, desc.pluginId, desc.mediaId);
       final catalog = _findCatalogPlugin(desc.repoUrl, desc.pluginId);
       final installed = _findInstalledPlugin(desc.repoUrl, desc.pluginId);
-      final fav = _externalFavoriteVideos[
-          _externalFavoriteKey(desc.repoUrl, desc.pluginId, desc.mediaId)];
-      final adultNow = fav?.isAdult == true ||
+      final fav = _externalFavoriteVideos[mediaKey];
+      final adultNow = _confirmedAdultMediaKeys.contains(mediaKey) ||
+          fav?.isAdult == true ||
           (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
           (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
       if (adultNow) {
+        _confirmedAdultMediaKeys.add(mediaKey);
         updated.add(entry.copyWith(isAdult: true));
         changed = true;
       } else {
@@ -934,10 +945,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
   List<SoloHistoryEntry> get _visibleRecentHistory {
     return _recentHistory.where((entry) {
       final desc = entry.descriptor;
+      final mediaKey =
+          _externalFavoriteKey(desc.repoUrl, desc.pluginId, desc.mediaId);
       final catalog = _findCatalogPlugin(desc.repoUrl, desc.pluginId);
       final installed = _findInstalledPlugin(desc.repoUrl, desc.pluginId);
-      final fav = _externalFavoriteVideos[
-          _externalFavoriteKey(desc.repoUrl, desc.pluginId, desc.mediaId)];
+      final fav = _externalFavoriteVideos[mediaKey];
       final isLocalCatalog = _isLocalCatalogVideo(desc);
       final isExternalRepo = desc.repoUrl.isNotEmpty &&
           desc.repoUrl != PluginManifest.localRepoUrl;
@@ -953,6 +965,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           return false;
         }
         final isAdult = entry.isAdult == true ||
+            _confirmedAdultMediaKeys.contains(mediaKey) ||
             fav?.isAdult == true ||
             _pluginHub.isEffectivelyAdult(effective) ||
             (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
@@ -966,7 +979,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
         return true;
       }
 
-      if ((entry.isAdult == true || fav?.isAdult == true) &&
+      if ((entry.isAdult == true ||
+              _confirmedAdultMediaKeys.contains(mediaKey) ||
+              fav?.isAdult == true) &&
           !_pluginHub.showNsfw) {
         return false;
       }
@@ -1103,6 +1118,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   Future<void> _openVideoDetail(LocalCatalogItem item) async {
+    if (item.sourceIsAdult) {
+      final d = item.descriptor;
+      _confirmedAdultMediaKeys
+          .add(_externalFavoriteKey(d.repoUrl, d.pluginId, d.mediaId));
+    }
     _syncVisibleHistoryNotifier();
     final matching = _visibleRecentHistory
         .where(
@@ -1341,14 +1361,19 @@ class _HomeHubPageState extends State<HomeHubPage> {
     bool forceAdult = false,
   }) async {
     widget.syncSession.detachToSoloMode();
+    final mediaKey =
+        _externalFavoriteKey(item.repoUrl, item.pluginId, item.mediaId);
     final catalog = _findCatalogPlugin(item.repoUrl, item.pluginId);
     final installed = _findInstalledPlugin(item.repoUrl, item.pluginId);
-    final savedFav = _externalFavoriteVideos[
-        _externalFavoriteKey(item.repoUrl, item.pluginId, item.mediaId)];
+    final savedFav = _externalFavoriteVideos[mediaKey];
     final isAdultAtSave = forceAdult ||
+        _confirmedAdultMediaKeys.contains(mediaKey) ||
         savedFav?.isAdult == true ||
         (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
-            (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
+        (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
+    if (isAdultAtSave) {
+      _confirmedAdultMediaKeys.add(mediaKey);
+    }
     await _historyController.recordWatch(
       item,
       isAdult: isAdultAtSave ? true : null,

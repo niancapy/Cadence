@@ -44,6 +44,8 @@ class GuoappPreparedImport {
 /// The playing hub owns its source order, even when several hubs share storage.
 abstract interface class LegacyVideoCatalog {
   int get catalogRevision;
+  bool get showNsfw;
+  bool isVideoSourceAdult(String repoUrl, String pluginId);
   ({String repoUrl, bool enabled})? legacyVideoSource(String pluginId);
 }
 
@@ -120,6 +122,15 @@ class PluginRepositoryService extends ChangeNotifier {
   int _visibilityRevision = 0;
   bool get showNsfw => _showNsfw;
   int get visibilityRevision => _visibilityRevision;
+
+  bool isKnownAdultSource(String repoUrl, String pluginId) {
+    if (repoUrl.isEmpty) return false;
+    try {
+      return _adultSources.contains((_repoKey(repoUrl), pluginId));
+    } on FormatException {
+      return _adultSources.contains((repoUrl, pluginId));
+    }
+  }
 
   static bool _isAdultPlugin(PluginManifest plugin) =>
       plugin.nsfw || plugin.contentWarning == 'nsfw';
