@@ -898,22 +898,31 @@ class _ComicDetailPageState extends State<ComicDetailPage> {
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 10, 12, 8),
-                  child: Row(
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 4,
                     children: [
-                      Text(
-                        '共 ${_comic.chapters.length} 话',
-                        style: CadenceTypography.tabular(
-                          theme.textTheme.titleMedium ?? const TextStyle(),
-                        ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '共 ${_comic.chapters.length} 话',
+                            style: CadenceTypography.tabular(
+                              theme.textTheme.titleMedium ?? const TextStyle(),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          MihonInlineFilterPills(
+                            unreadOnly: _unreadOnly,
+                            allKey: const ValueKey('comic_detail_filter_all'),
+                            unreadKey:
+                                const ValueKey('comic_detail_filter_unread'),
+                            onChanged: (v) => setState(() => _unreadOnly = v),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 10),
-                      MihonInlineFilterPills(
-                        unreadOnly: _unreadOnly,
-                        allKey: const ValueKey('comic_detail_filter_all'),
-                        unreadKey: const ValueKey('comic_detail_filter_unread'),
-                        onChanged: (v) => setState(() => _unreadOnly = v),
-                      ),
-                      const Spacer(),
                       TextButton.icon(
                         key: const ValueKey('comic_detail_sort_btn'),
                         onPressed: () =>

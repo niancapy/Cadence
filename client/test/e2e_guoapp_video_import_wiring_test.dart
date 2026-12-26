@@ -12,6 +12,7 @@ import 'package:cadence_client/features/plugins/global_search_controller.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/plugins/widgets/extension_details_panel.dart';
 import 'package:cadence_client/features/plugins/widgets/extension_repos_sheet.dart';
+import 'package:cadence_client/features/plugins/widgets/guoapp_import_sheet.dart';
 import 'package:cadence_client/main.dart' show createPluginHub;
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
@@ -614,37 +615,33 @@ void main() {
             ),
           ),
         );
-
-        await tester.tap(
-          find.byKey(const ValueKey('plugin_open_local_import_btn')),
-        );
         await tester.pumpAndSettle();
 
-        // Default tab is Cadence with all legacy keys preserved.
+        // Problem 1: PluginHubPanel no longer exposes any local-import UI entry.
         expect(
-          find.byKey(const ValueKey('local_import_mode_segmented')),
-          findsOneWidget,
+          find.byKey(const ValueKey('plugin_open_local_import_btn')),
+          findsNothing,
         );
-        expect(
-          find.byKey(const ValueKey('local_plugin_name_input')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('local_plugin_id_input')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('local_plugin_code_input')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('local_plugin_import_submit_btn')),
-          findsOneWidget,
-        );
+        expect(find.textContaining('导入本地'), findsNothing);
 
-        // Switch to guoapp tab -> paste mode -> parse preview -> confirm import.
-        await tester.tap(
-          find.byKey(const ValueKey('local_import_tab_guoapp')),
+        // Underlying GuoappImportPanel still supports paste mode -> parse preview -> confirm import.
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildCadenceLightTheme(SessionMode.solo),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: GuoappImportPanel(
+                  showNsfw: pluginHub.showNsfw,
+                  onPrepareZipUrl: pluginHub.prepareGuoappZipFromUrl,
+                  onPreparePaste: pluginHub.prepareGuoappFromText,
+                  onPrepareLocalPath: pluginHub.prepareGuoappZipFromFile,
+                  onCommitImport: pluginHub.importLocalGuoappModule,
+                  onImported: (_) {},
+                ),
+              ),
+            ),
+          ),
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('guoapp_mode_paste')));
@@ -726,10 +723,46 @@ void main() {
             ),
           ),
         );
+        await tester.pumpAndSettle();
+
+        // Problem 1: ExtensionReposPanel no longer exposes local guoapp import button.
+        expect(
+          find.byKey(const ValueKey('extension_repos_import_guoapp_btn')),
+          findsNothing,
+        );
+        expect(find.textContaining('导入本地'), findsNothing);
+
+        // Mount a direct launcher to exercise showGuoappImportSheet (HTTPS .zip + desktop local .zip).
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildCadenceLightTheme(SessionMode.solo),
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => Center(
+                  child: FilledButton(
+                    key: const ValueKey('test_open_guoapp_sheet_btn'),
+                    onPressed: () => showGuoappImportSheet(
+                      ctx,
+                      showNsfw: pluginHub.showNsfw,
+                      showNsfwListenable: pluginHub,
+                      showNsfwGetter: () => pluginHub.showNsfw,
+                      onPrepareZipUrl: pluginHub.prepareGuoappZipFromUrl,
+                      onPreparePaste: pluginHub.prepareGuoappFromText,
+                      onPrepareLocalPath: pluginHub.prepareGuoappZipFromFile,
+                      onCommitImport: pluginHub.importLocalGuoappModule,
+                    ),
+                    child: const Text('打开小果导入'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
 
         // 1. HTTPS .zip URL via showGuoappImportSheet.
         await tester.tap(
-          find.byKey(const ValueKey('extension_repos_import_guoapp_btn')),
+          find.byKey(const ValueKey('test_open_guoapp_sheet_btn')),
         );
         await tester.pumpAndSettle();
         await tester.enterText(
@@ -782,7 +815,7 @@ void main() {
         });
 
         await tester.tap(
-          find.byKey(const ValueKey('extension_repos_import_guoapp_btn')),
+          find.byKey(const ValueKey('test_open_guoapp_sheet_btn')),
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('guoapp_mode_local_path')));
@@ -1032,21 +1065,40 @@ void main() {
             expect(tester.takeException(), isNull);
             _assertNoForbiddenCopy(tester);
 
-            // Open Local Import dialog and switch to guoapp tab.
-            await tester.tap(
+            // Problem 1: PluginHubPanel exposes zero local-import button.
+            expect(
               find.byKey(const ValueKey('plugin_open_local_import_btn')),
+              findsNothing,
             );
-            await tester.pumpAndSettle();
-            await tester.tap(
-              find.byKey(const ValueKey('local_import_tab_guoapp')),
+            expect(find.textContaining('导入本地'), findsNothing);
+
+            // Render GuoappImportPanel directly in the same viewport & theme.
+            await tester.pumpWidget(
+              MaterialApp(
+                theme: buildCadenceLightTheme(SessionMode.solo),
+                darkTheme: buildCadenceDarkTheme(SessionMode.solo),
+                themeMode: dark ? ThemeMode.dark : ThemeMode.light,
+                home: MediaQuery(
+                  data: mq,
+                  child: Scaffold(
+                    body: SingleChildScrollView(
+                      padding: const EdgeInsets.all(16),
+                      child: GuoappImportPanel(
+                        showNsfw: pluginHub.showNsfw,
+                        onPrepareZipUrl: pluginHub.prepareGuoappZipFromUrl,
+                        onPreparePaste: pluginHub.prepareGuoappFromText,
+                        onPrepareLocalPath: pluginHub.prepareGuoappZipFromFile,
+                        onCommitImport: pluginHub.importLocalGuoappModule,
+                        onImported: (_) {},
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             );
             await tester.pumpAndSettle();
             expect(tester.takeException(), isNull);
             _assertNoForbiddenCopy(tester);
-            Navigator.of(
-              tester.element(find.byKey(const ValueKey('guoapp_import_panel'))),
-            ).pop();
-            await tester.pumpAndSettle();
 
             // Render ExtensionReposPanel directly in the same viewport & theme.
             await tester.pumpWidget(

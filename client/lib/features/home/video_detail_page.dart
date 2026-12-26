@@ -1069,22 +1069,31 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
                         ),
                         const SizedBox(height: 10),
                       ],
-                      Row(
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 4,
                         children: [
-                          Text(
-                            '共 ${_activeLine.episodes.length} 集',
-                            style: CadenceTypography.tabular(
-                              theme.textTheme.titleMedium ?? const TextStyle(),
-                            ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '共 ${_activeLine.episodes.length} 集',
+                                style: CadenceTypography.tabular(
+                                  theme.textTheme.titleMedium ??
+                                      const TextStyle(),
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              MihonInlineFilterPills(
+                                unreadOnly: _unwatchedOnly,
+                                unreadLabel: '未看',
+                                onChanged: (v) =>
+                                    setState(() => _unwatchedOnly = v),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 10),
-                          MihonInlineFilterPills(
-                            unreadOnly: _unwatchedOnly,
-                            unreadLabel: '未看',
-                            onChanged: (v) =>
-                                setState(() => _unwatchedOnly = v),
-                          ),
-                          const Spacer(),
                           TextButton.icon(
                             key: const ValueKey('video_detail_sort_btn'),
                             onPressed: () =>

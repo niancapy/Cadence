@@ -432,51 +432,36 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Progressive disclosure: local import form is NOT on the main canvas
+      // Problem 1: PluginHubPanel exposes zero local-import UI entry.
+      expect(
+        find.byKey(const ValueKey('plugin_open_local_import_btn')),
+        findsNothing,
+      );
+      expect(find.textContaining('导入本地'), findsNothing);
       expect(find.byKey(const ValueKey('local_plugin_code_input')), findsNothing);
 
-      // Open Import Local Plugin dialog
-      await tester
-          .tap(find.byKey(const ValueKey('plugin_open_local_import_btn')));
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('local_plugin_safety_hint')),
-        findsOneWidget,
+      // Underlying controller validation still rejects empty code and imports valid JS cleanly.
+      await expectLater(
+        () => hub.importLocalPlugin(
+          name: '我的测试片源',
+          id: 'my_local_vod',
+          code: '',
+        ),
+        throwsA(isA<PluginHubException>()),
       );
 
-      // Fill name & id but leave code empty -> intercepted with clear error
-      await tester.enterText(
-        find.byKey(const ValueKey('local_plugin_name_input')),
-        '我的测试片源',
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('local_plugin_id_input')),
-        'my_local_vod',
-      );
-      await tester
-          .tap(find.byKey(const ValueKey('local_plugin_import_submit_btn')));
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('local_plugin_error_banner')),
-        findsOneWidget,
-      );
-      expect(find.text('请粘贴插件脚本代码'), findsOneWidget);
-
-      // Enter valid JS plugin script -> imports cleanly and renders row
-      await tester.enterText(
-        find.byKey(const ValueKey('local_plugin_code_input')),
-        '''
+      await hub.importLocalPlugin(
+        name: '我的测试片源',
+        id: 'my_local_vod',
+        code: '''
 globalThis.manifest = { id: 'my_local_vod', name: '我的测试片源', version: '1.0.0', type: 'video' };
 async function search(k) { return []; }
 async function getDetail(id) { return { title: '', cover: '', desc: '', lines: [] }; }
 async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', format: 'hls' }; }
 ''',
       );
-      await tester
-          .tap(find.byKey(const ValueKey('local_plugin_import_submit_btn')));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey('local_plugin_code_input')), findsNothing);
       expect(
         find.byKey(const ValueKey('plugin_local_card_my_local_vod')),
         findsOneWidget,
@@ -798,7 +783,7 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
       expect(tester.widget<FilledButton>(subscribe).onPressed, isNotNull);
       expect(prefs.getString('cadence_local_plugins_v1'), '{invalid-json');
 
-      // Explicit reset clears the banner
+      // Explicit reset clears the banner with neutral non-import wording
       await tester
           .tap(find.byKey(const ValueKey('plugin_reset_corrupted_storage_btn')));
       await tester.pumpAndSettle();
@@ -806,38 +791,28 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
         find.byKey(const ValueKey('plugin_corrupted_storage_banner')),
         findsNothing,
       );
-
-      // Mismatched manifest.id is rejected in Import Local Plugin dialog
-      await tester
-          .tap(find.byKey(const ValueKey('plugin_open_local_import_btn')));
-      await tester.pumpAndSettle();
-      await tester.enterText(
-        find.byKey(const ValueKey('local_plugin_name_input')),
-        '越权测试源',
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('local_plugin_id_input')),
-        'alias_id',
-      );
-      await tester.enterText(
-        find.byKey(const ValueKey('local_plugin_code_input')),
-        "globalThis.manifest = { id: 'real_target_id', name: '越权测试源', version: '1.0.0', type: 'video' };\n"
-        'async function search(){} async function getDetail(){} async function getPlayUrl(){}',
-      );
-      await tester
-          .tap(find.byKey(const ValueKey('local_plugin_import_submit_btn')));
-      await tester.pumpAndSettle();
-
+      expect(find.text('已清理旧本地扩展异常记录'), findsOneWidget);
       expect(
-        find.byKey(const ValueKey('local_plugin_error_banner')),
-        findsOneWidget,
+        find.byKey(const ValueKey('plugin_open_local_import_btn')),
+        findsNothing,
       );
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('local_plugin_error_banner')),
-          matching: find.textContaining('real_target_id'),
+
+      // Mismatched manifest.id is still rejected by PluginHubController
+      await expectLater(
+        () => hub.importLocalPlugin(
+          name: '越权测试源',
+          id: 'alias_id',
+          code:
+              "globalThis.manifest = { id: 'real_target_id', name: '越权测试源', version: '1.0.0', type: 'video' };\n"
+              'async function search(){} async function getDetail(){} async function getPlayUrl(){}',
         ),
-        findsOneWidget,
+        throwsA(
+          isA<PluginHubException>().having(
+            (e) => e.message,
+            'message',
+            contains('real_target_id'),
+          ),
+        ),
       );
       expect(hub.localPlugins, isEmpty);
     });

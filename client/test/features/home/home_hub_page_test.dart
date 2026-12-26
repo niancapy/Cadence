@@ -796,7 +796,7 @@ void main() {
       final lightContext = tester.element(find.byType(HomeHubPage));
       final lightSurface = Theme.of(lightContext).colorScheme.surface;
       expect(Theme.of(lightContext).brightness, Brightness.light);
-      expect(lightSurface, const Color(0xFFF8F9FB));
+      expect(lightSurface, const Color(0xFFF2F2F7));
 
       // Tap toggle: light -> system -> dark
       await tester.tap(find.byKey(const ValueKey('home_theme_toggle_btn')));
@@ -810,7 +810,7 @@ void main() {
       final darkContext = tester.element(find.byType(HomeHubPage));
       final darkSurface = Theme.of(darkContext).colorScheme.surface;
       expect(Theme.of(darkContext).brightness, Brightness.dark);
-      expect(darkSurface, const Color(0xFF0F1115));
+      expect(darkSurface, const Color(0xFF000000));
       expect(tester.takeException(), isNull);
 
       final prefs = await SharedPreferences.getInstance();
@@ -1147,9 +1147,15 @@ void main() {
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
 
-      // 3. Extensions tab -> Add subscription & Import local bottom sheets clear 48dp nav bar
+      // 3. Extensions tab -> Add repository bottom sheet clears 48dp nav bar;
+      // zero local-import UI entry is exposed on the header.
       await tester.tap(find.text('扩展').last);
       await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('plugin_open_local_import_btn')),
+        findsNothing,
+      );
+      expect(find.textContaining('导入本地'), findsNothing);
       await tester.tap(find.byKey(const ValueKey('plugin_open_subscribe_btn')));
       await tester.pumpAndSettle();
 
@@ -1163,19 +1169,6 @@ void main() {
       );
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
-
-      await tester
-          .tap(find.byKey(const ValueKey('plugin_open_local_import_btn')));
-      await tester.pumpAndSettle();
-
-      final importSubmitRect = tester.getRect(
-        find.byKey(const ValueKey('local_plugin_import_submit_btn')),
-      );
-      expect(
-        importSubmitRect.bottom,
-        lessThanOrEqualTo(screenSize.height - navBarHeight),
-        reason: 'Local import CTA must stay strictly above 48dp 3-button nav bar',
-      );
       expect(tester.takeException(), isNull);
     });
 

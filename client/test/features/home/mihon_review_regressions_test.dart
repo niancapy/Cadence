@@ -345,7 +345,10 @@ void main() {
         await tester.pumpAndSettle();
 
         // Switch to line 1 (流畅备用)
-        final lineChip = find.byKey(const ValueKey('video_detail_line_chip_1'));
+        final lineChip = find.byKey(
+          const ValueKey('video_detail_line_chip_1'),
+          skipOffstage: false,
+        );
         await tester.ensureVisible(lineChip);
         await tester.pumpAndSettle();
         await tester.tap(lineChip);

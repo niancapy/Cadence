@@ -15,6 +15,7 @@ import 'core/player/local_history_store.dart';
 import 'core/player/local_player_controller.dart';
 import 'core/player/video_buffer_config.dart';
 import 'core/player/video_preferences.dart';
+import 'core/platform/desktop_window_chrome_controller.dart';
 import 'core/plugin/default_extension_repos.dart';
 import 'core/plugin/plugin_repository_service.dart';
 import 'core/sync/space_api_client.dart';
@@ -25,6 +26,7 @@ import 'features/plugins/plugin_hub_controller.dart';
 import 'features/plugins/widgets/guoapp_import_sheet.dart'
     show GuoappImportPreview;
 import 'theme/cadence_theme.dart';
+import 'theme/desktop_window_frame.dart';
 import 'theme/material_compat.dart';
 
 void main() {
@@ -234,6 +236,10 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
       resolveStream: _pluginHub.resolveStream,
       videoCatalog: _pluginHub,
     );
+    if (DesktopWindowChromeController.supported) {
+      DesktopWindowChromeController.shared
+          .attach(onCloseRequested: _localPlayer.stopPlayback);
+    }
     WidgetsBinding.instance.addObserver(this);
 
     // Optional overlay layer: starts dormant in SessionMode.solo (zero network calls)
@@ -304,6 +310,9 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
     _ownedThemeController?.dispose();
     _syncSession.dispose();
     _localComic.dispose();
+    if (DesktopWindowChromeController.supported) {
+      DesktopWindowChromeController.shared.detach();
+    }
     _localPlayer.dispose();
     _videoPreferences.dispose();
     _roomPreferences.dispose();
@@ -326,6 +335,10 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
           themeMode: _themeController.themeMode,
           themeAnimationDuration: CadenceTokens.modeTransitionDuration,
           themeAnimationCurve: CadenceTokens.modeTransitionCurve,
+          builder: (context, child) => DesktopWindowFrame(
+            controller: DesktopWindowChromeController.shared,
+            child: child!,
+          ),
           home: child,
         );
       },

@@ -19,6 +19,7 @@ import '../../core/protocol/ws_models.dart';
 import '../../core/sync/space_api_client.dart';
 import '../../core/sync/space_credentials_store.dart';
 import '../../core/sync/sync_session_controller.dart';
+import '../../theme/apple_hig_widgets.dart';
 import '../../theme/cadence_theme.dart';
 import '../../theme/material_compat.dart';
 import '../comic/comic_detail_page.dart';
@@ -1953,14 +1954,15 @@ class _HomeHubPageState extends State<HomeHubPage> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (useSideRail) ...[
-                    _buildNavigationRail(
-                      context,
-                      compact: isCompactLandscape,
-                      canExpand: isWideDesktop,
+                  if (useSideRail)
+                    AppleFrostedBar(
+                      showRightBorder: true,
+                      child: _buildNavigationRail(
+                        context,
+                        compact: isCompactLandscape,
+                        canExpand: isWideDesktop,
+                      ),
                     ),
-                    const VerticalDivider(width: 1, thickness: 1),
-                  ],
                   Expanded(
                     child: _buildActiveView(
                       context: context,
@@ -1987,6 +1989,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     final colorScheme = theme.colorScheme;
     final extended = !compact && canExpand && _railExpanded;
     final rail = NavigationRail(
+      backgroundColor: Colors.transparent,
       extended: extended,
       minWidth: compact ? 72 : 84,
       minExtendedWidth: 204,
@@ -2191,12 +2194,13 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   Widget _buildBottomNav(BuildContext context) {
-    return ColoredBox(
-      color: context.cadence.surfacePanel,
+    return AppleFrostedBar(
+      showTopBorder: true,
       child: SafeArea(
         top: false,
         maintainBottomViewPadding: true,
         child: NavigationBar(
+          backgroundColor: Colors.transparent,
           selectedIndex: _activeTab.index,
           onDestinationSelected: (i) => _selectTab(_HomeTab.values[i]),
           destinations: const [
@@ -2265,8 +2269,12 @@ class _HomeHubPageState extends State<HomeHubPage> {
           child: Center(
             child: DecoratedBox(
               decoration: BoxDecoration(
-                color: colorScheme.surfaceContainerHigh,
+                color: colorScheme.surfaceContainerLow,
                 borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: colorScheme.outlineVariant,
+                  width: CadenceTokens.hairlineWidth,
+                ),
               ),
               child: Padding(
                 padding:
@@ -2342,8 +2350,6 @@ class _HomeHubPageState extends State<HomeHubPage> {
           initialQuery: _externalSearchQuery,
           gridDensity: _gridDensity,
           invalidateComicOnCatalogChange: false,
-          trailingHeaderAction:
-              isDesktop ? null : _buildThemeToggleButton(context),
           onPlayEpisode: (descriptor, lines) {
             unawaited(_openSolo(descriptor, lines: lines));
           },
@@ -2386,103 +2392,80 @@ class _HomeHubPageState extends State<HomeHubPage> {
     };
   }
 
-  Widget _buildDiscoveryFilterRow(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    const filters = [
-      (
-        filter: DiscoveryMediaFilter.all,
-        label: '全部',
-        icon: Icons.grid_view_rounded,
-        key: ValueKey('home_discovery_all_segment'),
-      ),
-      (
-        filter: DiscoveryMediaFilter.video,
-        label: '影视',
-        icon: Icons.movie_outlined,
-        key: ValueKey('home_discovery_video_segment'),
-      ),
-      (
-        filter: DiscoveryMediaFilter.comic,
-        label: '漫画',
-        icon: Icons.auto_stories_outlined,
-        key: ValueKey('home_discovery_comic_segment'),
-      ),
-      (
-        filter: DiscoveryMediaFilter.favorites,
-        label: '收藏',
-        icon: Icons.favorite_outline_rounded,
-        key: ValueKey('home_discovery_favorites_segment'),
-      ),
-    ];
-
-    return SingleChildScrollView(
+  Widget _buildDiscoveryFilterRow(
+    BuildContext context, {
+    required bool isDesktop,
+  }) {
+    final control = AppleSlidingSegmentedControl<DiscoveryMediaFilter>(
       key: const ValueKey('home_discovery_filter_segmented'),
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          for (var i = 0; i < filters.length; i++) ...[
-            if (i > 0) const SizedBox(width: 8),
-            Builder(
-              builder: (context) {
-                final item = filters[i];
-                final selected = _discoveryFilter == item.filter;
-                final fg = selected
-                    ? colorScheme.onPrimaryContainer
-                    : colorScheme.onSurfaceVariant;
-                return Material(
-                  color: selected
-                      ? colorScheme.primaryContainer
-                      : colorScheme.surfaceContainer,
-                  borderRadius: BorderRadius.circular(999),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    key: item.key,
-                    onTap: () {
-                      if (selected) return;
-                      final leavingFavorites =
-                          _discoveryFilter == DiscoveryMediaFilter.favorites;
-                      setState(() => _discoveryFilter = item.filter);
-                      if (item.filter == DiscoveryMediaFilter.favorites) {
-                        _invalidateExternalSearch();
-                      } else if (leavingFavorites) {
-                        if (_searchCtrl.text.isNotEmpty) {
-                          _searchCtrl.clear();
-                        }
-                        _externalSearchQuery = '';
-                      } else if (_searchCtrl.text.trim().isNotEmpty) {
-                        _triggerSearchForActiveFilter(_searchCtrl.text);
-                      }
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 13,
-                        vertical: 7,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(item.icon, size: 15, color: fg),
-                          const SizedBox(width: 6),
-                          Text(
-                            item.label,
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              color: fg,
-                              fontWeight:
-                                  selected ? FontWeight.w600 : FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
+      expand: true,
+      groupValue: _discoveryFilter,
+      children: const {
+        DiscoveryMediaFilter.all: Row(
+          key: ValueKey('home_discovery_all_segment'),
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.grid_view_rounded, size: 15),
+            SizedBox(width: 5),
+            Text('全部'),
           ],
-        ],
-      ),
+        ),
+        DiscoveryMediaFilter.video: Row(
+          key: ValueKey('home_discovery_video_segment'),
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.movie_outlined, size: 15),
+            SizedBox(width: 5),
+            Text('影视'),
+          ],
+        ),
+        DiscoveryMediaFilter.comic: Row(
+          key: ValueKey('home_discovery_comic_segment'),
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.auto_stories_outlined, size: 15),
+            SizedBox(width: 5),
+            Text('漫画'),
+          ],
+        ),
+        DiscoveryMediaFilter.favorites: Row(
+          key: ValueKey('home_discovery_favorites_segment'),
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.favorite_outline_rounded, size: 15),
+            SizedBox(width: 5),
+            Text('收藏'),
+          ],
+        ),
+      },
+      onValueChanged: (next) {
+        if (next == _discoveryFilter) return;
+        final leavingFavorites =
+            _discoveryFilter == DiscoveryMediaFilter.favorites;
+        setState(() => _discoveryFilter = next);
+        if (next == DiscoveryMediaFilter.favorites) {
+          _invalidateExternalSearch();
+        } else if (leavingFavorites) {
+          if (_searchCtrl.text.isNotEmpty) {
+            _searchCtrl.clear();
+          }
+          _externalSearchQuery = '';
+        } else if (_searchCtrl.text.trim().isNotEmpty) {
+          _triggerSearchForActiveFilter(_searchCtrl.text);
+        }
+      },
     );
+
+    if (isDesktop) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: control,
+        ),
+      );
+    }
+    return control;
   }
 
   Widget _buildSortMenuButton(BuildContext context) {
@@ -2533,65 +2516,63 @@ class _HomeHubPageState extends State<HomeHubPage> {
         final extraBottom = cadenceExtraBottomClearance(sheetCtx);
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
-            final theme = Theme.of(ctx);
-            final colorScheme = theme.colorScheme;
+            final colorScheme = Theme.of(ctx).colorScheme;
             return SafeArea(
               top: false,
               child: SingleChildScrollView(
                 key: const ValueKey('home_display_options_sheet'),
-                padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + extraBottom),
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 20 + extraBottom),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text('显示与排序', style: theme.textTheme.titleMedium),
+                    AppleSheetHeader(
+                      title: '显示与排序',
+                      showGrabber: false,
+                      onClose: () => Navigator.of(ctx).pop(),
+                    ),
                     const SizedBox(height: 16),
-                    Text(
-                      '网格舒适度',
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        color: colorScheme.primary,
-                      ),
+                    AppleGroupedSection(
+                      header: '网格舒适度',
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.all(12),
+                          child:
+                              AppleSlidingSegmentedControl<CadenceGridDensity>(
+                            key: const ValueKey('home_grid_density_segmented'),
+                            expand: true,
+                            groupValue: _gridDensity,
+                            children: {
+                              for (final d in CadenceGridDensity.values)
+                                d: Text(
+                                  d.label,
+                                  key: ValueKey('home_density_option_${d.name}'),
+                                ),
+                            },
+                            onValueChanged: (next) {
+                              unawaited(_setGridDensity(next));
+                              setSheetState(() {});
+                            },
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      width: double.infinity,
-                      child: SegmentedButton<CadenceGridDensity>(
-                        key: const ValueKey('home_grid_density_segmented'),
-                        showSelectedIcon: false,
-                        segments: [
-                          for (final d in CadenceGridDensity.values)
-                            ButtonSegment<CadenceGridDensity>(
-                              value: d,
-                              label: Text(
-                                d.label,
-                                key: ValueKey('home_density_option_${d.name}'),
-                              ),
-                            ),
-                        ],
-                        selected: {_gridDensity},
-                        onSelectionChanged: (sel) {
-                          unawaited(_setGridDensity(sel.first));
-                          setSheetState(() {});
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    Text(
-                      '排序方式',
-                      style: theme.textTheme.labelLarge?.copyWith(
-                        color: colorScheme.primary,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
+                    const SizedBox(height: 16),
+                    AppleGroupedSection(
+                      header: '排序方式',
                       children: [
                         for (final order in DiscoverySortOrder.values)
-                          ChoiceChip(
+                          AppleGroupedRow(
+                            title: order.label,
                             selected: _sortOrder == order,
-                            label: Text(order.label),
-                            onSelected: (_) {
+                            trailing: _sortOrder == order
+                                ? Icon(
+                                    Icons.check_rounded,
+                                    size: 19,
+                                    color: colorScheme.primary,
+                                  )
+                                : null,
+                            onTap: () {
                               setState(() => _sortOrder = order);
                               setSheetState(() {});
                             },
@@ -2611,9 +2592,13 @@ class _HomeHubPageState extends State<HomeHubPage> {
   Widget _buildDiscoverTopBar(
     BuildContext context, {
     required bool isDesktop,
+    required bool isCompactLandscape,
   }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final titleStyle = isCompactLandscape
+        ? theme.textTheme.headlineSmall
+        : theme.textTheme.headlineMedium;
 
     return AnimatedSwitcher(
       duration: CadenceTokens.modeTransitionDuration,
@@ -2652,7 +2637,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           : Row(
               key: const ValueKey('home_default_top_bar'),
               children: [
-                Text('发现', style: theme.textTheme.headlineSmall),
+                Text('发现', style: titleStyle),
                 const Spacer(),
                 IconButton(
                   key: const ValueKey('home_search_toggle_btn'),
@@ -2711,9 +2696,13 @@ class _HomeHubPageState extends State<HomeHubPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildDiscoverTopBar(context, isDesktop: isDesktop),
-              const SizedBox(height: 8),
-              _buildDiscoveryFilterRow(context),
+              _buildDiscoverTopBar(
+                context,
+                isDesktop: isDesktop,
+                isCompactLandscape: isCompactLandscape,
+              ),
+              const SizedBox(height: 10),
+              _buildDiscoveryFilterRow(context, isDesktop: isDesktop),
               SizedBox(height: isCompactLandscape ? 12 : 16),
               if (_discoveryFilter == DiscoveryMediaFilter.all)
                 _buildUnifiedAllWall(
@@ -3240,8 +3229,6 @@ class _HomeHubPageState extends State<HomeHubPage> {
     return AnimatedBuilder(
       animation: _comicHub,
       builder: (context, _) {
-        final theme = Theme.of(context);
-        final colorScheme = theme.colorScheme;
         final q = _searchCtrl.text.trim().toLowerCase();
         final favVideos = widget.localCatalog.where((v) {
           if (!_favoriteVideoIds.contains(v.descriptor.mediaId)) return false;
@@ -3276,40 +3263,20 @@ class _HomeHubPageState extends State<HomeHubPage> {
         if (favVideos.isEmpty &&
             externalFavVideos.isEmpty &&
             favComics.isEmpty) {
-          return Center(
-            child: Container(
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 28),
+            child: AppleEmptyState(
               key: const ValueKey('home_empty_favorites_state'),
-              constraints: const BoxConstraints(maxWidth: 400),
-              margin: const EdgeInsets.symmetric(vertical: 40),
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-              decoration: BoxDecoration(
-                color: colorScheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    Icons.favorite_outline_rounded,
-                    size: 32,
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(height: 12),
-                  Text('书架收藏还是空的', style: theme.textTheme.titleMedium),
-                  const SizedBox(height: 6),
-                  Text(
-                    '在影视或漫画详情页点按「收藏」即可固定到这里',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton.tonalIcon(
-                    onPressed: () =>
-                        setState(() => _activeTab = _HomeTab.sources),
-                    icon: const Icon(Icons.extension_outlined, size: 17),
-                    label: const Text('前往扩展探索'),
-                  ),
-                ],
+              icon: Icons.favorite_outline_rounded,
+              title: '书架收藏还是空的',
+              description: '在影视或漫画详情页点按「收藏」即可固定到这里',
+              primaryAction: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  shape: const StadiumBorder(),
+                ),
+                onPressed: () => setState(() => _activeTab = _HomeTab.sources),
+                icon: const Icon(Icons.extension_outlined, size: 17),
+                label: const Text('前往扩展探索'),
               ),
             ),
           );
@@ -3536,17 +3503,17 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   Widget _buildSearchPill(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
     final hint = switch (_discoveryFilter) {
       DiscoveryMediaFilter.comic => '搜索漫画书名、作者…',
       DiscoveryMediaFilter.video => '搜索影片…',
       DiscoveryMediaFilter.all => '搜索影视与漫画…',
       DiscoveryMediaFilter.favorites => '过滤我的收藏…',
     };
-    return TextField(
-      key: const ValueKey('home_search_input'),
+    return AppleSearchField(
+      fieldKey: const ValueKey('home_search_input'),
       controller: _searchCtrl,
       focusNode: _searchFocusNode,
+      hintText: hint,
       onChanged: (value) {
         setState(() {});
         _triggerSearchForActiveFilter(value);
@@ -3557,47 +3524,13 @@ class _HomeHubPageState extends State<HomeHubPage> {
           setState(() {});
         }
       },
-      decoration: InputDecoration(
-        hintText: hint,
-        filled: true,
-        fillColor: colorScheme.surfaceContainer,
-        prefixIcon: Icon(
-          Icons.search_rounded,
-          size: 19,
-          color: colorScheme.onSurfaceVariant,
-        ),
-        suffixIcon: _searchCtrl.text.isNotEmpty
-            ? IconButton(
-                tooltip: '清除搜索',
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                icon: const Icon(Icons.close_rounded, size: 18),
-                onPressed: () {
-                  _searchCtrl.clear();
-                  _invalidateExternalSearch();
-                  if (_discoveryFilter != DiscoveryMediaFilter.favorites) {
-                    unawaited(_runHomeAggregatedSearch(''));
-                  }
-                  setState(() {});
-                },
-              )
-            : null,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(999),
-          borderSide: BorderSide.none,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(999),
-          borderSide: BorderSide.none,
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(999),
-          borderSide: BorderSide(color: colorScheme.primary, width: 1.4),
-        ),
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 11,
-        ),
-      ),
+      onClear: () {
+        _invalidateExternalSearch();
+        if (_discoveryFilter != DiscoveryMediaFilter.favorites) {
+          unawaited(_runHomeAggregatedSearch(''));
+        }
+        setState(() {});
+      },
     );
   }
 }

@@ -397,8 +397,10 @@ void main() {
           isEmpty,
         );
 
-        // 2. Toggle 18+ ON in Settings -> immediately syncs to Sources & Extensions, still 0 persistence
+        // 2. Toggle 18+ ON in deep Settings -> Content Safety (zero top-bar exposure), still 0 persistence
         await tester.tap(find.text('设置').first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('settings_cat_safety')));
         await tester.pumpAndSettle();
         final settingsSwitch =
             find.byKey(const ValueKey('settings_show_nsfw_switch'));
@@ -412,21 +414,23 @@ void main() {
           isEmpty,
         );
 
-        // Switch to 扩展 tab -> both 图源页 & 扩展页 show 18+ ON & adult source with 18+ badge
+        // Switch to 扩展 tab -> zero top-bar 18+ toggle chips; adult source shows 18+ badge when enabled in Settings
         await tester.tap(find.text('扩展').first);
         await tester.pumpAndSettle();
-        final sourcesChip = tester.widget<FilterChip>(
+        expect(
           find.byKey(const ValueKey('sources_show_nsfw_toggle')),
+          findsNothing,
         );
-        expect(sourcesChip.selected, isTrue);
+        expect(find.text('显示 18+'), findsNothing);
         expect(find.text('18+'), findsWidgets);
 
         await tester.tap(find.byKey(const ValueKey('plugin_tab_extensions')));
         await tester.pumpAndSettle();
-        final storeChip = tester.widget<FilterChip>(
+        expect(
           find.byKey(const ValueKey('store_show_nsfw_toggle')),
+          findsNothing,
         );
-        expect(storeChip.selected, isTrue);
+        expect(find.text('显示 18+'), findsNothing);
 
         // 3. Go back to 发现 -> inline search -> verify Mihon badges on home external hits
         await tester.tap(find.text('发现').first);
@@ -914,15 +918,15 @@ void main() {
             await tester.pumpAndSettle();
             expect(tester.takeException(), isNull);
 
-            // Visit Settings tab and toggle 18+ switch (desktop split or mobile subpage)
+            // Visit Settings -> Content Safety and verify deep 18+ switch (desktop split or mobile subpage)
             await tester.tap(find.text('设置').last);
             await tester.pumpAndSettle();
-            if (vp.size.width < 900) {
-              await tester.tap(
-                find.byKey(const ValueKey('settings_cat_appearance')),
-              );
-              await tester.pumpAndSettle();
-            }
+            final safetyCategory =
+                find.byKey(const ValueKey('settings_cat_safety'));
+            await tester.ensureVisible(safetyCategory);
+            await tester.pumpAndSettle();
+            await tester.tap(safetyCategory);
+            await tester.pumpAndSettle();
             expect(
               find.byKey(const ValueKey('settings_show_nsfw_switch')),
               findsOneWidget,

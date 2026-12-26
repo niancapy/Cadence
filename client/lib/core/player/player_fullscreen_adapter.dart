@@ -1,5 +1,7 @@
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../platform/desktop_window_chrome_controller.dart';
+
 abstract class PlayerFullscreenAdapter {
   bool get isFullscreen;
   Future<void> enterFullscreen();
@@ -27,8 +29,25 @@ class MediaKitFullscreenAdapter extends PlayerFullscreenAdapter {
     if (_fullscreen == enabled) return _transition;
     // A dispose during entry must still restore the window after entry finishes.
     _fullscreen = enabled;
-    return _transition = _transition.then((_) => enabled
-        ? defaultEnterNativeFullscreen()
-        : defaultExitNativeFullscreen());
+    return _transition = _transition.then((_) async {
+      if (enabled) {
+        if (DesktopWindowChromeController.supported) {
+          await DesktopWindowChromeController.shared.setFullscreen(true);
+        }
+        try {
+          await defaultEnterNativeFullscreen();
+        } catch (_) {
+          if (DesktopWindowChromeController.supported) {
+            await DesktopWindowChromeController.shared.setFullscreen(false);
+          }
+          rethrow;
+        }
+      } else {
+        await defaultExitNativeFullscreen();
+        if (DesktopWindowChromeController.supported) {
+          await DesktopWindowChromeController.shared.setFullscreen(false);
+        }
+      }
+    });
   }
 }

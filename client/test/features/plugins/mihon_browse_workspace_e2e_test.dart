@@ -670,15 +670,17 @@ void main() {
       await tester.tap(find.byTooltip('返回'));
       await tester.pumpAndSettle();
 
-      // 5. NSFW OFF -> ON -> install & select adult -> OFF immediate scrub & zero leak
+      // 5. NSFW OFF -> ON (controller/deep Settings only, zero top-bar toggle) ->
+      // install & select adult -> OFF immediate scrub & zero leak
       await tester.tap(find.byKey(const ValueKey('plugin_tab_extensions')));
       await tester.pumpAndSettle();
       expect(find.text('成人秘密漫画'), findsNothing);
-      await tester.ensureVisible(
+      expect(
         find.byKey(const ValueKey('store_show_nsfw_toggle')),
+        findsNothing,
       );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('store_show_nsfw_toggle')));
+      expect(find.text('显示 18+'), findsNothing);
+      hub.showNsfw = true;
       await tester.pumpAndSettle();
       expect(find.text('成人秘密漫画'), findsOneWidget);
       await tester.tap(
@@ -696,11 +698,7 @@ void main() {
       await hub.recordSourceUsed(installedMap['$_repoA::kei.zh.nsfw_adult']!);
 
       // Turn NSFW OFF -> detail pane collapses, adult entry & lastUsed vanish immediately
-      await tester.ensureVisible(
-        find.byKey(const ValueKey('store_show_nsfw_toggle')),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('store_show_nsfw_toggle')));
+      hub.showNsfw = false;
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('plugin_master_detail_pane')),

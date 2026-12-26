@@ -63,16 +63,32 @@ class DesktopWindowChromeController extends ChangeNotifier {
 
   Future<void> _readMaximized(String method) async {
     final revision = ++_revision;
-    final value = await _channel.invokeMethod<bool>(method);
-    // A newer native notification or detach supersedes an outstanding reply.
-    if (revision == _revision) _update(value!, _fullscreen);
+    try {
+      final value = await _channel.invokeMethod<bool>(method);
+      // A newer native notification or detach supersedes an outstanding reply.
+      if (value != null && revision == _revision) _update(value, _fullscreen);
+    } on MissingPluginException {
+      // No native chrome handler registered (e.g. headless test or Linux stub).
+    }
   }
 
   Future<void> refreshWindowState() => _readMaximized('isMaximized');
 
-  Future<void> startDragging() => _channel.invokeMethod<void>('startDragging');
+  Future<void> startDragging() async {
+    try {
+      await _channel.invokeMethod<void>('startDragging');
+    } on MissingPluginException {
+      // No native chrome handler registered.
+    }
+  }
 
-  Future<void> minimize() => _channel.invokeMethod<void>('minimize');
+  Future<void> minimize() async {
+    try {
+      await _channel.invokeMethod<void>('minimize');
+    } on MissingPluginException {
+      // No native chrome handler registered.
+    }
+  }
 
   Future<void> toggleMaximize() => _readMaximized('toggleMaximize');
 
@@ -87,6 +103,8 @@ class DesktopWindowChromeController extends ChangeNotifier {
     } finally {
       try {
         await _channel.invokeMethod<void>('close');
+      } on MissingPluginException {
+        _closing = false;
       } on PlatformException {
         _closing = false;
         rethrow;
@@ -96,16 +114,24 @@ class DesktopWindowChromeController extends ChangeNotifier {
 
   Future<void> setFullscreen(bool enabled) async {
     _update(_maximized, enabled);
-    await _channel
-        .invokeMethod<void>('setFullscreenFlag', {'fullscreen': enabled});
-    if (!enabled) await refreshWindowState();
+    try {
+      await _channel
+          .invokeMethod<void>('setFullscreenFlag', {'fullscreen': enabled});
+      if (!enabled) await refreshWindowState();
+    } on MissingPluginException {
+      // No native chrome handler registered.
+    }
   }
 
   Future<void> syncBrightness(Brightness brightness) async {
     if (_brightness == brightness) return;
     _brightness = brightness;
-    await _channel.invokeMethod<void>('setBrightness', {
-      'isDark': brightness == Brightness.dark,
-    });
+    try {
+      await _channel.invokeMethod<void>('setBrightness', {
+        'isDark': brightness == Brightness.dark,
+      });
+    } on MissingPluginException {
+      // No native chrome handler registered.
+    }
   }
 }

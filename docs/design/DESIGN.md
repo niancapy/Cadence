@@ -1,64 +1,81 @@
-# Cadence 视觉识别与 Flutter Material 3 设计系统规范
+# Cadence 视觉识别与 Apple HIG 跨端设计系统规范
 
-> **版本**：v3.0（简洁高级 · 克制中性 Material 3 + 明暗双主题 + 渐进披露）\
-> **适用端**：Android / iOS / Windows / macOS（Flutter 单代码库跨端自适应）\
+> **版本**：v4.0（Apple HIG：Clarity · Deference · Depth · 明暗 OLED 分层 · 桌面无边框一体化标题栏）\
+> **适用端**：Android / iOS / Windows / macOS（Flutter 单代码库零额外依赖跨端自适应）\
 > **关联文档**：[界面设计与交互](../architecture/subsystems/ui-design.md) · [开源参考与选型](../architecture/oss-references.md)
 
 ---
 
-## 1. 设计原则：简洁、克制、渐进披露
+## 1. 设计原则：Clarity · Deference · Depth
 
-Cadence 在原生 Flutter Material 3（`useMaterial3: true`）之上建立了一套低饱和度、高留白、强秩序感的影音产品视觉体系：
+Cadence 在原生 Flutter 之上以零新增第三方依赖落地苹果人机界面指南（Apple HIG）视觉与交互体系：
 
-- **减法优先，消除主画布噪音**：主画布绝不堆放成排输入框、服务器配置表单或冗长说明文字。所有创建、邀请码输入、仓库订阅和服务器配置统一收纳至居中 Material 3 `Dialog`（宽屏）或圆角 `ModalBottomSheet`（窄屏）。
-- **克制中性色阶，拒绝廉价高饱和与脏灰**：以低饱和深靛灰（`#3A4F7A`）为 `ColorScheme.fromSeed` 基准，微调明暗两套纯净中性层级：
-  - **明亮模式**：温润浅灰白画布 `#F8F9FB`（`surface`），纯白 `#FFFFFF` 浮层卡片（`surfaceContainerLow` / `surfaceContainerLowest`），极细 1px 描边 `#E4E8F0`（`outlineVariant`），深墨正文 `#141820`（`onSurface`）。
-  - **暗黑模式**：深邃炭黑画布 `#0F1115`（`surface`），细腻递增容器 `#171A21`（`surfaceContainerLow`）与 `#1E222B`（`surfaceContainer`）及浮层 `#252A35`（`surfaceContainerHigh`），精致暗细边 `#262B36`（`outlineVariant`），柔和亮白正文 `#F0F2F6`（`onSurface`）。
-- **三模式低饱和语义角色**：
-  - 独看观影：`colorScheme.primary` / `primaryContainer`（沉静靛蓝）
-  - 私密双人空间：`colorScheme.tertiary` / `tertiaryContainer`（克制灰玫瑰）
-  - 好友放映厅：`colorScheme.secondary` / `secondaryContainer`（清雅雾青）
-- **自然中文表达**：界面严禁向用户暴露协议或开发者常量（如 `HOST_ONLY`、`CO_CONTROL`、`DUO_PRIVATE`、`PARTY_ROOM`、`Timekeeper`、`Hot-Promote` 等），全部以简洁克制的自然中文呈现。
+- **Clarity（清晰秩序）**：精准 Apple 排版阶梯、自然中文母语标签（彻底隔离协议/内部常量）、单一克制强调色与 `0.5px` 精细发丝分隔线，降低信息扫描成本。
+- **Deference（内容优先）**：退让界面装饰，将首屏 80%+ 面积交还给影视与漫画封面墙及播放/阅读画布；主画布零堆叠表单，创建房间、输入邀请码、添加仓库与中转服配置统一收敛为居中对话框（宽屏）或安全底部弹层（窄屏）。
+- **Depth（克制层次）**：通过分组画布与浮起卡片的明度阶梯、半透明毛玻璃导航栏/HUD（`BackdropFilter`）与微悬停抬升建立空间关系，而非厚重阴影或粗硬边框。
 
 ---
 
-## 2. 色彩、圆角、间距与动效 Token
+## 2. Apple HIG 色彩、排版、圆角与动效 Token
 
-### 2.1 明暗主题切换与持久化
-- 支持 `ThemeMode.system`（跟随系统，默认）、`ThemeMode.light`（明亮）、`ThemeMode.dark`（暗黑），由 `CadenceThemeController` 持久化至 `SharedPreferences`（`cadence_theme_mode_v1`）。
-- 各主视图右上角均提供极简主题切换图标按钮（`home_theme_toggle_btn`），设置页内置原生 `SegmentedButton<ThemeMode>` 单步直达。
+唯一真源位于 [cadence_theme.dart](../../client/lib/theme/cadence_theme.dart)。
 
-### 2.2 统一尺度与动效体系
-- **圆角体系**：小控件与输入框 `10px`（`radiusSm` / `radiusControl`）、卡片 `16px`（`radiusCard`）、弹窗与抽屉 `20px`（`radiusSheet`）、胶囊 `999px`（`radiusPill`）。
-- **间距网格**：严格遵循 `8 / 12 / 16 / 24 / 32px` 步进；宽屏主内容区居中最大宽 `1080px`，左右留白 `36px`。
-- **动效节奏**：模式主题过渡、HUD 淡入淡出与桌面端卡片悬停（`CadenceHoverSurface` 微弱高亮描边 + `1.012×` 轻浮起）统一使用 `220ms`、`Curves.easeOutCubic`。
+### 2.1 明暗与 OLED 分层色阶
+- **明亮模式（Light）**：分组画布 `#F2F2F7`（`surface`），Inset 卡片 `#FFFFFF`（`surfaceContainerLow`），控件与搜索框底 `#E5E5EA`（`surfaceContainer`），悬停与微标底 `#D1D1D6`（`surfaceContainerHigh`），毛玻璃面板基色 `#F9F9FB`（82% 透明 + `blur 20`），`0.5px` 发丝线 `#C6C6C8`（`outlineVariant`），主字 `#000000`，辅字 `#6C6C70`。
+- **暗黑模式（OLED Dark）**：OLED 纯黑画布 `#000000`（`surface`），递增容器 `#1C1C1E`（`surfaceContainerLow`）→ `#2C2C2E`（`surfaceContainer`）→ `#3A3A3C`（`surfaceContainerHigh`），毛玻璃面板基色 `#161618`（84% 透明 + `blur 20`），`0.5px` 发丝线 `#38383A`（`outlineVariant`），主字 `#FFFFFF`，辅字 `#98989D`。
+- **克制语义与三模式色板**：
+  - 主强调色 / 独看：Apple System Blue `#007AFF`（Light）/ `#0A84FF`（Dark）
+  - 情侣房专属：Apple Pink/Rose `#FF2D55`（Light）/ `#FF375F`（Dark）
+  - 多人房专属：Apple Indigo `#5856D6`（Light）/ `#5E5CE6`（Dark）
+  - 危险操作与受控 `18+` 徽标：iOS System Red `#FF3B30`（Light）/ `#FF453A`（Dark）
+  - 成功 / 警告状态：`#34C759` / `#30D158` 与 `#FF9500` / `#FF9F0A`
 
-### 2.3 排版阶梯与等宽数字
-- 单一原生系统无衬线字体栈（`Segoe UI Variable` / `SF Pro Text` / `PingFang SC` / `Microsoft YaHei UI` / `Roboto`）。
-- 清晰区隔页面标题（`22–26px w600`）、区段标题（`16px w600`）、卡片标题（`14.5px w600`）、正文（`14px w400`）与辅助说明（`12.5px`）。
-- 所有时间戳、时长、6 位邀请码（`482 910` 3+3 分组）、在线人数、倍速统一强制 `FontFeature.tabularFigures()`（`CadenceTypography.tabular`）。
+### 2.2 主题持久化、排版与尺度
+- **主题控制**：支持 `跟随系统`（默认）/ `明亮` / `暗黑`，由 `CadenceThemeController` 持久化至 `cadence_theme_mode_v1`。桌面端在左侧栏底部提供全局唯一切换按钮（`home_theme_toggle_btn`）；设置页「外观与显示」内置滑块分段单步直达。
+- **排版阶梯**：系统无衬线字体栈（`SF Pro Display` / `SF Pro Text` / `PingFang SC` / `Segoe UI Variable` / `Microsoft YaHei UI` / `Roboto` / `Noto Sans CJK SC`）；大标题 `28pt w700`（紧凑横屏收敛至 `22pt`）、弹窗/组标题 `17pt w600`、正文 `15.5pt`、辅助 `13pt`；所有时长、页码、数量、倍速与 `3+3` 邀请码强制 `FontFeature.tabularFigures()`（`CadenceTypography.tabular`）。
+- **圆角与动效**：控件/搜索框 `10dp`、海报卡 `12dp`、Inset 分组卡 `14–16dp`、弹层/对话框 `20dp`、胶囊 `999dp`；分隔线统一 `0.5px`；模式与悬停过渡统一 `220ms`、`Curves.easeOutCubic`。
 
 ---
 
-## 3. 四大一级视图信息架构
+## 3. 共享 Apple HIG 原语与桌面无边框标题栏（零新增依赖）
 
-| 一级视图 | 核心职责与极简排布 |
+### 3.1 9 个共享 UI 原语
+[apple_hig_widgets.dart](../../client/lib/theme/apple_hig_widgets.dart) 仅复用 Flutter SDK 自带的 `CupertinoSlidingSegmentedControl`、`CupertinoSwitch` 与 `BackdropFilter`（严禁引用 `CupertinoIcons`，全仓图标使用 Material `Icons.*_rounded` / `*_outlined`），为全应用提供统一原语：
+1. `AppleHairlineDivider`：`0.5px` 横/纵发丝分隔线；
+2. `AppleGroupedSection`：iOS Settings 风格 Inset Grouped 分组容器（含组头、脚注与自动缩进发丝线）；
+3. `AppleGroupedRow`：带可选 `28×28` 圆角彩色图标底座、尾值与尖括号的分组行；
+4. `AppleSlidingSegmentedControl`：明暗适配滑动分段控件；
+5. `AppleSearchField`：Spotlight 风格圆角搜索框（含清空与可选取消键）；
+6. `AppleFrostedBar`：`ClipRect` + `BackdropFilter(sigma: 20)` + `0.5px` 边线毛玻璃栏；
+7. `AppleSheetHeader`：统一居中抓手、标题、关闭钮与发丝底线弹层头；
+8. `AppleEmptyState`：内容优先极简空态（无笨重外框卡片，内置小视口保护）；
+9. `AppleGroupedSliverTile`：供 `SliverList.builder` 1,243+ 条虚拟化列表复用的 Inset Grouped 首尾圆角与发丝线封装。
+
+### 3.2 桌面端无边框 Apple HIG 标题栏
+[desktop_window_chrome_controller.dart](../../client/lib/core/platform/desktop_window_chrome_controller.dart) 与 [desktop_window_frame.dart](../../client/lib/theme/desktop_window_frame.dart) 经原生 `MethodChannel('cadence/window_chrome')` 对接 [win32_window.cpp](../../client/windows/runner/win32_window.cpp)、[flutter_window.cpp](../../client/windows/runner/flutter_window.cpp) 与 [MainFlutterWindow.swift](../../client/macos/Runner/MainFlutterWindow.swift)（并预留 Linux 契约）：
+- **Windows / macOS**：去除系统原生白条，呈现 `38dp` 明暗一体化标题栏（背景无缝衔接 `surfacePanel` + 底部 `0.5px` 发丝线），支持拖拽移动、双击最大化/还原、三枚 `44×38dp` 窗控（最小化、动态最大化/还原、悬停 Apple System Red 的关闭按钮）、Windows 11 原生圆角阴影与 `6dp` 四边四角缩放、最大化工作区夹紧（不遮任务栏、不裁边缘），点击关闭或 `Alt+F4` 均先干净停播音频再退出（`600ms` 超时兜底）。
+- **全屏互斥与零重建**：在 [main.dart](../../client/lib/main.dart) 的 `MaterialApp.builder` 层包裹 `DesktopWindowFrame`，并与 [player_fullscreen_adapter.dart](../../client/lib/core/player/player_fullscreen_adapter.dart) 及原生 `WM_STYLECHANGED` / `NSWindow` 全屏回调同步，进入全屏仅收起 `38dp` 标题栏而保持 `Navigator` 与底层 `Video` 子树零重建；退出全屏立即刷新非客户区帧（`SWP_FRAMECHANGED`），杜绝系统标题栏复活。
+- **移动端零侵入**：Android / iOS 直接返回 `child`，零渲染、零占位、零通道调用。
+
+---
+
+## 4. 四大一级视图与六分组设置信息架构
+
+| 一级视图 | Apple HIG 核心排布与交互 |
 | :--- | :--- |
-| **观影**（默认首页） | 顶部极简标题 + 胶囊搜索栏 + 主题切换；仅在存在本地观看记录时展示「继续观看」（16:9 卡片、底边 3px 细进度条、等宽时间），无历史时完全隐藏；下方为 16:9「精选片库」网格（每卡仅 1 行片名 + 1 行集数/线路数，无标签堆砌）。 |
-| **同看** | 宽屏等宽并排、窄屏上下排布的两张充裕留白大卡：「私密双人空间」与「好友放映厅」，每卡仅含图标、标题、一句短描述（≤16 字）及底部 2 个克制操作按钮；有历史双人记录时显示单条「继续上次观看」快捷条；所有建房与输入邀请码均通过居中弹窗/底部抽屉渐进披露。服务器状态收敛为右上角极细胶囊，点击弹窗配置。 |
-| **片源** | 右上角单个「添加订阅」按钮弹出简洁 HTTPS 订阅弹窗；下方分组清单展示已启用片源与订阅仓库，集成简洁片源检索与选集直达。 |
-| **设置** | 原生系统设置风格分组清单（外观主题分段切换、默认昵称、同步服务器地址、关于 Cadence）。 |
+| **发现**（默认首页） | Apple Large Title「发现」+ `AppleSearchField` 内联展开搜索 + 排序/显示选项 + `AppleSlidingSegmentedControl`（`全部 / 影视 / 漫画 / 收藏`）；横滑「继续看 / 继续读」条与 `2:3` 海报网格；无内置测试源时展示清爽 `AppleEmptyState` 引导前往扩展探索。 |
+| **房间** | 大标题「房间」+ 创建/加入房间渐进披露弹窗 + `0.5px` 发丝边服务状态胶囊 + `AppleSlidingSegmentedControl`（`全部 / 情侣房 / 多人房`）与 Inset 风格房间卡。 |
+| **扩展** | 纯 HTTPS 仓库订阅（彻底移除「导入本地扩展」与「导入小果影视源」UI 入口）；顶栏最右端固定 Apple Blue `+ 添加仓库` 主操作位（移动端严格 2 行零悬垂第三行，仓库图标采用 `Icons.bookmarks_outlined`）；统一跨媒体分段标签 **`内容源` \| `扩展库`**；顶栏零「显示 18+」开关露出；桌面宽屏提供 `0.5px` 纵向分隔的无阻塞 Master-Detail。 |
+| **设置** | 真 iOS Settings Inset Grouped / macOS System Settings 双栏 **6 大分组**：① 外观与显示、② 视频播放设置、③ 漫画阅读设置、④ 房间与连接、⑤ **扩展与内容安全**（唯一承载会话级 `显示 18+ 成人扩展（NSFW）` 开关，顶层副标题零 `18+` 露出、冷启默认关闭不持久化、关后瞬间撤权停播）、⑥ 关于与数据。 |
 
 ---
 
-## 4. 影院级极简 `WatchPage` 与跨端断点
+## 5. 沉浸音画毛玻璃 HUD 与跨端断点
 
-| 断点宽度 (`dp`) | 导航骨架 | 主画布排布 | 播放页抽屉 |
+| 断点视口 (`dp`) | 导航骨架 | 主画布与详情 | 播放/阅读抽屉 |
 | :--- | :--- | :--- | :--- |
-| `< 900`（移动与窄窗） | 底部清爽 `NavigationBar` | 单列流 + 响应式 1–2 列片库网格 | 底部 `20px` 圆角面板（高 `62%`） |
-| `>= 900`（桌面宽屏） | 左侧极简 `NavigationRail`（宽 `84px`） | 居中 `1080px` 画布、36px 页边距、3 列片库与并排双空间大卡 | 右侧 `360px` 侧边抽屉 |
+| `< 900` 竖屏（如 `390×844` / `320×700`） | 底部 `AppleFrostedBar` + 无厚胶囊指示器 `NavigationBar` + `SafeArea(maintainBottomViewPadding: true)` 避让 48dp 三键栏 | 单列流 + 自适应 2–4 列 `2:3` 海报网格 + 移动单列详情与 FAB | 底部 `20dp` 圆角安全抽屉（含横屏软键盘扣高让位） |
+| `>= 600` 且高 `< 500`（如 `844×390`） | 左侧 `72dp` 毛玻璃 `NavigationRail` | 紧凑大标题 + 4–5 列网格 | 底部自适应安全抽屉 |
+| `>= 900` 桌面/平板横屏（如 `1280×800`） | 左侧可收展 `AppleFrostedBar` + `NavigationRail`（`204dp` / `84dp`），底部固定唯一主题开关 | 最大 `1320dp` 画布 + 桌面双栏详情与 Master-Detail 扩展栏 | 右侧 `340–380dp` Apple Inspector 毛玻璃抽屉 |
 
-- **纯粹黑底与红线 1**：`WatchPage` 画布在明暗双主题下均保持纯黑 `#000000`，底层 `Video` 子树在 `initState` 一次性创建并经 `AnimatedBuilder.child` 常驻挂载，模式切换、主题切换、抽屉开关与手势交互全程不重建。
-- **智能隐藏 HUD**：播放中无操作 3 秒平滑淡出，鼠标移动或轻触画面平滑唤出；顶部仅保留返回、单行片名/集数、同看模式微胶囊及右侧极简图标按钮；底部为悬停微增高的纤细进度条（`3px → 4.8px`）、左侧播放/快进快退/等宽时间戳及右侧倍速胶囊/静音/沉浸全屏。
-- **极简空房引导**：居中单卡（1 柔和图标 + 1 句短标题 + 1 主按钮「选择影片」）。
-- **输入覆盖**：完整保留桌面端快捷键（`Space` / 方向键 / `[` `]` / `F` / `M` / `P` / `R` / `U` / `E` / `Esc`，含输入框聚焦保护）与移动端触控手势。
+- **绝对红线 1 与毛玻璃浮层**：`WatchPage` 与 `ComicReaderPage` 底层 `media_kit` `Video` 与阅读画布全程零重建；顶/底控条、倍速/缓冲胶囊、共读领读与页码标签均采用半透明 `BackdropFilter` 毛玻璃材质与 `0.5px` 微描边；全端所有主页面、弹层与标题栏均内置 `< 260×120` 预热期保护，确保 Android `0×0` / `10×10` 冷启预热帧零溢出恢复。

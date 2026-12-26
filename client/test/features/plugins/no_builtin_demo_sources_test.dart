@@ -128,11 +128,12 @@ void main() {
     }
     await tester.tap(find.text('前往扩展探索'));
     await tester.pumpAndSettle();
-    expect(find.text('暂无已启用的图源'), findsOneWidget);
+    expect(find.text('暂无已启用的内容源'), findsOneWidget);
+    expect(find.textContaining('图源'), findsNothing);
     expectNoDemos();
     await tester.tap(find.byKey(const ValueKey('plugin_tab_extensions')));
     await tester.pumpAndSettle();
-    expect(find.text('订阅扩展仓库以探索更多漫画与影视源'), findsOneWidget);
+    expect(find.text('订阅扩展仓库以探索更多影视与漫画源'), findsOneWidget);
     expect(find.text('已安装'), findsNothing);
     expectNoDemos();
   });
