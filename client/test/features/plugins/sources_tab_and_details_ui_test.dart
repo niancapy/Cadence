@@ -1,8 +1,11 @@
 import 'dart:async';
 
+import 'package:cadence_client/core/plugin/guoapp_models.dart';
+import 'package:cadence_client/core/plugin/plugin_image_transform.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/plugin/source_preferences.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
+import 'package:cadence_client/features/home/video_detail_page.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/plugins/widgets/extension_browse_page.dart';
 import 'package:cadence_client/features/plugins/widgets/extension_details_panel.dart';
@@ -27,11 +30,13 @@ PluginManifest _makePlugin({
   String type = 'comic',
   String lang = 'zh-Hans',
   String version = '1.2.0',
+  int schemaVersion = 2,
   bool nsfw = false,
   List<String>? capabilities,
   String sha256 = _sampleSha,
   String description = '',
   Map<String, Object?>? origin,
+  String engine = 'cadence',
 }) {
   return PluginManifest(
     id: id,
@@ -39,7 +44,7 @@ PluginManifest _makePlugin({
     version: version,
     type: type,
     repoUrl: repoUrl,
-    schemaVersion: 2,
+    schemaVersion: schemaVersion,
     lang: lang,
     nsfw: nsfw,
     contentWarning: nsfw ? 'nsfw' : 'safe',
@@ -50,6 +55,7 @@ PluginManifest _makePlugin({
     sha256: sha256,
     description: description,
     origin: origin,
+    engine: engine,
   );
 }
 
@@ -324,6 +330,239 @@ void main() {
       );
       expect(find.text('常规漫画源'), findsOneWidget);
     });
+
+    testWidgets(
+      'V1: routes search-only video sources directly to onBrowseSearch and renders Mihon language badges',
+      (tester) async {
+        final searchOnlyV2 = _makePlugin(
+          id: 'vod.search_only',
+          name: '纯搜索影视源',
+          repoUrl: _repoA,
+          type: 'video',
+          lang: 'ja',
+          capabilities: const ['search', 'detail', 'streams'],
+        );
+        final searchOnlyV1 = _makePlugin(
+          id: 'vod.v1_multi',
+          name: '经典多语影视源',
+          repoUrl: _repoA,
+          type: 'video',
+          schemaVersion: 1,
+          lang: 'all',
+          capabilities: const ['search', 'detail', 'streams'],
+        );
+        final hub = PluginHubController(
+          onListCatalogPlugins: () async => [searchOnlyV2, searchOnlyV1],
+          onListInstalledPlugins: () async => [searchOnlyV2, searchOnlyV1],
+        );
+        addTearDown(hub.dispose);
+        await hub.loadSavedRepositories();
+
+        final searchTargets = <PluginManifest>[];
+        final detailTargets = <PluginManifest>[];
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: SourcesTabView(
+                pluginHub: hub,
+                sidePad: 16,
+                onBrowsePopular: (_) {},
+                onBrowseLatest: (_) {},
+                onBrowseSearch: searchTargets.add,
+                onOpenDetails: detailTargets.add,
+                onOpenLanguageFilter: () {},
+                onOpenExtensionsTab: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final v2Key =
+            PluginHubController.pluginKey(_repoA, searchOnlyV2.id);
+        final v1Key =
+            PluginHubController.pluginKey(_repoA, searchOnlyV1.id);
+        expect(find.byKey(ValueKey('ext_badge_lang_$v2Key')), findsOneWidget);
+        expect(find.byKey(ValueKey('ext_badge_lang_$v1Key')), findsOneWidget);
+        expect(find.text('日本語'), findsOneWidget);
+        expect(find.text('多语言'), findsWidgets);
+        // Never expose raw BCP-47 tags or old short codes.
+        expect(find.text('JA'), findsNothing);
+        expect(find.text('ja'), findsNothing);
+        expect(find.text('all'), findsNothing);
+
+        // Primary row tap routes to onBrowseSearch instead of onOpenDetails.
+        await tester.tap(
+          find.byKey(ValueKey('source_row_$_repoA::${searchOnlyV2.id}')),
+        );
+        await tester.pump();
+        expect(searchTargets.map((p) => p.id), [searchOnlyV2.id]);
+        expect(detailTargets, isEmpty);
+
+        // Quick search button also routes to onBrowseSearch.
+        await tester.tap(
+          find.byKey(
+            ValueKey('source_search_btn_${_repoA}_${searchOnlyV1.id}'),
+          ),
+        );
+        await tester.pump();
+        expect(
+          searchTargets.map((p) => p.id),
+          [searchOnlyV2.id, searchOnlyV1.id],
+        );
+        expect(detailTargets, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'syncs session-only 显示 18+ toggle and ExtensionNsfwFilter with zero persistence and scrubs long-press sheet on close',
+      (tester) async {
+        final safe = _makePlugin(
+          id: 'safe.vod',
+          name: '常规影视源',
+          type: 'video',
+          lang: 'zh',
+        );
+        final adult = _makePlugin(
+          id: 'adult.vod',
+          name: '夜间限制影视源',
+          type: 'video',
+          lang: 'ja',
+          nsfw: true,
+        );
+        final hub = PluginHubController(
+          onListCatalogPlugins: () async => [safe, adult],
+          onListInstalledPlugins: () async => [safe, adult],
+        );
+        addTearDown(hub.dispose);
+        await hub.loadSavedRepositories();
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: SourcesTabView(
+                pluginHub: hub,
+                sidePad: 16,
+                onBrowsePopular: (_) {},
+                onBrowseLatest: (_) {},
+                onBrowseSearch: (_) {},
+                onOpenDetails: (_) {},
+                onOpenLanguageFilter: () {},
+                onOpenExtensionsTab: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final adultKey = PluginHubController.pluginKey(_repoA, adult.id);
+
+        // Cold start: showNsfw is false, sub-filter hidden, adult source hidden.
+        expect(hub.showNsfw, isFalse);
+        expect(
+          find.byKey(const ValueKey('sources_show_nsfw_toggle')),
+          findsOneWidget,
+        );
+        expect(find.text('显示 18+'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('sources_nsfw_filter_all')),
+          findsNothing,
+        );
+        expect(find.text('夜间限制影视源'), findsNothing);
+        expect(find.byKey(ValueKey('ext_badge_18plus_$adultKey')), findsNothing);
+
+        // Enable 显示 18+ from SourcesTabView.
+        await tester.tap(
+          find.byKey(const ValueKey('sources_show_nsfw_toggle')),
+        );
+        await tester.pumpAndSettle();
+        expect(hub.showNsfw, isTrue);
+        expect(
+          find.byKey(const ValueKey('sources_nsfw_filter_all')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('sources_nsfw_filter_safeOnly')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('sources_nsfw_filter_adultOnly')),
+          findsOneWidget,
+        );
+        expect(find.text('常规影视源'), findsOneWidget);
+        expect(find.text('夜间限制影视源'), findsOneWidget);
+        expect(
+          find.byKey(ValueKey('ext_badge_18plus_$adultKey')),
+          findsOneWidget,
+        );
+        expect(find.text('18+'), findsOneWidget);
+        expect(find.text('NSFW'), findsNothing);
+
+        // Filter: 常规 -> hides adult source.
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('sources_nsfw_filter_safeOnly')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('sources_nsfw_filter_safeOnly')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('常规影视源'), findsOneWidget);
+        expect(find.text('夜间限制影视源'), findsNothing);
+
+        // Filter: 仅 18+ -> shows only adult source.
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('sources_nsfw_filter_adultOnly')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('sources_nsfw_filter_adultOnly')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('常规影视源'), findsNothing);
+        expect(find.text('夜间限制影视源'), findsOneWidget);
+
+        // Long-press adult source shows badges in bottom sheet header & scrubs if showNsfw flips off.
+        await tester.longPress(
+          find.byKey(ValueKey('source_row_$_repoA::${adult.id}')),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(ValueKey('ext_badge_18plus_menu_$adultKey')),
+          findsOneWidget,
+        );
+        hub.showNsfw = false;
+        await tester.pumpAndSettle();
+        expect(find.text('该图源当前不可见'), findsOneWidget);
+        expect(
+          find.byKey(ValueKey('ext_badge_18plus_menu_$adultKey')),
+          findsNothing,
+        );
+        await tester.tap(find.text('关闭'));
+        await tester.pumpAndSettle();
+
+        // Filter chips vanished and filter reset to all; turning back on shows both safe & adult.
+        expect(
+          find.byKey(const ValueKey('sources_nsfw_filter_adultOnly')),
+          findsNothing,
+        );
+        expect(find.text('夜间限制影视源'), findsNothing);
+        expect(find.text('常规影视源'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey('sources_show_nsfw_toggle')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('常规影视源'), findsOneWidget);
+        expect(find.text('夜间限制影视源'), findsOneWidget);
+
+        // Verify zero NSFW keys persisted in SharedPreferences.
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getKeys().where((k) => k.toLowerCase().contains('nsfw')),
+          isEmpty,
+        );
+      },
+    );
   });
 
   group('LanguageFilterSheet', () {
@@ -399,8 +638,10 @@ void main() {
         );
         // NSFW-only language `fr` must NOT appear; zh-Hans count must be 1 (excluding adult).
         expect(find.byKey(const ValueKey('language_toggle_fr')), findsNothing);
-        expect(find.text('zh-Hans · 1 个'), findsOneWidget);
-        expect(find.text('ko · 1 个'), findsOneWidget);
+        expect(find.text('简中 · 1 个'), findsOneWidget);
+        expect(find.text('한국어 · 1 个'), findsOneWidget);
+        expect(find.textContaining('zh-Hans'), findsNothing);
+        expect(find.textContaining('ko ·'), findsNothing);
 
         // Enable Korean via toggle and verify persistence.
         await tester.tap(find.byKey(const ValueKey('language_toggle_ko')));
@@ -429,6 +670,28 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('国漫一号'), findsOneWidget);
         expect(find.text('隐藏成人一号'), findsNothing);
+
+        // Turn on showNsfw live -> adult source appears with 18+ badge and updates count.
+        final adultScopeKey =
+            PluginHubController.pluginKey(_repoA, zhAdult.id);
+        hub.showNsfw = true;
+        await tester.pumpAndSettle();
+        expect(find.text('简中 · 2 个'), findsOneWidget);
+        expect(find.text('隐藏成人一号'), findsOneWidget);
+        expect(
+          find.byKey(ValueKey('ext_badge_18plus_langsheet_$adultScopeKey')),
+          findsOneWidget,
+        );
+
+        // Turn off showNsfw -> immediately hides adult source and restores count.
+        hub.showNsfw = false;
+        await tester.pumpAndSettle();
+        expect(find.text('简中 · 1 个'), findsOneWidget);
+        expect(find.text('隐藏成人一号'), findsNothing);
+        expect(
+          find.byKey(ValueKey('ext_badge_18plus_langsheet_$adultScopeKey')),
+          findsNothing,
+        );
 
         await tester.tap(
           find.byKey(
@@ -646,6 +909,133 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'V1 & B2: details panel renders 18+ badge/metric and exposes 源内搜索 for search-only video sources',
+      (tester) async {
+        final adultSearchOnly = _makePlugin(
+          id: 'vod.adult_search',
+          name: '纯搜索成人影视源',
+          type: 'video',
+          lang: 'en',
+          nsfw: true,
+          capabilities: const ['search', 'detail', 'streams'],
+        );
+        final hub = PluginHubController(
+          onListCatalogPlugins: () async => [adultSearchOnly],
+          onListInstalledPlugins: () async => [adultSearchOnly],
+        );
+        addTearDown(hub.dispose);
+        await hub.loadSavedRepositories();
+        hub.showNsfw = true;
+
+        PluginManifest? searched;
+        await tester.pumpWidget(
+          _wrapApp(
+            ExtensionDetailsPage(
+              plugin: adultSearchOnly,
+              pluginHub: hub,
+              onBrowseSearch: (p) => searched = p,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final scopeKey =
+            PluginHubController.pluginKey(_repoA, adultSearchOnly.id);
+        expect(
+          find.byKey(ValueKey('ext_badge_18plus_detail_$scopeKey')),
+          findsOneWidget,
+        );
+        expect(find.text('English'), findsOneWidget);
+        // Header badge + 3-column rating metric both show `18+` (never `NSFW`).
+        expect(find.text('18+'), findsNWidgets(2));
+        expect(find.text('NSFW'), findsNothing);
+
+        expect(
+          find.byKey(const ValueKey('extension_details_browse_popular_btn')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('extension_details_browse_latest_btn')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('extension_details_browse_search_btn')),
+          findsOneWidget,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('extension_details_browse_search_btn')),
+        );
+        await tester.pump();
+        expect(searched?.id, adultSearchOnly.id);
+      },
+    );
+
+    testWidgets(
+      'V5: guoapp source without search capability displays clear Chinese notice in details panel',
+      (tester) async {
+        final guoappNoSearch = _makePlugin(
+          id: 'guo.no_search',
+          name: '无搜索小果源',
+          type: 'video',
+          lang: 'zh',
+          engine: 'guoapp',
+          capabilities: const ['popular', 'latest', 'search', 'detail', 'streams'],
+        );
+        const manifest = GuoappManifest(
+          id: 'guo_no_search',
+          name: '无搜索小果源',
+          version: '1.0.0',
+          api: 2,
+          adult: false,
+          lang: 'zh',
+          hosts: ['vod.example.com'],
+          capabilities: [],
+        );
+        final hub = PluginHubController(
+          onListCatalogPlugins: () async => [guoappNoSearch],
+          onListInstalledPlugins: () async => [guoappNoSearch],
+          onReadGuoappManifest: (_) async => manifest,
+        );
+        addTearDown(hub.dispose);
+        await hub.loadSavedRepositories();
+
+        await tester.pumpWidget(
+          _wrapApp(
+            Scaffold(
+              body: ExtensionDetailsPanel(
+                plugin: guoappNoSearch,
+                pluginHub: hub,
+                isSidePane: true,
+                onBrowsePopular: (_) {},
+                onBrowseLatest: (_) {},
+                onBrowseSearch: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('extension_details_guoapp_no_search_notice')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('该小果源未声明搜索能力，建议浏览热门或最新'),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('extension_details_browse_search_btn')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('extension_details_browse_popular_btn')),
+          findsOneWidget,
+        );
+      },
+    );
   });
 
   group('ExtensionBrowsePage (search mode, initialQuery, lastUsed, CancelToken)',
@@ -809,6 +1199,193 @@ void main() {
           find.byKey(const ValueKey('extension_browse_revoked_notice')),
           findsOneWidget,
         );
+        expect(find.byKey(const ValueKey('ext_badge_lang_browse')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('ext_badge_18plus_browse')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'B2 & V2: browse AppBar shows Mihon language/18+ badges, scrubs on NSFW off, and forwards detail metadata to VideoDetailPage',
+      (tester) async {
+        final adultVideo = _makePlugin(
+          id: 'vod.ja_adult',
+          name: '日剧成人影视源',
+          type: 'video',
+          lang: 'ja',
+          nsfw: true,
+        );
+        const detailHeaders = {'Referer': 'https://cdn.example/detail'};
+        final detailTransform = PluginImageTransform.fromJson(const {
+          'type': 'xorBytes',
+          'key': 'ab',
+          'keyEncoding': 'hex',
+        });
+        final hub = PluginHubController(
+          onListCatalogPlugins: () async => [adultVideo],
+          onListInstalledPlugins: () async => [adultVideo],
+          onBrowsePopular: (p, {int page = 1, cancelToken}) async =>
+              MediaPageResult(
+            items: [
+              const MediaSearchItem(
+                mediaId: 'vid_1',
+                title: '星海漫游',
+                cover: 'https://list.example/cover.jpg',
+                remark: '全 12 集',
+              ),
+            ],
+            hasNextPage: false,
+          ),
+          onGetDetail: (p, mediaId) async => MediaDetail(
+            title: '星海漫游',
+            cover: 'https://cdn.example/poster.jpg',
+            desc: '跨越银河的旅程',
+            year: '2024',
+            tags: const ['科幻', '冒险'],
+            coverHeaders: detailHeaders,
+            coverTransform: detailTransform,
+            lines: const [
+              PlayLine(
+                name: '主线',
+                episodes: [
+                  EpisodeItem(epId: 'ep_1', title: '第 1 集'),
+                ],
+              ),
+            ],
+          ),
+        );
+        addTearDown(hub.dispose);
+        await hub.loadSavedRepositories();
+        hub.showNsfw = true;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            ExtensionBrowsePage(
+              plugin: adultVideo,
+              pluginHub: hub,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('ext_badge_lang_browse')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('ext_badge_18plus_browse')),
+          findsOneWidget,
+        );
+        expect(find.text('日本語'), findsOneWidget);
+        expect(find.text('18+'), findsOneWidget);
+
+        // Tap item -> pushes VideoDetailPage with forwarded detail metadata & coverHeaders.
+        await tester.tap(
+          find.byKey(
+            ValueKey('extension_browse_item_$_repoA::${adultVideo.id}::vid_1'),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final detailPage = tester.widget<VideoDetailPage>(
+          find.byType(VideoDetailPage),
+        );
+        expect(detailPage.item.year, '2024');
+        expect(detailPage.item.tags, ['科幻', '冒险']);
+        expect(detailPage.item.coverHeaders, detailHeaders);
+        expect(detailPage.item.coverTransform, detailTransform);
+        expect(detailPage.item.sourceLang, 'ja');
+        expect(detailPage.item.sourceIsAdult, isTrue);
+
+        // Pop back to browse page and turn off showNsfw -> AppBar badges scrubbed immediately.
+        Navigator.of(tester.element(find.byType(VideoDetailPage))).pop();
+        await tester.pumpAndSettle();
+
+        hub.showNsfw = false;
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('ext_badge_lang_browse')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('ext_badge_18plus_browse')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('extension_browse_revoked_notice')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'V5: guoapp source lacking search capability shows Chinese guidance in search mode and lets user jump to popular',
+      (tester) async {
+        final guoappNoSearch = _makePlugin(
+          id: 'guo.browse_no_search',
+          name: '纯目录小果源',
+          type: 'video',
+          lang: 'zh',
+          engine: 'guoapp',
+          capabilities: const ['popular', 'latest', 'search', 'detail', 'streams'],
+        );
+        const manifest = GuoappManifest(
+          id: 'guo_browse_no_search',
+          name: '纯目录小果源',
+          version: '1.0.0',
+          api: 2,
+          adult: false,
+          lang: 'zh',
+          hosts: ['vod.example.com'],
+          capabilities: [],
+        );
+        var searchCalls = 0;
+        final hub = PluginHubController(
+          onListCatalogPlugins: () async => [guoappNoSearch],
+          onListInstalledPlugins: () async => [guoappNoSearch],
+          onReadGuoappManifest: (_) async => manifest,
+          onBrowsePopular: (p, {int page = 1, cancelToken}) async =>
+              MediaPageResult(
+            items: [_makeItem('pop_g1', '小果热门第一部')],
+            hasNextPage: false,
+          ),
+          onSearchPluginPage: (p, q, {int page = 1, cancelToken}) async {
+            searchCalls++;
+            return const MediaPageResult(items: [], hasNextPage: false);
+          },
+        );
+        addTearDown(hub.dispose);
+        await hub.loadSavedRepositories();
+
+        await tester.pumpWidget(
+          _wrapApp(
+            ExtensionBrowsePage(
+              plugin: guoappNoSearch,
+              pluginHub: hub,
+              initialMode: ExtensionBrowseMode.search,
+              onPlayEpisode: (_, __) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('extension_browse_guoapp_no_search_notice')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('该小果源未声明搜索能力，建议浏览热门或最新'),
+          findsOneWidget,
+        );
+        expect(searchCalls, 0);
+
+        await tester.tap(
+          find.byKey(
+            const ValueKey('extension_browse_no_search_go_popular_btn'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('小果热门第一部'), findsOneWidget);
       },
     );
   });
@@ -843,6 +1420,7 @@ void main() {
               id: 'vp.comic',
               name: '超长名称漫画扩展测试条目用于验证窄屏省略与零溢出表现',
               lang: 'zh-Hans',
+              nsfw: true,
               description: '测试多端布局安全区',
             );
             final video = _makePlugin(
@@ -861,6 +1439,7 @@ void main() {
             );
             addTearDown(hub.dispose);
             await hub.loadSavedRepositories();
+            hub.showNsfw = true;
             await hub.recordSourceUsed(comic);
             await hub.togglePluginPin(video);
 

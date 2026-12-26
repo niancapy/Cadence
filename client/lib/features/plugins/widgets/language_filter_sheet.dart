@@ -6,6 +6,7 @@ import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../home/widgets/space_cards.dart';
 import '../plugin_hub_controller.dart';
+import 'extension_meta_badges.dart';
 import 'extension_store_widgets.dart';
 
 enum LanguageFilterMode { sources, extensions }
@@ -270,6 +271,14 @@ class _LanguageFilterContentState extends State<_LanguageFilterContent> {
                     final expanded =
                         canExpand && _expandedLangKeys.contains(langKey);
 
+                    final langDisplayName =
+                        ExtensionLanguageCatalog.displayName(langKey);
+                    final langBadgeLabel =
+                        ExtensionLanguageCatalog.mihonBadgeLabel(langKey);
+                    final langSubtitle = langBadgeLabel == langDisplayName
+                        ? '${items.length} 个'
+                        : '$langBadgeLabel · ${items.length} 个';
+
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 6),
                       child: Material(
@@ -321,15 +330,14 @@ class _LanguageFilterContentState extends State<_LanguageFilterContent> {
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
                                           Text(
-                                            ExtensionLanguageCatalog
-                                                .displayName(langKey),
+                                            langDisplayName,
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: theme.textTheme.titleSmall,
                                           ),
                                           const SizedBox(height: 2),
                                           Text(
-                                            '$langKey · ${items.length} 个',
+                                            langSubtitle,
                                             style: CadenceTypography.tabular(
                                               theme.textTheme.bodySmall ??
                                                   const TextStyle(),
@@ -361,6 +369,7 @@ class _LanguageFilterContentState extends State<_LanguageFilterContent> {
                                   plugin: plugin,
                                   enabled:
                                       widget.pluginHub.isPluginEnabled(plugin),
+                                  showNsfw: widget.pluginHub.showNsfw,
                                   onChanged: (next) => unawaited(
                                     _toggleSourceEnabled(plugin, next),
                                   ),
@@ -383,17 +392,20 @@ class _LanguageFilterContentState extends State<_LanguageFilterContent> {
 class _LanguageSourceToggleTile extends StatelessWidget {
   final PluginManifest plugin;
   final bool enabled;
+  final bool showNsfw;
   final ValueChanged<bool> onChanged;
 
   const _LanguageSourceToggleTile({
     required this.plugin,
     required this.enabled,
+    required this.showNsfw,
     required this.onChanged,
   });
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scopeKey = PluginHubController.pluginKey(plugin.repoUrl, plugin.id);
     return InkWell(
       onTap: () => onChanged(!enabled),
       child: Padding(
@@ -414,7 +426,15 @@ class _LanguageSourceToggleTile extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  ExtensionMicroBadge.mediaType(context, plugin.type),
+                  ExtensionMetaBadges.fromManifest(
+                    plugin,
+                    showNsfw: showNsfw,
+                    showMediaType: true,
+                    showLanguage: false,
+                    singleLine: true,
+                    compact: true,
+                    keyPrefix: 'langsheet_$scopeKey',
+                  ),
                 ],
               ),
             ),
