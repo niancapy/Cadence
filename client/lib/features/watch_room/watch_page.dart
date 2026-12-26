@@ -1341,7 +1341,7 @@ class _WatchPageState extends State<WatchPage>
     );
     _dismissedNextEpisodeKey = null;
     _closeDrawer();
-    await _loadMedia(next);
+    await _loadMedia(next, allowAutoResume: false);
     if (mounted && widget.localPlayer.currentMedia?.sameEpisode(next) == true) {
       _showLocalToast('已切换至 ${ep.title}');
     }
@@ -1384,6 +1384,7 @@ class _WatchPageState extends State<WatchPage>
   Future<void> _loadMedia(
     SharedMediaDescriptor descriptor, {
     bool retry = false,
+    bool allowAutoResume = true,
   }) async {
     if (!mounted || _exiting) return;
     final session = widget.syncSession;
@@ -1404,7 +1405,11 @@ class _WatchPageState extends State<WatchPage>
     );
     setState(() => _localResolve = loading);
     try {
-      await (customRetry ?? session.loadMedia)(descriptor);
+      if (customRetry != null) {
+        await customRetry(descriptor);
+      } else {
+        await session.loadMedia(descriptor, allowAutoResume: allowAutoResume);
+      }
       if (mounted && _localResolve == loading) {
         if (customRetry == null && session.isSolo) {
           final current = widget.localPlayer.currentMedia;

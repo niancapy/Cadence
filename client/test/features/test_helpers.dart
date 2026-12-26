@@ -283,7 +283,10 @@ class TestSyncSessionController extends SyncSessionController {
   }
 
   @override
-  Future<void> loadMedia(SharedMediaDescriptor descriptor) async {
+  Future<void> loadMedia(
+    SharedMediaDescriptor descriptor, {
+    bool allowAutoResume = true,
+  }) async {
     loadedDescriptors.add(descriptor);
     localPlayer.currentMedia = descriptor;
     // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member

@@ -304,6 +304,17 @@ class LocalPlayerController extends ChangeNotifier {
   Future<void> stopPlayback({String reason = 'exit'}) {
     if (_disposed) return Future.value();
     unawaited(setBackgroundPrefetchSuspended(false));
+    if (currentMedia == null && _pendingPreviousSolo != null) {
+      final pending = _pendingPreviousSolo!;
+      _pendingPreviousSolo = null;
+      unawaited(
+        _persistLocalProgress(
+          positionMs: pending.media.startPositionMs,
+          mediaOverride: pending.media,
+          isAdultOverride: pending.isAdult,
+        ),
+      );
+    }
     if (!_opening && _unloaded && _volumeBeforeComic == null) {
       return _stopping ?? Future.value();
     }
@@ -390,13 +401,24 @@ class LocalPlayerController extends ChangeNotifier {
     }
   }
 
-  Future<void> openAndPlaySolo(SharedMediaDescriptor descriptor) =>
-      _open(descriptor, solo: true);
+  Future<void> openAndPlaySolo(
+    SharedMediaDescriptor descriptor, {
+    bool allowAutoResume = true,
+  }) =>
+      _open(descriptor, solo: true, allowAutoResume: allowAutoResume);
 
-  Future<void> playResolvedMedia(SharedMediaDescriptor descriptor,
-          {required PluginRepositoryService repository,
-          bool forSync = false}) =>
-      _open(descriptor, solo: !forSync, repository: repository);
+  Future<void> playResolvedMedia(
+    SharedMediaDescriptor descriptor, {
+    required PluginRepositoryService repository,
+    bool forSync = false,
+    bool allowAutoResume = true,
+  }) =>
+      _open(
+        descriptor,
+        solo: !forSync,
+        repository: repository,
+        allowAutoResume: allowAutoResume,
+      );
 
   Future<void> prepareForSyncBarrier(SharedMediaDescriptor descriptor) =>
       _open(descriptor, solo: false);
@@ -536,10 +558,13 @@ class LocalPlayerController extends ChangeNotifier {
     }
   }
 
-  Future<void> _open(SharedMediaDescriptor descriptor,
-      {required bool solo,
-      PluginRepositoryService? repository,
-      bool retry = false}) async {
+  Future<void> _open(
+    SharedMediaDescriptor descriptor, {
+    required bool solo,
+    PluginRepositoryService? repository,
+    bool retry = false,
+    bool allowAutoResume = true,
+  }) async {
     if (_disposed) return;
     _cancelOpen();
     if (_prefetch?.matches(descriptor, repository) != true ||
@@ -571,30 +596,14 @@ class LocalPlayerController extends ChangeNotifier {
       await _persistLocalProgress();
       if (_historyPersistQueue != null) await _historyPersistQueue;
       if (id != _openId) return;
-      final previousSolo = (solo && !retry)
-          ? (currentMedia != null && !_unloaded
-              ? (
-                  media: currentMedia!.copyWith(
-                    startPositionMs: currentPositionMs,
-                  ),
-                  isAdult: _isMediaAdult(
-                    currentMedia!,
-                    repository: _currentRepository,
-                    forceAdult: _currentMediaAdult,
-                  ),
-                )
-              : _pendingPreviousSolo)
-          : null;
-      if (previousSolo != null) {
-        _pendingPreviousSolo = previousSolo;
-      }
       final wasAdultSameTitle =
           _currentMediaAdult && currentMedia?.sameTitle(descriptor) == true;
       if (solo && !retry) {
         final ({SharedMediaDescriptor media, bool isAdult})? savedRecord;
         if (historyStore.runtimeType == LocalHistoryStore) {
           savedRecord = await LocalHistoryStore.loadRecord();
-        } else if (descriptor.startPositionMs == 0 &&
+        } else if (allowAutoResume &&
+            descriptor.startPositionMs == 0 &&
             (videoPreferences?.value.rememberSoloProgress ?? true)) {
           final loaded = await historyStore.load();
           savedRecord =
@@ -621,7 +630,8 @@ class LocalPlayerController extends ChangeNotifier {
           if (descriptor.startPositionMs > 0) {
             descriptor = descriptor.copyWith(startPositionMs: 0);
           }
-        } else if (descriptor.startPositionMs == 0 &&
+        } else if (allowAutoResume &&
+            descriptor.startPositionMs == 0 &&
             (videoPreferences?.value.rememberSoloProgress ?? true) &&
             savedRecord != null &&
             descriptor.sameEpisode(savedRecord.media)) {
@@ -660,8 +670,29 @@ class LocalPlayerController extends ChangeNotifier {
       }
       if (id != _openId) return;
       if (!authorization.current) throw StateError('Video source changed');
+      ({SharedMediaDescriptor media, bool isAdult})? previousSolo;
       final play = retry ? isPlaying : solo;
       await runRemoteAction(() async {
+        // Capture the outgoing solo episode's live position at the exact moment
+        // it yields the player (after slow stream resolution settles), faithfully
+        // preserving both forward playback/seeks and backward seeks.
+        if (solo && !retry) {
+          previousSolo = (currentMedia != null && !_unloaded)
+              ? (
+                  media: currentMedia!.copyWith(
+                    startPositionMs: currentPositionMs,
+                  ),
+                  isAdult: _isMediaAdult(
+                    currentMedia!,
+                    repository: _currentRepository,
+                    forceAdult: _currentMediaAdult,
+                  ),
+                )
+              : _pendingPreviousSolo;
+          if (previousSolo != null) {
+            _pendingPreviousSolo = previousSolo;
+          }
+        }
         _currentAuthorization?.changes.removeListener(_authorizationChanged);
         _currentAuthorization = authorization;
         authorization.changes.addListener(_authorizationChanged);
@@ -695,7 +726,9 @@ class LocalPlayerController extends ChangeNotifier {
           await _waitForDuration();
           if (!stillOpening()) return;
         }
-        if (reuse || descriptor.startPositionMs > 0) {
+        if (reuse ||
+            descriptor.startPositionMs > 0 ||
+            (!allowAutoResume && player.state.position > Duration.zero)) {
           await player.seek(Duration(milliseconds: descriptor.startPositionMs));
           if (!stillOpening()) return;
         }
@@ -865,16 +898,24 @@ class LocalPlayerController extends ChangeNotifier {
     return false;
   }
 
-  Future<void> _persistLocalProgress({int? positionMs}) {
-    final media = currentMedia;
+  Future<void> _persistLocalProgress({
+    int? positionMs,
+    SharedMediaDescriptor? mediaOverride,
+    bool? isAdultOverride,
+  }) {
+    final media = mediaOverride ?? currentMedia;
     if (media == null) return Future<void>.value();
-    final pos = positionMs ?? currentPositionMs;
+    final pos = positionMs ??
+        (mediaOverride != null
+            ? mediaOverride.startPositionMs
+            : currentPositionMs);
     if (pos <= 0 && positionMs != 0) return Future<void>.value();
-    final isAdult = _isMediaAdult(
-      media,
-      repository: _currentRepository,
-      forceAdult: _currentMediaAdult,
-    );
+    final isAdult = isAdultOverride ??
+        _isMediaAdult(
+          media,
+          repository: _currentRepository,
+          forceAdult: _currentMediaAdult,
+        );
     final updated = media.copyWith(startPositionMs: pos);
     Future<void> write() async {
       try {

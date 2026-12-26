@@ -375,13 +375,23 @@ class SyncSessionController extends ChangeNotifier {
       comic.loadMedia(next, inRoomSwitch: !isSolo);
 
   /// Unified entry to load an episode in whichever mode is active (Solo, Duo, or Party).
-  Future<void> loadMedia(SharedMediaDescriptor descriptor) async {
+  Future<void> loadMedia(
+    SharedMediaDescriptor descriptor, {
+    bool allowAutoResume = true,
+  }) async {
     if (isSolo) {
       final repository = pluginRepository;
       if (repository == null) {
-        await localPlayer.openAndPlaySolo(descriptor);
+        await localPlayer.openAndPlaySolo(
+          descriptor,
+          allowAutoResume: allowAutoResume,
+        );
       } else {
-        await localPlayer.playResolvedMedia(descriptor, repository: repository);
+        await localPlayer.playResolvedMedia(
+          descriptor,
+          repository: repository,
+          allowAutoResume: allowAutoResume,
+        );
       }
       return;
     }

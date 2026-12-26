@@ -94,8 +94,14 @@ class _RealLoadSyncSession extends TestSyncSessionController {
   _RealLoadSyncSession({required super.localPlayer});
 
   @override
-  Future<void> loadMedia(SharedMediaDescriptor descriptor) =>
-      localPlayer.openAndPlaySolo(descriptor);
+  Future<void> loadMedia(
+    SharedMediaDescriptor descriptor, {
+    bool allowAutoResume = true,
+  }) =>
+      localPlayer.openAndPlaySolo(
+        descriptor,
+        allowAutoResume: allowAutoResume,
+      );
 }
 
 void main() {
