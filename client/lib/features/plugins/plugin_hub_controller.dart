@@ -381,6 +381,8 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   bool _batchUpdateCancelled = false;
   CancelToken? _batchUpdateCancelToken;
   bool _loaded = false;
+  int _loadSavedReposInFlight = 0;
+  bool _catalogReconcilePending = false;
   int _catalogRevision = 0;
   int _visibilityRevision = 0;
   int _lastServiceVisibilityRevision = 0;
@@ -510,6 +512,12 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   bool get isApplyingUpdates => _applyingUpdates;
 
   bool get isLoaded => _loaded;
+
+  /// True when no saved-repository catalog reconciliation is in flight or
+  /// incomplete. Standalone in-memory hubs that never called
+  /// [loadSavedRepositories] are ready immediately.
+  bool get isCatalogReady =>
+      _loadSavedReposInFlight == 0 && !_catalogReconcilePending;
 
   /// Monotonically increasing revision bumped ONLY when the installed/enabled
   /// source catalog changes (add/remove/toggle/subscribe/update). Never bumped
@@ -878,123 +886,135 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   }
 
   Future<void> loadSavedRepositories() async {
-    final prefs = await _prefsProvider();
+    _loadSavedReposInFlight++;
+    try {
+      final prefs = await _prefsProvider();
 
-    _reposStorageCorrupted = false;
-    _reposStorageError = null;
-    final rawRepos = prefs.getString(_reposStorageKey);
-    if (rawRepos == null) {
-      _repositories = const [];
-    } else {
-      try {
-        final decoded = jsonDecode(rawRepos);
-        if (decoded is! List) {
-          throw const FormatException('Invalid repositories JSON root');
-        }
-        _repositories = decoded.map((e) {
-          if (e is! Map<String, dynamic> || e['plugins'] is! List) {
-            throw const FormatException('Invalid repository record');
-          }
-          final record = SubscribedRepoRecord.fromJson(e);
-          final uri = pluginHttpUri(record.repoUrl);
-          if (uri.scheme != 'https' || uri.hasFragment ||
-              (e['plugins'] as List).length != record.plugins.length) {
-            throw const FormatException('Invalid repository record');
-          }
-          return record;
-        }).toList();
-      } on FormatException {
+      _reposStorageCorrupted = false;
+      _reposStorageError = null;
+      final rawRepos = prefs.getString(_reposStorageKey);
+      if (rawRepos == null) {
         _repositories = const [];
-        _reposStorageCorrupted = true;
-        _reposStorageError = '本机订阅仓库记录已损坏，未自动清空原始数据';
-      } on TypeError {
-        _repositories = const [];
-        _reposStorageCorrupted = true;
-        _reposStorageError = '本机订阅仓库记录已损坏，未自动清空原始数据';
-      }
-    }
-
-    if (_reposStorageCorrupted) {
-      repositoryService.quarantineSubscriptions();
-      _availableUpdates = const [];
-    }
-
-    _localPluginsStorageCorrupted = false;
-    _localPluginsStorageError = null;
-    final rawLocal = prefs.getString(_localPluginsStorageKey);
-    if (rawLocal == null || rawLocal.isEmpty) {
-      _localPlugins = const [];
-    } else {
-      try {
-        final decoded = jsonDecode(rawLocal);
-        if (decoded is! List) {
-          throw const FormatException('Invalid local plugins JSON root');
-        }
-        _localPlugins = decoded.map((e) {
-          if (e is! Map) {
-            throw const FormatException('Invalid local plugin entry');
+      } else {
+        try {
+          final decoded = jsonDecode(rawRepos);
+          if (decoded is! List) {
+            throw const FormatException('Invalid repositories JSON root');
           }
-          return LocalPluginRecord.fromJson(Map<String, dynamic>.from(e));
-        }).toList();
-      } on FormatException {
+          _repositories = decoded.map((e) {
+            if (e is! Map<String, dynamic> || e['plugins'] is! List) {
+              throw const FormatException('Invalid repository record');
+            }
+            final record = SubscribedRepoRecord.fromJson(e);
+            final uri = pluginHttpUri(record.repoUrl);
+            if (uri.scheme != 'https' || uri.hasFragment ||
+                (e['plugins'] as List).length != record.plugins.length) {
+              throw const FormatException('Invalid repository record');
+            }
+            return record;
+          }).toList();
+        } on FormatException {
+          _repositories = const [];
+          _reposStorageCorrupted = true;
+          _reposStorageError = '本机订阅仓库记录已损坏，未自动清空原始数据';
+        } on TypeError {
+          _repositories = const [];
+          _reposStorageCorrupted = true;
+          _reposStorageError = '本机订阅仓库记录已损坏，未自动清空原始数据';
+        }
+      }
+
+      if (_reposStorageCorrupted) {
+        repositoryService.quarantineSubscriptions();
+        _availableUpdates = const [];
+      }
+
+      _localPluginsStorageCorrupted = false;
+      _localPluginsStorageError = null;
+      final rawLocal = prefs.getString(_localPluginsStorageKey);
+      if (rawLocal == null || rawLocal.isEmpty) {
         _localPlugins = const [];
-        _localPluginsStorageCorrupted = true;
-        _localPluginsStorageError =
-            '本机自定义扩展清单已损坏，为保留原始数据已暂停本地导入，请先确认重置';
-      } on TypeError {
-        _localPlugins = const [];
-        _localPluginsStorageCorrupted = true;
-        _localPluginsStorageError =
-            '本机自定义扩展清单已损坏，为保留原始数据已暂停本地导入，请先确认重置';
-      }
-    }
-
-    _disabledPlugins.clear();
-    final rawDisabled = prefs.getStringList(_disabledPluginsStorageKey);
-    if (rawDisabled != null) {
-      _disabledPlugins.addAll(rawDisabled);
-    }
-
-    _loadStoredRepoMetadata(prefs);
-    await _sourcePreferences.load();
-
-    if (_repositoryService != null ||
-        _repositories.isNotEmpty ||
-        onListCatalogPlugins != null ||
-        onListInstalledPlugins != null ||
-        onListRepoMetadata != null) {
-      final before = jsonEncode(_repositories);
-      String localManifests() =>
-          jsonEncode(_localPlugins.map((p) => p.manifest.toJson()).toList());
-      final localBefore = localManifests();
-      await _reconcileCatalog();
-      try {
-        if (!_reposStorageCorrupted && before != jsonEncode(_repositories)) {
-          await _persistRepositories();
+      } else {
+        try {
+          final decoded = jsonDecode(rawLocal);
+          if (decoded is! List) {
+            throw const FormatException('Invalid local plugins JSON root');
+          }
+          _localPlugins = decoded.map((e) {
+            if (e is! Map) {
+              throw const FormatException('Invalid local plugin entry');
+            }
+            return LocalPluginRecord.fromJson(Map<String, dynamic>.from(e));
+          }).toList();
+        } on FormatException {
+          _localPlugins = const [];
+          _localPluginsStorageCorrupted = true;
+          _localPluginsStorageError =
+              '本机自定义扩展清单已损坏，为保留原始数据已暂停本地导入，请先确认重置';
+        } on TypeError {
+          _localPlugins = const [];
+          _localPluginsStorageCorrupted = true;
+          _localPluginsStorageError =
+              '本机自定义扩展清单已损坏，为保留原始数据已暂停本地导入，请先确认重置';
         }
-      } on Exception catch (error) {
-        _reposStorageError = formatPluginError(error);
-      } on StateError catch (error) {
-        _reposStorageError = formatPluginError(error);
       }
-      try {
-        if (!_localPluginsStorageCorrupted && localBefore != localManifests()) {
-          await _persistLocalPlugins();
-        }
-        if (!setEquals(rawDisabled?.toSet() ?? <String>{}, _disabledPlugins)) {
-          await _persistDisabledPlugins();
-        }
-      } on Exception catch (error) {
-        _localPluginsStorageError = formatPluginError(error);
-      } on StateError catch (error) {
-        _localPluginsStorageError = formatPluginError(error);
+
+      _disabledPlugins.clear();
+      final rawDisabled = prefs.getStringList(_disabledPluginsStorageKey);
+      if (rawDisabled != null) {
+        _disabledPlugins.addAll(rawDisabled);
       }
+
+      _loadStoredRepoMetadata(prefs);
+      await _sourcePreferences.load();
+
+      final needsReconcile = _repositoryService != null ||
+          _repositories.isNotEmpty ||
+          onListCatalogPlugins != null ||
+          onListInstalledPlugins != null ||
+          onListRepoMetadata != null;
+      if (needsReconcile) {
+        _catalogReconcilePending = true;
+        final before = jsonEncode(_repositories);
+        String localManifests() =>
+            jsonEncode(_localPlugins.map((p) => p.manifest.toJson()).toList());
+        final localBefore = localManifests();
+        await _reconcileCatalog();
+        _catalogReconcilePending = false;
+        try {
+          if (!_reposStorageCorrupted && before != jsonEncode(_repositories)) {
+            await _persistRepositories();
+          }
+        } on Exception catch (error) {
+          _reposStorageError = formatPluginError(error);
+        } on StateError catch (error) {
+          _reposStorageError = formatPluginError(error);
+        }
+        try {
+          if (!_localPluginsStorageCorrupted &&
+              localBefore != localManifests()) {
+            await _persistLocalPlugins();
+          }
+          if (!setEquals(
+              rawDisabled?.toSet() ?? <String>{}, _disabledPlugins)) {
+            await _persistDisabledPlugins();
+          }
+        } on Exception catch (error) {
+          _localPluginsStorageError = formatPluginError(error);
+        } on StateError catch (error) {
+          _localPluginsStorageError = formatPluginError(error);
+        }
+      } else {
+        _catalogReconcilePending = false;
+      }
+      if (!showNsfw) {
+        await _clearAdultLastUsed();
+      }
+      _loaded = true;
+      _bumpCatalogRevision();
+    } finally {
+      _loadSavedReposInFlight--;
     }
-    if (!showNsfw) {
-      await _clearAdultLastUsed();
-    }
-    _loaded = true;
-    _bumpCatalogRevision();
     notifyListeners();
   }
 

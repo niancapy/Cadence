@@ -19,11 +19,13 @@ class DesktopWindowChromeController extends ChangeNotifier {
   bool _fullscreen = false;
   bool _closing = false;
   int _revision = 0;
+  int _fullscreenEventRevision = 0;
   Brightness? _brightness;
   Future<void> Function()? _onCloseRequested;
 
   bool get isMaximized => _maximized;
   bool get isFullscreen => _fullscreen;
+  int get fullscreenEventRevision => _fullscreenEventRevision;
 
   void attach({Future<void> Function()? onCloseRequested}) {
     _onCloseRequested = onCloseRequested;
@@ -39,6 +41,7 @@ class DesktopWindowChromeController extends ChangeNotifier {
     _closing = false;
     _brightness = null;
     _revision++;
+    _fullscreenEventRevision++;
   }
 
   Future<void> _handleCall(MethodCall call) async {
@@ -46,9 +49,16 @@ class DesktopWindowChromeController extends ChangeNotifier {
       case 'windowStateChanged':
         final state = call.arguments as Map;
         _revision++;
+        final rawFullscreen = state['isFullscreen'];
+        final hasFullscreen = rawFullscreen is bool;
+        if (hasFullscreen) {
+          _fullscreenEventRevision++;
+        }
         // Native fullscreen can also be initiated outside the Flutter frame.
-        _update(state['isMaximized'] as bool,
-            state['isFullscreen'] as bool? ?? _fullscreen);
+        _update(
+          state['isMaximized'] as bool,
+          hasFullscreen ? rawFullscreen : _fullscreen,
+        );
       case 'closeRequested':
         await requestClose();
       default:
@@ -114,18 +124,37 @@ class DesktopWindowChromeController extends ChangeNotifier {
     }
   }
 
-  Future<void> setFullscreen(bool enabled) async {
+  Future<void> setFullscreen(
+    bool enabled, {
+    int? expectedEventRevision,
+  }) async {
+    if (expectedEventRevision != null &&
+        _fullscreenEventRevision != expectedEventRevision) {
+      return;
+    }
+    final eventRevAtStart = _fullscreenEventRevision;
     final previous = _fullscreen;
     _update(_maximized, enabled);
     try {
       await _channel
           .invokeMethod<void>('setFullscreenFlag', {'fullscreen': enabled});
-      if (!enabled) await refreshWindowState();
     } on MissingPluginException {
       // No native chrome handler registered.
     } on PlatformException {
-      _update(_maximized, previous);
+      // Only roll back failed ENTER when no newer host fullscreen event
+      // superseded this call. On EXIT, native fullscreen already exited so
+      // restoring `true` would hide the title bar on a windowed frame.
+      if (enabled && _fullscreenEventRevision == eventRevAtStart) {
+        _update(_maximized, previous);
+      }
       rethrow;
+    }
+    if (!enabled && !_fullscreen) {
+      try {
+        await refreshWindowState();
+      } on PlatformException {
+        // Maximized refresh is best-effort; never roll back an exited window.
+      }
     }
   }
 

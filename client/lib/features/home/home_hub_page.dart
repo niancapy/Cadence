@@ -314,6 +314,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
   void _onDependencyChanged() {
     if (!mounted) return;
     _reconcileExternalFavoriteRatings();
+    _reconcileRecentHistoryRatings();
     final currentRevision = _pluginHub.catalogRevision;
     final currentVisibilityRevision = _pluginHub.visibilityRevision;
     if (currentRevision != _lastObservedCatalogRevision ||
@@ -829,22 +830,33 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   bool _isVideoSourceEnabled(SharedMediaDescriptor descriptor) {
+    final isLocalCatalog = _isLocalCatalogVideo(descriptor);
+    final isExternalRepo = descriptor.repoUrl.isNotEmpty &&
+        descriptor.repoUrl != PluginManifest.localRepoUrl;
+    final isCustomLocal =
+        descriptor.repoUrl == PluginManifest.localRepoUrl && !isLocalCatalog;
+    if ((isExternalRepo || isCustomLocal) && !_pluginHub.isCatalogReady) {
+      return false;
+    }
     final catalog = _findCatalogPlugin(descriptor.repoUrl, descriptor.pluginId);
     final installed =
         _findInstalledPlugin(descriptor.repoUrl, descriptor.pluginId);
     final effective = installed ?? catalog;
     if (effective == null) {
-      if (_isLocalCatalogVideo(descriptor)) return true;
+      if (isLocalCatalog) return true;
       return descriptor.repoUrl.isEmpty;
     }
-    if ((_isPluginManifestAdult(installed) || _isPluginManifestAdult(catalog)) &&
-        !_pluginHub.showNsfw) {
+    final isAdult = _pluginHub.isEffectivelyAdult(effective) ||
+        (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
+        (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
+    if (isAdult && !_pluginHub.showNsfw) {
       return false;
     }
     return (effective.schemaVersion != 2 ||
             _pluginHub.isPluginInstalled(effective)) &&
         _pluginHub.isPluginEnabled(effective) &&
         _pluginHub.isVisible(effective) &&
+        (installed == null || _pluginHub.isVisible(installed)) &&
         (catalog == null || _pluginHub.isVisible(catalog));
   }
 
@@ -877,6 +889,38 @@ class _HomeHubPageState extends State<HomeHubPage> {
     return (plugin: effective, isAdult: isAdult);
   }
 
+  /// Monotonically latches any observed adult rating (`installed` or `catalog`)
+  /// onto persisted recent-watch entries so subsequent catalog refreshes,
+  /// uninstalls, or reinstalls of a non-adult version never re-expose
+  /// previously adult history while `showNsfw == false`.
+  void _reconcileRecentHistoryRatings() {
+    if (!_pluginHub.isCatalogReady || _recentHistory.isEmpty) return;
+    var changed = false;
+    final updated = <SoloHistoryEntry>[];
+    for (final entry in _recentHistory) {
+      if (entry.isAdult == true) {
+        updated.add(entry);
+        continue;
+      }
+      final desc = entry.descriptor;
+      final catalog = _findCatalogPlugin(desc.repoUrl, desc.pluginId);
+      final installed = _findInstalledPlugin(desc.repoUrl, desc.pluginId);
+      final adultNow =
+          (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
+              (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
+      if (adultNow) {
+        updated.add(entry.copyWith(isAdult: true));
+        changed = true;
+      } else {
+        updated.add(entry);
+      }
+    }
+    if (!changed) return;
+    _recentHistory = updated;
+    _historyNotifier.value = List<SoloHistoryEntry>.unmodifiable(updated);
+    unawaited(_historyController.persistEntries(updated));
+  }
+
   List<SoloHistoryEntry> get _visibleRecentHistory {
     return _recentHistory.where((entry) {
       final desc = entry.descriptor;
@@ -889,20 +933,31 @@ class _HomeHubPageState extends State<HomeHubPage> {
           desc.repoUrl == PluginManifest.localRepoUrl && !isLocalCatalog;
 
       if (isExternalRepo || isCustomLocal) {
+        if (!_pluginHub.isCatalogReady) return false;
         final effective = installed ?? catalog;
         if (effective == null) return false;
-        if ((_isPluginManifestAdult(installed) ||
-                _isPluginManifestAdult(catalog)) &&
-            !_pluginHub.showNsfw) {
+        if (effective.schemaVersion == 2 &&
+            !_pluginHub.isPluginInstalled(effective)) {
+          return false;
+        }
+        final isAdult = entry.isAdult == true ||
+            _pluginHub.isEffectivelyAdult(effective) ||
+            (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
+            (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
+        if (isAdult && !_pluginHub.showNsfw) {
           return false;
         }
         if (!_pluginHub.isVisible(effective)) return false;
+        if (installed != null && !_pluginHub.isVisible(installed)) return false;
         if (catalog != null && !_pluginHub.isVisible(catalog)) return false;
         return true;
       }
 
-      if ((_isPluginManifestAdult(installed) ||
-              _isPluginManifestAdult(catalog)) &&
+      if (entry.isAdult == true && !_pluginHub.showNsfw) {
+        return false;
+      }
+      if (((installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
+              (catalog != null && _pluginHub.isEffectivelyAdult(catalog))) &&
           !_pluginHub.showNsfw) {
         return false;
       }
@@ -910,10 +965,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
       if (catalog != null && !_pluginHub.isVisible(catalog)) return false;
       if (desc.repoUrl.isEmpty && !_pluginHub.showNsfw) {
         final hasAdultMatch = _pluginHub.allPlugins.any(
-              (p) => p.id == desc.pluginId && _isPluginManifestAdult(p),
+              (p) => p.id == desc.pluginId && _pluginHub.isEffectivelyAdult(p),
             ) ||
             _pluginHub.installedPlugins.any(
-              (p) => p.id == desc.pluginId && _isPluginManifestAdult(p),
+              (p) => p.id == desc.pluginId && _pluginHub.isEffectivelyAdult(p),
             );
         if (hasAdultMatch) return false;
       }
@@ -1251,6 +1306,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
         _recentHistory = entries;
       });
       _historyNotifier.value = List<SoloHistoryEntry>.unmodifiable(entries);
+      _reconcileRecentHistoryRatings();
     }
   }
 
@@ -1260,7 +1316,15 @@ class _HomeHubPageState extends State<HomeHubPage> {
     bool autoOpenHotPromote = false,
   }) async {
     widget.syncSession.detachToSoloMode();
-    await _historyController.recordWatch(item);
+    final catalog = _findCatalogPlugin(item.repoUrl, item.pluginId);
+    final installed = _findInstalledPlugin(item.repoUrl, item.pluginId);
+    final isAdultAtSave =
+        (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
+            (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
+    await _historyController.recordWatch(
+      item,
+      isAdult: isAdultAtSave ? true : null,
+    );
     await _refreshSoloHistory();
     if (!mounted) return;
     await _pushWatchPage(

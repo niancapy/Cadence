@@ -14,12 +14,27 @@ class SoloHistoryEntry {
   final SharedMediaDescriptor descriptor;
   final int estimatedDurationMs;
   final int updatedAtMs;
+  final bool? isAdult;
 
   const SoloHistoryEntry({
     required this.descriptor,
     this.estimatedDurationMs = 0,
     this.updatedAtMs = 0,
+    this.isAdult,
   });
+
+  SoloHistoryEntry copyWith({
+    SharedMediaDescriptor? descriptor,
+    int? estimatedDurationMs,
+    int? updatedAtMs,
+    bool? isAdult,
+  }) =>
+      SoloHistoryEntry(
+        descriptor: descriptor ?? this.descriptor,
+        estimatedDurationMs: estimatedDurationMs ?? this.estimatedDurationMs,
+        updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+        isAdult: isAdult ?? this.isAdult,
+      );
 
   double get progressFraction {
     if (descriptor.startPositionMs <= 0) return 0.0;
@@ -42,6 +57,7 @@ class SoloHistoryEntry {
       ),
       estimatedDurationMs: (json['duration_ms'] as num?)?.toInt() ?? 0,
       updatedAtMs: (json['updated_at_ms'] as num?)?.toInt() ?? 0,
+      isAdult: json['is_adult'] is bool ? json['is_adult'] as bool : null,
     );
   }
 
@@ -49,6 +65,7 @@ class SoloHistoryEntry {
         'media': descriptor.toJson(),
         'duration_ms': estimatedDurationMs,
         'updated_at_ms': updatedAtMs,
+        if (isAdult != null) 'is_adult': isAdult,
       };
 }
 
@@ -99,6 +116,7 @@ class SoloHistoryController {
       descriptor: latest,
       estimatedDurationMs: durationMs,
       updatedAtMs: persistedTs,
+      isAdult: existing?.isAdult,
     );
 
     final mergedList = [
@@ -120,15 +138,21 @@ class SoloHistoryController {
   Future<void> recordWatch(
     SharedMediaDescriptor media, {
     int? durationMs,
+    bool? isAdult,
   }) async {
     final stored = await _readStoredList();
     final existingIdx = stored.indexWhere(
       (entry) => entry.descriptor.sameEpisode(media),
     );
+    final existing = existingIdx >= 0 ? stored[existingIdx] : null;
     final resolvedDuration = durationMs ??
-        (existingIdx >= 0 ? stored[existingIdx].estimatedDurationMs : null) ??
+        existing?.estimatedDurationMs ??
         LocalCatalogItem.estimatedDurationFor(media.mediaId)?.inMilliseconds ??
         0;
+    final resolvedAdult =
+        (isAdult == true || existing?.isAdult == true)
+            ? true
+            : (isAdult ?? existing?.isAdult);
     final recordedTs = await activityStore.record(
       RecentActivityStore.videoKey(media),
       RecentActivityStore.videoSignature(media),
@@ -139,12 +163,16 @@ class SoloHistoryController {
         descriptor: media,
         estimatedDurationMs: resolvedDuration,
         updatedAtMs: recordedTs,
+        isAdult: resolvedAdult,
       ),
       ...stored.where((entry) => !entry.descriptor.sameEpisode(media)),
     ].take(_maxEntries).toList();
 
     await _writeStoredList(updated);
   }
+
+  Future<void> persistEntries(List<SoloHistoryEntry> entries) =>
+      _writeStoredList(entries.take(_maxEntries).toList());
 
   Future<List<SoloHistoryEntry>> _readStoredList() async {
     final prefs = await SharedPreferences.getInstance();

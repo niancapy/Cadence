@@ -116,35 +116,75 @@ class MediaKitFullscreenAdapter extends PlayerFullscreenAdapter {
   }
 
   Future<void> _runDesktopTransition(bool enabled, int seq) async {
+    final startEventRev = DesktopWindowChromeController.supported
+        ? _chrome.fullscreenEventRevision
+        : 0;
     final method = enabled
         ? 'Utils.EnterNativeFullscreen'
         : 'Utils.ExitNativeFullscreen';
     try {
       await _mediaKitChannel.invokeMethod<void>(method);
     } on MissingPluginException {
-      // Headless environment without media_kit_video plugin registered.
+      if (seq == _requestSeq) {
+        _fullscreen = DesktopWindowChromeController.supported
+            ? _chrome.isFullscreen
+            : !enabled;
+        _emitIfAlive();
+      }
+      return;
     } on PlatformException {
       if (seq == _requestSeq) {
-        _fullscreen = !enabled;
+        _fullscreen = DesktopWindowChromeController.supported
+            ? _chrome.isFullscreen
+            : !enabled;
         _emitIfAlive();
       }
       return;
     }
 
     if (!DesktopWindowChromeController.supported) return;
+
+    // If a newer host fullscreen notification arrived while the native channel
+    // call was in flight (e.g. macOS windowDidFailToEnterFullScreen or rapid
+    // windowDidExitFullScreen), preserve the authoritative host state instead
+    // of overwriting it with the stale request flag.
+    if (_chrome.fullscreenEventRevision != startEventRev &&
+        _chrome.isFullscreen != enabled) {
+      if (seq == _requestSeq) {
+        _fullscreen = _chrome.isFullscreen;
+        _emitIfAlive();
+      }
+      return;
+    }
+
+    final chromeCallRev = _chrome.fullscreenEventRevision;
     try {
-      await _chrome.setFullscreen(enabled);
+      await _chrome.setFullscreen(
+        enabled,
+        expectedEventRevision: chromeCallRev,
+      );
     } on PlatformException {
       if (enabled) {
-        // Roll back native fullscreen so title bar and window stay consistent.
-        try {
-          await _mediaKitChannel
-              .invokeMethod<void>('Utils.ExitNativeFullscreen');
-        } on Object {
-          // Best-effort rollback.
+        // Roll back native fullscreen so title bar and window stay consistent
+        // unless a newer host event already moved the window out of fullscreen.
+        if (_chrome.fullscreenEventRevision == chromeCallRev ||
+            _chrome.isFullscreen) {
+          try {
+            await _mediaKitChannel
+                .invokeMethod<void>('Utils.ExitNativeFullscreen');
+          } on Object {
+            // Best-effort rollback.
+          }
         }
         if (seq == _requestSeq) {
-          _fullscreen = false;
+          _fullscreen = _chrome.isFullscreen;
+          _emitIfAlive();
+        }
+      } else {
+        // Native exit already succeeded; keep the exited state rather than
+        // flipping back to fullscreen on a chrome channel error.
+        if (seq == _requestSeq) {
+          _fullscreen = _chrome.isFullscreen;
           _emitIfAlive();
         }
       }
