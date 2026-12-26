@@ -74,6 +74,8 @@ class SoloHistoryEntry {
 class SoloHistoryController {
   static const String _recentListKey = 'cadence_solo_recent_history_v1';
   static const int _maxEntries = 10;
+  static final Expando<_HistoryPersistDirtyState> _dirtyByPrefs =
+      Expando<_HistoryPersistDirtyState>('cadence_solo_recent_history_dirty');
 
   final LocalHistoryStore historyStore;
   final RecentActivityStore activityStore;
@@ -94,9 +96,19 @@ class SoloHistoryController {
       final loaded = await historyStore.load();
       latestRecord = loaded == null ? null : (media: loaded, isAdult: false);
     }
-    final stored = await _readStoredList();
+    final prefs = await SharedPreferences.getInstance();
+    final stored = _decodeStoredList(prefs.getString(_recentListKey));
 
     if (latestRecord == null) {
+      await activityStore.flushPendingPersist();
+      final dirtyState = _dirtyByPrefs[prefs];
+      if (dirtyState != null) {
+        final raw = prefs.getString(_recentListKey);
+        final payload = (raw != null && raw.isNotEmpty)
+            ? raw
+            : dirtyState.pendingPayload;
+        await _writeRawList(prefs, payload);
+      }
       return stored;
     }
     final latest = latestRecord.media;
@@ -144,7 +156,7 @@ class SoloHistoryController {
         existing.updatedAtMs != persistedTs ||
         existing.isAdult != resolvedAdult ||
         existingIdx != 0;
-    if (changed) {
+    if (changed || _dirtyByPrefs[prefs] != null) {
       await _writeStoredList(mergedList);
     }
 
@@ -196,7 +208,10 @@ class SoloHistoryController {
 
   Future<List<SoloHistoryEntry>> _readStoredList() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_recentListKey);
+    return _decodeStoredList(prefs.getString(_recentListKey));
+  }
+
+  List<SoloHistoryEntry> _decodeStoredList(String? raw) {
     if (raw == null || raw.isEmpty) return const [];
     try {
       final decoded = jsonDecode(raw);
@@ -205,7 +220,9 @@ class SoloHistoryController {
       for (final item in decoded) {
         if (item is Map) {
           try {
-            entries.add(SoloHistoryEntry.fromJson(Map<String, dynamic>.from(item)));
+            entries.add(
+              SoloHistoryEntry.fromJson(Map<String, dynamic>.from(item)),
+            );
           } on FormatException {
             // Skip malformed item safely
           } on TypeError {
@@ -221,9 +238,32 @@ class SoloHistoryController {
 
   Future<void> _writeStoredList(List<SoloHistoryEntry> entries) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _recentListKey,
-      jsonEncode(entries.map((e) => e.toJson()).toList()),
-    );
+    final payload = jsonEncode(entries.map((e) => e.toJson()).toList());
+    await _writeRawList(prefs, payload);
   }
+
+  Future<void> _writeRawList(SharedPreferences prefs, String payload) async {
+    try {
+      final ok = await prefs.setString(_recentListKey, payload);
+      if (ok) {
+        _dirtyByPrefs[prefs] = null;
+      } else {
+        _dirtyByPrefs[prefs] = _HistoryPersistDirtyState(payload);
+        debugPrint(
+          'Cadence: failed to persist $_recentListKey (returned false)',
+        );
+      }
+    } on Object catch (error) {
+      _dirtyByPrefs[prefs] = _HistoryPersistDirtyState(payload);
+      debugPrint(
+        'Cadence: failed to persist $_recentListKey (${error.runtimeType})',
+      );
+    }
+  }
+}
+
+class _HistoryPersistDirtyState {
+  final String pendingPayload;
+
+  const _HistoryPersistDirtyState(this.pendingPayload);
 }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/comic/comic_models.dart';
@@ -11,6 +12,8 @@ import '../../core/protocol/ws_models.dart';
 /// watch/read sessions.
 class RecentActivityStore {
   static const String _prefsKey = 'cadence_recent_activity_v1';
+  static final Expando<_ActivityPersistDirtyState> _dirtyByPrefs =
+      Expando<_ActivityPersistDirtyState>('cadence_recent_activity_dirty');
 
   const RecentActivityStore();
 
@@ -31,9 +34,7 @@ class RecentActivityStore {
   }) =>
       '$chapterId|$pageIndex|${viewportRatio.toStringAsFixed(4)}|$readCount';
 
-  Future<Map<String, _ActivityRecord>> _readAll() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_prefsKey);
+  Map<String, _ActivityRecord> _decodeAll(String? raw) {
     if (raw == null || raw.isEmpty) return {};
     try {
       final decoded = jsonDecode(raw);
@@ -57,13 +58,45 @@ class RecentActivityStore {
     }
   }
 
-  Future<void> _writeAll(Map<String, _ActivityRecord> map) async {
-    final prefs = await SharedPreferences.getInstance();
+  Future<void> _writeAll(
+    SharedPreferences prefs,
+    Map<String, _ActivityRecord> map,
+  ) async {
     final payload = {
       for (final e in map.entries)
         e.key: {'ts': e.value.ts, 'sig': e.value.sig},
     };
-    await prefs.setString(_prefsKey, jsonEncode(payload));
+    await _writeRaw(prefs, jsonEncode(payload));
+  }
+
+  Future<void> _writeRaw(SharedPreferences prefs, String encoded) async {
+    try {
+      final ok = await prefs.setString(_prefsKey, encoded);
+      if (ok) {
+        _dirtyByPrefs[prefs] = null;
+      } else {
+        _dirtyByPrefs[prefs] = _ActivityPersistDirtyState(encoded);
+        debugPrint('Cadence: failed to persist $_prefsKey (returned false)');
+      }
+    } on Object catch (error) {
+      _dirtyByPrefs[prefs] = _ActivityPersistDirtyState(encoded);
+      debugPrint(
+        'Cadence: failed to persist $_prefsKey (${error.runtimeType})',
+      );
+    }
+  }
+
+  /// Retries persisting any previously failed activity map write so the real
+  /// storage backend reconciles with the in-memory [SharedPreferences] cache.
+  Future<void> flushPendingPersist() async {
+    final prefs = await SharedPreferences.getInstance();
+    final dirtyState = _dirtyByPrefs[prefs];
+    if (dirtyState == null) return;
+    final currentRaw = prefs.getString(_prefsKey);
+    final payload = (currentRaw != null && currentRaw.isNotEmpty)
+        ? currentRaw
+        : dirtyState.pendingPayload;
+    await _writeRaw(prefs, payload);
   }
 
   static int _nextMonotonicTs(
@@ -85,16 +118,18 @@ class RecentActivityStore {
     String signature, {
     int? minTimestampMs,
   }) async {
-    final map = await _readAll();
+    final prefs = await SharedPreferences.getInstance();
+    final map = _decodeAll(prefs.getString(_prefsKey));
     final ts = _nextMonotonicTs(map, floor: minTimestampMs ?? 0);
     map[key] = _ActivityRecord(ts: ts, sig: signature);
-    await _writeAll(map);
+    await _writeAll(prefs, map);
     return ts;
   }
 
   /// Synchronizes a single item loaded from storage:
   /// - If [key] is already recorded with the same [signature], preserves its
-  ///   exact persisted timestamp (idempotent across reloads & cold restarts).
+  ///   exact persisted timestamp (idempotent across reloads & cold restarts),
+  ///   and still flushes if a previous persist failed.
   /// - If [key] is newly seen or [signature] changed, records a fresh monotonic
   ///   timestamp (or preserves legacy [fallbackTimestampMs] when provided and
   ///   [key] had no prior entry) and persists it.
@@ -103,16 +138,20 @@ class RecentActivityStore {
     String signature, {
     int fallbackTimestampMs = 0,
   }) async {
-    final map = await _readAll();
+    final prefs = await SharedPreferences.getInstance();
+    final map = _decodeAll(prefs.getString(_prefsKey));
     final existing = map[key];
     if (existing != null && existing.sig == signature && existing.ts > 0) {
+      if (_dirtyByPrefs[prefs] != null) {
+        await _writeAll(prefs, map);
+      }
       return existing.ts;
     }
     final ts = (existing == null && fallbackTimestampMs > 0)
         ? fallbackTimestampMs
         : _nextMonotonicTs(map);
     map[key] = _ActivityRecord(ts: ts, sig: signature);
-    await _writeAll(map);
+    await _writeAll(prefs, map);
     return ts;
   }
 
@@ -122,8 +161,12 @@ class RecentActivityStore {
   Future<Map<String, int>> syncBatchOrdered(
     List<({String key, String signature})> mostRecentFirst,
   ) async {
-    if (mostRecentFirst.isEmpty) return const {};
-    final map = await _readAll();
+    if (mostRecentFirst.isEmpty) {
+      await flushPendingPersist();
+      return const {};
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final map = _decodeAll(prefs.getString(_prefsKey));
     var dirty = false;
     for (var i = mostRecentFirst.length - 1; i >= 0; i--) {
       final item = mostRecentFirst[i];
@@ -137,13 +180,19 @@ class RecentActivityStore {
       map[item.key] = _ActivityRecord(ts: ts, sig: item.signature);
       dirty = true;
     }
-    if (dirty) {
-      await _writeAll(map);
+    if (dirty || _dirtyByPrefs[prefs] != null) {
+      await _writeAll(prefs, map);
     }
     return {
       for (final item in mostRecentFirst) item.key: map[item.key]?.ts ?? 0,
     };
   }
+}
+
+class _ActivityPersistDirtyState {
+  final String pendingPayload;
+
+  const _ActivityPersistDirtyState(this.pendingPayload);
 }
 
 class _ActivityRecord {

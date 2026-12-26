@@ -243,6 +243,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     widget.themeController?.addListener(_onDependencyChanged);
     _lastObservedComicPrefs = widget.syncSession.localComic?.settings;
     widget.syncSession.localComic?.addListener(_onLocalComicChanged);
+    widget.localPlayer.onSoloMediaOpened = _handleSoloMediaOpened;
 
     unawaited(_loadPreferences());
     unawaited(_refreshSoloHistory());
@@ -251,6 +252,12 @@ class _HomeHubPageState extends State<HomeHubPage> {
   @override
   void didUpdateWidget(covariant HomeHubPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.localPlayer != widget.localPlayer) {
+      if (oldWidget.localPlayer.onSoloMediaOpened == _handleSoloMediaOpened) {
+        oldWidget.localPlayer.onSoloMediaOpened = null;
+      }
+      widget.localPlayer.onSoloMediaOpened = _handleSoloMediaOpened;
+    }
     if (oldWidget.themeController != widget.themeController) {
       oldWidget.themeController?.removeListener(_onDependencyChanged);
       widget.themeController?.addListener(_onDependencyChanged);
@@ -1363,13 +1370,56 @@ class _HomeHubPageState extends State<HomeHubPage> {
         ? task()
         : previous.catchError((Object _) {}).then((_) => task());
     late final Future<void> tracked;
-    tracked = next.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
+    tracked = next.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace _) {
+        debugPrint(
+          'Cadence: serialized history IO failed (${error.runtimeType})',
+        );
+      },
+    ).whenComplete(() {
       if (identical(_historyIoQueue, tracked)) {
         _historyIoQueue = null;
       }
     });
     _historyIoQueue = tracked;
     return next;
+  }
+
+  void _handleSoloMediaOpened(SharedMediaDescriptor descriptor, bool isAdult) {
+    if (!mounted) return;
+    final mediaKey = _externalFavoriteKey(
+      descriptor.repoUrl,
+      descriptor.pluginId,
+      descriptor.mediaId,
+    );
+    final catalog =
+        _findCatalogPlugin(descriptor.repoUrl, descriptor.pluginId);
+    final installed =
+        _findInstalledPlugin(descriptor.repoUrl, descriptor.pluginId);
+    final savedFav = _externalFavoriteVideos[mediaKey];
+    final isAdultAtSave = isAdult ||
+        _confirmedAdultMediaKeys.contains(mediaKey) ||
+        savedFav?.isAdult == true ||
+        (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
+        (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
+    if (isAdultAtSave) {
+      _confirmedAdultMediaKeys.add(mediaKey);
+      widget.localPlayer.markMediaAdult(descriptor);
+    }
+    final commitRefreshGen = _historyRefreshGeneration;
+    unawaited(_runSerializedHistoryIo(() async {
+      final entries = await _historyController.recordWatch(
+        descriptor,
+        isAdult: isAdultAtSave ? true : null,
+      );
+      if (!mounted || _historyRefreshGeneration != commitRefreshGen) return;
+      setState(() {
+        _recentHistory = entries;
+      });
+      _reconcileRecentHistoryRatings();
+      _syncVisibleHistoryNotifier();
+    }));
   }
 
   Future<void> _flushPendingHistoryIo() async {
@@ -1515,8 +1565,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
       }
       if (!canStillOpen(effectiveItem)) return;
 
-      // Irreversible commit point: zero awaits from here until WatchPage push,
-      // so cancelled pre-open requests produce zero history or activity writes.
+      // Irreversible WatchPage push point: recordWatch is deferred until
+      // LocalPlayerController actually opens and commits playback
+      // (`onSoloMediaOpened`), so resolving cancellations or stream errors
+      // leave persisted history and activity timestamps untouched.
       final mediaKey = _externalFavoriteKey(
         effectiveItem.repoUrl,
         effectiveItem.pluginId,
@@ -1539,19 +1591,6 @@ class _HomeHubPageState extends State<HomeHubPage> {
       widget.syncSession.detachToSoloMode();
       readyItem = effectiveItem;
       _watchRouteActive = true;
-      final commitRefreshGen = _historyRefreshGeneration;
-      unawaited(_runSerializedHistoryIo(() async {
-        final entries = await _historyController.recordWatch(
-          readyItem,
-          isAdult: isAdultAtSave ? true : null,
-        );
-        if (!mounted || _historyRefreshGeneration != commitRefreshGen) return;
-        setState(() {
-          _recentHistory = entries;
-        });
-        _reconcileRecentHistoryRatings();
-        _syncVisibleHistoryNotifier();
-      }));
     } finally {
       if (identical(_activePendingSoloOpen, request)) {
         _activePendingSoloOpen = null;
@@ -2062,6 +2101,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
   void dispose() {
     if (_externalFavoritesDirty) {
       unawaited(_persistExternalFavorites());
+    }
+    if (widget.localPlayer.onSoloMediaOpened == _handleSoloMediaOpened) {
+      widget.localPlayer.onSoloMediaOpened = null;
     }
     widget.syncSession.localComic?.removeListener(_onLocalComicChanged);
     widget.themeController?.removeListener(_onDependencyChanged);

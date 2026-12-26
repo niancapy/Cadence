@@ -85,6 +85,8 @@ class LocalPlayerController extends ChangeNotifier {
   void Function(SharedMediaDescriptor media)? onStreamRevoked;
   void Function(int positionMs)? onUserSeek;
   void Function(double speed)? onUserSpeedChange;
+  void Function(SharedMediaDescriptor descriptor, bool isAdult)?
+      onSoloMediaOpened;
 
   StreamSubscription? _playingSub;
   StreamSubscription<PlayerLog>? _gpuErrors;
@@ -703,6 +705,9 @@ class LocalPlayerController extends ChangeNotifier {
         notifyListeners();
       }
       if (solo && id == _openId) {
+        if (!retry) {
+          onSoloMediaOpened?.call(descriptor, _currentMediaAdult);
+        }
         await _persistLocalProgress(
             positionMs: repository == null ? null : descriptor.startPositionMs);
       }
