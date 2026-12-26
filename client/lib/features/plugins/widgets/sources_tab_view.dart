@@ -2,21 +2,25 @@ import 'dart:async';
 
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/plugin/source_preferences.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../plugin_hub_controller.dart';
 import 'extension_meta_badges.dart';
 import 'extension_store_widgets.dart';
 
-/// Mihon-inspired "图源" (Sources) daily browsing view.
+/// Apple HIG "内容源" (Sources) daily browsing view.
 ///
-/// Organizes installed & enabled extensions into three virtualized sections:
+/// Organizes installed & enabled extensions into three virtualized Inset
+/// Grouped sections:
 /// 1. 最近使用 (`sources_section_last_used`)
 /// 2. 已置顶 (`sources_section_pinned`)
 /// 3. 按语言分组 (`sources_section_lang_<lang>`, prioritizing Chinese)
 ///
 /// All state is strictly scoped by `(repoUrl, pluginId)` and filtered through
 /// [PluginHubController.isVisible] so adult sources never leak when NSFW is off.
+/// No top-level `显示 18+` toggle is exposed here; adult visibility is controlled
+/// exclusively from Settings → 扩展与内容安全.
 class SourcesTabView extends StatelessWidget {
   final PluginHubController pluginHub;
   final double sidePad;
@@ -84,12 +88,14 @@ final class _SourcesItemEntry extends _SourcesListEntry {
   final bool isLastUsedSlot;
   final bool isPinned;
   final bool isSelected;
+  final AppleGroupedTilePosition position;
 
   const _SourcesItemEntry({
     required this.plugin,
     required this.isLastUsedSlot,
     required this.isPinned,
     required this.isSelected,
+    required this.position,
   });
 }
 
@@ -249,6 +255,13 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
     return a.repoUrl.compareTo(b.repoUrl);
   }
 
+  static AppleGroupedTilePosition _positionFor(int index, int length) {
+    if (length <= 1) return AppleGroupedTilePosition.single;
+    if (index == 0) return AppleGroupedTilePosition.first;
+    if (index == length - 1) return AppleGroupedTilePosition.last;
+    return AppleGroupedTilePosition.middle;
+  }
+
   List<_SourcesListEntry> _buildEntries({
     required List<PluginManifest> allEnabledVisible,
     required ExtensionNsfwFilter effectiveNsfwFilter,
@@ -299,6 +312,7 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
           isLastUsedSlot: true,
           isPinned: hub.isPluginPinned(lastUsed),
           isSelected: widget.selectedDetailKey == lastKey,
+          position: AppleGroupedTilePosition.single,
         ),
       );
     }
@@ -324,7 +338,8 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
           count: pinned.length,
         ),
       );
-      for (final plugin in pinned) {
+      for (var i = 0; i < pinned.length; i++) {
+        final plugin = pinned[i];
         final key = PluginHubController.pluginKey(plugin.repoUrl, plugin.id);
         entries.add(
           _SourcesItemEntry(
@@ -332,6 +347,7 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
             isLastUsedSlot: false,
             isPinned: true,
             isSelected: widget.selectedDetailKey == key,
+            position: _positionFor(i, pinned.length),
           ),
         );
       }
@@ -363,7 +379,8 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
           count: list.length,
         ),
       );
-      for (final plugin in list) {
+      for (var i = 0; i < list.length; i++) {
+        final plugin = list[i];
         final key = PluginHubController.pluginKey(plugin.repoUrl, plugin.id);
         entries.add(
           _SourcesItemEntry(
@@ -371,6 +388,7 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
             isLastUsedSlot: false,
             isPinned: false,
             isSelected: widget.selectedDetailKey == key,
+            position: _positionFor(i, list.length),
           ),
         );
       }
@@ -417,7 +435,7 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                       ),
                       const SizedBox(height: 10),
                       Text(
-                        '该图源当前不可见',
+                        '该内容源当前不可见',
                         style: theme.textTheme.titleSmall,
                       ),
                       const SizedBox(height: 12),
@@ -441,17 +459,17 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                 padding: EdgeInsets.fromLTRB(16, 4, 16, 16 + extraBottom),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
+                      padding: const EdgeInsets.fromLTRB(4, 4, 4, 12),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           ExtensionAvatar(
                             plugin: plugin,
                             enabled: true,
-                            size: 36,
+                            size: 38,
                           ),
                           const SizedBox(width: 12),
                           Expanded(
@@ -486,39 +504,38 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                         ],
                       ),
                     ),
-                    ListTile(
-                      leading: Icon(
-                        livePinned
-                            ? Icons.push_pin_rounded
-                            : Icons.push_pin_outlined,
-                      ),
-                      title: Text(livePinned ? '取消置顶' : '置顶图源'),
-                      onTap: () =>
-                          Navigator.of(sheetCtx).pop(_SourceRowMenuAction.pin),
-                    ),
-                    ListTile(
-                      leading: const Icon(Icons.info_outline_rounded),
-                      title: const Text('查看扩展详情'),
-                      onTap: () => Navigator.of(sheetCtx)
-                          .pop(_SourceRowMenuAction.details),
-                    ),
-                    ListTile(
-                      leading: const Icon(Icons.cleaning_services_outlined),
-                      title: const Text('清除单源缓存'),
-                      onTap: () => Navigator.of(sheetCtx)
-                          .pop(_SourceRowMenuAction.clearCache),
-                    ),
-                    ListTile(
-                      leading: Icon(
-                        Icons.visibility_off_outlined,
-                        color: colorScheme.error,
-                      ),
-                      title: Text(
-                        '停用此图源',
-                        style: TextStyle(color: colorScheme.error),
-                      ),
-                      onTap: () => Navigator.of(sheetCtx)
-                          .pop(_SourceRowMenuAction.disable),
+                    AppleGroupedSection(
+                      dividerIndent: 52,
+                      children: [
+                        AppleGroupedRow(
+                          icon: livePinned
+                              ? Icons.push_pin_rounded
+                              : Icons.push_pin_outlined,
+                          title: livePinned ? '取消置顶' : '置顶内容源',
+                          onTap: () => Navigator.of(sheetCtx)
+                              .pop(_SourceRowMenuAction.pin),
+                        ),
+                        AppleGroupedRow(
+                          icon: Icons.info_outline_rounded,
+                          title: '查看扩展详情',
+                          onTap: () => Navigator.of(sheetCtx)
+                              .pop(_SourceRowMenuAction.details),
+                        ),
+                        AppleGroupedRow(
+                          icon: Icons.cleaning_services_outlined,
+                          title: '清除单源缓存',
+                          onTap: () => Navigator.of(sheetCtx)
+                              .pop(_SourceRowMenuAction.clearCache),
+                        ),
+                        AppleGroupedRow(
+                          icon: Icons.visibility_off_outlined,
+                          iconColor: colorScheme.error,
+                          title: '停用此内容源',
+                          titleColor: colorScheme.error,
+                          onTap: () => Navigator.of(sheetCtx)
+                              .pop(_SourceRowMenuAction.disable),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -550,6 +567,17 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
 
   @override
   Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 260 || constraints.maxHeight < 120) {
+          return const SizedBox.shrink();
+        }
+        return _buildContent(context);
+      },
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     return ListenableBuilder(
       listenable: widget.pluginHub,
       builder: (context, _) {
@@ -610,29 +638,6 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                         ),
                         onPressed: widget.onOpenLanguageFilter,
                       ),
-                      const SizedBox(width: 6),
-                      FilterChip(
-                        key: const ValueKey('sources_show_nsfw_toggle'),
-                        selected: hub.showNsfw,
-                        showCheckmark: false,
-                        visualDensity: VisualDensity.compact,
-                        avatar: Icon(
-                          hub.showNsfw
-                              ? Icons.visibility_outlined
-                              : Icons.visibility_off_outlined,
-                          size: 15,
-                        ),
-                        label: const Text('显示 18+'),
-                        onSelected: (next) {
-                          hub.showNsfw = next;
-                          if (!next &&
-                              _nsfwFilter != ExtensionNsfwFilter.all) {
-                            setState(
-                              () => _nsfwFilter = ExtensionNsfwFilter.all,
-                            );
-                          }
-                        },
-                      ),
                       if (hub.showNsfw) ...[
                         for (final filter in ExtensionNsfwFilter.values) ...[
                           const SizedBox(width: 6),
@@ -657,119 +662,68 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
             ),
             if (allEnabledVisible.isEmpty)
               SliverToBoxAdapter(
-                child: Center(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      widget.sidePad,
-                      24,
-                      widget.sidePad,
-                      28 + extraBottom,
-                    ),
-                    child: Container(
-                      key: const ValueKey('sources_empty_no_enabled'),
-                      constraints: const BoxConstraints(maxWidth: 420),
-                      padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                        color: colorScheme.surfaceContainerLow,
-                        borderRadius: BorderRadius.circular(18),
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.explore_outlined,
-                            size: 32,
-                            color: colorScheme.onSurfaceVariant,
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            '暂无已启用的图源',
-                            style: theme.textTheme.titleSmall,
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            '前往「扩展」安装或启用漫画与影视扩展后，即可在此快速浏览热门与最新内容。',
-                            style: theme.textTheme.bodySmall,
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 16),
-                          FilledButton.tonal(
-                            key: const ValueKey('sources_go_extensions_btn'),
-                            onPressed: widget.onOpenExtensionsTab,
-                            child: const Text('前往扩展'),
-                          ),
-                        ],
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    widget.sidePad,
+                    20,
+                    widget.sidePad,
+                    24 + extraBottom,
+                  ),
+                  child: KeyedSubtree(
+                    key: const ValueKey('sources_empty_no_enabled'),
+                    child: AppleEmptyState(
+                      icon: Icons.explore_outlined,
+                      title: '暂无已启用的内容源',
+                      description:
+                          '前往「扩展库」安装或启用影视与漫画扩展后，即可在此快速浏览热门与最新内容。',
+                      primaryAction: FilledButton(
+                        key: const ValueKey('sources_go_extensions_btn'),
+                        onPressed: widget.onOpenExtensionsTab,
+                        child: const Text('前往扩展库'),
                       ),
                     ),
                   ),
                 ),
               )
             else if (!hasVisibleSourceItems)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      widget.sidePad,
-                      24,
-                      widget.sidePad,
-                      28 + extraBottom,
-                    ),
-                    child: Container(
-                      key: const ValueKey('sources_empty_filtered'),
-                      constraints: const BoxConstraints(maxWidth: 420),
-                      padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                        color: colorScheme.surfaceContainerLow,
-                        borderRadius: BorderRadius.circular(18),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    widget.sidePad,
+                    20,
+                    widget.sidePad,
+                    24 + extraBottom,
+                  ),
+                  child: KeyedSubtree(
+                    key: const ValueKey('sources_empty_filtered'),
+                    child: AppleEmptyState(
+                      icon: Icons.translate_rounded,
+                      title: '当前筛选条件下无匹配内容源',
+                      description:
+                          '可调整语言筛选或切换全部媒体类型以查看更多已启用内容源。',
+                      primaryAction: FilledButton(
+                        onPressed: widget.onOpenLanguageFilter,
+                        child: const Text('语言筛选'),
                       ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
+                      secondaryAction: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.center,
                         children: [
-                          Icon(
-                            Icons.translate_rounded,
-                            size: 30,
-                            color: colorScheme.onSurfaceVariant,
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            '当前筛选条件下无匹配图源',
-                            style: theme.textTheme.titleSmall,
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            '可调整语言筛选或切换全部媒体类型以查看更多已启用图源。',
-                            style: theme.textTheme.bodySmall,
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 16),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            alignment: WrapAlignment.center,
-                            children: [
-                              FilledButton.tonal(
-                                onPressed: widget.onOpenLanguageFilter,
-                                child: const Text('语言筛选'),
+                          if (_mediaFilter != ExtensionMediaFilter.all)
+                            OutlinedButton(
+                              onPressed: () => setState(
+                                () => _mediaFilter = ExtensionMediaFilter.all,
                               ),
-                              if (_mediaFilter != ExtensionMediaFilter.all)
-                                OutlinedButton(
-                                  onPressed: () => setState(
-                                    () => _mediaFilter =
-                                        ExtensionMediaFilter.all,
-                                  ),
-                                  child: const Text('显示全部类型'),
-                                ),
-                              if (effectiveNsfwFilter !=
-                                  ExtensionNsfwFilter.all)
-                                OutlinedButton(
-                                  onPressed: () => setState(
-                                    () => _nsfwFilter = ExtensionNsfwFilter.all,
-                                  ),
-                                  child: const Text('显示全部内容'),
-                                ),
-                            ],
-                          ),
+                              child: const Text('显示全部类型'),
+                            ),
+                          if (effectiveNsfwFilter != ExtensionNsfwFilter.all)
+                            OutlinedButton(
+                              onPressed: () => setState(
+                                () => _nsfwFilter = ExtensionNsfwFilter.all,
+                              ),
+                              child: const Text('显示全部内容'),
+                            ),
                         ],
                       ),
                     ),
@@ -798,6 +752,7 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                       _SourcesItemEntry() => _SourceRowTile(
                           plugin: entry.plugin,
                           subtitle: _repoSubtitle(entry.plugin),
+                          position: entry.position,
                           showNsfw: hub.showNsfw,
                           isAdult: hub.isEffectivelyAdult(entry.plugin),
                           isLastUsedSlot: entry.isLastUsedSlot,
@@ -838,7 +793,7 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                           ),
                         ),
                       _SourcesHiddenLangBannerEntry() => Padding(
-                          padding: const EdgeInsets.only(top: 10),
+                          padding: const EdgeInsets.only(top: 12),
                           child: Container(
                             key: const ValueKey(
                               'sources_hidden_lang_banner',
@@ -848,7 +803,7 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                               vertical: 10,
                             ),
                             decoration: BoxDecoration(
-                              color: colorScheme.surfaceContainer,
+                              color: colorScheme.surfaceContainerLow,
                               borderRadius: BorderRadius.circular(14),
                             ),
                             child: Row(
@@ -861,7 +816,7 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: Text(
-                                    '还有 ${entry.hiddenCount} 个其他语言的已启用图源已隐藏',
+                                    '还有 ${entry.hiddenCount} 个其他语言的已启用内容源已隐藏',
                                     style: theme.textTheme.bodySmall,
                                   ),
                                 ),
@@ -908,17 +863,19 @@ class _SourcesSectionHeader extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 14, 4, 8),
+      padding: const EdgeInsets.fromLTRB(12, 16, 12, 6),
       child: Row(
         children: [
-          Icon(icon, size: 15, color: colorScheme.primary),
+          Icon(icon, size: 14, color: colorScheme.onSurfaceVariant),
           const SizedBox(width: 6),
           Flexible(
             child: Text(
               title,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.labelLarge?.copyWith(
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
                 color: colorScheme.onSurfaceVariant,
               ),
             ),
@@ -927,7 +884,9 @@ class _SourcesSectionHeader extends StatelessWidget {
           Text(
             '$count',
             style: CadenceTypography.tabular(
-              theme.textTheme.labelSmall ?? const TextStyle(),
+              (theme.textTheme.labelSmall ?? const TextStyle()).copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
         ],
@@ -939,6 +898,7 @@ class _SourcesSectionHeader extends StatelessWidget {
 class _SourceRowTile extends StatefulWidget {
   final PluginManifest plugin;
   final String subtitle;
+  final AppleGroupedTilePosition position;
   final bool showNsfw;
   final bool isAdult;
   final bool isLastUsedSlot;
@@ -955,6 +915,7 @@ class _SourceRowTile extends StatefulWidget {
   const _SourceRowTile({
     required this.plugin,
     required this.subtitle,
+    required this.position,
     required this.showNsfw,
     required this.isAdult,
     required this.isLastUsedSlot,
@@ -985,19 +946,13 @@ class _SourceRowTileState extends State<_SourceRowTile> {
     final isLocal = PluginHubController.isLocalPlugin(plugin);
     final scopeKey = PluginHubController.pluginKey(plugin.repoUrl, plugin.id);
 
-    final rowBg = widget.isSelected
-        ? colorScheme.primaryContainer.withValues(alpha: 0.48)
-        : (_hovered
-            ? colorScheme.surfaceContainer
-            : colorScheme.surfaceContainerLow);
-
     Widget tileBody = LayoutBuilder(
       builder: (context, constraints) {
         final compact = constraints.maxWidth < 400;
         return Padding(
           padding: EdgeInsets.symmetric(
-            horizontal: compact ? 10 : 14,
-            vertical: 9,
+            horizontal: compact ? 12 : 14,
+            vertical: 10,
           ),
           child: Row(
             children: [
@@ -1094,7 +1049,7 @@ class _SourceRowTileState extends State<_SourceRowTile> {
                     key: ValueKey(
                       '${prefix}_pin_btn_${plugin.repoUrl}_${plugin.id}',
                     ),
-                    tooltip: widget.isPinned ? '取消置顶' : '置顶图源',
+                    tooltip: widget.isPinned ? '取消置顶' : '置顶内容源',
                     constraints: const BoxConstraints(
                       minWidth: 38,
                       minHeight: 38,
@@ -1136,7 +1091,7 @@ class _SourceRowTileState extends State<_SourceRowTile> {
                               size: 18,
                             ),
                             const SizedBox(width: 10),
-                            Text(widget.isPinned ? '取消置顶' : '置顶图源'),
+                            Text(widget.isPinned ? '取消置顶' : '置顶内容源'),
                           ],
                         ),
                       ),
@@ -1171,7 +1126,7 @@ class _SourceRowTileState extends State<_SourceRowTile> {
                             ),
                             const SizedBox(width: 10),
                             Text(
-                              '停用此图源',
+                              '停用此内容源',
                               style: TextStyle(color: colorScheme.error),
                             ),
                           ],
@@ -1194,25 +1149,29 @@ class _SourceRowTileState extends State<_SourceRowTile> {
       );
     }
 
-    return Padding(
+    return KeyedSubtree(
       key: ValueKey('${prefix}_row_${plugin.repoUrl}::${plugin.id}'),
-      padding: const EdgeInsets.only(bottom: 8),
       child: MouseRegion(
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
-        child: Material(
-          color: rowBg,
-          borderRadius: BorderRadius.circular(14),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            key: !widget.isLastUsedSlot && plugin.supportsPopular
-                ? ValueKey(
-                    'plugin_browse_btn_${plugin.repoUrl}_${plugin.id}',
-                  )
-                : null,
-            onTap: widget.onTapPrimary,
-            onLongPress: widget.onLongPress,
-            child: tileBody,
+        child: AppleGroupedSliverTile(
+          position: widget.position,
+          selected: widget.isSelected,
+          dividerIndent: 64,
+          child: ColoredBox(
+            color: !widget.isSelected && _hovered
+                ? colorScheme.surfaceContainer.withValues(alpha: 0.45)
+                : Colors.transparent,
+            child: InkWell(
+              key: !widget.isLastUsedSlot && plugin.supportsPopular
+                  ? ValueKey(
+                      'plugin_browse_btn_${plugin.repoUrl}_${plugin.id}',
+                    )
+                  : null,
+              onTap: widget.onTapPrimary,
+              onLongPress: widget.onLongPress,
+              child: tileBody,
+            ),
           ),
         ),
       ),

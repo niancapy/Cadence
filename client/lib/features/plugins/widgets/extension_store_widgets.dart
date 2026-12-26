@@ -1,5 +1,6 @@
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/plugin/source_preferences.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import 'extension_meta_badges.dart';
@@ -145,12 +146,19 @@ class ExtensionAvatar extends StatelessWidget {
             : colorScheme.onPrimaryContainer)
         : colorScheme.onSurfaceVariant;
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final hairlineBorder = Border.all(
+      color: colorScheme.outlineVariant.withValues(alpha: isDark ? 0.55 : 0.45),
+      width: CadenceTokens.hairlineWidth,
+    );
+
     final fallback = Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(10),
+        border: hairlineBorder,
       ),
       child: Icon(
         isComic
@@ -168,11 +176,15 @@ class ExtensionAvatar extends StatelessWidget {
       return fallback;
     }
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(10),
-      child: SizedBox(
-        width: size,
-        height: size,
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        border: hairlineBorder,
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(9.5),
         child: Image(
           image: PluginNetworkImage(iconUrl, const {}),
           fit: BoxFit.cover,
@@ -358,16 +370,17 @@ class ExtensionLanguageSummaryChip extends StatelessWidget {
       key: const ValueKey('store_lang_filter_sheet_btn'),
       visualDensity: VisualDensity.compact,
       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      backgroundColor: active ? cs.secondaryContainer : cs.surfaceContainer,
+      backgroundColor: active ? cs.primaryContainer : cs.surfaceContainer,
+      side: BorderSide.none,
       avatar: Icon(
         Icons.translate_rounded,
         size: 15,
-        color: active ? cs.onSecondaryContainer : cs.onSurfaceVariant,
+        color: active ? cs.onPrimaryContainer : cs.onSurfaceVariant,
       ),
       label: Text(
         _summaryLabel(),
         style: Theme.of(context).textTheme.labelMedium?.copyWith(
-              color: active ? cs.onSecondaryContainer : cs.onSurface,
+              color: active ? cs.onPrimaryContainer : cs.onSurface,
               fontWeight: active ? FontWeight.w600 : FontWeight.w500,
             ),
       ),
@@ -454,11 +467,12 @@ class ExtensionMicroBadge extends StatelessWidget {
   }
 }
 
-/// Clean Mihon-style filter bar for large Extension Store catalogs:
+/// Clean Apple HIG filter bar for Extension Store catalogs:
 /// - Local name/id filter input (strictly separate from global content search)
 /// - Media type pills (全部 / 影视 / 漫画)
 /// - Language pills (全部 / 中文 / 英文 / 日文 / 其他)
-/// - Controlled NSFW toggle (defaults to hidden)
+/// - Keeps [showNsfw] / [onShowNsfwChanged] parameters for backward constructor
+///   compatibility while never exposing a top-level `显示 18+` toggle.
 class ExtensionStoreFilterBar extends StatelessWidget {
   final TextEditingController filterController;
   final ValueChanged<String> onFilterChanged;
@@ -488,48 +502,16 @@ class ExtensionStoreFilterBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        TextField(
-          key: const ValueKey('extension_store_filter_input'),
+        AppleSearchField(
+          fieldKey: const ValueKey('extension_store_filter_input'),
+          clearButtonKey: const ValueKey('extension_store_filter_clear_btn'),
           controller: filterController,
+          hintText: '筛选扩展名称、标识或简介…',
           onChanged: onFilterChanged,
-          decoration: InputDecoration(
-            hintText: '筛选商店扩展名称或标识…',
-            filled: true,
-            fillColor: colorScheme.surfaceContainer,
-            prefixIcon: const Icon(Icons.filter_list_rounded, size: 19),
-            suffixIcon: filterController.text.isNotEmpty
-                ? IconButton(
-                    key: const ValueKey('extension_store_filter_clear_btn'),
-                    tooltip: '清空筛选',
-                    onPressed: () {
-                      filterController.clear();
-                      onFilterChanged('');
-                    },
-                    icon: const Icon(Icons.close_rounded, size: 18),
-                  )
-                : null,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(999),
-              borderSide: BorderSide.none,
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(999),
-              borderSide: BorderSide.none,
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(999),
-              borderSide: BorderSide(color: colorScheme.primary, width: 1.5),
-            ),
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 16,
-              vertical: 11,
-            ),
-          ),
         ),
         const SizedBox(height: 10),
         Wrap(
@@ -546,21 +528,6 @@ class ExtensionStoreFilterBar extends StatelessWidget {
                 label: Text(media.label),
                 onSelected: (_) => onMediaFilterChanged(media),
               ),
-            const SizedBox(width: 4),
-            FilterChip(
-              key: const ValueKey('store_show_nsfw_toggle'),
-              selected: showNsfw,
-              showCheckmark: false,
-              visualDensity: VisualDensity.compact,
-              avatar: Icon(
-                showNsfw
-                    ? Icons.visibility_outlined
-                    : Icons.visibility_off_outlined,
-                size: 15,
-              ),
-              label: const Text('显示 18+'),
-              onSelected: onShowNsfwChanged,
-            ),
           ],
         ),
         const SizedBox(height: 8),
@@ -622,6 +589,7 @@ class ExtensionCatalogTile extends StatelessWidget {
   final bool selected;
   final ExtensionActionState actionState;
   final String? updateFromVersion;
+  final AppleGroupedTilePosition? groupedPosition;
 
   const ExtensionCatalogTile({
     super.key,
@@ -642,6 +610,7 @@ class ExtensionCatalogTile extends StatelessWidget {
     this.selected = false,
     this.actionState = ExtensionActionState.idle,
     this.updateFromVersion,
+    this.groupedPosition,
   });
 
   bool get _isReservedType =>
@@ -719,9 +688,15 @@ class ExtensionCatalogTile extends StatelessWidget {
           key: ValueKey('store_install_btn_${plugin.repoUrl}_${plugin.id}'),
           onPressed: onInstall,
           style: FilledButton.styleFrom(
-            minimumSize: const Size(64, 38),
+            backgroundColor: colorScheme.primaryContainer,
+            foregroundColor: colorScheme.primary,
+            shape: const StadiumBorder(),
+            minimumSize: const Size(64, 34),
             padding: const EdgeInsets.symmetric(horizontal: 14),
             visualDensity: VisualDensity.compact,
+            textStyle: theme.textTheme.labelMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
           ),
           child: const Text('安装'),
         );
@@ -731,9 +706,15 @@ class ExtensionCatalogTile extends StatelessWidget {
           key: ValueKey('store_update_btn_${plugin.repoUrl}_${plugin.id}'),
           onPressed: onUpdate,
           style: FilledButton.styleFrom(
-            minimumSize: const Size(64, 38),
+            backgroundColor: colorScheme.primaryContainer,
+            foregroundColor: colorScheme.primary,
+            shape: const StadiumBorder(),
+            minimumSize: const Size(64, 34),
             padding: const EdgeInsets.symmetric(horizontal: 14),
             visualDensity: VisualDensity.compact,
+            textStyle: theme.textTheme.labelMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
           ),
           child: Text(
             actionState.phase == ExtensionActionPhase.failed ? '重试' : '更新',
@@ -816,7 +797,7 @@ class ExtensionCatalogTile extends StatelessWidget {
                             width: 7,
                             height: 7,
                             decoration: BoxDecoration(
-                              color: colorScheme.tertiary,
+                              color: colorScheme.primary,
                               shape: BoxShape.circle,
                             ),
                           ),
@@ -881,21 +862,39 @@ class ExtensionCatalogTile extends StatelessWidget {
       ),
     );
 
+    final tileKey = ValueKey('store_ext_tile_${plugin.repoUrl}::${plugin.id}');
+    final interactiveRow = onTap != null
+        ? InkWell(
+            onTap: onTap,
+            child: rowContent,
+          )
+        : rowContent;
+
+    if (groupedPosition != null) {
+      return KeyedSubtree(
+        key: tileKey,
+        child: AppleGroupedSliverTile(
+          position: groupedPosition!,
+          selected: selected,
+          dividerIndent: 66,
+          child: interactiveRow,
+        ),
+      );
+    }
+
+    final isDark = theme.brightness == Brightness.dark;
     return Padding(
-      key: ValueKey('store_ext_tile_${plugin.repoUrl}::${plugin.id}'),
+      key: tileKey,
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
         color: selected
-            ? colorScheme.secondaryContainer.withValues(alpha: 0.45)
+            ? (isDark
+                ? colorScheme.primary.withValues(alpha: 0.16)
+                : colorScheme.primaryContainer.withValues(alpha: 0.55))
             : colorScheme.surfaceContainerLow,
         borderRadius: BorderRadius.circular(14),
         clipBehavior: Clip.antiAlias,
-        child: onTap != null
-            ? InkWell(
-                onTap: onTap,
-                child: rowContent,
-              )
-            : rowContent,
+        child: interactiveRow,
       ),
     );
   }
@@ -1082,7 +1081,7 @@ class ExtensionInstalledTile extends StatelessWidget {
                                 width: 7,
                                 height: 7,
                                 decoration: BoxDecoration(
-                                  color: colorScheme.tertiary,
+                                  color: colorScheme.primary,
                                   shape: BoxShape.circle,
                                 ),
                               ),
@@ -1146,9 +1145,12 @@ class ExtensionInstalledTile extends StatelessWidget {
         );
 
         if (onTap == null && !selected) return content;
+        final isDark = theme.brightness == Brightness.dark;
         return Material(
           color: selected
-              ? colorScheme.secondaryContainer.withValues(alpha: 0.45)
+              ? (isDark
+                  ? colorScheme.primary.withValues(alpha: 0.16)
+                  : colorScheme.primaryContainer.withValues(alpha: 0.55))
               : Colors.transparent,
           child: onTap != null ? InkWell(onTap: onTap, child: content) : content,
         );

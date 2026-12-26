@@ -369,6 +369,9 @@ void main() {
         expect(find.textContaining('成人隐藏源'), findsNothing);
         expect(find.textContaining('片源'), findsNothing);
         expect(find.textContaining('同看'), findsNothing);
+        expect(find.textContaining('图源'), findsNothing);
+        expect(find.byKey(const ValueKey('store_show_nsfw_toggle')), findsNothing);
+        expect(find.textContaining('显示 18+'), findsNothing);
 
         // Installed section + Chinese sections prioritized at the top
         expect(
@@ -444,8 +447,9 @@ void main() {
         await tester.pump();
         expect(filterCtrl.text, isEmpty);
 
-        // Enabling NSFW exposes adult entries and increases visible denominator by 5 (1244)
-        await tester.tap(find.byKey(const ValueKey('store_show_nsfw_toggle')));
+        // Enabling NSFW via controller (Settings -> 扩展与内容安全) exposes adult entries and increases visible denominator by 5 (1244)
+        expect(find.byKey(const ValueKey('store_show_nsfw_toggle')), findsNothing);
+        env.hub.showNsfw = true;
         await tester.pumpAndSettle();
         expect(env.hub.showNsfw, isTrue);
         final withNsfwCount = tester
@@ -454,7 +458,7 @@ void main() {
         expect(withNsfwCount, endsWith('/ 1244'));
 
         // Turning NSFW back off immediately hides them again
-        await tester.tap(find.byKey(const ValueKey('store_show_nsfw_toggle')));
+        env.hub.showNsfw = false;
         await tester.pumpAndSettle();
         expect(env.hub.showNsfw, isFalse);
         expect(find.textContaining('成人隐藏源'), findsNothing);
@@ -810,6 +814,13 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.byKey(const ValueKey('extension_repos_sheet')), findsOneWidget);
+        expect(find.text('扩展仓库'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('extension_repos_import_guoapp_btn')),
+          findsNothing,
+        );
+        expect(find.textContaining('导入小果'), findsNothing);
+        expect(find.textContaining('导入本地'), findsNothing);
         expect(find.text('星河漫库主仓'), findsOneWidget);
         // Repo count strictly excludes hidden NSFW entry (1 visible, 1 installed)
         expect(find.text('共 1 个扩展 · 已装 1 个'), findsOneWidget);

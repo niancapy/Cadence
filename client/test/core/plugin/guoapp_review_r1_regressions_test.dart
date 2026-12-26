@@ -14,6 +14,7 @@ import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/features/plugins/widgets/extension_repos_sheet.dart';
+import 'package:cadence_client/features/plugins/widgets/guoapp_import_sheet.dart';
 import 'package:cadence_client/main.dart' show createPluginHub;
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
@@ -638,10 +639,10 @@ module.exports = { categories, catalogPage, search, detail, resolveMedia };
     });
   });
 
-  group('P1-1: ExtensionReposSheet -> showGuoappImportSheet dynamically tracks showNsfw',
+  group('P1-1: ExtensionReposPanel removes local import & showGuoappImportSheet dynamically tracks showNsfw',
       () {
     testWidgets(
-      'flipping showNsfw false while adult preview is open in showGuoappImportSheet immediately shows blocked banner and disables confirm',
+      'ExtensionReposPanel never exposes local guoapp import button, and flipping showNsfw false while adult preview is open in showGuoappImportSheet immediately shows blocked banner and disables confirm',
       (tester) async {
         SharedPreferences.setMockInitialValues({});
         tester.view.physicalSize = const Size(1280, 800);
@@ -662,6 +663,7 @@ module.exports = { categories, catalogPage, search, detail, resolveMedia };
 
         final adultBundle = _makeAdultBundle('ui_live_nsfw');
 
+        // 1. ExtensionReposPanel must NOT expose any local import UI entry.
         await tester.pumpWidget(
           MaterialApp(
             theme: buildCadenceLightTheme(SessionMode.solo),
@@ -671,9 +673,42 @@ module.exports = { categories, catalogPage, search, detail, resolveMedia };
           ),
         );
         await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('extension_repos_import_guoapp_btn')),
+          findsNothing,
+        );
+        expect(find.textContaining('导入小果'), findsNothing);
+        expect(find.textContaining('导入本地'), findsNothing);
+
+        // 2. Mount showGuoappImportSheet directly to keep verifying live showNsfw convergence.
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildCadenceLightTheme(SessionMode.solo),
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: Center(
+                  child: FilledButton(
+                    key: const ValueKey('test_open_guoapp_sheet_btn'),
+                    onPressed: () => showGuoappImportSheet(
+                      ctx,
+                      showNsfw: hub.showNsfw,
+                      showNsfwListenable: hub,
+                      showNsfwGetter: () => hub.showNsfw,
+                      onPrepareZipUrl: hub.prepareGuoappZipFromUrl,
+                      onPreparePaste: hub.prepareGuoappFromText,
+                      onCommitImport: hub.importLocalGuoappModule,
+                    ),
+                    child: const Text('打开预览'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
 
         await tester.tap(
-          find.byKey(const ValueKey('extension_repos_import_guoapp_btn')),
+          find.byKey(const ValueKey('test_open_guoapp_sheet_btn')),
         );
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('guoapp_mode_paste')));

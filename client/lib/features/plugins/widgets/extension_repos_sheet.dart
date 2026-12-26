@@ -1,17 +1,15 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
 
 import '../../../core/plugin/default_extension_repos.dart';
 import '../../../core/plugin/plugin_models.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../home/widgets/space_cards.dart' show isCadenceDialogViewport;
 import '../plugin_hub_controller.dart';
 import 'extension_store_widgets.dart';
-import 'guoapp_import_sheet.dart';
 import 'plugin_network_image.dart';
 
 /// Opens the independent Extension Repositories Manager as a centered Material 3
@@ -236,30 +234,6 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
     }
   }
 
-  Future<void> _openGuoappImport() async {
-    final enableLocalPath = !kIsWeb &&
-        (defaultTargetPlatform == TargetPlatform.windows ||
-            defaultTargetPlatform == TargetPlatform.macOS ||
-            defaultTargetPlatform == TargetPlatform.linux);
-    final imported = await showGuoappImportSheet(
-      context,
-      showNsfw: widget.pluginHub.showNsfw,
-      showNsfwListenable: widget.pluginHub,
-      showNsfwGetter: () => widget.pluginHub.showNsfw,
-      enableLocalPathMode: enableLocalPath,
-      onPrepareZipUrl: widget.pluginHub.prepareGuoappZipFromUrl,
-      onPreparePaste: widget.pluginHub.prepareGuoappFromText,
-      onPrepareLocalPath:
-          enableLocalPath ? widget.pluginHub.prepareGuoappZipFromFile : null,
-      onCommitImport: widget.pluginHub.importLocalGuoappModule,
-    );
-    if (imported != null && mounted) {
-      if (widget.pluginHub.isVisible(imported)) {
-        _report('已导入小果影视源「${imported.name}」');
-      }
-    }
-  }
-
   int _visibleInstalledCountForRepo(String repoUrl) {
     return widget.pluginHub.installedPlugins
         .where((p) => p.repoUrl == repoUrl && widget.pluginHub.isVisible(p))
@@ -343,203 +317,136 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
       color: cs.surface,
       child: Column(
         children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(
-              20,
-              widget.isDialog ? 18 : 6,
-              12,
-              10,
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          '扩展仓库管理',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleLarge,
-                        ),
+          AppleSheetHeader(
+            title: '扩展仓库',
+            showGrabber: !widget.isDialog,
+            badge: repos.isNotEmpty
+                ? Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainer,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '${repos.length}',
+                      style: CadenceTypography.tabular(
+                        theme.textTheme.labelSmall ?? const TextStyle(),
                       ),
-                      if (repos.isNotEmpty) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: cs.surfaceContainerHigh,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            '${repos.length}',
-                            style: CadenceTypography.tabular(
-                              theme.textTheme.labelSmall ?? const TextStyle(),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                TextButton.icon(
-                  key: const ValueKey('extension_repos_refresh_all_btn'),
-                  onPressed: (repos.isEmpty ||
-                          _refreshingAll ||
-                          hub.hasCorruptedReposStorage)
-                      ? null
-                      : () => unawaited(_refreshAll()),
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(44, 40),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  icon: _refreshingAll
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.sync_rounded, size: 17),
-                  label: Text(narrow ? '刷新' : '全部刷新'),
-                ),
-                if (widget.onClose != null)
-                  IconButton(
-                    tooltip: '关闭',
-                    onPressed: widget.onClose,
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-              ],
+                    ),
+                  )
+                : null,
+            trailing: TextButton.icon(
+              key: const ValueKey('extension_repos_refresh_all_btn'),
+              onPressed: (repos.isEmpty ||
+                      _refreshingAll ||
+                      hub.hasCorruptedReposStorage)
+                  ? null
+                  : () => unawaited(_refreshAll()),
+              style: TextButton.styleFrom(
+                minimumSize: const Size(44, 36),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                visualDensity: VisualDensity.compact,
+              ),
+              icon: _refreshingAll
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.sync_rounded, size: 17),
+              label: Text(narrow ? '刷新' : '全部刷新'),
             ),
+            onClose: widget.onClose,
           ),
-          const Divider(height: 1),
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
               children: [
-                // Add HTTPS repository section
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '添加 HTTPS 扩展仓库',
-                        style: theme.textTheme.titleSmall,
-                      ),
-                      const SizedBox(height: 8),
-                      if (narrow) ...[
-                        TextField(
-                          key: const ValueKey('plugin_repo_url_input'),
-                          controller: _urlCtrl,
-                          enabled: !hub.hasCorruptedReposStorage && !_subscribing,
-                          onSubmitted: (_) =>
-                              _subscribing ? null : _addRepository(),
-                          decoration: const InputDecoration(
-                            hintText: 'https://example.com/index.v2.json',
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton(
-                            key: const ValueKey('plugin_repo_subscribe_btn'),
-                            onPressed: (hub.hasCorruptedReposStorage ||
-                                    _subscribing)
-                                ? null
-                                : () => unawaited(_addRepository()),
-                            child: _subscribing
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Text('添加仓库'),
-                          ),
-                        ),
-                      ] else
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                key: const ValueKey('plugin_repo_url_input'),
-                                controller: _urlCtrl,
-                                enabled: !hub.hasCorruptedReposStorage &&
-                                    !_subscribing,
-                                onSubmitted: (_) =>
-                                    _subscribing ? null : _addRepository(),
-                                decoration: const InputDecoration(
-                                  hintText: 'https://example.com/index.v2.json',
+                AppleGroupedSection(
+                  header: '添加仓库',
+                  footer: '支持 Cadence Spec v1/v2 与小果 (guoapp) HTTPS 索引，按需安装零自动脚本下载',
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: narrow
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                TextField(
+                                  key: const ValueKey('plugin_repo_url_input'),
+                                  controller: _urlCtrl,
+                                  enabled: !hub.hasCorruptedReposStorage &&
+                                      !_subscribing,
+                                  onSubmitted: (_) =>
+                                      _subscribing ? null : _addRepository(),
+                                  decoration: const InputDecoration(
+                                    hintText:
+                                        'https://example.com/index.v2.json',
+                                  ),
                                 ),
-                              ),
+                                const SizedBox(height: 10),
+                                FilledButton(
+                                  key: const ValueKey(
+                                      'plugin_repo_subscribe_btn'),
+                                  onPressed: (hub.hasCorruptedReposStorage ||
+                                          _subscribing)
+                                      ? null
+                                      : () => unawaited(_addRepository()),
+                                  child: _subscribing
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Text('添加仓库'),
+                                ),
+                              ],
+                            )
+                          : Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    key:
+                                        const ValueKey('plugin_repo_url_input'),
+                                    controller: _urlCtrl,
+                                    enabled: !hub.hasCorruptedReposStorage &&
+                                        !_subscribing,
+                                    onSubmitted: (_) =>
+                                        _subscribing ? null : _addRepository(),
+                                    decoration: const InputDecoration(
+                                      hintText:
+                                          'https://example.com/index.v2.json',
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                FilledButton(
+                                  key: const ValueKey(
+                                      'plugin_repo_subscribe_btn'),
+                                  onPressed: (hub.hasCorruptedReposStorage ||
+                                          _subscribing)
+                                      ? null
+                                      : () => unawaited(_addRepository()),
+                                  child: _subscribing
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Text('添加仓库'),
+                                ),
+                              ],
                             ),
-                            const SizedBox(width: 10),
-                            FilledButton(
-                              key: const ValueKey('plugin_repo_subscribe_btn'),
-                              onPressed: (hub.hasCorruptedReposStorage ||
-                                      _subscribing)
-                                  ? null
-                                  : () => unawaited(_addRepository()),
-                              child: _subscribing
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Text('添加'),
-                            ),
-                          ],
-                        ),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              '支持 Spec v1/v2 与小果 (guoapp) HTTPS 索引',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: cs.onSurfaceVariant,
-                              ),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          TextButton.icon(
-                            key: const ValueKey(
-                              'extension_repos_import_guoapp_btn',
-                            ),
-                            onPressed: hub.hasCorruptedLocalPluginsStorage
-                                ? null
-                                : () => unawaited(_openGuoappImport()),
-                            style: TextButton.styleFrom(
-                              minimumSize: const Size(0, 36),
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 10),
-                              visualDensity: VisualDensity.compact,
-                            ),
-                            icon: const Icon(
-                              Icons.video_library_outlined,
-                              size: 16,
-                            ),
-                            label: const Text('导入小果影视源'),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
                 if (_bannerMessage != null) ...[
                   const SizedBox(height: 12),
@@ -557,7 +464,7 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
                     decoration: BoxDecoration(
                       color: _bannerIsError
                           ? cs.errorContainer
-                          : cs.secondaryContainer,
+                          : cs.primaryContainer,
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: Row(
@@ -568,7 +475,7 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: _bannerIsError
                                   ? cs.onErrorContainer
-                                  : cs.onSecondaryContainer,
+                                  : cs.onPrimaryContainer,
                             ),
                           ),
                         ),
@@ -586,61 +493,46 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
                             size: 16,
                             color: _bannerIsError
                                 ? cs.onErrorContainer
-                                : cs.onSecondaryContainer,
+                                : cs.onPrimaryContainer,
                           ),
                         ),
                       ],
                     ),
                   ),
                 ],
-                const SizedBox(height: 16),
+                const SizedBox(height: 18),
                 if (repos.isEmpty)
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 20,
-                      vertical: 28,
-                    ),
-                    decoration: BoxDecoration(
-                      color: cs.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Column(
-                      children: [
-                        Icon(
-                          Icons.rss_feed_rounded,
-                          size: 32,
-                          color: cs.onSurfaceVariant,
-                        ),
-                        const SizedBox(height: 10),
-                        Text('尚未订阅任何扩展仓库', style: theme.textTheme.titleSmall),
-                        const SizedBox(height: 4),
-                        Text(
-                          '仅支持 HTTPS 仓库地址；订阅 Spec v2 或小果影视源仓库时不会自动下载任何扩展脚本',
-                          style: theme.textTheme.bodySmall,
-                          textAlign: TextAlign.center,
-                        ),
-                      ],
-                    ),
+                  const AppleEmptyState(
+                    icon: Icons.bookmarks_outlined,
+                    title: '尚未订阅任何扩展仓库',
+                    description:
+                        '仅支持 HTTPS 仓库地址；订阅 Spec v2 或小果影视源仓库时不会自动下载任何扩展脚本',
                   )
                 else
-                  for (final repo in repos) ...[
-                    _RepoMetadataCard(
-                      repo: repo,
-                      metadata: hub.metadataForRepo(repo.repoUrl),
-                      subtitle: DefaultExtensionRepos.formatRepoSubtitle(
-                        repo.repoUrl,
-                        allRepoUrls,
-                      ),
-                      installedCount:
-                          _visibleInstalledCountForRepo(repo.repoUrl),
-                      isSyncing: hub.isSubscribing(repo.repoUrl),
-                      isDeleting: _deletingUrls.contains(repo.repoUrl),
-                      onCopy: () => unawaited(_copyUrl(repo.repoUrl)),
-                      onRefresh: () => unawaited(_refreshSingle(repo.repoUrl)),
-                      onDelete: () => unawaited(_confirmDeleteRepository(repo)),
-                    ),
-                    const SizedBox(height: 10),
-                  ],
+                  AppleGroupedSection(
+                    header: '已订阅仓库',
+                    dividerIndent: 16,
+                    children: [
+                      for (final repo in repos)
+                        _RepoMetadataCard(
+                          repo: repo,
+                          metadata: hub.metadataForRepo(repo.repoUrl),
+                          subtitle: DefaultExtensionRepos.formatRepoSubtitle(
+                            repo.repoUrl,
+                            allRepoUrls,
+                          ),
+                          installedCount:
+                              _visibleInstalledCountForRepo(repo.repoUrl),
+                          isSyncing: hub.isSubscribing(repo.repoUrl),
+                          isDeleting: _deletingUrls.contains(repo.repoUrl),
+                          onCopy: () => unawaited(_copyUrl(repo.repoUrl)),
+                          onRefresh: () =>
+                              unawaited(_refreshSingle(repo.repoUrl)),
+                          onDelete: () =>
+                              unawaited(_confirmDeleteRepository(repo)),
+                        ),
+                    ],
+                  ),
               ],
             ),
           ),
@@ -687,9 +579,9 @@ class _RepoMetadataCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
       ),
       child: Icon(
-        Icons.rss_feed_rounded,
+        Icons.bookmarks_outlined,
         size: 20,
-        color: cs.onPrimaryContainer,
+        color: cs.primary,
       ),
     );
 
@@ -711,13 +603,9 @@ class _RepoMetadataCard extends StatelessWidget {
           )
         : fallbackIcon;
 
-    return Container(
+    return Padding(
       key: ValueKey('plugin_repo_card_${repo.repoUrl}'),
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(14),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

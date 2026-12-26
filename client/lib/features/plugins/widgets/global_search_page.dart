@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/plugin/source_preferences.dart';
 import '../../../core/protocol/ws_models.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../comic/comic_ui_models.dart';
@@ -234,7 +235,6 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
 
   Widget _buildPage(BuildContext context, BoxConstraints constraints) {
     final theme = Theme.of(context);
-    final cs = theme.colorScheme;
     final extraBottom = cadenceExtraBottomClearance(context);
     final horizontalPad = constraints.maxWidth >= 900 ? 28.0 : 12.0;
     final usableWidth =
@@ -269,54 +269,17 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
           icon: const Icon(Icons.arrow_back_rounded),
         ),
         titleSpacing: 4,
-        title: SizedBox(
-          height: 42,
-          child: TextField(
-            key: const ValueKey('plugin_hub_search_input'),
-            controller: _queryCtrl,
-            focusNode: _queryFocusNode,
-            autofocus: widget.initialQuery.trim().isEmpty,
-            textInputAction: TextInputAction.search,
-            onChanged: (value) {
-              _controller.onQueryChanged(value);
-              setState(() {});
-            },
-            onSubmitted: (value) => unawaited(_controller.submitSearch(value)),
-            decoration: InputDecoration(
-              isDense: true,
-              hintText: '跨已启用图源搜索漫画或影视…',
-              filled: true,
-              fillColor: cs.surfaceContainer,
-              prefixIcon: const Icon(Icons.search_rounded, size: 19),
-              suffixIcon: _queryCtrl.text.isNotEmpty
-                  ? IconButton(
-                      tooltip: '清空搜索',
-                      onPressed: () {
-                        _queryCtrl.clear();
-                        _controller.onQueryChanged('');
-                        setState(() {});
-                      },
-                      icon: const Icon(Icons.close_rounded, size: 18),
-                    )
-                  : null,
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(999),
-                borderSide: BorderSide.none,
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(999),
-                borderSide: BorderSide.none,
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(999),
-                borderSide: BorderSide(color: cs.primary, width: 1.5),
-              ),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 9,
-              ),
-            ),
-          ),
+        title: AppleSearchField(
+          fieldKey: const ValueKey('plugin_hub_search_input'),
+          controller: _queryCtrl,
+          focusNode: _queryFocusNode,
+          autofocus: widget.initialQuery.trim().isEmpty,
+          hintText: '跨已启用内容源搜索影视与漫画…',
+          onChanged: (value) {
+            _controller.onQueryChanged(value);
+            setState(() {});
+          },
+          onSubmitted: (value) => unawaited(_controller.submitSearch(value)),
         ),
         actions: [
           IconButton(
@@ -328,7 +291,9 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
           ),
         ],
         bottom: PreferredSize(
-          preferredSize: Size.fromHeight(_controller.isSearching ? 3 : 0),
+          preferredSize: Size.fromHeight(
+            _controller.isSearching ? 3 : CadenceTokens.hairlineWidth,
+          ),
           child: _controller.isSearching
               ? LinearProgressIndicator(
                   key: const ValueKey('global_search_progress_bar'),
@@ -339,7 +304,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
                           .clamp(0.0, 1.0)
                       : null,
                 )
-              : const SizedBox.shrink(),
+              : const AppleHairlineDivider(),
         ),
       ),
       body: SafeArea(
@@ -443,74 +408,41 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
               ),
             ),
             if (!hasQuery)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      sidePad,
-                      24,
-                      sidePad,
-                      24 + extraBottom,
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.travel_explore_rounded,
-                          size: 36,
-                          color: cs.onSurfaceVariant,
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
-                          '跨源全局搜索',
-                          style: theme.textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          visibleEnabledCount > 0
-                              ? '将在 $visibleEnabledCount 个已启用图源中并行检索（最多 4 路并发）'
-                              : '当前暂无已启用图源，请先在扩展页安装并启用图源',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: cs.onSurfaceVariant,
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                      ],
-                    ),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    sidePad,
+                    24,
+                    sidePad,
+                    24 + extraBottom,
+                  ),
+                  child: AppleEmptyState(
+                    icon: Icons.search_rounded,
+                    title: '跨源全局搜索',
+                    description: visibleEnabledCount > 0
+                        ? '将在 $visibleEnabledCount 个已启用内容源中并行检索（最多 4 路并发）'
+                        : '当前暂无已启用内容源，请先在扩展库安装并启用扩展',
                   ),
                 ),
               )
             else if (_controller.totalCount == 0)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      sidePad,
-                      24,
-                      sidePad,
-                      24 + extraBottom,
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.search_off_rounded,
-                          size: 34,
-                          color: cs.onSurfaceVariant,
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
-                          '当前筛选范围内暂无可搜索图源',
-                          style: theme.textTheme.titleSmall,
-                        ),
-                        const SizedBox(height: 6),
-                        if (_controller.scope == GlobalSearchScope.pinnedOnly ||
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    sidePad,
+                    24,
+                    sidePad,
+                    24 + extraBottom,
+                  ),
+                  child: AppleEmptyState(
+                    icon: Icons.search_off_rounded,
+                    title: '当前筛选范围内暂无可搜索内容源',
+                    primaryAction: (_controller.scope ==
+                                GlobalSearchScope.pinnedOnly ||
                             _controller.mediaFilter !=
                                 ExtensionMediaFilter.all ||
                             _controller.langFilter != null)
-                          TextButton(
+                        ? TextButton(
                             onPressed: () {
                               _controller.setScope(GlobalSearchScope.all);
                               _controller
@@ -518,62 +450,54 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
                               _controller.setLangFilter(null);
                             },
                             child: const Text('重置筛选范围'),
-                          ),
-                      ],
-                    ),
+                          )
+                        : null,
                   ),
                 ),
               )
             else if (visibleResults.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      sidePad,
-                      24,
-                      sidePad,
-                      24 + extraBottom,
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (_controller.isSearching) ...[
-                          const SizedBox(
-                            width: 24,
-                            height: 24,
-                            child: CircularProgressIndicator(strokeWidth: 2.2),
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            '正在检索图源（${_controller.completedCount}/${_controller.totalCount}）…',
-                            style: CadenceTypography.tabular(
-                              theme.textTheme.bodySmall ?? const TextStyle(),
-                            ),
-                          ),
-                        ] else ...[
-                          Icon(
-                            Icons.inbox_outlined,
-                            size: 34,
-                            color: cs.onSurfaceVariant,
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            '未找到有结果的图源',
-                            style: theme.textTheme.titleSmall,
-                          ),
-                          if (_controller.onlyShowHasResults) ...[
-                            const SizedBox(height: 6),
-                            TextButton(
-                              onPressed: () =>
-                                  _controller.setOnlyShowHasResults(false),
-                              child: const Text('显示全部图源状态'),
-                            ),
-                          ],
-                        ],
-                      ],
-                    ),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    sidePad,
+                    24,
+                    sidePad,
+                    24 + extraBottom,
                   ),
+                  child: _controller.isSearching
+                      ? Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const SizedBox(
+                                width: 24,
+                                height: 24,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.2,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              Text(
+                                '正在检索内容源（${_controller.completedCount}/${_controller.totalCount}）…',
+                                style: CadenceTypography.tabular(
+                                  theme.textTheme.bodySmall ??
+                                      const TextStyle(),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      : AppleEmptyState(
+                          icon: Icons.inbox_outlined,
+                          title: '未找到有结果的内容源',
+                          primaryAction: _controller.onlyShowHasResults
+                              ? TextButton(
+                                  onPressed: () =>
+                                      _controller.setOnlyShowHasResults(false),
+                                  child: const Text('显示全部内容源状态'),
+                                )
+                              : null,
+                        ),
                 ),
               )
             else
@@ -827,7 +751,7 @@ class _GlobalSearchSourceSection extends StatelessWidget {
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Text(
-                  '该图源未找到匹配结果',
+                  '该内容源未找到匹配结果',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: cs.onSurfaceVariant,
                   ),
@@ -845,7 +769,7 @@ class _GlobalSearchSourceSection extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Text(
-                        result.errorMessage ?? '该图源暂时不可用',
+                        result.errorMessage ?? '该内容源暂时不可用',
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(

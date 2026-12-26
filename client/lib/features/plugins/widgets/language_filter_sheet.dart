@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/plugin/source_preferences.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../home/widgets/space_cards.dart';
@@ -33,6 +34,7 @@ Future<void> showLanguageFilterSheet(
           child: _LanguageFilterContent(
             pluginHub: pluginHub,
             mode: mode,
+            isDialog: true,
             onClose: () => Navigator.of(dialogCtx).pop(),
           ),
         ),
@@ -56,6 +58,7 @@ Future<void> showLanguageFilterSheet(
             child: _LanguageFilterContent(
               pluginHub: pluginHub,
               mode: mode,
+              isDialog: false,
               onClose: () => Navigator.of(sheetCtx).pop(),
             ),
           ),
@@ -68,11 +71,13 @@ Future<void> showLanguageFilterSheet(
 class _LanguageFilterContent extends StatefulWidget {
   final PluginHubController pluginHub;
   final LanguageFilterMode mode;
+  final bool isDialog;
   final VoidCallback onClose;
 
   const _LanguageFilterContent({
     required this.pluginHub,
     required this.mode,
+    required this.isDialog,
     required this.onClose,
   });
 
@@ -110,8 +115,26 @@ class _LanguageFilterContentState extends State<_LanguageFilterContent> {
     }
   }
 
+  static AppleGroupedTilePosition _positionFor(int index, int length) {
+    if (length <= 1) return AppleGroupedTilePosition.single;
+    if (index == 0) return AppleGroupedTilePosition.first;
+    if (index == length - 1) return AppleGroupedTilePosition.last;
+    return AppleGroupedTilePosition.middle;
+  }
+
   @override
   Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 260 || constraints.maxHeight < 120) {
+          return const SizedBox.shrink();
+        }
+        return _buildSheetContent(context);
+      },
+    );
+  }
+
+  Widget _buildSheetContent(BuildContext context) {
     return ListenableBuilder(
       listenable: widget.pluginHub,
       builder: (context, _) {
@@ -147,144 +170,144 @@ class _LanguageFilterContentState extends State<_LanguageFilterContent> {
         final isAll = prefs.isAllLanguagesEnabled;
 
         final title = widget.mode == LanguageFilterMode.sources
-            ? '图源语言筛选'
-            : '扩展语言筛选';
+            ? '内容源语言筛选'
+            : '扩展库语言筛选';
         final subtitle = widget.mode == LanguageFilterMode.sources
-            ? '选择要在「图源」中显示的语种，可展开单独启停已安装图源'
-            : '选择要在「扩展」目录中优先显示的语种（持久化保存）';
+            ? '选择要在「内容源」中显示的语种，可展开单独启停已安装内容源'
+            : '选择要在「扩展库」目录中优先显示的语种（持久化保存）';
 
-        return Column(
+        return Material(
           key: const ValueKey('language_filter_sheet'),
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 14, 12, 6),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(title, style: theme.textTheme.titleMedium),
-                        const SizedBox(height: 2),
-                        Text(subtitle, style: theme.textTheme.bodySmall),
-                      ],
+          color: colorScheme.surface,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AppleSheetHeader(
+                title: title,
+                subtitle: subtitle,
+                showGrabber: !widget.isDialog,
+                trailing: IconButton(
+                  key: const ValueKey('language_filter_close_btn'),
+                  tooltip: '关闭',
+                  onPressed: widget.onClose,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 36,
+                    minHeight: 36,
+                  ),
+                  icon: Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: colorScheme.surfaceContainer,
+                      shape: BoxShape.circle,
                     ),
-                  ),
-                  IconButton(
-                    key: const ValueKey('language_filter_close_btn'),
-                    tooltip: '关闭',
-                    onPressed: widget.onClose,
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 6, 20, 10),
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  ChoiceChip(
-                    key: const ValueKey('language_preset_zh_only'),
-                    selected: isZhOnly,
-                    showCheckmark: false,
-                    visualDensity: VisualDensity.compact,
-                    label: const Text('仅中文'),
-                    onSelected: (_) => unawaited(
-                      prefs.setEnabledLanguageKeys(const {'zh'}),
-                    ),
-                  ),
-                  ChoiceChip(
-                    key: const ValueKey('language_preset_common'),
-                    selected: isCommon,
-                    showCheckmark: false,
-                    visualDensity: VisualDensity.compact,
-                    label: const Text('常用'),
-                    onSelected: (_) =>
-                        unawaited(prefs.resetLanguagesToDefault()),
-                  ),
-                  ChoiceChip(
-                    key: const ValueKey('language_preset_all'),
-                    selected: isAll,
-                    showCheckmark: false,
-                    visualDensity: VisualDensity.compact,
-                    label: const Text('全部语言'),
-                    onSelected: (_) => unawaited(prefs.selectAllLanguages()),
-                  ),
-                ],
-              ),
-            ),
-            if (_inlineError != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colorScheme.errorContainer,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    _inlineError!,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onErrorContainer,
-                    ),
-                  ),
-                ),
-              ),
-            const Divider(height: 1),
-            if (sortedLangKeys.isEmpty)
-              Padding(
-                padding: const EdgeInsets.all(28),
-                child: Center(
-                  child: Text(
-                    '当前暂无可选语种',
-                    style: theme.textTheme.bodyMedium?.copyWith(
+                    alignment: Alignment.center,
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 16,
                       color: colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ),
-              )
-            else
-              Flexible(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
-                  itemCount: sortedLangKeys.length,
-                  itemBuilder: (context, index) {
-                    final langKey = sortedLangKeys[index];
-                    final items = grouped[langKey]!;
-                    final selected = ExtensionLanguageCatalog.matchesSelection(
-                      langKey,
-                      enabledLangs,
-                    );
-                    final canExpand =
-                        widget.mode == LanguageFilterMode.sources &&
-                            items.isNotEmpty;
-                    final expanded =
-                        canExpand && _expandedLangKeys.contains(langKey);
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ChoiceChip(
+                      key: const ValueKey('language_preset_zh_only'),
+                      selected: isZhOnly,
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      label: const Text('仅中文'),
+                      onSelected: (_) => unawaited(
+                        prefs.setEnabledLanguageKeys(const {'zh'}),
+                      ),
+                    ),
+                    ChoiceChip(
+                      key: const ValueKey('language_preset_common'),
+                      selected: isCommon,
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      label: const Text('常用语言'),
+                      onSelected: (_) =>
+                          unawaited(prefs.resetLanguagesToDefault()),
+                    ),
+                    ChoiceChip(
+                      key: const ValueKey('language_preset_all'),
+                      selected: isAll,
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      label: const Text('全部语言'),
+                      onSelected: (_) => unawaited(prefs.selectAllLanguages()),
+                    ),
+                  ],
+                ),
+              ),
+              if (_inlineError != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colorScheme.errorContainer,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      _inlineError!,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colorScheme.onErrorContainer,
+                      ),
+                    ),
+                  ),
+                ),
+              const AppleHairlineDivider(),
+              if (sortedLangKeys.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 20),
+                  child: AppleEmptyState(
+                    icon: Icons.translate_rounded,
+                    title: '当前暂无可选语种',
+                  ),
+                )
+              else
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                    itemCount: sortedLangKeys.length,
+                    itemBuilder: (context, index) {
+                      final langKey = sortedLangKeys[index];
+                      final items = grouped[langKey]!;
+                      final selected = ExtensionLanguageCatalog.matchesSelection(
+                        langKey,
+                        enabledLangs,
+                      );
+                      final canExpand =
+                          widget.mode == LanguageFilterMode.sources &&
+                              items.isNotEmpty;
+                      final expanded =
+                          canExpand && _expandedLangKeys.contains(langKey);
 
-                    final langDisplayName =
-                        ExtensionLanguageCatalog.displayName(langKey);
-                    final langBadgeLabel =
-                        ExtensionLanguageCatalog.mihonBadgeLabel(langKey);
-                    final langSubtitle = langBadgeLabel == langDisplayName
-                        ? '${items.length} 个'
-                        : '$langBadgeLabel · ${items.length} 个';
+                      final langDisplayName =
+                          ExtensionLanguageCatalog.displayName(langKey);
+                      final langBadgeLabel =
+                          ExtensionLanguageCatalog.mihonBadgeLabel(langKey);
+                      final langSubtitle = langBadgeLabel == langDisplayName
+                          ? '${items.length} 个'
+                          : '$langBadgeLabel · ${items.length} 个';
 
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Material(
-                        color: colorScheme.surfaceContainerLow,
-                        borderRadius: BorderRadius.circular(14),
-                        clipBehavior: Clip.antiAlias,
+                      return AppleGroupedSliverTile(
+                        position: _positionFor(index, sortedLangKeys.length),
+                        dividerIndent: 16,
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -363,28 +386,31 @@ class _LanguageFilterContentState extends State<_LanguageFilterContent> {
                               ),
                             ),
                             if (expanded) ...[
-                              const Divider(height: 1),
-                              for (final plugin in items)
+                              const AppleHairlineDivider(indent: 16),
+                              for (var i = 0; i < items.length; i++) ...[
+                                if (i > 0)
+                                  const AppleHairlineDivider(indent: 56),
                                 _LanguageSourceToggleTile(
-                                  plugin: plugin,
-                                  enabled:
-                                      widget.pluginHub.isPluginEnabled(plugin),
+                                  plugin: items[i],
+                                  enabled: widget.pluginHub
+                                      .isPluginEnabled(items[i]),
                                   showNsfw: widget.pluginHub.showNsfw,
                                   isAdult: widget.pluginHub
-                                      .isEffectivelyAdult(plugin),
+                                      .isEffectivelyAdult(items[i]),
                                   onChanged: (next) => unawaited(
-                                    _toggleSourceEnabled(plugin, next),
+                                    _toggleSourceEnabled(items[i], next),
                                   ),
                                 ),
+                              ],
                             ],
                           ],
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
-              ),
-          ],
+            ],
+          ),
         );
       },
     );

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/plugin/source_preferences.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../plugin_hub_controller.dart';
@@ -712,7 +713,7 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
           pinned: !isCompactHeight,
           floating: isCompactHeight,
           delegate: _ExtensionsFilterHeaderDelegate(
-            height: 110,
+            height: 98,
             child: _ExtensionsStickyFilterBar(
               sidePad: widget.sidePad,
               filterController: widget.filterController,
@@ -735,13 +736,9 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
               onSelectRepo: (url) => setState(
                 () => _selectedRepoUrl = _selectedRepoUrl == url ? null : url,
               ),
-              onOpenRepos: widget.onOpenRepos,
               showNsfw: hub.showNsfw,
               nsfwFilter: _nsfwFilter,
               onNsfwFilterChanged: (next) => setState(() => _nsfwFilter = next),
-              onShowNsfwChanged: (next) {
-                hub.showNsfw = next;
-              },
               countLabel: countLabel,
             ),
           ),
@@ -758,7 +755,8 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
             itemCount: snapshot.entries.length,
             itemBuilder: (context, index) => _buildFlatEntry(
               context,
-              snapshot.entries[index],
+              snapshot.entries,
+              index,
             ),
           ),
         ),
@@ -774,7 +772,31 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
     );
   }
 
-  Widget _buildFlatEntry(BuildContext context, ExtensionsFlatEntry entry) {
+  static bool _isSameGroupTile(ExtensionsFlatEntry a, ExtensionsFlatEntry b) =>
+      (a is ExtensionsUpdateItemEntry && b is ExtensionsUpdateItemEntry) ||
+      (a is ExtensionsInstalledItemEntry && b is ExtensionsInstalledItemEntry) ||
+      (a is ExtensionsAvailableItemEntry && b is ExtensionsAvailableItemEntry);
+
+  static AppleGroupedTilePosition _tilePosition(
+    List<ExtensionsFlatEntry> entries,
+    int index,
+  ) {
+    final current = entries[index];
+    final hasPrev = index > 0 && _isSameGroupTile(entries[index - 1], current);
+    final hasNext = index + 1 < entries.length &&
+        _isSameGroupTile(entries[index + 1], current);
+    if (!hasPrev && !hasNext) return AppleGroupedTilePosition.single;
+    if (!hasPrev) return AppleGroupedTilePosition.first;
+    if (!hasNext) return AppleGroupedTilePosition.last;
+    return AppleGroupedTilePosition.middle;
+  }
+
+  Widget _buildFlatEntry(
+    BuildContext context,
+    List<ExtensionsFlatEntry> entries,
+    int index,
+  ) {
+    final entry = entries[index];
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final hub = widget.pluginHub;
@@ -784,7 +806,7 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
         final applying = hub.isApplyingUpdates;
         return Padding(
           key: const ValueKey('extensions_section_updates'),
-          padding: const EdgeInsets.only(top: 6, bottom: 8),
+          padding: const EdgeInsets.fromLTRB(12, 8, 4, 6),
           child: Row(
             children: [
               Expanded(
@@ -793,8 +815,9 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
                   children: [
                     Text(
                       '可更新',
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
                         color: colorScheme.primary,
                       ),
                     ),
@@ -813,7 +836,7 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
                         style: CadenceTypography.tabular(
                           (theme.textTheme.labelSmall ?? const TextStyle())
                               .copyWith(
-                            color: colorScheme.onPrimaryContainer,
+                            color: colorScheme.primary,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
@@ -826,7 +849,10 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
                 key: const ValueKey('extensions_update_all_btn'),
                 onPressed: () => unawaited(_runUpdateAll()),
                 style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, 36),
+                  backgroundColor: colorScheme.primaryContainer,
+                  foregroundColor: colorScheme.primary,
+                  shape: const StadiumBorder(),
+                  minimumSize: const Size(0, 34),
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   visualDensity: VisualDensity.compact,
                 ),
@@ -862,6 +888,7 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
           updateFromVersion: current?.version,
           actionState: actionState,
           selected: widget.selectedDetailKey == scopedKey,
+          groupedPosition: _tilePosition(entries, index),
           onTap: () => widget.onSelectExtension(current ?? latest),
           onInstall: () => unawaited(_updateSinglePlugin(latest)),
           onUpdate: () => unawaited(_updateSinglePlugin(latest)),
@@ -883,33 +910,28 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
             PluginHubController.pluginKey(plugin.repoUrl, plugin.id);
         final selected = widget.selectedDetailKey == scopedKey;
         final actionState = hub.actionStateFor(plugin);
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 8),
-          child: Material(
-            color: selected
-                ? colorScheme.secondaryContainer.withValues(alpha: 0.45)
-                : colorScheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(14),
-            clipBehavior: Clip.antiAlias,
-            child: ExtensionInstalledTile(
-              tileKey: ValueKey('store_ext_tile_${plugin.repoUrl}::${plugin.id}'),
-              plugin: plugin,
-              showNsfw: hub.showNsfw,
-              isAdultOverride: hub.isEffectivelyAdult(plugin),
-              enabled: hub.isPluginEnabled(plugin),
-              isLocal: isLocal,
-              canUninstall: canUninstall,
-              isBusy: hub.isPluginInstalling(plugin) ||
-                  hub.isPluginUninstalling(plugin),
-              actionState: actionState,
-              selected: selected,
-              onTap: () => widget.onSelectExtension(plugin),
-              onToggle: (v) => unawaited(_togglePlugin(plugin, v)),
-              onBrowse: () => widget.onBrowseExtension(plugin),
-              onUninstall: canUninstall
-                  ? () => unawaited(_confirmUninstallPlugin(plugin))
-                  : null,
-            ),
+        return AppleGroupedSliverTile(
+          position: _tilePosition(entries, index),
+          selected: selected,
+          dividerIndent: 64,
+          child: ExtensionInstalledTile(
+            tileKey: ValueKey('store_ext_tile_${plugin.repoUrl}::${plugin.id}'),
+            plugin: plugin,
+            showNsfw: hub.showNsfw,
+            isAdultOverride: hub.isEffectivelyAdult(plugin),
+            enabled: hub.isPluginEnabled(plugin),
+            isLocal: isLocal,
+            canUninstall: canUninstall,
+            isBusy: hub.isPluginInstalling(plugin) ||
+                hub.isPluginUninstalling(plugin),
+            actionState: actionState,
+            selected: selected,
+            onTap: () => widget.onSelectExtension(plugin),
+            onToggle: (v) => unawaited(_togglePlugin(plugin, v)),
+            onBrowse: () => widget.onBrowseExtension(plugin),
+            onUninstall: canUninstall
+                ? () => unawaited(_confirmUninstallPlugin(plugin))
+                : null,
           ),
         );
 
@@ -920,7 +942,7 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
         ):
         return _SectionHeaderRow(
           key: ValueKey('extensions_section_lang_$normalizedLang'),
-          title: displayLabel,
+          title: '可安装 · $displayLabel',
           count: count,
         );
 
@@ -939,18 +961,19 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
           hasUpdate: false,
           actionState: actionState,
           selected: widget.selectedDetailKey == scopedKey,
+          groupedPosition: _tilePosition(entries, index),
           onTap: () => widget.onSelectExtension(plugin),
           onInstall: () => unawaited(_installPlugin(plugin)),
         );
 
       case ExtensionsOtherLangMatchesEntry(:final matchCount):
         return Padding(
-          padding: const EdgeInsets.only(top: 4, bottom: 12),
+          padding: const EdgeInsets.only(top: 12, bottom: 12),
           child: Container(
             key: const ValueKey('store_other_lang_matches_banner'),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(
-              color: colorScheme.secondaryContainer.withValues(alpha: 0.65),
+              color: colorScheme.primaryContainer.withValues(alpha: 0.65),
               borderRadius: BorderRadius.circular(14),
             ),
             child: Row(
@@ -958,14 +981,14 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
                 Icon(
                   Icons.translate_rounded,
                   size: 18,
-                  color: colorScheme.onSecondaryContainer,
+                  color: colorScheme.onPrimaryContainer,
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
                     '其他未启用语言中还有 $matchCount 个匹配扩展',
                     style: theme.textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSecondaryContainer,
+                      color: colorScheme.onPrimaryContainer,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
@@ -986,81 +1009,45 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
 
       case ExtensionsEmptyReposCtaEntry():
         return Padding(
-          padding: const EdgeInsets.only(top: 8, bottom: 8),
-          child: Container(
+          padding: const EdgeInsets.only(top: 12, bottom: 8),
+          child: KeyedSubtree(
             key: const ValueKey('extension_store_empty_state'),
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Column(
-              children: [
-                Icon(
-                  Icons.storefront_outlined,
-                  size: 30,
-                  color: colorScheme.onSurfaceVariant,
+            child: SizedBox(
+              width: double.infinity,
+              child: AppleEmptyState(
+                icon: Icons.bookmarks_outlined,
+                title: '订阅扩展仓库以探索更多影视与漫画源',
+                description: '添加 HTTPS 扩展仓库后按需安装，零自动脚本下载负担',
+                primaryAction: FilledButton.icon(
+                  onPressed: hub.hasCorruptedReposStorage
+                      ? null
+                      : widget.onOpenAddSubscription,
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('添加仓库'),
                 ),
-                const SizedBox(height: 10),
-                Text('订阅扩展仓库以探索更多漫画与影视源', style: theme.textTheme.titleSmall),
-                const SizedBox(height: 4),
-                Text(
-                  '添加 HTTPS 扩展仓库后按需安装，零自动脚本下载负担',
-                  style: theme.textTheme.bodySmall,
-                  textAlign: TextAlign.center,
+                secondaryAction: OutlinedButton.icon(
+                  onPressed: widget.onOpenRepos,
+                  icon: const Icon(Icons.bookmarks_outlined, size: 17),
+                  label: const Text('扩展仓库'),
                 ),
-                const SizedBox(height: 14),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
-                  alignment: WrapAlignment.center,
-                  children: [
-                    FilledButton.tonalIcon(
-                      onPressed: hub.hasCorruptedReposStorage
-                          ? null
-                          : widget.onOpenAddSubscription,
-                      icon: const Icon(Icons.add_rounded, size: 18),
-                      label: const Text('添加订阅'),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: widget.onOpenRepos,
-                      icon: const Icon(Icons.rss_feed_rounded, size: 17),
-                      label: const Text('管理仓库'),
-                    ),
-                  ],
-                ),
-              ],
+              ),
             ),
           ),
         );
 
       case ExtensionsNoMatchEntry():
         return Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: Container(
+          padding: const EdgeInsets.only(top: 16),
+          child: KeyedSubtree(
             key: const ValueKey('extension_store_no_match'),
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Column(
-              children: [
-                Text('没有符合当前筛选条件的扩展', style: theme.textTheme.titleSmall),
-                const SizedBox(height: 4),
-                Text(
-                  '尝试清空关键词或调整媒体、语言与仓库筛选',
-                  style: theme.textTheme.bodySmall,
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 12),
-                TextButton(
-                  onPressed: _resetFilters,
-                  child: const Text('重置筛选'),
-                ),
-              ],
+            child: AppleEmptyState(
+              icon: Icons.search_off_rounded,
+              title: '没有符合当前筛选条件的扩展',
+              description: '尝试清空关键词或调整媒体、语言与仓库筛选',
+              primaryAction: TextButton(
+                onPressed: _resetFilters,
+                child: const Text('重置筛选'),
+              ),
             ),
           ),
         );
@@ -1083,14 +1070,19 @@ class _SectionHeaderRow extends StatelessWidget {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     return Padding(
-      padding: const EdgeInsets.only(top: 12, bottom: 8),
+      padding: const EdgeInsets.fromLTRB(12, 16, 12, 6),
       child: Row(
         children: [
-          Text(
-            title,
-            style: theme.textTheme.titleSmall?.copyWith(
-              fontWeight: FontWeight.w600,
-              color: cs.onSurfaceVariant,
+          Flexible(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: cs.onSurfaceVariant,
+              ),
             ),
           ),
           const SizedBox(width: 6),
@@ -1132,11 +1124,16 @@ class _ExtensionsFilterHeaderDelegate extends SliverPersistentHeaderDelegate {
     final cs = Theme.of(context).colorScheme;
     return Material(
       color: cs.surface,
-      elevation: overlapsContent ? 0.5 : 0,
-      shadowColor: Colors.black.withValues(alpha: 0.08),
+      elevation: 0,
       child: SizedBox(
         height: height,
-        child: child,
+        child: Column(
+          mainAxisSize: MainAxisSize.max,
+          children: [
+            Expanded(child: child),
+            if (overlapsContent) const AppleHairlineDivider(),
+          ],
+        ),
       ),
     );
   }
@@ -1160,9 +1157,7 @@ class _ExtensionsStickyFilterBar extends StatelessWidget {
   final RepoMetadata Function(String repoUrl) metadataForRepo;
   final String? selectedRepoUrl;
   final ValueChanged<String> onSelectRepo;
-  final VoidCallback onOpenRepos;
   final bool showNsfw;
-  final ValueChanged<bool> onShowNsfwChanged;
   final ExtensionNsfwFilter nsfwFilter;
   final ValueChanged<ExtensionNsfwFilter> onNsfwFilterChanged;
   final String countLabel;
@@ -1181,9 +1176,7 @@ class _ExtensionsStickyFilterBar extends StatelessWidget {
     required this.metadataForRepo,
     required this.selectedRepoUrl,
     required this.onSelectRepo,
-    required this.onOpenRepos,
     required this.showNsfw,
-    required this.onShowNsfwChanged,
     required this.nsfwFilter,
     required this.onNsfwFilterChanged,
     required this.countLabel,
@@ -1192,56 +1185,23 @@ class _ExtensionsStickyFilterBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final cs = theme.colorScheme;
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(sidePad, 8, sidePad, 8),
+      padding: EdgeInsets.fromLTRB(sidePad, 8, sidePad, 6),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SizedBox(
-            height: 44,
-            child: TextField(
-              key: const ValueKey('extension_store_filter_input'),
-              controller: filterController,
-              focusNode: filterFocusNode,
-              textInputAction: TextInputAction.search,
-              decoration: InputDecoration(
-                isDense: true,
-                hintText: '筛选扩展名称、标识或简介…',
-                filled: true,
-                fillColor: cs.surfaceContainer,
-                prefixIcon: const Icon(Icons.filter_list_rounded, size: 19),
-                suffixIcon: filterController.text.isNotEmpty
-                    ? IconButton(
-                        key: const ValueKey('extension_store_filter_clear_btn'),
-                        tooltip: '清空筛选',
-                        onPressed: onClearFilter,
-                        icon: const Icon(Icons.close_rounded, size: 18),
-                      )
-                    : null,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(999),
-                  borderSide: BorderSide.none,
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(999),
-                  borderSide: BorderSide.none,
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(999),
-                  borderSide: BorderSide(color: cs.primary, width: 1.5),
-                ),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-              ),
-            ),
+          AppleSearchField(
+            fieldKey: const ValueKey('extension_store_filter_input'),
+            clearButtonKey: const ValueKey('extension_store_filter_clear_btn'),
+            controller: filterController,
+            focusNode: filterFocusNode,
+            hintText: '筛选扩展名称、标识或简介…',
+            onClear: onClearFilter,
           ),
           const SizedBox(height: 8),
           SizedBox(
-            height: 42,
+            height: 36,
             child: Row(
               children: [
                 Expanded(
@@ -1249,43 +1209,6 @@ class _ExtensionsStickyFilterBar extends StatelessWidget {
                     scrollDirection: Axis.horizontal,
                     child: Row(
                       children: [
-                        FilterChip(
-                          key: const ValueKey('store_show_nsfw_toggle'),
-                          selected: showNsfw,
-                          showCheckmark: false,
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          labelPadding:
-                              const EdgeInsets.symmetric(horizontal: 4),
-                          visualDensity: VisualDensity.compact,
-                          materialTapTargetSize:
-                              MaterialTapTargetSize.shrinkWrap,
-                          avatar: Icon(
-                            showNsfw
-                                ? Icons.visibility_outlined
-                                : Icons.visibility_off_outlined,
-                            size: 15,
-                          ),
-                          label: const Text('显示 18+'),
-                          onSelected: onShowNsfwChanged,
-                        ),
-                        const SizedBox(width: 6),
-                        if (showNsfw)
-                          for (final filter in ExtensionNsfwFilter.values) ...[
-                            ChoiceChip(
-                              key: ValueKey('store_nsfw_filter_${filter.name}'),
-                              selected: nsfwFilter == filter,
-                              showCheckmark: false,
-                              padding: EdgeInsets.zero,
-                              labelPadding:
-                                  const EdgeInsets.symmetric(horizontal: 6),
-                              visualDensity: VisualDensity.compact,
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.shrinkWrap,
-                              label: Text(filter.label),
-                              onSelected: (_) => onNsfwFilterChanged(filter),
-                            ),
-                            const SizedBox(width: 6),
-                          ],
                         for (final media in ExtensionMediaFilter.values) ...[
                           ChoiceChip(
                             key: ValueKey('store_media_filter_${media.name}'),
@@ -1313,7 +1236,10 @@ class _ExtensionsStickyFilterBar extends StatelessWidget {
                             visualDensity: VisualDensity.compact,
                             materialTapTargetSize:
                                 MaterialTapTargetSize.shrinkWrap,
-                            avatar: const Icon(Icons.rss_feed_rounded, size: 14),
+                            avatar: const Icon(
+                              Icons.bookmarks_outlined,
+                              size: 14,
+                            ),
                             label: Text(
                               '${metadataForRepo(repo.repoUrl).displayName} (${metadataForRepo(repo.repoUrl).pluginCount})',
                               style: CadenceTypography.tabular(
@@ -1325,6 +1251,23 @@ class _ExtensionsStickyFilterBar extends StatelessWidget {
                           ),
                           const SizedBox(width: 6),
                         ],
+                        if (showNsfw)
+                          for (final filter in ExtensionNsfwFilter.values) ...[
+                            ChoiceChip(
+                              key: ValueKey('store_nsfw_filter_${filter.name}'),
+                              selected: nsfwFilter == filter,
+                              showCheckmark: false,
+                              padding: EdgeInsets.zero,
+                              labelPadding:
+                                  const EdgeInsets.symmetric(horizontal: 6),
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                              label: Text(filter.label),
+                              onSelected: (_) => onNsfwFilterChanged(filter),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
                       ],
                     ),
                   ),

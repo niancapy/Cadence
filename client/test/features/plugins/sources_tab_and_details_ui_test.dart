@@ -259,7 +259,7 @@ void main() {
           find.byKey(ValueKey('source_more_btn_${_repoA}_${zhComic.id}')),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('停用此图源'));
+        await tester.tap(find.text('停用此内容源'));
         await tester.pumpAndSettle();
         expect(hub.isPluginEnabled(zhComic), isFalse);
         expect(find.text('中文漫画甲'), findsNothing);
@@ -267,9 +267,10 @@ void main() {
         expect(hub.isPluginEnabled(repoBSameId), isTrue);
         expect(find.text('仓库乙同名源'), findsOneWidget);
 
-        // Ensure zero forbidden wording ("片源" / "同看").
+        // Ensure zero forbidden wording ("片源" / "同看" / "图源").
         expect(find.textContaining('片源'), findsNothing);
         expect(find.textContaining('同看'), findsNothing);
+        expect(find.textContaining('图源'), findsNothing);
       },
     );
 
@@ -416,7 +417,7 @@ void main() {
     );
 
     testWidgets(
-      'syncs session-only 显示 18+ toggle and ExtensionNsfwFilter with zero persistence and scrubs long-press sheet on close',
+      'never exposes top-level 显示 18+ toggle and syncs ExtensionNsfwFilter with session showNsfw & scrubs long-press sheet on close',
       (tester) async {
         final safe = _makePlugin(
           id: 'safe.vod',
@@ -458,13 +459,14 @@ void main() {
 
         final adultKey = PluginHubController.pluginKey(_repoA, adult.id);
 
-        // Cold start: showNsfw is false, sub-filter hidden, adult source hidden.
+        // Cold start: showNsfw is false, top-level 18+ toggle is ABSENT, sub-filter & adult source hidden.
         expect(hub.showNsfw, isFalse);
         expect(
           find.byKey(const ValueKey('sources_show_nsfw_toggle')),
-          findsOneWidget,
+          findsNothing,
         );
-        expect(find.text('显示 18+'), findsOneWidget);
+        expect(find.textContaining('显示 18+'), findsNothing);
+        expect(find.textContaining('18+'), findsNothing);
         expect(
           find.byKey(const ValueKey('sources_nsfw_filter_all')),
           findsNothing,
@@ -472,12 +474,14 @@ void main() {
         expect(find.text('夜间限制影视源'), findsNothing);
         expect(find.byKey(ValueKey('ext_badge_18plus_$adultKey')), findsNothing);
 
-        // Enable 显示 18+ from SourcesTabView.
-        await tester.tap(
-          find.byKey(const ValueKey('sources_show_nsfw_toggle')),
-        );
+        // Enable session showNsfw (controlled from Settings -> 扩展与内容安全).
+        hub.showNsfw = true;
         await tester.pumpAndSettle();
         expect(hub.showNsfw, isTrue);
+        expect(
+          find.byKey(const ValueKey('sources_show_nsfw_toggle')),
+          findsNothing,
+        );
         expect(
           find.byKey(const ValueKey('sources_nsfw_filter_all')),
           findsOneWidget,
@@ -532,7 +536,7 @@ void main() {
         );
         hub.showNsfw = false;
         await tester.pumpAndSettle();
-        expect(find.text('该图源当前不可见'), findsOneWidget);
+        expect(find.text('该内容源当前不可见'), findsOneWidget);
         expect(
           find.byKey(ValueKey('ext_badge_18plus_menu_$adultKey')),
           findsNothing,
@@ -548,9 +552,7 @@ void main() {
         expect(find.text('夜间限制影视源'), findsNothing);
         expect(find.text('常规影视源'), findsOneWidget);
 
-        await tester.tap(
-          find.byKey(const ValueKey('sources_show_nsfw_toggle')),
-        );
+        hub.showNsfw = true;
         await tester.pumpAndSettle();
         expect(find.text('常规影视源'), findsOneWidget);
         expect(find.text('夜间限制影视源'), findsOneWidget);
@@ -636,6 +638,9 @@ void main() {
           find.byKey(const ValueKey('language_filter_sheet')),
           findsOneWidget,
         );
+        expect(find.text('内容源语言筛选'), findsOneWidget);
+        expect(find.text('常用语言'), findsOneWidget);
+        expect(find.textContaining('图源'), findsNothing);
         // NSFW-only language `fr` must NOT appear; zh-Hans count must be 1 (excluding adult).
         expect(find.byKey(const ValueKey('language_toggle_fr')), findsNothing);
         expect(find.text('简中 · 1 个'), findsOneWidget);

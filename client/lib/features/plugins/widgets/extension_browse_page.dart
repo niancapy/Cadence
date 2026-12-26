@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import '../../../core/plugin/guoapp_models.dart';
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/protocol/ws_models.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../comic/comic_ui_models.dart';
@@ -605,39 +606,43 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
     }
   }
 
-  List<ButtonSegment<ExtensionBrowseMode>> _buildModeSegments({
+  Map<ExtensionBrowseMode, Widget> _buildModeSegmentChildren({
     required bool compact,
   }) {
-    return [
+    Widget labelRow(Key key, IconData icon, String text) {
+      if (compact) {
+        return Text(text, key: key);
+      }
+      return Row(
+        key: key,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 15),
+          const SizedBox(width: 5),
+          Text(text),
+        ],
+      );
+    }
+
+    return {
       if (_plugin.supportsPopular)
-        ButtonSegment(
-          value: ExtensionBrowseMode.popular,
-          icon: compact
-              ? null
-              : const Icon(Icons.local_fire_department_outlined, size: 17),
-          label: const Text(
-            '热门',
-            key: ValueKey('extension_browse_tab_popular'),
-          ),
+        ExtensionBrowseMode.popular: labelRow(
+          const ValueKey('extension_browse_tab_popular'),
+          Icons.local_fire_department_outlined,
+          '热门',
         ),
       if (_plugin.supportsLatest)
-        ButtonSegment(
-          value: ExtensionBrowseMode.latest,
-          icon: compact ? null : const Icon(Icons.schedule_rounded, size: 17),
-          label: const Text(
-            '最新',
-            key: ValueKey('extension_browse_tab_latest'),
-          ),
+        ExtensionBrowseMode.latest: labelRow(
+          const ValueKey('extension_browse_tab_latest'),
+          Icons.schedule_rounded,
+          '最新',
         ),
-      ButtonSegment(
-        value: ExtensionBrowseMode.search,
-        icon: compact ? null : const Icon(Icons.search_rounded, size: 17),
-        label: const Text(
-          '搜索',
-          key: ValueKey('extension_browse_tab_search'),
-        ),
+      ExtensionBrowseMode.search: labelRow(
+        const ValueKey('extension_browse_tab_search'),
+        Icons.search_rounded,
+        '搜索',
       ),
-    ];
+    };
   }
 
   @override
@@ -712,6 +717,10 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
             icon: const Icon(Icons.refresh_rounded),
           ),
         ],
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(CadenceTokens.hairlineWidth),
+          child: AppleHairlineDivider(),
+        ),
       ),
       body: LayoutBuilder(
         builder: (context, constraints) {
@@ -730,42 +739,22 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
           );
           final gap = usableWidth >= 820 ? 14.0 : 10.0;
           final compactSegments = constraints.maxWidth < 400;
-          final segments = _buildModeSegments(compact: compactSegments);
+          final segmentChildren =
+              _buildModeSegmentChildren(compact: compactSegments);
           final showSearchInput =
               _searchBarOpen || _mode == ExtensionBrowseMode.search;
 
           if (_revoked) {
             return SafeArea(
               top: false,
-              child: Center(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(24, 24, 24, 24 + extraBottom),
-                  child: Container(
-                    key: const ValueKey('extension_browse_revoked_notice'),
-                    constraints: const BoxConstraints(maxWidth: 420),
-                    padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      color: colorScheme.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.block_rounded,
-                          size: 28,
-                          color: colorScheme.onSurfaceVariant,
-                        ),
-                        const SizedBox(height: 10),
-                        Text('该扩展已卸载或停用', style: theme.textTheme.titleSmall),
-                        const SizedBox(height: 4),
-                        Text(
-                          '已清空当前浏览缓存，请返回扩展页重新安装或启用。',
-                          style: theme.textTheme.bodySmall,
-                          textAlign: TextAlign.center,
-                        ),
-                      ],
-                    ),
+              child: Padding(
+                padding: EdgeInsets.only(bottom: extraBottom),
+                child: const KeyedSubtree(
+                  key: ValueKey('extension_browse_revoked_notice'),
+                  child: AppleEmptyState(
+                    icon: Icons.block_rounded,
+                    title: '该扩展已卸载或停用',
+                    description: '已清空当前浏览缓存，请返回扩展库重新安装或启用。',
                   ),
                 ),
               ),
@@ -781,7 +770,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                 controller: _scrollCtrl,
                 physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
-                  if (segments.length >= 2)
+                  if (segmentChildren.length >= 2)
                     SliverPadding(
                       padding: EdgeInsets.fromLTRB(
                         sidePad,
@@ -790,16 +779,13 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                         showSearchInput ? 10 : 12,
                       ),
                       sliver: SliverToBoxAdapter(
-                        child: SegmentedButton<ExtensionBrowseMode>(
+                        child: AppleSlidingSegmentedControl<ExtensionBrowseMode>(
                           key:
                               const ValueKey('extension_browse_mode_segmented'),
-                          showSelectedIcon: false,
-                          style: const ButtonStyle(
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          segments: segments,
-                          selected: {_mode},
-                          onSelectionChanged: (sel) => _switchMode(sel.first),
+                          expand: constraints.maxWidth < 600,
+                          groupValue: _mode,
+                          children: segmentChildren,
+                          onValueChanged: _switchMode,
                         ),
                       ),
                     )
@@ -809,55 +795,17 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                     SliverPadding(
                       padding: EdgeInsets.fromLTRB(sidePad, 0, sidePad, 12),
                       sliver: SliverToBoxAdapter(
-                        child: TextField(
-                          key: const ValueKey('extension_browse_search_input'),
+                        child: AppleSearchField(
+                          fieldKey:
+                              const ValueKey('extension_browse_search_input'),
+                          clearButtonKey: const ValueKey(
+                            'extension_browse_search_clear_btn',
+                          ),
                           controller: _searchCtrl,
                           focusNode: _searchFocusNode,
-                          textInputAction: TextInputAction.search,
+                          hintText: '在「${_plugin.name}」内搜索作品…',
                           onChanged: _onSearchChanged,
                           onSubmitted: _onSearchSubmitted,
-                          decoration: InputDecoration(
-                            hintText: '在「${_plugin.name}」内搜索作品…',
-                            filled: true,
-                            fillColor: colorScheme.surfaceContainer,
-                            prefixIcon:
-                                const Icon(Icons.search_rounded, size: 19),
-                            suffixIcon: _searchCtrl.text.isNotEmpty
-                                ? IconButton(
-                                    key: const ValueKey(
-                                      'extension_browse_search_clear_btn',
-                                    ),
-                                    tooltip: '清空搜索',
-                                    onPressed: () {
-                                      _searchCtrl.clear();
-                                      _onSearchChanged('');
-                                    },
-                                    icon: const Icon(
-                                      Icons.close_rounded,
-                                      size: 18,
-                                    ),
-                                  )
-                                : null,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(999),
-                              borderSide: BorderSide.none,
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(999),
-                              borderSide: BorderSide.none,
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(999),
-                              borderSide: BorderSide(
-                                color: colorScheme.primary,
-                                width: 1.5,
-                              ),
-                            ),
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 11,
-                            ),
-                          ),
                         ),
                       ),
                     ),
@@ -865,75 +813,44 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                       _guoappLacksSearch &&
                       !_loading &&
                       _items.isEmpty)
-                    SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: Center(
-                        child: Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            sidePad,
-                            16,
-                            sidePad,
-                            24 + extraBottom,
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          sidePad,
+                          20,
+                          sidePad,
+                          24 + extraBottom,
+                        ),
+                        child: KeyedSubtree(
+                          key: const ValueKey(
+                            'extension_browse_guoapp_no_search_notice',
                           ),
-                          child: Container(
-                            key: const ValueKey(
-                              'extension_browse_guoapp_no_search_notice',
-                            ),
-                            constraints: const BoxConstraints(maxWidth: 420),
-                            padding: const EdgeInsets.all(20),
-                            decoration: BoxDecoration(
-                              color: colorScheme.surfaceContainerLow,
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.info_outline_rounded,
-                                  size: 28,
-                                  color: colorScheme.onSurfaceVariant,
-                                ),
-                                const SizedBox(height: 10),
-                                Text(
-                                  '该小果源未声明搜索能力，建议浏览热门或最新',
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    color: colorScheme.onSurfaceVariant,
-                                  ),
-                                  textAlign: TextAlign.center,
-                                ),
-                                if (_plugin.supportsPopular ||
-                                    _plugin.supportsLatest) ...[
-                                  const SizedBox(height: 14),
-                                  Wrap(
-                                    spacing: 8,
-                                    runSpacing: 8,
-                                    alignment: WrapAlignment.center,
-                                    children: [
-                                      if (_plugin.supportsPopular)
-                                        FilledButton.tonal(
-                                          key: const ValueKey(
-                                            'extension_browse_no_search_go_popular_btn',
-                                          ),
-                                          onPressed: () => _switchMode(
-                                            ExtensionBrowseMode.popular,
-                                          ),
-                                          child: const Text('浏览热门'),
-                                        ),
-                                      if (_plugin.supportsLatest)
-                                        OutlinedButton(
-                                          key: const ValueKey(
-                                            'extension_browse_no_search_go_latest_btn',
-                                          ),
-                                          onPressed: () => _switchMode(
-                                            ExtensionBrowseMode.latest,
-                                          ),
-                                          child: const Text('浏览最新'),
-                                        ),
-                                    ],
-                                  ),
-                                ],
-                              ],
-                            ),
+                          child: AppleEmptyState(
+                            icon: Icons.info_outline_rounded,
+                            title: '不支持源内搜索',
+                            description: '该小果源未声明搜索能力，建议浏览热门或最新',
+                            primaryAction: _plugin.supportsPopular
+                                ? FilledButton(
+                                    key: const ValueKey(
+                                      'extension_browse_no_search_go_popular_btn',
+                                    ),
+                                    onPressed: () => _switchMode(
+                                      ExtensionBrowseMode.popular,
+                                    ),
+                                    child: const Text('浏览热门'),
+                                  )
+                                : null,
+                            secondaryAction: _plugin.supportsLatest
+                                ? OutlinedButton(
+                                    key: const ValueKey(
+                                      'extension_browse_no_search_go_latest_btn',
+                                    ),
+                                    onPressed: () => _switchMode(
+                                      ExtensionBrowseMode.latest,
+                                    ),
+                                    child: const Text('浏览最新'),
+                                  )
+                                : null,
                           ),
                         ),
                       ),
@@ -952,7 +869,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                             24 + extraBottom,
                           ),
                           child: Text(
-                            '输入关键词以在当前图源内搜索',
+                            '输入关键词以在当前内容源内搜索',
                             key: const ValueKey('extension_browse_search_idle'),
                             style: theme.textTheme.bodyMedium?.copyWith(
                               color: colorScheme.onSurfaceVariant,

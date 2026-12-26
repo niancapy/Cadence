@@ -159,6 +159,7 @@ void main() {
         );
         expect(find.textContaining('片源'), findsNothing);
         expect(find.textContaining('同看'), findsNothing);
+        expect(find.textContaining('图源'), findsNothing);
 
         // Pinned source with results renders above non-pinned sources
         final pinnedRect = tester.getRect(

@@ -81,10 +81,13 @@ void main() {
     await tester.tap(find.byTooltip('返回'));
     await tester.pumpAndSettle();
 
-    // 2. Toggle NSFW ON in Extensions -> visible in Extensions, Sources, Master-Detail & Global Search.
+    // 2. Top-level 显示 18+ toggle is removed; enabling showNsfw via Settings/hub reveals in Extensions, Sources, Master-Detail & Global Search.
     await tap('plugin_tab_extensions');
     expect(find.text(plugin.name), findsNothing);
-    await tap('store_show_nsfw_toggle');
+    expect(find.byKey(const ValueKey('store_show_nsfw_toggle')), findsNothing);
+    expect(find.textContaining('显示 18+'), findsNothing);
+    hub.showNsfw = true;
+    await tester.pumpAndSettle();
     expect(find.text(plugin.name), findsOneWidget);
 
     // Open desktop Master-Detail pane & record lastUsed on the adult source.

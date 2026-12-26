@@ -354,8 +354,14 @@ void main() {
             await tester
                 .tap(find.byKey(const ValueKey('plugin_tab_extensions')));
             await tester.pumpAndSettle();
-            await tester
-                .tap(find.byKey(const ValueKey('store_nsfw_filter_adultOnly')));
+            expect(
+              find.byKey(const ValueKey('store_show_nsfw_toggle')),
+              findsNothing,
+            );
+            final adultOnlyChip =
+                find.byKey(const ValueKey('store_nsfw_filter_adultOnly'));
+            await tester.ensureVisible(adultOnlyChip);
+            await tester.tap(adultOnlyChip);
             await tester.pumpAndSettle();
           }
           expect(find.text('English'), findsOneWidget);
@@ -555,9 +561,11 @@ void main() {
       expect(find.text('极光中文影视'), findsOneWidget);
       expect(find.text('成人限定漫画'), findsNothing);
 
-      // Toggle NSFW ON -> reveals the hidden Chinese NSFW extension with NSFW badge
+      // Top-level 显示 18+ toggle must NOT exist; enabling showNsfw via hub reveals hidden Chinese NSFW extension
       // (denominator now includes the 2 NSFW items -> 261)
-      await tester.tap(find.byKey(const ValueKey('store_show_nsfw_toggle')));
+      expect(find.byKey(const ValueKey('store_show_nsfw_toggle')), findsNothing);
+      expect(find.textContaining('显示 18+'), findsNothing);
+      hub.showNsfw = true;
       await tester.pumpAndSettle();
       expect(find.text('5 / 261'), findsOneWidget);
       expect(find.text('成人限定漫画'), findsOneWidget);
@@ -566,7 +574,7 @@ void main() {
           find.byKey(const ValueKey(
               'ext_badge_18plus_$_v2RepoUrl::kei.zh.nsfw_secret')),
           findsOneWidget);
-      expect(find.text('显示 18+'), findsOneWidget);
+      expect(find.textContaining('显示 18+'), findsNothing);
       expect(hub.showNsfw, isTrue);
       final adultOnly =
           find.byKey(const ValueKey('store_nsfw_filter_adultOnly'));
@@ -595,7 +603,7 @@ void main() {
       expect(find.text('5 / 261'), findsOneWidget);
 
       // Toggle NSFW back OFF -> hidden NSFW immediately removed from list & denominator
-      await tester.tap(find.byKey(const ValueKey('store_show_nsfw_toggle')));
+      hub.showNsfw = false;
       await tester.pumpAndSettle();
       expect(hub.showNsfw, isFalse);
       expect(all, findsNothing);

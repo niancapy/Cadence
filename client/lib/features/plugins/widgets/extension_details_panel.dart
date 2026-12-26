@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../../../core/plugin/guoapp_models.dart';
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/plugin/source_preferences.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../plugin_hub_controller.dart';
@@ -103,6 +104,10 @@ class ExtensionDetailsPage extends StatelessWidget {
                   visible ? resolved.name : '扩展详情',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
+                ),
+                bottom: const PreferredSize(
+                  preferredSize: Size.fromHeight(CadenceTokens.hairlineWidth),
+                  child: AppleHairlineDivider(),
                 ),
               ),
               body: SafeArea(
@@ -421,46 +426,22 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
           return Container(
             key: const ValueKey('extension_details_panel'),
             color: widget.isSidePane ? colorScheme.surface : null,
-            child: Center(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(24, 24, 24, 24 + extraBottom),
-                child: Container(
-                  key: const ValueKey('extension_details_hidden_notice'),
-                  constraints: const BoxConstraints(maxWidth: 360),
-                  padding: const EdgeInsets.all(22),
-                  decoration: BoxDecoration(
-                    color: colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(18),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.visibility_off_outlined,
-                        size: 30,
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        '该扩展当前不可见',
-                        style: theme.textTheme.titleSmall,
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '该扩展已被移除、撤权或成人内容开关已关闭，相关详情与操作入口已自动隐藏。',
-                        style: theme.textTheme.bodySmall,
-                        textAlign: TextAlign.center,
-                      ),
-                      if (widget.onClose != null) ...[
-                        const SizedBox(height: 16),
-                        OutlinedButton(
+            child: Padding(
+              padding: EdgeInsets.only(bottom: extraBottom),
+              child: KeyedSubtree(
+                key: const ValueKey('extension_details_hidden_notice'),
+                child: AppleEmptyState(
+                  icon: Icons.visibility_off_outlined,
+                  title: '该扩展当前不可见',
+                  description:
+                      '该扩展已被移除、撤权或成人内容开关已关闭，相关详情与操作入口已自动隐藏。',
+                  primaryAction: widget.onClose != null
+                      ? OutlinedButton(
                           key: const ValueKey('extension_details_close_btn'),
                           onPressed: widget.onClose,
                           child: const Text('关闭详情'),
-                        ),
-                      ],
-                    ],
-                  ),
+                        )
+                      : null,
                 ),
               ),
             ),
@@ -520,120 +501,150 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
                 if (widget.isSidePane)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 10),
-                    child: Row(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text('扩展详情', style: theme.textTheme.titleSmall),
-                        const Spacer(),
-                        if (widget.onClose != null)
-                          IconButton(
-                            key: const ValueKey('extension_details_close_btn'),
-                            tooltip: '关闭详情',
-                            visualDensity: VisualDensity.compact,
-                            onPressed: widget.onClose,
-                            icon: const Icon(Icons.close_rounded, size: 20),
-                          ),
+                        Row(
+                          children: [
+                            Text(
+                              '扩展详情',
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const Spacer(),
+                            if (widget.onClose != null)
+                              IconButton(
+                                key: const ValueKey(
+                                  'extension_details_close_btn',
+                                ),
+                                tooltip: '关闭详情',
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 36,
+                                  minHeight: 36,
+                                ),
+                                onPressed: widget.onClose,
+                                icon: Container(
+                                  width: 28,
+                                  height: 28,
+                                  decoration: BoxDecoration(
+                                    color: colorScheme.surfaceContainer,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Icon(
+                                    Icons.close_rounded,
+                                    size: 16,
+                                    color: colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        const AppleHairlineDivider(),
                       ],
                     ),
                   ),
                 // Header card
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      ExtensionAvatar(
-                        plugin: active,
-                        enabled: !isInstalled || isEnabled,
-                        size: 54,
+                AppleGroupedSection(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ExtensionAvatar(
+                            plugin: active,
+                            enabled: !isInstalled || isEnabled,
+                            size: 56,
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  active.name,
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  active.id,
+                                  style: theme.textTheme.bodySmall,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                const SizedBox(height: 8),
+                                ExtensionMetaBadges.fromManifest(
+                                  active,
+                                  showNsfw: hub.showNsfw,
+                                  isAdultOverride:
+                                      hub.isEffectivelyAdult(active),
+                                  showSourceOrigin: true,
+                                  keyPrefix: 'detail_$scopeKey',
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
+                    ),
+                    // 3-column metrics strip (Version | Language | Rating)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 12,
+                      ),
+                      child: IntrinsicHeight(
+                        child: Row(
                           children: [
-                            Text(
-                              active.name,
-                              style: theme.textTheme.titleMedium,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
+                            Expanded(
+                              child: _MetricColumn(
+                                label: '版本',
+                                value: 'v${active.version}',
+                                tabular: true,
+                              ),
                             ),
-                            const SizedBox(height: 3),
-                            Text(
-                              active.id,
-                              style: theme.textTheme.bodySmall,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            const AppleHairlineDivider(
+                              axis: Axis.vertical,
+                              indent: 4,
+                              endIndent: 4,
                             ),
-                            const SizedBox(height: 8),
-                            ExtensionMetaBadges.fromManifest(
-                              active,
-                              showNsfw: hub.showNsfw,
-                              isAdultOverride: hub.isEffectivelyAdult(active),
-                              showSourceOrigin: true,
-                              keyPrefix: 'detail_$scopeKey',
+                            Expanded(
+                              child: _MetricColumn(
+                                label: '语言',
+                                value: langDisplay,
+                              ),
+                            ),
+                            const AppleHairlineDivider(
+                              axis: Axis.vertical,
+                              indent: 4,
+                              endIndent: 4,
+                            ),
+                            Expanded(
+                              child: _MetricColumn(
+                                label: '分级',
+                                value: isAdult
+                                    ? '18+'
+                                    : (active.contentWarning == 'mixed'
+                                        ? '含提示'
+                                        : '常规'),
+                                accentColor: isAdult ? colorScheme.error : null,
+                              ),
                             ),
                           ],
                         ),
                       ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                // 3-column metrics strip (Version | Language | Rating)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 12,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: _MetricColumn(
-                          label: '版本',
-                          value: 'v${active.version}',
-                          tabular: true,
-                        ),
-                      ),
-                      Container(
-                        width: 1,
-                        height: 28,
-                        color: colorScheme.outlineVariant,
-                      ),
-                      Expanded(
-                        child: _MetricColumn(
-                          label: '语言',
-                          value: langDisplay,
-                        ),
-                      ),
-                      Container(
-                        width: 1,
-                        height: 28,
-                        color: colorScheme.outlineVariant,
-                      ),
-                      Expanded(
-                        child: _MetricColumn(
-                          label: '分级',
-                          value: isAdult
-                              ? '18+'
-                              : (active.contentWarning == 'mixed'
-                                  ? '含提示'
-                                  : '常规'),
-                          accentColor: isAdult ? colorScheme.error : null,
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
                 if (actionState.phase == ExtensionActionPhase.failed &&
                     actionState.errorMessage != null) ...[
@@ -748,273 +759,264 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
                   ],
                 ),
                 if (isInstalled) ...[
-                  const SizedBox(height: 14),
-                  // Switches & cache management card
-                  Material(
-                    color: colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(16),
-                    clipBehavior: Clip.antiAlias,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        SwitchListTile(
-                          key: const ValueKey('extension_details_enable_switch'),
-                          title: const Text('启用此扩展'),
-                          subtitle: Text(
-                            isEnabled ? '已参与图源浏览与搜索' : '停用后不参与浏览与搜索',
-                            style: theme.textTheme.bodySmall,
-                          ),
-                          value: isEnabled,
-                          onChanged: (_togglingEnabled || isBusy)
-                              ? null
-                              : (next) => unawaited(
-                                    _handleToggleEnabled(active, next),
-                                  ),
+                  const SizedBox(height: 16),
+                  AppleGroupedSection(
+                    header: '管理与缓存',
+                    dividerIndent: 16,
+                    children: [
+                      SwitchListTile(
+                        key: const ValueKey('extension_details_enable_switch'),
+                        title: const Text('启用此扩展'),
+                        subtitle: Text(
+                          isEnabled ? '已参与内容源浏览与搜索' : '停用后不参与浏览与搜索',
+                          style: theme.textTheme.bodySmall,
                         ),
-                        const Divider(height: 1),
-                        SwitchListTile(
-                          key: const ValueKey('extension_details_pin_switch'),
-                          title: const Text('置顶到图源页'),
-                          subtitle: Text(
-                            isEnabled
-                                ? '在「图源」顶部优先展示'
-                                : '启用扩展后可置顶',
-                            style: theme.textTheme.bodySmall,
-                          ),
-                          value: isPinned,
-                          onChanged: isEnabled
-                              ? (_) => unawaited(_handleTogglePin(active))
-                              : null,
+                        value: isEnabled,
+                        onChanged: (_togglingEnabled || isBusy)
+                            ? null
+                            : (next) => unawaited(
+                                  _handleToggleEnabled(active, next),
+                                ),
+                      ),
+                      SwitchListTile(
+                        key: const ValueKey('extension_details_pin_switch'),
+                        title: const Text('置顶到内容源'),
+                        subtitle: Text(
+                          isEnabled ? '在「内容源」顶部优先展示' : '启用扩展后可置顶',
+                          style: theme.textTheme.bodySmall,
                         ),
-                        const Divider(height: 1),
-                        ListTile(
-                          key: const ValueKey(
-                            'extension_details_clear_cache_btn',
-                          ),
-                          leading: _clearingCache
-                              ? const SizedBox(
-                                  width: 20,
-                                  height: 20,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.cleaning_services_outlined),
-                          title: const Text('清除单源缓存'),
-                          subtitle: Text(
-                            active.isGuoapp
-                                ? '清理该源的本地图片、模块状态与动态域名缓存，保留安装与启停状态'
-                                : '清理该源的本地图片与封面缓存，保留安装与启停状态',
-                            style: theme.textTheme.bodySmall,
-                          ),
-                          onTap: _clearingCache
-                              ? null
-                              : () => unawaited(_handleClearCache(active)),
+                        value: isPinned,
+                        onChanged: isEnabled
+                            ? (_) => unawaited(_handleTogglePin(active))
+                            : null,
+                      ),
+                      ListTile(
+                        key: const ValueKey(
+                          'extension_details_clear_cache_btn',
                         ),
-                      ],
-                    ),
+                        leading: _clearingCache
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.cleaning_services_outlined),
+                        title: const Text('清除单源缓存'),
+                        subtitle: Text(
+                          active.isGuoapp
+                              ? '清理该源的本地图片、模块状态与动态域名缓存，保留安装与启停状态'
+                              : '清理该源的本地图片与封面缓存，保留安装与启停状态',
+                          style: theme.textTheme.bodySmall,
+                        ),
+                        onTap: _clearingCache
+                            ? null
+                            : () => unawaited(_handleClearCache(active)),
+                      ),
+                    ],
                   ),
                 ],
                 if (active.description.trim().isNotEmpty) ...[
-                  const SizedBox(height: 14),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: colorScheme.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('扩展简介', style: theme.textTheme.labelLarge),
-                        const SizedBox(height: 6),
-                        Text(
+                  const SizedBox(height: 16),
+                  AppleGroupedSection(
+                    header: '扩展简介',
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Text(
                           active.description.trim(),
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: colorScheme.onSurface,
+                            height: 1.45,
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ],
-                const SizedBox(height: 14),
-                // Metadata & capabilities card
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('扩展信息与能力', style: theme.textTheme.labelLarge),
-                      const SizedBox(height: 10),
-                      _MetaRow(label: '所属仓库', value: _repoLabel(active)),
-                      const SizedBox(height: 8),
-                      _MetaRow(
-                        label: '扩展规范',
-                        value: 'Spec v${active.schemaVersion}',
-                        tabular: true,
-                      ),
-                      if (active.isGuoapp) ...[
-                        const SizedBox(height: 8),
-                        const _MetaRow(
-                          label: '运行引擎',
-                          value: '小果兼容引擎 (guoapp)',
-                        ),
-                      ],
-                      if (active.isGuoapp &&
-                          _guoappManifest != null &&
-                          hub.isVisible(active)) ...[
-                        const SizedBox(height: 10),
-                        Container(
-                          key: const ValueKey('extension_details_guoapp_hosts'),
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: colorScheme.surfaceContainer,
-                            borderRadius: BorderRadius.circular(10),
+                const SizedBox(height: 16),
+                AppleGroupedSection(
+                  header: '扩展信息与能力',
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _MetaRow(label: '所属仓库', value: _repoLabel(active)),
+                          const SizedBox(height: 8),
+                          _MetaRow(
+                            label: '扩展规范',
+                            value: 'Spec v${active.schemaVersion}',
+                            tabular: true,
                           ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '允许访问域名（API v${_guoappManifest!.api}）',
-                                style: theme.textTheme.labelMedium,
-                              ),
-                              const SizedBox(height: 6),
-                              if (_guoappManifest!.hosts.isEmpty)
-                                Text(
-                                  '无静态声明域名',
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: colorScheme.onSurfaceVariant,
-                                  ),
-                                )
-                              else
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 6,
-                                  children: [
-                                    for (final host in _guoappManifest!.hosts)
-                                      ExtensionMicroBadge(
-                                        label: host,
-                                        background:
-                                            colorScheme.surfaceContainerHighest,
-                                        foreground: colorScheme.onSurface,
-                                      ),
-                                  ],
-                                ),
-                              if (_guoappManifest!.dynamicHosts != null) ...[
-                                const SizedBox(height: 6),
-                                Text(
-                                  '动态域名策略：${_guoappManifest!.dynamicHosts!.isScript ? '脚本动态' : '自动发现'}（上限 ${_guoappManifest!.dynamicHosts!.max} 个）',
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: colorScheme.onSurfaceVariant,
-                                  ),
-                                ),
-                              ],
-                              if (!_guoappManifest!.supportsSearch) ...[
-                                const SizedBox(height: 8),
-                                Row(
-                                  key: const ValueKey(
-                                    'extension_details_guoapp_no_search_notice',
-                                  ),
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Icon(
-                                      Icons.info_outline_rounded,
-                                      size: 16,
-                                      color: colorScheme.onSurfaceVariant,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Expanded(
-                                      child: Text(
-                                        '该小果源未声明搜索能力，建议浏览热门或最新',
-                                        style:
-                                            theme.textTheme.bodySmall?.copyWith(
-                                          color: colorScheme.onSurfaceVariant,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ],
-                      if (active.capabilities.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        Text('支持能力', style: theme.textTheme.bodySmall),
-                        const SizedBox(height: 6),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: [
-                            for (final cap in active.capabilities)
-                              ExtensionMicroBadge(
-                                label: _capabilityLabel(cap),
-                                background: colorScheme.surfaceContainerHighest,
-                                foreground: colorScheme.onSurface,
-                              ),
+                          if (active.isGuoapp) ...[
+                            const SizedBox(height: 8),
+                            const _MetaRow(
+                              label: '运行引擎',
+                              value: '小果兼容引擎 (guoapp)',
+                            ),
                           ],
-                        ),
-                      ],
-                      if (active.sha256.isNotEmpty) ...[
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
-                            Expanded(
+                          if (active.isGuoapp &&
+                              _guoappManifest != null &&
+                              hub.isVisible(active)) ...[
+                            const SizedBox(height: 10),
+                            Container(
+                              key: const ValueKey(
+                                'extension_details_guoapp_hosts',
+                              ),
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(10),
+                              decoration: BoxDecoration(
+                                color: colorScheme.surfaceContainer,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    'SHA-256 摘要',
-                                    style: theme.textTheme.bodySmall,
+                                    '允许访问域名（API v${_guoappManifest!.api}）',
+                                    style: theme.textTheme.labelMedium,
                                   ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    _formatShaPreview(active.sha256),
-                                    style: CadenceTypography.tabular(
-                                      theme.textTheme.bodySmall?.copyWith(
-                                            color: colorScheme.onSurface,
-                                          ) ??
-                                          const TextStyle(),
+                                  const SizedBox(height: 6),
+                                  if (_guoappManifest!.hosts.isEmpty)
+                                    Text(
+                                      '无静态声明域名',
+                                      style:
+                                          theme.textTheme.bodySmall?.copyWith(
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    )
+                                  else
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: [
+                                        for (final host
+                                            in _guoappManifest!.hosts)
+                                          ExtensionMicroBadge(
+                                            label: host,
+                                            background: colorScheme
+                                                .surfaceContainerHighest,
+                                            foreground: colorScheme.onSurface,
+                                          ),
+                                      ],
                                     ),
-                                  ),
+                                  if (_guoappManifest!.dynamicHosts != null) ...[
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      '动态域名策略：${_guoappManifest!.dynamicHosts!.isScript ? '脚本动态' : '自动发现'}（上限 ${_guoappManifest!.dynamicHosts!.max} 个）',
+                                      style:
+                                          theme.textTheme.bodySmall?.copyWith(
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
+                                  if (!_guoappManifest!.supportsSearch) ...[
+                                    const SizedBox(height: 8),
+                                    Row(
+                                      key: const ValueKey(
+                                        'extension_details_guoapp_no_search_notice',
+                                      ),
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Icon(
+                                          Icons.info_outline_rounded,
+                                          size: 16,
+                                          color: colorScheme.onSurfaceVariant,
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Expanded(
+                                          child: Text(
+                                            '该小果源未声明搜索能力，建议浏览热门或最新',
+                                            style: theme.textTheme.bodySmall
+                                                ?.copyWith(
+                                              color:
+                                                  colorScheme.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
                                 ],
                               ),
                             ),
-                            TextButton.icon(
-                              key: const ValueKey(
-                                'extension_details_copy_sha_btn',
-                              ),
-                              onPressed: () => unawaited(
-                                _copyText(active.sha256, '已复制 SHA-256 摘要'),
-                              ),
-                              style: TextButton.styleFrom(
-                                minimumSize: const Size(44, 36),
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              icon: const Icon(Icons.copy_rounded, size: 15),
-                              label: const Text('复制'),
+                          ],
+                          if (active.capabilities.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            Text('支持能力', style: theme.textTheme.bodySmall),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (final cap in active.capabilities)
+                                  ExtensionMicroBadge(
+                                    label: _capabilityLabel(cap),
+                                    background:
+                                        colorScheme.surfaceContainerHighest,
+                                    foreground: colorScheme.onSurface,
+                                  ),
+                              ],
                             ),
                           ],
-                        ),
-                      ],
-                      if (originParts.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        _MetaRow(
-                          label: '构建溯源',
-                          value: originParts.join(' · '),
-                        ),
-                      ],
-                    ],
-                  ),
+                          if (active.sha256.isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'SHA-256 摘要',
+                                        style: theme.textTheme.bodySmall,
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        _formatShaPreview(active.sha256),
+                                        style: CadenceTypography.tabular(
+                                          theme.textTheme.bodySmall?.copyWith(
+                                                color: colorScheme.onSurface,
+                                              ) ??
+                                              const TextStyle(),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                TextButton.icon(
+                                  key: const ValueKey(
+                                    'extension_details_copy_sha_btn',
+                                  ),
+                                  onPressed: () => unawaited(
+                                    _copyText(active.sha256, '已复制 SHA-256 摘要'),
+                                  ),
+                                  style: TextButton.styleFrom(
+                                    minimumSize: const Size(44, 36),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  icon: const Icon(Icons.copy_rounded, size: 15),
+                                  label: const Text('复制'),
+                                ),
+                              ],
+                            ),
+                          ],
+                          if (originParts.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            _MetaRow(
+                              label: '构建溯源',
+                              value: originParts.join(' · '),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 12),
                 SizedBox(
