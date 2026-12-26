@@ -87,15 +87,20 @@ class SoloHistoryController {
   /// at index 0 while preserving its real persisted watch timestamp across
   /// reloads and cold restarts.
   Future<List<SoloHistoryEntry>> loadEntries() async {
-    final latest = await historyStore.load();
+    final ({SharedMediaDescriptor media, bool isAdult})? latestRecord;
+    if (historyStore.runtimeType == LocalHistoryStore) {
+      latestRecord = await LocalHistoryStore.loadRecord();
+    } else {
+      final loaded = await historyStore.load();
+      latestRecord = loaded == null ? null : (media: loaded, isAdult: false);
+    }
     final stored = await _readStoredList();
 
-    if (latest == null) {
+    if (latestRecord == null) {
       return stored;
     }
+    final latest = latestRecord.media;
 
-    final latestMarkedAdult =
-        await LocalHistoryStore.isLastMediaMarkedAdultFor(latest);
     final existingIdx = stored.indexWhere(
       (entry) => entry.descriptor.sameEpisode(latest),
     );
@@ -103,7 +108,7 @@ class SoloHistoryController {
     final titleHasAdultHistory = stored.any(
       (entry) => entry.descriptor.sameTitle(latest) && entry.isAdult == true,
     );
-    final resolvedAdult = (latestMarkedAdult ||
+    final resolvedAdult = (latestRecord.isAdult ||
             existing?.isAdult == true ||
             titleHasAdultHistory)
         ? true

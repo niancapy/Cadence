@@ -9,16 +9,37 @@ class LocalHistoryStore {
   const LocalHistoryStore();
 
   static const _key = 'cadence_solo_last_media';
-  static const _adultKey = 'cadence_solo_last_media_adult';
+  static const _legacyAdultKey = 'cadence_solo_last_media_adult';
   static const _recentListKey = 'cadence_solo_recent_history_v1';
 
-  Future<SharedMediaDescriptor?> load() async {
+  Future<SharedMediaDescriptor?> load() async => (await loadRecord())?.media;
+
+  /// Atomically reads both the latest media descriptor and its co-located
+  /// `is_adult` rating from the single `cadence_solo_last_media` JSON record.
+  ///
+  /// Backward compatibility:
+  /// - New records always embed `"is_adult": true | false` inside the JSON
+  ///   payload, so a stale legacy `cadence_solo_last_media_adult` key can
+  ///   never contaminate a newer non-adult record.
+  /// - Legacy records lacking `"is_adult"` fall back to the legacy boolean
+  ///   key if present.
+  static Future<({SharedMediaDescriptor media, bool isAdult})?>
+      loadRecord() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_key);
     if (raw == null || raw.isEmpty) return null;
     try {
-      return SharedMediaDescriptor.fromJson(
-          jsonDecode(raw) as Map<String, dynamic>);
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) {
+        throw const FormatException('Invalid JSON root');
+      }
+      final map = Map<String, dynamic>.from(decoded);
+      final media = SharedMediaDescriptor.fromJson(map);
+      final rawAdult = map['is_adult'];
+      final isAdult = rawAdult is bool
+          ? rawAdult
+          : (prefs.getBool(_legacyAdultKey) == true);
+      return (media: media, isAdult: isAdult);
     } on FormatException {
       debugPrint('Cadence: invalid JSON in local playback history');
     } on TypeError {
@@ -27,45 +48,29 @@ class LocalHistoryStore {
     return null;
   }
 
-  static Future<bool> isLastMediaMarkedAdultFor(
-    SharedMediaDescriptor media,
-  ) async {
-    final prefs = await SharedPreferences.getInstance();
-    if (prefs.getBool(_adultKey) != true) return false;
-    final raw = prefs.getString(_key);
-    if (raw == null || raw.isEmpty) return false;
-    try {
-      final stored = SharedMediaDescriptor.fromJson(
-        jsonDecode(raw) as Map<String, dynamic>,
-      );
-      return stored.sameTitle(media);
-    } on Object {
-      return false;
-    }
-  }
-
-  /// Saves [media] alongside its monotonic adult marker so subsequent
-  /// safe-version reloads cannot auto-seek to restricted progress while
-  /// `showNsfw == false`.
+  /// Atomically writes [media] and its co-located `is_adult` boolean in ONE
+  /// single `SharedPreferences.setString` operation on `cadence_solo_last_media`.
+  ///
+  /// Never writes or removes a second preference key, eliminating split-write
+  /// failures and cross-title contamination by construction.
   static Future<void> saveWithAdult(
     SharedMediaDescriptor media, {
     required bool isAdult,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final existing = await const LocalHistoryStore().load();
-    final existingAdult = prefs.getBool(_adultKey) == true;
-    final sameTitleAdult =
-        existing != null && existing.sameTitle(media) && existingAdult;
+    final existing = await loadRecord();
+    final sameTitleAdult = existing != null &&
+        existing.media.sameTitle(media) &&
+        existing.isAdult;
     final resolvedAdult = isAdult ||
         sameTitleAdult ||
         await isMarkedAdultInRecentHistory(media);
-    if (!await prefs.setString(_key, jsonEncode(media.toJson()))) {
+    final payload = <String, dynamic>{
+      ...media.toJson(),
+      'is_adult': resolvedAdult,
+    };
+    if (!await prefs.setString(_key, jsonEncode(payload))) {
       throw StateError('Failed to save local progress');
-    }
-    if (resolvedAdult) {
-      await prefs.setBool(_adultKey, true);
-    } else {
-      await prefs.remove(_adultKey);
     }
   }
 

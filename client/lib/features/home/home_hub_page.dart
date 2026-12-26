@@ -1343,15 +1343,17 @@ class _HomeHubPageState extends State<HomeHubPage> {
     }
   }
 
+  int _historyRefreshGeneration = 0;
+
   Future<void> _refreshSoloHistory() async {
+    final generation = ++_historyRefreshGeneration;
     final entries = await _historyController.loadEntries();
-    if (mounted) {
-      setState(() {
-        _recentHistory = entries;
-      });
-      _reconcileRecentHistoryRatings();
-      _syncVisibleHistoryNotifier();
-    }
+    if (!mounted || generation != _historyRefreshGeneration) return;
+    setState(() {
+      _recentHistory = entries;
+    });
+    _reconcileRecentHistoryRatings();
+    _syncVisibleHistoryNotifier();
   }
 
   Future<void> _openSolo(

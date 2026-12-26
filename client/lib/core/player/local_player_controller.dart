@@ -91,6 +91,7 @@ class LocalPlayerController extends ChangeNotifier {
   NativePlayer? _fallbackPlayer;
   Duration? Function()? _outputSeek;
   Timer? _historySaveTimer;
+  Future<void>? _historyPersistQueue;
 
   LocalPlayerController({
     required this.player,
@@ -549,6 +550,7 @@ class LocalPlayerController extends ChangeNotifier {
         if (id != _openId) return;
       }
       await _persistLocalProgress();
+      if (_historyPersistQueue != null) await _historyPersistQueue;
       if (id != _openId) return;
       final wasAdultSameTitle =
           _currentMediaAdult && currentMedia?.sameTitle(descriptor) == true;
@@ -556,8 +558,15 @@ class LocalPlayerController extends ChangeNotifier {
           !retry &&
           descriptor.startPositionMs == 0 &&
           (videoPreferences?.value.rememberSoloProgress ?? true)) {
-        final saved = await historyStore.load();
-        if (saved != null && descriptor.sameEpisode(saved)) {
+        final ({SharedMediaDescriptor media, bool isAdult})? savedRecord;
+        if (historyStore.runtimeType == LocalHistoryStore) {
+          savedRecord = await LocalHistoryStore.loadRecord();
+        } else {
+          final loaded = await historyStore.load();
+          savedRecord =
+              loaded == null ? null : (media: loaded, isAdult: false);
+        }
+        if (savedRecord != null && descriptor.sameEpisode(savedRecord.media)) {
           bool showNsfw;
           try {
             showNsfw =
@@ -568,11 +577,13 @@ class LocalPlayerController extends ChangeNotifier {
           final checkAdultPrefs =
               !showNsfw && historyStore.runtimeType == LocalHistoryStore;
           final hiddenAdult = checkAdultPrefs &&
-              (await LocalHistoryStore.isLastMediaMarkedAdultFor(saved) ||
-                  await LocalHistoryStore.isMarkedAdultInRecentHistory(saved));
+              (savedRecord.isAdult ||
+                  await LocalHistoryStore.isMarkedAdultInRecentHistory(
+                    savedRecord.media,
+                  ));
           if (!hiddenAdult) {
             descriptor = descriptor.copyWith(
-              startPositionMs: saved.startPositionMs,
+              startPositionMs: savedRecord.media.startPositionMs,
             );
           }
         }
@@ -788,23 +799,41 @@ class LocalPlayerController extends ChangeNotifier {
     return false;
   }
 
-  Future<void> _persistLocalProgress({int? positionMs}) async {
+  Future<void> _persistLocalProgress({int? positionMs}) {
     final media = currentMedia;
-    if (media == null) return;
+    if (media == null) return Future<void>.value();
     final pos = positionMs ?? currentPositionMs;
-    if (pos > 0 || positionMs == 0) {
-      final isAdult = _isMediaAdult(
-        media,
-        repository: _currentRepository,
-        forceAdult: _currentMediaAdult,
-      );
-      final updated = media.copyWith(startPositionMs: pos);
-      if (historyStore.runtimeType == LocalHistoryStore) {
-        await LocalHistoryStore.saveWithAdult(updated, isAdult: isAdult);
-      } else {
-        await historyStore.save(updated);
+    if (pos <= 0 && positionMs != 0) return Future<void>.value();
+    final isAdult = _isMediaAdult(
+      media,
+      repository: _currentRepository,
+      forceAdult: _currentMediaAdult,
+    );
+    final updated = media.copyWith(startPositionMs: pos);
+    Future<void> write() async {
+      try {
+        if (historyStore.runtimeType == LocalHistoryStore) {
+          await LocalHistoryStore.saveWithAdult(updated, isAdult: isAdult);
+        } else {
+          await historyStore.save(updated);
+        }
+      } on StateError catch (error) {
+        debugPrint('Cadence: failed to persist local progress ($error)');
       }
     }
+
+    final previous = _historyPersistQueue;
+    final next = previous == null
+        ? write()
+        : previous.catchError((Object _) {}).then((_) => write());
+    late final Future<void> tracked;
+    tracked = next.catchError((Object _) {}).whenComplete(() {
+      if (_historyPersistQueue == tracked) {
+        _historyPersistQueue = null;
+      }
+    });
+    _historyPersistQueue = tracked;
+    return next;
   }
 
   @override
