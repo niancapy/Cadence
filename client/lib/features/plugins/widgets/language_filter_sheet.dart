@@ -370,6 +370,8 @@ class _LanguageFilterContentState extends State<_LanguageFilterContent> {
                                   enabled:
                                       widget.pluginHub.isPluginEnabled(plugin),
                                   showNsfw: widget.pluginHub.showNsfw,
+                                  isAdult: widget.pluginHub
+                                      .isEffectivelyAdult(plugin),
                                   onChanged: (next) => unawaited(
                                     _toggleSourceEnabled(plugin, next),
                                   ),
@@ -393,12 +395,14 @@ class _LanguageSourceToggleTile extends StatelessWidget {
   final PluginManifest plugin;
   final bool enabled;
   final bool showNsfw;
+  final bool isAdult;
   final ValueChanged<bool> onChanged;
 
   const _LanguageSourceToggleTile({
     required this.plugin,
     required this.enabled,
     required this.showNsfw,
+    required this.isAdult,
     required this.onChanged,
   });
 
@@ -429,6 +433,7 @@ class _LanguageSourceToggleTile extends StatelessWidget {
                   ExtensionMetaBadges.fromManifest(
                     plugin,
                     showNsfw: showNsfw,
+                    isAdultOverride: isAdult,
                     showMediaType: true,
                     showLanguage: false,
                     singleLine: true,

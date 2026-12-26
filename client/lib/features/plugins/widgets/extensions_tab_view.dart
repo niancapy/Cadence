@@ -852,6 +852,7 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
         return ExtensionCatalogTile(
           plugin: latest,
           showNsfw: hub.showNsfw,
+          isAdultOverride: hub.isEffectivelyAdult(latest),
           installedManifest: current,
           isInstalled: true,
           isInstalling: hub.isPluginInstalling(latest),
@@ -895,6 +896,7 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
               tileKey: ValueKey('store_ext_tile_${plugin.repoUrl}::${plugin.id}'),
               plugin: plugin,
               showNsfw: hub.showNsfw,
+              isAdultOverride: hub.isEffectivelyAdult(plugin),
               enabled: hub.isPluginEnabled(plugin),
               isLocal: isLocal,
               canUninstall: canUninstall,
@@ -930,6 +932,7 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
         return ExtensionCatalogTile(
           plugin: plugin,
           showNsfw: hub.showNsfw,
+          isAdultOverride: hub.isEffectivelyAdult(plugin),
           isInstalled: false,
           isInstalling: hub.isPluginInstalling(plugin),
           isUninstalling: hub.isPluginUninstalling(plugin),

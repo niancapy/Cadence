@@ -607,6 +607,7 @@ class ExtensionStoreFilterBar extends StatelessWidget {
 class ExtensionCatalogTile extends StatelessWidget {
   final PluginManifest plugin;
   final bool showNsfw;
+  final bool? isAdultOverride;
   final PluginManifest? installedManifest;
   final bool isInstalled;
   final bool isInstalling;
@@ -626,6 +627,7 @@ class ExtensionCatalogTile extends StatelessWidget {
     super.key,
     required this.plugin,
     this.showNsfw = false,
+    this.isAdultOverride,
     this.installedManifest,
     required this.isInstalled,
     required this.isInstalling,
@@ -825,6 +827,12 @@ class ExtensionCatalogTile extends StatelessWidget {
                     ExtensionMetaBadges.fromManifest(
                       plugin,
                       showNsfw: showNsfw,
+                      isAdultOverride: isAdultOverride ??
+                          ((plugin.nsfw || plugin.contentWarning == 'nsfw') ||
+                              (installedManifest != null &&
+                                  (installedManifest!.nsfw ||
+                                      installedManifest!.contentWarning ==
+                                          'nsfw'))),
                       keyPrefix: '${plugin.repoUrl}::${plugin.id}',
                       trailingMeta: Text(
                         '$versionText${isInstalled && !isEnabled ? ' · 已停用' : ''}',
@@ -899,6 +907,7 @@ class ExtensionInstalledTile extends StatelessWidget {
   final Key? tileKey;
   final PluginManifest plugin;
   final bool showNsfw;
+  final bool? isAdultOverride;
   final bool enabled;
   final bool hasUpdate;
   final bool isLocal;
@@ -917,6 +926,7 @@ class ExtensionInstalledTile extends StatelessWidget {
     this.tileKey,
     required this.plugin,
     this.showNsfw = false,
+    this.isAdultOverride,
     required this.enabled,
     this.hasUpdate = false,
     this.isLocal = false,
@@ -1083,6 +1093,7 @@ class ExtensionInstalledTile extends StatelessWidget {
                         ExtensionMetaBadges.fromManifest(
                           plugin,
                           showNsfw: showNsfw,
+                          isAdultOverride: isAdultOverride,
                           keyPrefix: '${plugin.repoUrl}::${plugin.id}',
                           showSourceOrigin: true,
                           trailingMeta: Text(

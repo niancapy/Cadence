@@ -143,6 +143,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
   Map<String, _ExternalFavoriteVideo> _externalFavoriteVideos =
       <String, _ExternalFavoriteVideo>{};
   Future<void> _externalFavPersistQueue = Future<void>.value();
+  int _externalFavoritesRevision = 0;
+  bool _externalFavoritesDirty = false;
+  bool _externalFavFailureNotified = false;
   List<RoomDisplayItem> _rooms = const [];
   final Map<String, SavedSpace> _memorySpaces = {};
   bool _loadingRoomSummaries = false;
@@ -571,38 +574,65 @@ class _HomeHubPageState extends State<HomeHubPage> {
   /// cold reboots can never re-expose previously adult favorites while
   /// `showNsfw == false`.
   void _reconcileExternalFavoriteRatings() {
-    if (_externalFavoriteVideos.isEmpty) return;
     var changed = false;
-    final updated = Map<String, _ExternalFavoriteVideo>.from(
-      _externalFavoriteVideos,
-    );
-    for (final entry in _externalFavoriteVideos.entries) {
-      final fav = entry.value;
-      if (fav.isAdult == true) continue;
-      final catalog = _findCatalogPlugin(fav.repoUrl, fav.pluginId);
-      final installed = _findInstalledPlugin(fav.repoUrl, fav.pluginId);
-      if (_isPluginManifestAdult(installed) ||
-          _isPluginManifestAdult(catalog)) {
-        updated[entry.key] = fav.copyWith(isAdult: true);
-        changed = true;
+    if (_externalFavoriteVideos.isNotEmpty) {
+      final updated = Map<String, _ExternalFavoriteVideo>.from(
+        _externalFavoriteVideos,
+      );
+      for (final entry in _externalFavoriteVideos.entries) {
+        final fav = entry.value;
+        if (fav.isAdult == true) continue;
+        final catalog = _findCatalogPlugin(fav.repoUrl, fav.pluginId);
+        final installed = _findInstalledPlugin(fav.repoUrl, fav.pluginId);
+        if (_isPluginManifestAdult(installed) ||
+            _isPluginManifestAdult(catalog)) {
+          updated[entry.key] = fav.copyWith(isAdult: true);
+          changed = true;
+        }
+      }
+      if (changed) {
+        _externalFavoriteVideos = updated;
+        _externalFavoritesRevision++;
+        _externalFavoritesDirty = true;
       }
     }
-    if (!changed) return;
-    _externalFavoriteVideos = updated;
-    unawaited(_persistExternalFavorites());
+    if (changed || _externalFavoritesDirty) {
+      unawaited(_persistExternalFavorites());
+    }
   }
 
-  Future<void> _persistExternalFavorites() {
+  Future<void> _persistExternalFavorites({bool notifyOnFailure = false}) {
     _externalFavPersistQueue = _externalFavPersistQueue.then((_) async {
+      if (!_externalFavoritesDirty) return;
+      final writeRevision = _externalFavoritesRevision;
       final snapshot = _externalFavoriteVideos.values
           .map((e) => e.toJson())
           .toList(growable: false);
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        _externalFavoriteVideosPrefKey,
-        jsonEncode(snapshot),
-      );
-    }).catchError((_) {});
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final persisted = await prefs.setString(
+          _externalFavoriteVideosPrefKey,
+          jsonEncode(snapshot),
+        );
+        if (persisted) {
+          if (_externalFavoritesRevision == writeRevision) {
+            _externalFavoritesDirty = false;
+            _externalFavFailureNotified = false;
+          }
+          return;
+        }
+      } on Object {
+        // Keep _externalFavoritesDirty = true so subsequent sync/mutation
+        // cycles retry persisting the latest favorite ratings.
+      }
+      _externalFavoritesDirty = true;
+      if (mounted &&
+          (notifyOnFailure || !_externalFavFailureNotified) &&
+          ScaffoldMessenger.maybeOf(context) != null) {
+        _externalFavFailureNotified = true;
+        _showSnack('收藏保存失败，将在后续状态同步时自动重试');
+      }
+    });
     return _externalFavPersistQueue;
   }
 
@@ -690,7 +720,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
       );
     }
     setState(() => _externalFavoriteVideos = next);
-    await _persistExternalFavorites();
+    _externalFavoritesRevision++;
+    _externalFavoritesDirty = true;
+    await _persistExternalFavorites(notifyOnFailure: true);
   }
 
   Future<void> _updateComicPreferences(ComicPreferences next) async {
@@ -1645,6 +1677,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   @override
   void dispose() {
+    if (_externalFavoritesDirty) {
+      unawaited(_persistExternalFavorites());
+    }
     widget.syncSession.localComic?.removeListener(_onLocalComicChanged);
     widget.themeController?.removeListener(_onDependencyChanged);
     _videoPreferences.removeListener(_onPreferencesChanged);
