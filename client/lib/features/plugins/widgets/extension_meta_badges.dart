@@ -31,7 +31,7 @@ bool matchesExtensionNsfwFilter({
   };
 }
 
-/// Single reusable Mihon-style metadata badge bar used across all 10 UI
+/// Single reusable Apple HIG / Mihon metadata badge bar used across all 10 UI
 /// surfaces (Sources, Extensions, Details, Global Search, Browse, Language
 /// Filter, Guoapp Import Preview, Home Search, Video Detail, Room Switcher).
 ///
@@ -40,8 +40,9 @@ bool matchesExtensionNsfwFilter({
 ///    `extraBadges` -> `trailingMeta`.
 /// 2. Strict dual gate for `18+`: rendered ONLY when `isAdult && showNsfw`
 ///    across all 10 UI surfaces (never leaked when `showNsfw == false`).
-/// 3. Light/Dark Material 3 `ColorScheme` tokens (`errorContainer` /
-///    `onErrorContainer` with subtle error outline for `18+`).
+/// 3. Apple HIG Light/Dark `ColorScheme` tokens (iOS System Red
+///    `errorContainer` / `onErrorContainer` with `0.5px` hairline border for
+///    `18+`, and restrained neutral language micro-badges).
 /// 4. Zero-overflow layout via `Wrap` (default) or `FittedBox(scaleDown)`
 ///    (`singleLine: true`).
 class ExtensionMetaBadges extends StatelessWidget {
@@ -162,6 +163,7 @@ class ExtensionMetaBadges extends StatelessWidget {
       required Color background,
       required Color foreground,
       FontWeight fontWeight = FontWeight.w600,
+      Border? border,
     }) {
       return Container(
         key: badgeKey,
@@ -169,6 +171,7 @@ class ExtensionMetaBadges extends StatelessWidget {
         decoration: BoxDecoration(
           color: background,
           borderRadius: BorderRadius.circular(6),
+          border: border,
         ),
         child: Text(
           label,
@@ -185,6 +188,7 @@ class ExtensionMetaBadges extends StatelessWidget {
       );
     }
 
+    final isDark = theme.brightness == Brightness.dark;
     final items = <Widget>[];
 
     // 1. Media type badge
@@ -195,14 +199,14 @@ class ExtensionMetaBadges extends StatelessWidget {
         'video' => ('影视', cs.primaryContainer, cs.onPrimaryContainer),
         _ => (
             trimmedType.toUpperCase(),
-            cs.surfaceContainerHigh,
+            cs.surfaceContainer,
             cs.onSurfaceVariant,
           ),
       };
       items.add(pill(label: label, background: bg, foreground: fg));
     }
 
-    // 2. Language badge (always shown when showLanguage == true, never raw BCP-47)
+    // 2. Language badge (restrained Apple HIG pill, never raw BCP-47)
     if (showLanguage) {
       final normalized = ExtensionLanguageCatalog.normalizeTag(lang);
       final label = ExtensionLanguageCatalog.mihonBadgeLabel(normalized);
@@ -211,15 +215,24 @@ class ExtensionMetaBadges extends StatelessWidget {
         pill(
           badgeKey: _resolvedLanguageKey,
           label: label,
-          background:
-              isZh ? cs.secondaryContainer : cs.surfaceContainerHighest,
-          foreground:
-              isZh ? cs.onSecondaryContainer : cs.onSurfaceVariant,
+          background: isZh
+              ? cs.secondaryContainer
+              : (isDark ? cs.surfaceContainerHigh : cs.surfaceContainer),
+          foreground: isZh ? cs.onSecondaryContainer : cs.onSurfaceVariant,
+          fontWeight: isZh ? FontWeight.w600 : FontWeight.w500,
+          border: isZh
+              ? null
+              : Border.all(
+                  color: cs.outlineVariant.withValues(
+                    alpha: isDark ? 0.55 : 0.45,
+                  ),
+                  width: CadenceTokens.hairlineWidth,
+                ),
         ),
       );
     }
 
-    // 3. Mihon-style `18+` adult badge (strict dual-gated across all 10 surfaces)
+    // 3. Apple HIG iOS System Red `18+` adult badge (strict dual-gated)
     if (isAdult && showNsfw) {
       final baseStyle = CadenceTypography.tabular(
         theme.textTheme.labelSmall ?? const TextStyle(),
@@ -242,7 +255,7 @@ class ExtensionMetaBadges extends StatelessWidget {
               borderRadius: BorderRadius.circular(6),
               border: Border.all(
                 color: cs.error.withValues(alpha: 0.35),
-                width: 0.75,
+                width: CadenceTokens.hairlineWidth,
               ),
             ),
             child: Text(
@@ -261,8 +274,8 @@ class ExtensionMetaBadges extends StatelessWidget {
       items.add(
         pill(
           label: '小果源',
-          background: cs.tertiaryContainer,
-          foreground: cs.onTertiaryContainer,
+          background: cs.secondaryContainer,
+          foreground: cs.onSecondaryContainer,
         ),
       );
     }
@@ -270,7 +283,7 @@ class ExtensionMetaBadges extends StatelessWidget {
       items.add(
         pill(
           label: '本地',
-          background: cs.surfaceContainerHighest,
+          background: isDark ? cs.surfaceContainerHigh : cs.surfaceContainer,
           foreground: cs.onSurfaceVariant,
         ),
       );
