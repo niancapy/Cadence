@@ -15,6 +15,7 @@ import '../../core/plugin/plugin_models.dart';
 import '../../core/protocol/ws_models.dart';
 import '../../core/sync/space_api_client.dart';
 import '../../core/sync/sync_session_controller.dart';
+import '../../theme/apple_hig_widgets.dart';
 import '../../theme/cadence_theme.dart';
 import '../../theme/material_compat.dart';
 import '../comic/comic_hub_controller.dart';
@@ -95,6 +96,44 @@ class _GuardedAction<T extends Intent> extends Action<T> {
   Object? invoke(T intent) {
     onInvoke(intent);
     return null;
+  }
+}
+
+class _WatchNotice extends StatelessWidget {
+  const _WatchNotice({super.key, required this.message, this.leading});
+
+  final String message;
+  final Widget? leading;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = context.cadence;
+    return IgnorePointer(
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(tokens.radiusPill),
+        child: AppleFrostedBar(
+          tintColor: tokens.overlayHud,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (leading != null) ...[leading!, const SizedBox(width: 6)],
+                Flexible(
+                  child: Text(
+                    message,
+                    style: CadenceTypography.labelCaption(
+                      tokens,
+                      color: tokens.videoHudForeground,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -1810,8 +1849,6 @@ class _WatchPageState extends State<WatchPage>
                                   constraints.maxHeight < 120;
                               final isShortLandscape =
                                   constraints.maxHeight < 480;
-                              final isCompactBottom =
-                                  constraints.maxWidth < 680 && !session.isSolo;
                               final showEditor =
                                   session.isDuoPrivate && _duoReactionsOpen;
                               final compactEditor =
@@ -1849,6 +1886,13 @@ class _WatchPageState extends State<WatchPage>
                                           _activeDrawer != _ActiveDrawer.none
                                       ? sideDrawerWidth
                                       : 0.0);
+                              // Clear the 94dp dock, its optional 42dp input row and an 8dp gap.
+                              final dockWidth = constraints.maxWidth -
+                                  sideHudMargin -
+                                  hudRightInset -
+                                  MediaQuery.paddingOf(context).horizontal;
+                              final pillBottom = bottomHudMargin + 94 + 8 +
+                                  (dockWidth < 680 && !session.isSolo ? 42 : 0);
                               final videoViewportSize = _aspectMode
                                   .computeViewportSize(constraints.biggest);
                               final brightnessOverlayAlpha =
@@ -2239,53 +2283,16 @@ class _WatchPageState extends State<WatchPage>
                                                 'ALL_OFFLINE') ...[
                                           const SizedBox(height: 8),
                                           Center(
-                                            child: IgnorePointer(
-                                              child: Container(
-                                                key: const ValueKey(
-                                                  'watch_all_offline_pause_pill',
-                                                ),
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                  horizontal: 12,
-                                                  vertical: 6,
-                                                ),
-                                                decoration: BoxDecoration(
-                                                  color:
-                                                      tokens.overlayHudStrong,
-                                                  borderRadius:
-                                                      BorderRadius.circular(
-                                                    tokens.radiusPill,
-                                                  ),
-                                                  border: Border.all(
-                                                    color: const Color(
-                                                            0xFFFFC145)
-                                                        .withValues(
-                                                            alpha: 0.55),
-                                                  ),
-                                                ),
-                                                child: Row(
-                                                  mainAxisSize:
-                                                      MainAxisSize.min,
-                                                  children: [
-                                                    const Icon(
-                                                      Icons
-                                                          .pause_circle_outline_rounded,
-                                                      size: 14,
-                                                      color: Color(0xFFFFC145),
-                                                    ),
-                                                    const SizedBox(width: 6),
-                                                    Text(
-                                                      '所有成员离线已自动暂停，等待续播',
-                                                      style: CadenceTypography
-                                                          .labelCaption(
-                                                        tokens,
-                                                        color: tokens
-                                                            .videoHudForeground,
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
+                                            child: _WatchNotice(
+                                              key: const ValueKey(
+                                                'watch_all_offline_pause_pill',
                                               ),
+                                              leading: Icon(
+                                                Icons.pause_circle_outline_rounded,
+                                                size: 15,
+                                                color: tokens.semanticWarning,
+                                              ),
+                                              message: '所有成员离线已自动暂停，等待续播',
                                             ),
                                           ),
                                         ],
@@ -2293,37 +2300,12 @@ class _WatchPageState extends State<WatchPage>
                                             !session.canControlRoom) ...[
                                           const SizedBox(height: 6),
                                           Center(
-                                            child: IgnorePointer(
-                                              child: Container(
-                                                key: const ValueKey(
-                                                  'watch_presenter_control_hint',
-                                                ),
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                  horizontal: 11,
-                                                  vertical: 5,
-                                                ),
-                                                decoration: BoxDecoration(
-                                                  color: tokens.overlayHud,
-                                                  borderRadius:
-                                                      BorderRadius.circular(
-                                                    tokens.radiusPill,
-                                                  ),
-                                                  border: Border.all(
-                                                    color:
-                                                        tokens.videoHudBorder,
-                                                  ),
-                                                ),
-                                                child: Text(
-                                                  '由 ${session.presenterMember?.nickname ?? '主持人'} 主持中 · 暂停或拖动仅本地生效',
-                                                  style: CadenceTypography
-                                                      .labelMicro(
-                                                    tokens,
-                                                    color: tokens
-                                                        .videoHudSecondary,
-                                                  ),
-                                                ),
+                                            child: _WatchNotice(
+                                              key: const ValueKey(
+                                                'watch_presenter_control_hint',
                                               ),
+                                              message:
+                                                  '由 ${session.presenterMember?.nickname ?? '主持人'} 主持中 · 暂停或拖动仅本地生效',
                                             ),
                                           ),
                                         ],
@@ -2369,146 +2351,43 @@ class _WatchPageState extends State<WatchPage>
                                               if (_awaitingHotPromoteSnapshot &&
                                                   !session.isSolo &&
                                                   !session.hasRoomSnapshot)
-                                                IgnorePointer(
-                                                  child: Container(
-                                                    key: const ValueKey(
-                                                      'watch_hot_promote_syncing_pill',
-                                                    ),
-                                                    padding: const EdgeInsets
-                                                        .symmetric(
-                                                      horizontal: 12,
-                                                      vertical: 6,
-                                                    ),
-                                                    decoration: BoxDecoration(
-                                                      color: tokens
-                                                          .overlayHudStrong,
-                                                      borderRadius:
-                                                          BorderRadius.circular(
-                                                        tokens.radiusPill,
-                                                      ),
-                                                      border: Border.all(
-                                                        color: tokens
-                                                            .videoHudBorder,
-                                                      ),
-                                                    ),
-                                                    child: Row(
-                                                      mainAxisSize:
-                                                          MainAxisSize.min,
-                                                      children: [
-                                                        const SizedBox(
-                                                          width: 12,
-                                                          height: 12,
-                                                          child:
-                                                              CircularProgressIndicator(
-                                                            strokeWidth: 1.8,
-                                                            color: Colors.white,
-                                                          ),
-                                                        ),
-                                                        const SizedBox(
-                                                            width: 7),
-                                                        Text(
-                                                          '正在同步房间状态…',
-                                                          style:
-                                                              CadenceTypography
-                                                                  .labelCaption(
-                                                            tokens,
-                                                            color: tokens
-                                                                .videoHudForeground,
-                                                          ),
-                                                        ),
-                                                      ],
+                                                const _WatchNotice(
+                                                  key: ValueKey(
+                                                    'watch_hot_promote_syncing_pill',
+                                                  ),
+                                                  leading: SizedBox.square(
+                                                    dimension: 12,
+                                                    child: CircularProgressIndicator(
+                                                      strokeWidth: 1.8,
+                                                      color: Colors.white,
                                                     ),
                                                   ),
+                                                  message: '正在同步房间状态…',
                                                 ),
                                               if (failure == null &&
                                                   (_localToast ??
                                                           session
                                                               .latestNotice) !=
                                                       null)
-                                                IgnorePointer(
-                                                  child: Container(
-                                                    key: const ValueKey(
-                                                        'watch_notice_pill'),
-                                                    padding: const EdgeInsets
-                                                        .symmetric(
-                                                      horizontal: 12,
-                                                      vertical: 6,
-                                                    ),
-                                                    decoration: BoxDecoration(
-                                                      color: tokens
-                                                          .overlayHudStrong,
-                                                      borderRadius:
-                                                          BorderRadius.circular(
-                                                        tokens.radiusPill,
-                                                      ),
-                                                      border: Border.all(
-                                                        color: tokens
-                                                            .videoHudBorder,
-                                                      ),
-                                                    ),
-                                                    child: Text(
-                                                      _localToast ??
-                                                          session.latestNotice!,
-                                                      style: CadenceTypography
-                                                          .labelCaption(
-                                                        tokens,
-                                                        color: tokens
-                                                            .videoHudForeground,
-                                                      ),
-                                                    ),
+                                                _WatchNotice(
+                                                  key: const ValueKey(
+                                                    'watch_notice_pill',
                                                   ),
+                                                  message: _localToast ??
+                                                      session.latestNotice!,
                                                 ),
                                               if (session.isDuoPrivate &&
                                                   _pokeToastText != null)
-                                                IgnorePointer(
-                                                  child: Container(
-                                                    key: const ValueKey(
-                                                        'watch_duo_poke_toast'),
-                                                    padding: const EdgeInsets
-                                                        .symmetric(
-                                                      horizontal: 12,
-                                                      vertical: 6,
-                                                    ),
-                                                    decoration: BoxDecoration(
-                                                      color: tokens
-                                                          .overlayHudStrong,
-                                                      borderRadius:
-                                                          BorderRadius.circular(
-                                                        tokens.radiusPill,
-                                                      ),
-                                                      border: Border.all(
-                                                        color: const Color(
-                                                                0xFFEBA8B7)
-                                                            .withValues(
-                                                                alpha: 0.5),
-                                                      ),
-                                                    ),
-                                                    child: Row(
-                                                      mainAxisSize:
-                                                          MainAxisSize.min,
-                                                      children: [
-                                                        const Icon(
-                                                          Icons
-                                                              .touch_app_rounded,
-                                                          size: 14,
-                                                          color:
-                                                              Color(0xFFEBA8B7),
-                                                        ),
-                                                        const SizedBox(
-                                                            width: 6),
-                                                        Text(
-                                                          _pokeToastText!,
-                                                          style:
-                                                              CadenceTypography
-                                                                  .labelCaption(
-                                                            tokens,
-                                                            color: tokens
-                                                                .videoHudForeground,
-                                                          ),
-                                                        ),
-                                                      ],
-                                                    ),
+                                                _WatchNotice(
+                                                  key: const ValueKey(
+                                                    'watch_duo_poke_toast',
                                                   ),
+                                                  leading: const Icon(
+                                                    Icons.touch_app_rounded,
+                                                    size: 15,
+                                                    color: Color(0xFFFF9FB3),
+                                                  ),
+                                                  message: _pokeToastText!,
                                                 ),
                                               if (reconnectMsg != null)
                                                 ReconnectStatusPill(
@@ -2589,9 +2468,7 @@ class _WatchPageState extends State<WatchPage>
                                   Positioned(
                                     key: const ValueKey(
                                         'watch_detached_catchup_slot'),
-                                    bottom: isCompactBottom
-                                        ? 136
-                                        : (isShortLandscape ? 88 : 104),
+                                    bottom: pillBottom,
                                     left: sideHudMargin,
                                     right: hudRightInset,
                                     child: SafeArea(
@@ -2622,9 +2499,7 @@ class _WatchPageState extends State<WatchPage>
                                     key: const ValueKey(
                                       'watch_next_episode_ready_slot',
                                     ),
-                                    bottom: isCompactBottom
-                                        ? 136
-                                        : (isShortLandscape ? 86 : 102),
+                                    bottom: pillBottom,
                                     left: sideHudMargin,
                                     right: hudRightInset,
                                     child: SafeArea(
@@ -2886,15 +2761,17 @@ class _WatchPageState extends State<WatchPage>
                                         ? null
                                         : bottomDrawerHeight,
                                     child: Material(
-                                      elevation: 6,
+                                      elevation: 2,
                                       color: Theme.of(themedContext)
                                           .colorScheme
                                           .surface,
                                       clipBehavior: Clip.antiAlias,
                                       borderRadius: isWideOverlay
                                           ? BorderRadius.zero
-                                          : const BorderRadius.vertical(
-                                              top: Radius.circular(20),
+                                          : BorderRadius.vertical(
+                                              top: Radius.circular(
+                                                tokens.radiusSheet,
+                                              ),
                                             ),
                                       child: switch (_activeDrawer) {
                                         _ActiveDrawer.episodes =>

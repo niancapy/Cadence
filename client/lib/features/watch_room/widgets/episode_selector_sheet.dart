@@ -1,5 +1,6 @@
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/protocol/ws_models.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../home/widgets/solo_hero_section.dart';
@@ -72,13 +73,15 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
         : widget.lines[safeLineIndex];
     final currentEpId = widget.currentMedia?.epId ?? '';
 
+    final edge = BorderSide(
+      color: colorScheme.outlineVariant,
+      width: CadenceTokens.hairlineWidth,
+    );
     return Container(
       key: const ValueKey('watch_episode_selector_panel'),
       decoration: BoxDecoration(
         color: colorScheme.surface,
-        border: widget.isSidePanel
-            ? Border(left: BorderSide(color: colorScheme.outlineVariant))
-            : Border(top: BorderSide(color: colorScheme.outlineVariant)),
+        border: widget.isSidePanel ? Border(left: edge) : Border(top: edge),
       ),
       child: SafeArea(
         top: widget.isSidePanel,
@@ -86,74 +89,25 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (!widget.isSidePanel)
-              Center(
-                child: Container(
-                  margin: const EdgeInsets.only(top: 10),
-                  width: 34,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: colorScheme.outlineVariant,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                20,
-                widget.isSidePanel ? 12 : 8,
-                8,
-                8,
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          isEmptyRoomMode ? '选择影片' : '选集',
-                          style: theme.textTheme.titleMedium,
-                        ),
-                        if (hasMedia) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            widget.currentMedia!.title,
-                            style: theme.textTheme.bodySmall,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  if (widget.onOpenPluginSearch != null &&
+            AppleSheetHeader(
+              title: isEmptyRoomMode ? '选择影片' : '选集',
+              subtitle: widget.currentMedia?.title,
+              showGrabber: !widget.isSidePanel,
+              onClose: widget.onClose,
+              trailing: widget.onOpenPluginSearch != null &&
                       widget.canControl &&
-                      !isEmptyRoomMode)
-                    IconButton(
+                      !isEmptyRoomMode
+                  ? IconButton(
                       tooltip: '搜索扩展',
-                      constraints: const BoxConstraints(
-                        minWidth: 48,
-                        minHeight: 48,
-                      ),
                       onPressed: widget.onOpenPluginSearch,
-                      icon: const Icon(Icons.search_rounded, size: 20),
-                    ),
-                  IconButton(
-                    tooltip: '关闭',
-                    constraints: const BoxConstraints(
-                      minWidth: 48,
-                      minHeight: 48,
-                    ),
-                    onPressed: widget.onClose,
-                    icon: const Icon(Icons.close_rounded, size: 20),
-                  ),
-                ],
-              ),
+                      icon: Icon(Icons.search_rounded,
+                          color: colorScheme.primary),
+                    )
+                  : null,
             ),
             if (!widget.canControl)
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                 child: Container(
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(
@@ -173,28 +127,31 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
                 ),
               ),
             if (isEmptyRoomMode) ...[
-              const Divider(height: 1),
               Expanded(child: _buildEmptyRoomPicker(context)),
             ] else ...[
               if (widget.lines.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: Row(
                     children: [
                       for (int i = 0; i < widget.lines.length; i++)
-                        ChoiceChip(
-                          key: ValueKey('episode_line_chip_$i'),
-                          selected: i == safeLineIndex,
-                          label: Text(widget.lines[i].name),
-                          onSelected: (_) =>
-                              setState(() => _selectedLineIndex = i),
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            key: ValueKey('episode_line_chip_$i'),
+                            selected: i == safeLineIndex,
+                            showCheckmark: false,
+                            shape: const StadiumBorder(),
+                            selectedColor: colorScheme.primaryContainer,
+                            label: Text(widget.lines[i].name),
+                            onSelected: (_) =>
+                                setState(() => _selectedLineIndex = i),
+                          ),
                         ),
                     ],
                   ),
                 ),
-              const Divider(height: 1),
               Expanded(
                 child: activeLine.episodes.isEmpty
                     ? Center(
@@ -205,7 +162,7 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
                           ),
                         ),
                       )
-                    : ListView.separated(
+                    : ListView.builder(
                         padding: EdgeInsets.fromLTRB(
                           16,
                           16,
@@ -213,84 +170,49 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
                           16 + cadenceExtraBottomClearance(context),
                         ),
                         itemCount: activeLine.episodes.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 8),
                         itemBuilder: (context, idx) {
                           final ep = activeLine.episodes[idx];
                           final isCurrent = hasMedia &&
                               ep.epId == currentEpId &&
                               safeLineIndex == widget.currentMedia!.lineIndex;
 
-                          return Material(
-                            color: isCurrent
-                                ? colorScheme.primaryContainer
-                                : colorScheme.surfaceContainerLow,
-                            borderRadius: BorderRadius.circular(12),
-                            clipBehavior: Clip.antiAlias,
-                            child: InkWell(
+                          final position = switch (idx) {
+                            _ when activeLine.episodes.length == 1 =>
+                              AppleGroupedTilePosition.single,
+                            0 => AppleGroupedTilePosition.first,
+                            _ when idx == activeLine.episodes.length - 1 =>
+                              AppleGroupedTilePosition.last,
+                            _ => AppleGroupedTilePosition.middle,
+                          };
+                          return AppleGroupedSliverTile(
+                            position: position,
+                            dividerIndent: 56,
+                            child: AppleGroupedRow(
                               key: ValueKey('episode_item_${ep.epId}'),
-                              onTap: widget.canControl
-                                  ? () => widget.onSelectEpisode(
-                                        safeLineIndex,
-                                        ep,
-                                      )
-                                  : null,
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 12,
-                                ),
-                                child: Row(
-                                  children: [
-                                    Container(
-                                      width: 26,
-                                      height: 26,
-                                      alignment: Alignment.center,
-                                      decoration: BoxDecoration(
-                                        color: isCurrent
-                                            ? colorScheme.primary
-                                            : colorScheme.surfaceContainer,
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: Text(
-                                        (idx + 1).toString().padLeft(2, '0'),
-                                        style: CadenceTypography.tabular(
-                                          (theme.textTheme.labelSmall ??
-                                                  const TextStyle())
-                                              .copyWith(
-                                            color: isCurrent
-                                                ? colorScheme.onPrimary
-                                                : colorScheme.onSurfaceVariant,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Text(
-                                        ep.title,
-                                        style: theme.textTheme.bodyMedium
-                                            ?.copyWith(
-                                          color: isCurrent
-                                              ? colorScheme.onPrimaryContainer
-                                              : colorScheme.onSurface,
-                                          fontWeight: isCurrent
-                                              ? FontWeight.w600
-                                              : FontWeight.w500,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                    if (isCurrent)
-                                      Icon(
-                                        Icons.equalizer_rounded,
-                                        size: 18,
-                                        color: colorScheme.primary,
-                                      ),
-                                  ],
+                              title: ep.title,
+                              selected: isCurrent,
+                              leading: SizedBox(
+                                width: 28,
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    (idx + 1).toString().padLeft(2, '0'),
+                                    style: CadenceTypography.tabular(
+                                      theme.textTheme.labelMedium ??
+                                          const TextStyle(),
+                                    ).copyWith(
+                                        color: colorScheme.onSurfaceVariant),
+                                  ),
                                 ),
                               ),
+                              trailing: isCurrent
+                                  ? Icon(Icons.equalizer_rounded,
+                                      size: 18, color: colorScheme.primary)
+                                  : null,
+                              onTap: widget.canControl
+                                  ? () =>
+                                      widget.onSelectEpisode(safeLineIndex, ep)
+                                  : null,
                             ),
                           );
                         },

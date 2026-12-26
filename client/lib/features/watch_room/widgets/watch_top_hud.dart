@@ -1,5 +1,6 @@
 import '../../../core/protocol/ws_models.dart';
 import '../../../core/sync/sync_session_controller.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
@@ -48,16 +49,29 @@ class WatchTopHud extends StatelessWidget {
     this.onToggleControlMode,
   });
 
-  static const Color _hudDuoAccent = Color(0xFFEBA8B7);
-  static const Color _hudPartyAccent = Color(0xFF9ACBE0);
-  static const Color _hudSuccess = Color(0xFF6DD58C);
-  static const Color _hudWarning = Color(0xFFFFC145);
+  static const Color _hudDuoAccent = Color(0xFFFF9FB3);
+  static const Color _hudPartyAccent = Color(0xFFBDBBFF);
+  static const Color _hudSuccess = Color(0xFF30D158);
+  static const Color _hudWarning = Color(0xFFFF9F0A);
 
   @override
   Widget build(BuildContext context) {
-    if (session.isSolo) return _buildSoloTopBar(context);
-    if (session.isDuoPrivate) return _buildDuoTopBar(context);
-    return _buildPartyTopBar(context);
+    final tokens = context.cadence;
+    final controls = switch (session.mode) {
+      SessionMode.solo => _buildSoloTopBar(context),
+      SessionMode.duoPrivate => _buildDuoTopBar(context),
+      SessionMode.partyRoom => _buildPartyTopBar(context),
+    };
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(24),
+      child: AppleFrostedBar(
+        tintColor: tokens.overlayHud,
+        child: Material(
+          type: MaterialType.transparency,
+          child: controls,
+        ),
+      ),
+    );
   }
 
   Widget _buildSoloTopBar(BuildContext context) {
@@ -70,7 +84,7 @@ class WatchTopHud extends StatelessWidget {
       children: [
         _HudIconButton(
           key: const ValueKey('watch_back_btn'),
-          icon: Icons.arrow_back_rounded,
+          icon: Icons.chevron_left_rounded,
           tooltip: '返回',
           onTap: onBack,
         ),
@@ -135,9 +149,7 @@ class WatchTopHud extends StatelessWidget {
       key: const ValueKey('watch_duo_poke_btn'),
       icon: Icons.touch_app_rounded,
       iconColor: _hudDuoAccent,
-      label: pokeCooldownSeconds > 0
-          ? '戳一戳 (${pokeCooldownSeconds}s)'
-          : '戳一戳',
+      label: pokeCooldownSeconds > 0 ? '戳一戳 (${pokeCooldownSeconds}s)' : '戳一戳',
       tabularLabel: pokeCooldownSeconds > 0,
       borderColor: _hudDuoAccent.withValues(alpha: 0.4),
       onTap: pokeCooldownSeconds > 0 ? null : onTriggerPoke,
@@ -170,7 +182,7 @@ class WatchTopHud extends StatelessWidget {
                 children: [
                   _HudIconButton(
                     key: const ValueKey('watch_back_btn'),
-                    icon: Icons.arrow_back_rounded,
+                    icon: Icons.chevron_left_rounded,
                     tooltip: '返回',
                     onTap: onBack,
                   ),
@@ -226,7 +238,7 @@ class WatchTopHud extends StatelessWidget {
           children: [
             _HudIconButton(
               key: const ValueKey('watch_back_btn'),
-              icon: Icons.arrow_back_rounded,
+              icon: Icons.chevron_left_rounded,
               tooltip: '返回',
               onTap: onBack,
             ),
@@ -246,7 +258,7 @@ class WatchTopHud extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 10),
-                  statusWidget,
+                  Flexible(child: statusWidget),
                 ],
               ),
             ),
@@ -306,7 +318,7 @@ class WatchTopHud extends StatelessWidget {
           children: [
             _HudIconButton(
               key: const ValueKey('watch_back_btn'),
-              icon: Icons.arrow_back_rounded,
+              icon: Icons.chevron_left_rounded,
               tooltip: '返回',
               onTap: onBack,
             ),
@@ -318,9 +330,11 @@ class WatchTopHud extends StatelessWidget {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
                 decoration: BoxDecoration(
-                  color: tokens.overlayHud,
+                  color: Colors.white10,
                   borderRadius: BorderRadius.circular(tokens.radiusPill),
-                  border: Border.all(color: tokens.videoHudBorder),
+                  border: Border.all(
+                      color: tokens.videoHudBorder,
+                      width: CadenceTokens.hairlineWidth),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -465,7 +479,7 @@ class _DuoCompactPill extends StatelessWidget {
       key: const ValueKey('watch_duo_status_capsule'),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
-        color: tokens.overlayHud,
+        color: Colors.white10,
         borderRadius: BorderRadius.circular(tokens.radiusPill),
         border: Border.all(
           color: WatchTopHud._hudDuoAccent.withValues(alpha: 0.42),
@@ -484,12 +498,16 @@ class _DuoCompactPill extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 6),
-          Text(
-            '${partner.nickname} · $label',
-            key: const ValueKey('watch_duo_partner_presence'),
-            style: CadenceTypography.labelCaption(
-              tokens,
-              color: tokens.videoHudForeground,
+          Flexible(
+            child: Text(
+              '${partner.nickname} · $label',
+              key: const ValueKey('watch_duo_partner_presence'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: CadenceTypography.labelCaption(
+                tokens,
+                color: tokens.videoHudForeground,
+              ),
             ),
           ),
           const SizedBox(width: 7),
@@ -686,18 +704,7 @@ class _HudIconButton extends StatelessWidget {
           child: SizedBox(
             width: 48,
             height: 48,
-            child: Center(
-              child: Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: tokens.overlayHud,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: tokens.videoHudBorder),
-                ),
-                child: Icon(icon, size: 19, color: tokens.videoHudForeground),
-              ),
-            ),
+            child: Icon(icon, size: 22, color: tokens.videoHudForeground),
           ),
         ),
       ),
@@ -731,9 +738,11 @@ class _HudPill extends StatelessWidget {
     final baseStyle = CadenceTypography.labelCaption(tokens, color: fg);
 
     return Material(
-      color: tokens.overlayHud,
+      color: Colors.white10,
       shape: StadiumBorder(
-        side: BorderSide(color: borderColor ?? tokens.videoHudBorder),
+        side: BorderSide(
+            width: CadenceTokens.hairlineWidth,
+            color: borderColor ?? tokens.videoHudBorder),
       ),
       child: InkWell(
         onTap: onTap,

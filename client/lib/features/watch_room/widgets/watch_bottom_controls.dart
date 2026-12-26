@@ -1,5 +1,6 @@
 import '../../../core/player/video_aspect_mode.dart';
 import '../../../core/protocol/ws_models.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
@@ -69,9 +70,8 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
     final maxMs = totalMs > 0 ? totalMs.toDouble() : 1000.0;
     final currentMs = (_draggingMs ?? widget.position.inMilliseconds.toDouble())
         .clamp(0.0, maxMs);
-    final bufferedMs = widget.bufferedPosition.inMilliseconds
-        .toDouble()
-        .clamp(0.0, maxMs);
+    final bufferedMs =
+        widget.bufferedPosition.inMilliseconds.toDouble().clamp(0.0, maxMs);
     final displayPos = Duration(milliseconds: currentMs.round());
     final activeSlider = _sliderHovered || _draggingMs != null;
 
@@ -80,127 +80,128 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
         final isCompact = constraints.maxWidth < 680;
         final isUltraNarrow = constraints.maxWidth < 400;
         final showSeekButtons = constraints.maxWidth >= 520;
-        return Container(
-          padding: EdgeInsets.fromLTRB(
-            isUltraNarrow ? 6 : (isCompact ? 10 : 14),
-            4,
-            isUltraNarrow ? 6 : (isCompact ? 10 : 14),
-            isCompact ? 8 : 6,
-          ),
-          decoration: BoxDecoration(
-            color: const Color(0xB80E1118),
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: tokens.videoHudBorder),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.34),
-                blurRadius: 18,
-                offset: const Offset(0, 6),
-              ),
-            ],
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Slim progress bar that expands subtly on hover/drag while
-              // offering a comfortable 36dp touch target for finger scrubbing.
-              MouseRegion(
-                onEnter: (_) => setState(() => _sliderHovered = true),
-                onExit: (_) => setState(() => _sliderHovered = false),
-                child: SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    trackHeight: activeSlider ? 4.8 : 3.0,
-                    activeTrackColor: Colors.white,
-                    secondaryActiveTrackColor:
-                        Colors.white.withValues(alpha: 0.50),
-                    inactiveTrackColor: Colors.white.withValues(alpha: 0.24),
-                    thumbColor: Colors.white,
-                    overlayColor: Colors.white.withValues(alpha: 0.16),
-                    thumbShape: RoundSliderThumbShape(
-                      enabledThumbRadius: activeSlider ? 6.5 : 5.0,
-                    ),
-                    overlayShape: const RoundSliderOverlayShape(
-                      overlayRadius: 16,
-                    ),
+        final controls = Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Slim progress bar that expands subtly on hover/drag while
+            // offering a comfortable 36dp touch target for finger scrubbing.
+            MouseRegion(
+              onEnter: (_) => setState(() => _sliderHovered = true),
+              onExit: (_) => setState(() => _sliderHovered = false),
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: activeSlider ? 5 : 3,
+                  activeTrackColor: tokens.videoHudForeground,
+                  secondaryActiveTrackColor:
+                      Colors.white.withValues(alpha: 0.48),
+                  inactiveTrackColor: Colors.white.withValues(alpha: 0.16),
+                  thumbColor: tokens.videoHudForeground,
+                  overlayColor: Colors.white.withValues(alpha: 0.14),
+                  thumbShape: RoundSliderThumbShape(
+                    enabledThumbRadius: activeSlider ? 6.5 : 5.0,
                   ),
-                  child: SizedBox(
-                    height: 36,
-                    child: Slider(
-                      value: currentMs,
-                      secondaryTrackValue: totalMs > 0 ? bufferedMs : null,
-                      min: 0,
-                      max: maxMs,
-                      onChangeStart: (v) {
-                        widget.onUserInteraction();
-                        setState(() => _draggingMs = v);
-                      },
-                      onChanged: (v) {
-                        widget.onUserInteraction();
-                        setState(() => _draggingMs = v);
-                      },
-                      onChangeEnd: (v) {
-                        setState(() => _draggingMs = null);
-                        widget.onSeek(Duration(milliseconds: v.round()));
-                      },
-                    ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 16,
+                  ),
+                ),
+                child: SizedBox(
+                  height: 36,
+                  child: Slider(
+                    value: currentMs,
+                    secondaryTrackValue: totalMs > 0 ? bufferedMs : null,
+                    min: 0,
+                    max: maxMs,
+                    onChangeStart: (v) {
+                      widget.onUserInteraction();
+                      setState(() => _draggingMs = v);
+                    },
+                    onChanged: (v) {
+                      widget.onUserInteraction();
+                      setState(() => _draggingMs = v);
+                    },
+                    onChangeEnd: (v) {
+                      setState(() => _draggingMs = null);
+                      widget.onSeek(Duration(milliseconds: v.round()));
+                    },
                   ),
                 ),
               ),
-              if (isCompact)
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: _buildLeftControls(
-                            tokens,
-                            displayPos,
-                            showSeekButtons: showSeekButtons,
-                            flexibleTime: true,
-                            ultraNarrow: isUltraNarrow,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        _buildRightControls(
-                          context,
+            ),
+            if (isCompact)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _buildLeftControls(
                           tokens,
+                          displayPos,
+                          showSeekButtons: showSeekButtons,
+                          flexibleTime: true,
                           ultraNarrow: isUltraNarrow,
                         ),
-                      ],
-                    ),
-                    if (widget.mode != SessionMode.solo) ...[
-                      const SizedBox(height: 6),
-                      _buildBubbleInput(tokens),
+                      ),
+                      const SizedBox(width: 4),
+                      _buildRightControls(
+                        context,
+                        tokens,
+                        ultraNarrow: isUltraNarrow,
+                      ),
                     ],
+                  ),
+                  if (widget.mode != SessionMode.solo) ...[
+                    const SizedBox(height: 6),
+                    _buildBubbleInput(tokens),
                   ],
-                )
-              else
-                Row(
-                  children: [
-                    _buildLeftControls(
-                      tokens,
-                      displayPos,
-                      showSeekButtons: true,
-                    ),
-                    const SizedBox(width: 12),
-                    if (widget.mode != SessionMode.solo)
-                      Expanded(
-                        child: Align(
-                          alignment: Alignment.center,
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 420),
-                            child: _buildBubbleInput(tokens),
-                          ),
+                ],
+              )
+            else
+              Row(
+                children: [
+                  _buildLeftControls(
+                    tokens,
+                    displayPos,
+                    showSeekButtons: true,
+                  ),
+                  const SizedBox(width: 12),
+                  if (widget.mode != SessionMode.solo)
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.center,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 420),
+                          child: _buildBubbleInput(tokens),
                         ),
-                      )
-                    else
-                      const Spacer(),
-                    const SizedBox(width: 12),
-                    _buildRightControls(context, tokens),
-                  ],
-                ),
-            ],
+                      ),
+                    )
+                  else
+                    const Spacer(),
+                  const SizedBox(width: 12),
+                  _buildRightControls(context, tokens),
+                ],
+              ),
+          ],
+        );
+        return Material(
+          color: Colors.transparent,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+            side: BorderSide(
+              color: tokens.videoHudBorder,
+              width: CadenceTokens.hairlineWidth,
+            ),
+          ),
+          child: AppleFrostedBar(
+            tintColor: tokens.overlayHud,
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: isUltraNarrow ? 6 : (isCompact ? 10 : 14),
+                vertical: 5,
+              ),
+              child: controls,
+            ),
           ),
         );
       },
@@ -380,9 +381,11 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
                     vertical: 5,
                   ),
                   decoration: BoxDecoration(
-                    color: tokens.overlayHud,
+                    color: Colors.white10,
                     borderRadius: BorderRadius.circular(tokens.radiusPill),
-                    border: Border.all(color: tokens.videoHudBorder),
+                    border: Border.all(
+                        color: tokens.videoHudBorder,
+                        width: CadenceTokens.hairlineWidth),
                   ),
                   child: Text(
                     widget.aspectMode.label,
@@ -422,11 +425,14 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
             constraints: BoxConstraints(minWidth: pillMinWidth, minHeight: 48),
             child: Center(
               child: Container(
-                padding: EdgeInsets.symmetric(horizontal: pillHPad, vertical: 5),
+                padding:
+                    EdgeInsets.symmetric(horizontal: pillHPad, vertical: 5),
                 decoration: BoxDecoration(
-                  color: tokens.overlayHud,
+                  color: Colors.white10,
                   borderRadius: BorderRadius.circular(tokens.radiusPill),
-                  border: Border.all(color: tokens.videoHudBorder),
+                  border: Border.all(
+                      color: tokens.videoHudBorder,
+                      width: CadenceTokens.hairlineWidth),
                 ),
                 child: Text(
                   '${widget.playbackSpeed}x',
@@ -495,7 +501,7 @@ class _WatchBottomControlsState extends State<WatchBottomControls> {
             fontSize: 13,
           ),
           filled: true,
-          fillColor: tokens.overlayHud,
+          fillColor: Colors.white10,
           contentPadding: const EdgeInsets.symmetric(
             horizontal: 14,
             vertical: 8,

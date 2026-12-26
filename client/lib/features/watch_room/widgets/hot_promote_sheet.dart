@@ -1,4 +1,5 @@
 import '../../../core/protocol/ws_models.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
@@ -97,9 +98,8 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
       maxMembers: targetMode == SessionMode.duoPrivate ? 2 : _partyMaxMembers,
       spaceName: name,
       description: desc,
-      controlMode: targetMode == SessionMode.partyRoom
-          ? _partyControlMode
-          : null,
+      controlMode:
+          targetMode == SessionMode.partyRoom ? _partyControlMode : null,
     );
   }
 
@@ -113,306 +113,275 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
     final submitDisabled =
         widget.busy || widget.mediaLoading || widget.mediaErrorText != null;
 
+    final edge = BorderSide(
+      color: colorScheme.outlineVariant,
+      width: CadenceTokens.hairlineWidth,
+    );
     return Container(
       key: const ValueKey('watch_hot_promote_panel'),
       decoration: BoxDecoration(
         color: colorScheme.surface,
-        border: widget.isSidePanel
-            ? Border(left: BorderSide(color: colorScheme.outlineVariant))
-            : Border(top: BorderSide(color: colorScheme.outlineVariant)),
+        border: widget.isSidePanel ? Border(left: edge) : Border(top: edge),
       ),
       child: SafeArea(
         top: widget.isSidePanel,
         left: !widget.isSidePanel,
-        child: SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(
-            20,
-            widget.isSidePanel ? 12 : 8,
-            20,
-            24 + extraBottom,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (!widget.isSidePanel)
-                Center(
-                  child: Container(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    width: 34,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: colorScheme.outlineVariant,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                  ),
-                ),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text('邀请一起看', style: theme.textTheme.titleMedium),
-                  ),
-                  IconButton(
-                    tooltip: '关闭',
-                    constraints: const BoxConstraints(
-                      minWidth: 48,
-                      minHeight: 48,
-                    ),
-                    onPressed: widget.onClose,
-                    icon: const Icon(Icons.close_rounded, size: 20),
-                  ),
-                ],
+        child: Column(
+          children: [
+            AppleSheetHeader(
+              title: '邀请一起看',
+              subtitle: widget.mediaTitle,
+              showGrabber: !widget.isSidePanel,
+              onClose: widget.onClose,
+              trailing: Text(
+                posStr,
+                style: CadenceTypography.tabular(
+                  theme.textTheme.labelMedium ?? const TextStyle(),
+                ).copyWith(color: colorScheme.primary),
               ),
-              const SizedBox(height: 10),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(
-                  color: colorScheme.surfaceContainer,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        widget.mediaTitle,
-                        style: theme.textTheme.bodyMedium,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      posStr,
-                      style: CadenceTypography.tabular(
-                        (theme.textTheme.labelMedium ?? const TextStyle())
-                            .copyWith(color: colorScheme.primary),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                key: const ValueKey('hot_promote_name_input'),
-                controller: _roomNameCtrl,
-                maxLength: 40,
-                onChanged: (_) {
-                  if (_validationError != null) {
-                    setState(() => _validationError = null);
-                  }
-                },
-                decoration: const InputDecoration(
-                  labelText: '房间名（可选）',
-                  hintText: '留空使用默认房间名',
-                  isDense: true,
-                  counterText: '',
-                ),
-              ),
-              const SizedBox(height: 14),
-              if (widget.mediaLoading) ...[
-                Container(
-                  key: const ValueKey('hot_promote_media_loading'),
-                  width: double.infinity,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: colorScheme.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: colorScheme.primary,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          '正在解析所选剧集，就绪后可发起一起看…',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 14),
-              ] else if (widget.mediaErrorText != null) ...[
-                Container(
-                  key: const ValueKey('hot_promote_media_error'),
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: colorScheme.errorContainer,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        widget.mediaErrorText!,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: colorScheme.onErrorContainer,
-                        ),
-                      ),
-                      if (widget.onRetryMedia != null) ...[
-                        const SizedBox(height: 8),
-                        FilledButton.tonalIcon(
-                          key: const ValueKey('hot_promote_media_retry_btn'),
-                          onPressed: widget.onRetryMedia,
-                          icon: const Icon(Icons.refresh_rounded, size: 16),
-                          label: const Text('重新解析'),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 14),
-              ],
-              _PromoteOptionCard(
-                key: const ValueKey('hot_promote_duo_option'),
-                icon: Icons.favorite_outline_rounded,
-                badgeBackground: colorScheme.tertiaryContainer,
-                badgeForeground: colorScheme.onTertiaryContainer,
-                title: '情侣房',
-                subtitle: '双人专属，成团即锁房，含专属亲密互动',
-                actionLabel: widget.mediaLoading ? '正在加载所选剧集…' : '创建情侣房并邀请',
-                busy: submitDisabled,
-                onTap: () => _submit(SessionMode.duoPrivate),
-              ),
-              const SizedBox(height: 14),
-              _PromoteOptionCard(
-                key: const ValueKey('hot_promote_party_option'),
-                icon: Icons.groups_outlined,
-                badgeBackground: colorScheme.secondaryContainer,
-                badgeForeground: colorScheme.onSecondaryContainer,
-                title: '多人房',
-                subtitle: '邀请码可复用，支持房主设置与主持人移交',
-                actionLabel: widget.mediaLoading
-                    ? '正在加载所选剧集…'
-                    : '创建 $_partyMaxMembers 人多人房',
-                busy: submitDisabled,
-                extraContent: Column(
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.fromLTRB(16, 18, 16, 24 + extraBottom),
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     TextField(
-                      key: const ValueKey('hot_promote_desc_input'),
-                      controller: _roomDescCtrl,
-                      maxLength: 160,
+                      key: const ValueKey('hot_promote_name_input'),
+                      controller: _roomNameCtrl,
+                      maxLength: 40,
                       onChanged: (_) {
                         if (_validationError != null) {
                           setState(() => _validationError = null);
                         }
                       },
                       decoration: const InputDecoration(
-                        labelText: '房间描述（可选）',
-                        hintText: '一句话简介',
+                        labelText: '房间名（可选）',
+                        hintText: '留空使用默认房间名',
                         isDense: true,
                         counterText: '',
                       ),
                     ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [4, 8, 12, 16].map((n) {
-                        return ChoiceChip(
-                          selected: _partyMaxMembers == n,
-                          visualDensity: VisualDensity.compact,
-                          label: Text('$n 人'),
-                          onSelected: (_) =>
-                              setState(() => _partyMaxMembers = n),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      width: double.infinity,
-                      child: SegmentedButton<String>(
-                        key: const ValueKey('hot_promote_control_mode_segment'),
-                        showSelectedIcon: false,
-                        style: const ButtonStyle(
-                          visualDensity: VisualDensity.compact,
+                    const SizedBox(height: 14),
+                    if (widget.mediaLoading) ...[
+                      Container(
+                        key: const ValueKey('hot_promote_media_loading'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: colorScheme.surfaceContainerHigh,
+                          borderRadius: BorderRadius.circular(12),
                         ),
-                        segments: const [
-                          ButtonSegment<String>(
-                            value: 'CO_CONTROL',
-                            label: Text(
-                              '共同操作',
-                              key: ValueKey('hot_promote_mode_co_control'),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: colorScheme.primary,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                '正在解析所选剧集，就绪后可发起一起看…',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                    ] else if (widget.mediaErrorText != null) ...[
+                      Container(
+                        key: const ValueKey('hot_promote_media_error'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: colorScheme.errorContainer,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              widget.mediaErrorText!,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: colorScheme.onErrorContainer,
+                              ),
+                            ),
+                            if (widget.onRetryMedia != null) ...[
+                              const SizedBox(height: 8),
+                              FilledButton.tonalIcon(
+                                key: const ValueKey(
+                                    'hot_promote_media_retry_btn'),
+                                onPressed: widget.onRetryMedia,
+                                icon:
+                                    const Icon(Icons.refresh_rounded, size: 16),
+                                label: const Text('重新解析'),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                    ],
+                    _PromoteOptionCard(
+                      key: const ValueKey('hot_promote_duo_option'),
+                      icon: Icons.favorite_outline_rounded,
+                      badgeBackground: colorScheme.tertiaryContainer,
+                      badgeForeground: colorScheme.onTertiaryContainer,
+                      title: '情侣房',
+                      subtitle: '双人专属，成团即锁房，含专属亲密互动',
+                      actionLabel:
+                          widget.mediaLoading ? '正在加载所选剧集…' : '创建情侣房并邀请',
+                      busy: submitDisabled,
+                      onTap: () => _submit(SessionMode.duoPrivate),
+                    ),
+                    const SizedBox(height: 14),
+                    _PromoteOptionCard(
+                      key: const ValueKey('hot_promote_party_option'),
+                      icon: Icons.groups_outlined,
+                      badgeBackground: colorScheme.secondaryContainer,
+                      badgeForeground: colorScheme.onSecondaryContainer,
+                      title: '多人房',
+                      subtitle: '邀请码可复用，支持房主设置与主持人移交',
+                      actionLabel: widget.mediaLoading
+                          ? '正在加载所选剧集…'
+                          : '创建 $_partyMaxMembers 人多人房',
+                      busy: submitDisabled,
+                      extraContent: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          TextField(
+                            key: const ValueKey('hot_promote_desc_input'),
+                            controller: _roomDescCtrl,
+                            maxLength: 160,
+                            onChanged: (_) {
+                              if (_validationError != null) {
+                                setState(() => _validationError = null);
+                              }
+                            },
+                            decoration: const InputDecoration(
+                              labelText: '房间描述（可选）',
+                              hintText: '一句话简介',
+                              isDense: true,
+                              counterText: '',
                             ),
                           ),
-                          ButtonSegment<String>(
-                            value: 'HOST_ONLY',
-                            label: Text(
-                              '主持人模式',
-                              key: ValueKey('hot_promote_mode_host_only'),
+                          const SizedBox(height: 10),
+                          AppleSlidingSegmentedControl<int>(
+                            expand: true,
+                            groupValue: _partyMaxMembers,
+                            children: {
+                              for (final count in const [4, 8, 12, 16])
+                                count: Text('$count 人'),
+                            },
+                            onValueChanged: (count) =>
+                                setState(() => _partyMaxMembers = count),
+                          ),
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            width: double.infinity,
+                            child: SegmentedButton<String>(
+                              key: const ValueKey(
+                                  'hot_promote_control_mode_segment'),
+                              showSelectedIcon: false,
+                              style: SegmentedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                selectedBackgroundColor:
+                                    colorScheme.primaryContainer,
+                                selectedForegroundColor:
+                                    colorScheme.onPrimaryContainer,
+                                side: edge,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(
+                                      context.cadence.radiusControl),
+                                ),
+                              ),
+                              segments: const [
+                                ButtonSegment<String>(
+                                  value: 'CO_CONTROL',
+                                  label: Text(
+                                    '共同操作',
+                                    key:
+                                        ValueKey('hot_promote_mode_co_control'),
+                                  ),
+                                ),
+                                ButtonSegment<String>(
+                                  value: 'HOST_ONLY',
+                                  label: Text(
+                                    '主持人模式',
+                                    key: ValueKey('hot_promote_mode_host_only'),
+                                  ),
+                                ),
+                              ],
+                              selected: {_partyControlMode},
+                              onSelectionChanged: (sel) =>
+                                  setState(() => _partyControlMode = sel.first),
                             ),
                           ),
                         ],
-                        selected: {_partyControlMode},
-                        onSelectionChanged: (sel) =>
-                            setState(() => _partyControlMode = sel.first),
                       ),
+                      onTap: () => _submit(SessionMode.partyRoom),
                     ),
+                    if (_validationError != null ||
+                        widget.errorText != null) ...[
+                      const SizedBox(height: 14),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: colorScheme.errorContainer,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          _validationError ?? widget.errorText!,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onErrorContainer,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    TextButton.icon(
+                      onPressed: () => setState(
+                          () => _showServerFields = !_showServerFields),
+                      icon: Icon(
+                        _showServerFields
+                            ? Icons.expand_less_rounded
+                            : Icons.tune_rounded,
+                        size: 16,
+                      ),
+                      label: Text(_showServerFields ? '收起服务器配置' : '修改服务器或昵称'),
+                    ),
+                    if (_showServerFields) ...[
+                      const SizedBox(height: 8),
+                      TextField(
+                        controller: _serverCtrl,
+                        decoration: const InputDecoration(
+                          labelText: '同步服务器地址',
+                          isDense: true,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _nicknameCtrl,
+                        decoration: const InputDecoration(
+                          labelText: '显示昵称',
+                          isDense: true,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
-                onTap: () => _submit(SessionMode.partyRoom),
               ),
-              if (_validationError != null || widget.errorText != null) ...[
-                const SizedBox(height: 14),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: colorScheme.errorContainer,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    _validationError ?? widget.errorText!,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onErrorContainer,
-                    ),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 14),
-              TextButton.icon(
-                onPressed: () =>
-                    setState(() => _showServerFields = !_showServerFields),
-                icon: Icon(
-                  _showServerFields
-                      ? Icons.expand_less_rounded
-                      : Icons.tune_rounded,
-                  size: 16,
-                ),
-                label: Text(_showServerFields ? '收起服务器配置' : '修改服务器或昵称'),
-              ),
-              if (_showServerFields) ...[
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _serverCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '同步服务器地址',
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _nicknameCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '显示昵称',
-                    isDense: true,
-                  ),
-                ),
-              ],
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
