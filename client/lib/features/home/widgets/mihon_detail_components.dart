@@ -1,5 +1,6 @@
 import 'dart:ui' show ImageFilter;
 
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 
@@ -23,8 +24,8 @@ class MihonDetailAction {
   });
 }
 
-/// Mihon's signature 4-item frameless horizontal action row (icon above concise
-/// short label, zero heavy outlines, comfortable >= 52dp tap target).
+/// Apple HIG frameless 4-item horizontal action row (Apple Blue interactive
+/// icons above concise labels, comfortable >= 56dp tap target).
 class MihonDetailActionBar extends StatelessWidget {
   final List<MihonDetailAction> actions;
 
@@ -46,7 +47,7 @@ class MihonDetailActionBar extends StatelessWidget {
             child: InkWell(
               key: action.buttonKey,
               onTap: action.onTap,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(10),
               child: ConstrainedBox(
                 constraints: const BoxConstraints(minHeight: 56),
                 child: Padding(
@@ -61,10 +62,10 @@ class MihonDetailActionBar extends StatelessWidget {
                         size: 22,
                         color: action.onTap == null
                             ? colorScheme.onSurfaceVariant
-                                .withValues(alpha: 0.38)
+                                .withValues(alpha: 0.36)
                             : action.highlighted
                                 ? (action.highlightColor ?? colorScheme.primary)
-                                : colorScheme.onSurfaceVariant,
+                                : colorScheme.primary,
                       ),
                       const SizedBox(height: 5),
                       Text(
@@ -78,11 +79,11 @@ class MihonDetailActionBar extends StatelessWidget {
                               : FontWeight.w500,
                           color: action.onTap == null
                               ? colorScheme.onSurfaceVariant
-                                  .withValues(alpha: 0.38)
+                                  .withValues(alpha: 0.36)
                               : action.highlighted
                                   ? (action.highlightColor ??
                                       colorScheme.primary)
-                                  : colorScheme.onSurfaceVariant,
+                                  : colorScheme.primary,
                         ),
                       ),
                     ],
@@ -114,20 +115,20 @@ class MihonAmbientBackdrop extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final isDark = colorScheme.brightness == Brightness.dark;
-    final topAlpha = isDark ? 0.34 : 0.18;
-    final midAlpha = isDark ? 0.14 : 0.07;
+    final topAlpha = isDark ? 0.36 : 0.16;
+    final midAlpha = isDark ? 0.14 : 0.06;
 
     return SizedBox(
       height: height,
       child: ClipRect(
         child: ImageFiltered(
-          imageFilter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+          imageFilter: ImageFilter.blur(sigmaX: 32, sigmaY: 32),
           child: DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                stops: const [0.0, 0.55, 1.0],
+                stops: const [0.0, 0.52, 1.0],
                 colors: [
                   startColor.withValues(alpha: topAlpha),
                   endColor.withValues(alpha: midAlpha),
@@ -211,7 +212,7 @@ class MihonCollapsibleSynopsis extends StatelessWidget {
   }
 }
 
-/// Restrained borderless tonal tag pills for detail headers.
+/// Restrained Apple HIG tag pills for detail headers.
 class MihonTagWrap extends StatelessWidget {
   final List<String> tags;
 
@@ -234,12 +235,17 @@ class MihonTagWrap extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
             decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerHigh,
+              color: colorScheme.surfaceContainer,
               borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: colorScheme.outlineVariant.withValues(alpha: 0.45),
+                width: CadenceTokens.hairlineWidth,
+              ),
             ),
             child: Text(
               tag,
               style: theme.textTheme.labelSmall?.copyWith(
+                fontSize: 12,
                 color: colorScheme.onSurfaceVariant,
                 fontWeight: FontWeight.w500,
               ),
@@ -266,6 +272,8 @@ class MihonListRow extends StatefulWidget {
   final bool isCurrent;
   final VoidCallback onTap;
 
+  final double borderRadius;
+
   const MihonListRow({
     super.key,
     this.rowKey,
@@ -277,6 +285,7 @@ class MihonListRow extends StatefulWidget {
     required this.isCompleted,
     required this.isCurrent,
     required this.onTap,
+    this.borderRadius = 0,
   });
 
   @override
@@ -290,24 +299,31 @@ class _MihonListRowState extends State<MihonListRow> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final isDark = theme.brightness == Brightness.dark;
 
     final titleColor = widget.isCurrent
-        ? colorScheme.onPrimaryContainer
+        ? colorScheme.primary
         : widget.isCompleted
             ? colorScheme.onSurfaceVariant.withValues(alpha: 0.48)
             : colorScheme.onSurface;
 
     final metaColor = widget.isCurrent
-        ? colorScheme.onPrimaryContainer.withValues(alpha: 0.80)
+        ? colorScheme.primary.withValues(alpha: 0.80)
         : widget.isCompleted
             ? colorScheme.onSurfaceVariant.withValues(alpha: 0.44)
             : colorScheme.onSurfaceVariant;
 
     final bgColor = widget.isCurrent
-        ? colorScheme.primaryContainer.withValues(alpha: 0.72)
+        ? (isDark
+            ? colorScheme.primary.withValues(alpha: 0.14)
+            : colorScheme.primaryContainer.withValues(alpha: 0.52))
         : _hovered
-            ? colorScheme.surfaceContainerLow
+            ? colorScheme.surfaceContainer.withValues(alpha: 0.55)
             : Colors.transparent;
+
+    final radius = widget.borderRadius > 0
+        ? BorderRadius.circular(widget.borderRadius)
+        : BorderRadius.zero;
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -316,15 +332,16 @@ class _MihonListRowState extends State<MihonListRow> {
       child: Material(
         key: widget.rowKey,
         color: bgColor,
-        borderRadius: BorderRadius.circular(12),
-        clipBehavior: Clip.antiAlias,
+        borderRadius: radius,
+        clipBehavior:
+            widget.borderRadius > 0 ? Clip.antiAlias : Clip.none,
         child: InkWell(
           onTap: widget.onTap,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: radius,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 58),
+            constraints: const BoxConstraints(minHeight: 56),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               child: Row(
                 children: [
                   if (widget.isCurrent) ...[
@@ -353,11 +370,13 @@ class _MihonListRowState extends State<MihonListRow> {
                           key: widget.titleKey,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodyMedium?.copyWith(
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            fontSize: 15,
                             color: titleColor,
                             fontWeight: widget.isCurrent
                                 ? FontWeight.w600
                                 : FontWeight.w500,
+                            height: 1.32,
                           ),
                         ),
                         if (widget.subtitle != null &&
@@ -369,8 +388,11 @@ class _MihonListRowState extends State<MihonListRow> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: CadenceTypography.tabular(
-                              (theme.textTheme.labelSmall ?? const TextStyle())
-                                  .copyWith(color: metaColor),
+                              (theme.textTheme.bodySmall ?? const TextStyle())
+                                  .copyWith(
+                                fontSize: 12.5,
+                                color: metaColor,
+                              ),
                             ),
                           ),
                         ],
@@ -398,8 +420,8 @@ class _MihonListRowState extends State<MihonListRow> {
   }
 }
 
-/// Compact tonal filter pill pair (e.g. `全部` / `未读` or `全部` / `未看`) used
-/// in detail list headers.
+/// Compact Apple HIG sliding segmented filter (`全部` / `未读` or `全部` / `未看`)
+/// used in detail list headers.
 class MihonInlineFilterPills extends StatelessWidget {
   final bool unreadOnly;
   final String allLabel;
@@ -420,57 +442,21 @@ class MihonInlineFilterPills extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
-    Widget buildPill({
-      required Key? key,
-      required String label,
-      required bool selected,
-      required VoidCallback onTap,
-    }) {
-      return Material(
-        color: selected
-            ? colorScheme.primaryContainer
-            : colorScheme.surfaceContainer,
-        borderRadius: BorderRadius.circular(999),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          key: key,
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-            child: Text(
-              label,
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: selected
-                    ? colorScheme.onPrimaryContainer
-                    : colorScheme.onSurfaceVariant,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        buildPill(
+    return AppleSlidingSegmentedControl<bool>(
+      groupValue: unreadOnly,
+      onValueChanged: onChanged,
+      children: {
+        false: Padding(
           key: allKey,
-          label: allLabel,
-          selected: !unreadOnly,
-          onTap: () => onChanged(false),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Text(allLabel),
         ),
-        const SizedBox(width: 6),
-        buildPill(
+        true: Padding(
           key: unreadKey,
-          label: unreadLabel,
-          selected: unreadOnly,
-          onTap: () => onChanged(true),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Text(unreadLabel),
         ),
-      ],
+      },
     );
   }
 }

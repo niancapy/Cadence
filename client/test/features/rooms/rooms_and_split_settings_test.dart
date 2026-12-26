@@ -1069,7 +1069,7 @@ void main() {
     });
 
     testWidgets(
-        'Settings splits cleanly into 5 categories (desktop dual-pane & mobile sub-pages) with real VideoPreferences & ComicPreferences persistence and playback wiring',
+        'Settings splits cleanly into 6 Apple HIG Inset Grouped categories (incl. deep 扩展与内容安全 hosting sole 18+ switch) with real VideoPreferences & ComicPreferences persistence and playback wiring',
         (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -1130,7 +1130,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Open Settings on 1280x800 desktop -> 5 categories visible, old「阅读与播放」gone
+      // Open Settings on 1280x800 desktop -> 6 categories visible, old「阅读与播放」gone, zero 18+ exposure in top-level subtitles
       await tester.tap(find.text('设置'));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('settings_desktop_split')), findsOneWidget);
@@ -1139,7 +1139,26 @@ void main() {
       expect(find.byKey(const ValueKey('settings_cat_video')), findsOneWidget);
       expect(find.byKey(const ValueKey('settings_cat_comic')), findsOneWidget);
       expect(find.byKey(const ValueKey('settings_cat_rooms')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings_cat_safety')), findsOneWidget);
       expect(find.byKey(const ValueKey('settings_cat_about')), findsOneWidget);
+      // Appearance panel must NOT contain 18+ switch; top-level list must NOT expose 18+ text
+      expect(find.byKey(const ValueKey('settings_show_nsfw_switch')), findsNothing);
+      expect(find.textContaining('18+'), findsNothing);
+
+      // Deep「扩展与内容安全」category hosts the sole session-only 18+ switch
+      await tester.tap(find.byKey(const ValueKey('settings_cat_safety')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('settings_panel_safety')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings_show_nsfw_switch')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('settings_show_nsfw_switch')));
+      await tester.pumpAndSettle();
+      expect(
+        prefs.getKeys().where((k) => k.toLowerCase().contains('nsfw')),
+        isEmpty,
+        reason: 'Session-only 18+ switch must never persist to SharedPreferences',
+      );
+      await tester.tap(find.byKey(const ValueKey('settings_show_nsfw_switch')));
+      await tester.pumpAndSettle();
 
       // 1. 视频播放设置: change default speed to 1.5x, seek step to 15s, turn off autoHideHud
       await tester.tap(find.byKey(const ValueKey('settings_cat_video')));
@@ -1272,6 +1291,23 @@ void main() {
         find.byKey(const ValueKey('settings_mobile_categories')),
         findsOneWidget,
       );
+      expect(
+        find.byKey(const ValueKey('settings_cat_safety')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('18+'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('settings_cat_safety')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('settings_subpage_safety')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('settings_show_nsfw_switch')),
+        findsOneWidget,
+      );
+      await tester.pageBack();
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('settings_cat_video')));
       await tester.pumpAndSettle();
       expect(

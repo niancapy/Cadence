@@ -128,11 +128,11 @@ class ComicCoverArtwork extends StatelessWidget {
   }
 }
 
-/// Mihon-inspired clean 2:3 comic bookshelf card built on [MihonPosterCard]:
-/// - `12px` radius with pure tonal surface (zero heavy border)
-/// - Restrained top-left unread badge (`unreadCount > 0` only; hidden at 0)
+/// Apple Books-inspired clean 2:3 comic bookshelf card built on [MihonPosterCard]:
+/// - `12px` radius with subtle `0.5px` inner hairline on Light & OLED Dark
+/// - Restrained top-left Apple Blue unread badge (`unreadCount > 0` only; hidden at 0)
 /// - Optional subtle `漫画` type micro-badge in mixed "全部" view
-/// - Soft bottom gradient scrim for clean 2-line title, zero external clutter
+/// - Soft multi-stop bottom gradient scrim for clean 2-line title, zero external clutter
 /// - Desktop hover lift + quick-resume & co-read micro buttons
 class ComicCoverCard extends StatelessWidget {
   final ComicShelfEntry comic;

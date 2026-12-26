@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../core/comic/comic_models.dart';
 import '../../core/config/room_preferences.dart';
 import '../../core/player/video_preferences.dart';
+import '../../theme/apple_hig_widgets.dart';
 import '../../theme/cadence_theme.dart';
 import '../../theme/material_compat.dart';
 import '../comic/comic_ui_models.dart';
@@ -12,6 +13,7 @@ enum SettingsCategory {
   videoPlayback,
   comicReading,
   roomsConnection,
+  contentSafety,
   aboutData;
 
   String get title => switch (this) {
@@ -19,6 +21,7 @@ enum SettingsCategory {
         SettingsCategory.videoPlayback => '视频播放设置',
         SettingsCategory.comicReading => '漫画阅读设置',
         SettingsCategory.roomsConnection => '房间与连接',
+        SettingsCategory.contentSafety => '扩展与内容安全',
         SettingsCategory.aboutData => '关于与数据',
       };
 
@@ -27,6 +30,7 @@ enum SettingsCategory {
         SettingsCategory.videoPlayback => Icons.smart_display_outlined,
         SettingsCategory.comicReading => Icons.auto_stories_outlined,
         SettingsCategory.roomsConnection => Icons.hub_outlined,
+        SettingsCategory.contentSafety => Icons.shield_outlined,
         SettingsCategory.aboutData => Icons.info_outline_rounded,
       };
 
@@ -35,13 +39,25 @@ enum SettingsCategory {
         SettingsCategory.videoPlayback => 'video',
         SettingsCategory.comicReading => 'comic',
         SettingsCategory.roomsConnection => 'rooms',
+        SettingsCategory.contentSafety => 'safety',
         SettingsCategory.aboutData => 'about',
+      };
+
+  Color badgeColor(ColorScheme cs, CadenceTokens tokens) => switch (this) {
+        SettingsCategory.appearance => cs.primary,
+        SettingsCategory.videoPlayback => cs.secondary,
+        SettingsCategory.comicReading => tokens.semanticWarning,
+        SettingsCategory.roomsConnection => tokens.semanticSuccess,
+        SettingsCategory.contentSafety => cs.error,
+        SettingsCategory.aboutData => const Color(0xFF8E8E93),
       };
 }
 
-/// Mihon-grade 5-category split Settings hub:
-/// - Desktop (`>= 900dp`): left 248dp category list + right focused detail pane
-/// - Mobile (`< 900dp`): clean 5-item category list pushing dedicated sub-pages
+/// Apple HIG Inset Grouped Settings hub (6 focused categories):
+/// - Desktop (`>= 900dp`): macOS System Settings dual-pane split (`260dp`
+///   sidebar + focused Inset Grouped detail pane)
+/// - Mobile (`< 900dp`): iOS Settings Inset Grouped list pushing dedicated
+///   sub-pages with full 48dp Android nav bar clearance
 class SettingsHubPage extends StatefulWidget {
   final bool isDesktop;
   final bool isCompactLandscape;
@@ -112,9 +128,7 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
       case SettingsCategory.appearance:
         final themeLabel = widget.themeController?.label ??
             (theme.brightness == Brightness.dark ? '暗黑' : '明亮');
-        return widget.showNsfw
-            ? '$themeLabel · 网格${widget.gridDensity.label} · 显示 18+'
-            : '$themeLabel · 网格${widget.gridDensity.label}';
+        return '$themeLabel · 网格${widget.gridDensity.label}';
       case SettingsCategory.videoPlayback:
         final v = widget.videoPreferences.value;
         return '${v.defaultSpeed}x · 快进 ${v.seekStepSeconds}s · ${v.bufferProfile.label}缓冲';
@@ -129,6 +143,8 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
             ? '未配置服务器'
             : '服务已配置';
         return '$server · ${widget.effectiveNickname}';
+      case SettingsCategory.contentSafety:
+        return widget.showNsfw ? '会话级内容限制已放宽' : '已启用内容安全保护';
       case SettingsCategory.aboutData:
         return 'Cadence v0.3 · ${widget.savedRoomsCount} 个房间';
     }
@@ -177,42 +193,44 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
 
   Widget _buildDesktopSplit(BuildContext context) {
     final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
+    final tokens = context.cadence;
 
     return Row(
       key: const ValueKey('settings_desktop_split'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SizedBox(
-          width: 248,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 20, 12, 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(left: 10, bottom: 16),
-                  child: Text('设置', style: theme.textTheme.headlineSmall),
-                ),
-                for (final category in SettingsCategory.values) ...[
-                  _DesktopCategoryTile(
-                    key: ValueKey('settings_cat_${category.keyName}'),
-                    category: category,
-                    subtitle: _subtitleFor(category, theme),
-                    selected: _selected == category,
-                    onTap: () => setState(() => _selected = category),
+          width: 260,
+          child: ColoredBox(
+            color: tokens.surfacePanel,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(14, 20, 14, 24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 0, 10, 14),
+                    child: Text(
+                      '设置',
+                      style: CadenceTypography.title2(tokens),
+                    ),
                   ),
-                  const SizedBox(height: 6),
+                  for (final category in SettingsCategory.values) ...[
+                    _DesktopCategoryTile(
+                      key: ValueKey('settings_cat_${category.keyName}'),
+                      category: category,
+                      subtitle: _subtitleFor(category, theme),
+                      selected: _selected == category,
+                      onTap: () => setState(() => _selected = category),
+                    ),
+                    const SizedBox(height: 4),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),
-        VerticalDivider(
-          width: 1,
-          thickness: 1,
-          color: colorScheme.outlineVariant.withValues(alpha: 0.6),
-        ),
+        const AppleHairlineDivider(axis: Axis.vertical),
         Expanded(
           child: SingleChildScrollView(
             key: ValueKey('settings_panel_${_selected.keyName}'),
@@ -224,8 +242,11 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(_selected.title, style: theme.textTheme.titleLarge),
-                    const SizedBox(height: 18),
+                    Text(
+                      _selected.title,
+                      style: CadenceTypography.title2(tokens),
+                    ),
+                    const SizedBox(height: 20),
                     _buildCategoryPanel(context, _selected),
                   ],
                 ),
@@ -240,10 +261,24 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
   Widget _buildMobileCategoryList(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final tokens = context.cadence;
     final topPad = widget.isCompactLandscape ? 10.0 : 16.0;
     final bottomPad =
         (widget.isCompactLandscape ? 20.0 : 28.0) +
         cadenceExtraBottomClearance(context, includeKeyboard: false);
+
+    Widget buildCategoryRow(SettingsCategory cat) {
+      return AppleGroupedRow(
+        key: ValueKey('settings_cat_${cat.keyName}'),
+        icon: cat.icon,
+        iconBackground: cat.badgeColor(colorScheme, tokens),
+        iconColor: Colors.white,
+        title: cat.title,
+        subtitle: _subtitleFor(cat, theme),
+        showChevron: true,
+        onTap: () => unawaited(_openMobileCategoryPage(cat)),
+      );
+    }
 
     return SingleChildScrollView(
       key: const ValueKey('settings_mobile_categories'),
@@ -252,66 +287,51 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 680),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                children: [
-                  Text('设置', style: theme.textTheme.headlineSmall),
-                  const Spacer(),
-                  if (widget.mobileThemeToggle != null)
-                    widget.mobileThemeToggle!,
-                ],
-              ),
-              const SizedBox(height: 16),
-              Material(
-                color: colorScheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(18),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Row(
                   children: [
-                    for (var i = 0; i < SettingsCategory.values.length; i++) ...[
-                      if (i > 0)
-                        const Divider(height: 1, indent: 56, endIndent: 16),
-                      Builder(
-                        builder: (context) {
-                          final cat = SettingsCategory.values[i];
-                          return ListTile(
-                            key: ValueKey('settings_cat_${cat.keyName}'),
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 6,
-                            ),
-                            leading: Container(
-                              width: 38,
-                              height: 38,
-                              decoration: BoxDecoration(
-                                color: colorScheme.surfaceContainerHigh,
-                                borderRadius: BorderRadius.circular(11),
-                              ),
-                              child: Icon(
-                                cat.icon,
-                                size: 20,
-                                color: colorScheme.primary,
-                              ),
-                            ),
-                            title: Text(
-                              cat.title,
-                              style: theme.textTheme.titleSmall,
-                            ),
-                            subtitle: Text(
-                              _subtitleFor(cat, theme),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall,
-                            ),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            onTap: () => unawaited(_openMobileCategoryPage(cat)),
-                          );
-                        },
+                    Text(
+                      '设置',
+                      style: CadenceTypography.largeTitle(
+                        tokens,
+                        compact: widget.isCompactLandscape,
                       ),
-                    ],
+                    ),
+                    const Spacer(),
+                    if (widget.mobileThemeToggle != null)
+                      widget.mobileThemeToggle!,
                   ],
                 ),
+              ),
+              const SizedBox(height: 16),
+              AppleGroupedSection(
+                header: '偏好设置',
+                dividerIndent: 56,
+                children: [
+                  buildCategoryRow(SettingsCategory.appearance),
+                  buildCategoryRow(SettingsCategory.videoPlayback),
+                  buildCategoryRow(SettingsCategory.comicReading),
+                ],
+              ),
+              const SizedBox(height: 20),
+              AppleGroupedSection(
+                header: '房间与安全',
+                dividerIndent: 56,
+                children: [
+                  buildCategoryRow(SettingsCategory.roomsConnection),
+                  buildCategoryRow(SettingsCategory.contentSafety),
+                ],
+              ),
+              const SizedBox(height: 20),
+              AppleGroupedSection(
+                header: '应用',
+                dividerIndent: 56,
+                children: [
+                  buildCategoryRow(SettingsCategory.aboutData),
+                ],
               ),
             ],
           ),
@@ -326,125 +346,76 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
       SettingsCategory.videoPlayback => _buildVideoPlaybackPanel(context),
       SettingsCategory.comicReading => _buildComicReadingPanel(context),
       SettingsCategory.roomsConnection => _buildRoomsConnectionPanel(context),
+      SettingsCategory.contentSafety => _buildContentSafetyPanel(context),
       SettingsCategory.aboutData => _buildAboutDataPanel(context),
     };
   }
 
   Widget _buildAppearancePanel(BuildContext context) {
     final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
     final themeCtrl = widget.themeController;
     final selectedMode = themeCtrl?.themeMode ??
         (theme.brightness == Brightness.dark
             ? ThemeMode.dark
             : ThemeMode.light);
 
+    final themeControl = AppleSlidingSegmentedControl<ThemeMode>(
+      key: const ValueKey('settings_theme_mode_segmented'),
+      expand: true,
+      groupValue: selectedMode,
+      onValueChanged: (mode) {
+        if (themeCtrl != null) {
+          unawaited(themeCtrl.setThemeMode(mode));
+        }
+      },
+      children: const {
+        ThemeMode.system: Text('跟随系统'),
+        ThemeMode.light: Text('明亮'),
+        ThemeMode.dark: Text('暗黑'),
+      },
+    );
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _SettingsCard(
+        AppleGroupedSection(
+          header: '主题模式',
+          footer: '暗黑模式采用 OLED 纯黑画布与深灰层级，切换后全局实时生效。',
           children: [
             Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('主题模式', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: SegmentedButton<ThemeMode>(
-                      key: const ValueKey('settings_theme_mode_segmented'),
-                      segments: const [
-                        ButtonSegment<ThemeMode>(
-                          value: ThemeMode.system,
-                          icon: Icon(Icons.brightness_auto_outlined, size: 17),
-                          label: Text('跟随系统'),
-                        ),
-                        ButtonSegment<ThemeMode>(
-                          value: ThemeMode.light,
-                          icon: Icon(Icons.light_mode_outlined, size: 17),
-                          label: Text('明亮'),
-                        ),
-                        ButtonSegment<ThemeMode>(
-                          value: ThemeMode.dark,
-                          icon: Icon(Icons.dark_mode_outlined, size: 17),
-                          label: Text('暗黑'),
-                        ),
-                      ],
-                      selected: {selectedMode},
-                      onSelectionChanged: themeCtrl == null
-                          ? null
-                          : (selection) => unawaited(
-                                themeCtrl.setThemeMode(selection.first),
-                              ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1, indent: 16, endIndent: 16),
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('发现页网格密度', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 4),
-                  Text(
-                    '与发现页右上角显示选项实时双向同步',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: SegmentedButton<CadenceGridDensity>(
-                      key: const ValueKey('settings_grid_density_segmented'),
-                      showSelectedIcon: false,
-                      segments: [
-                        for (final d in CadenceGridDensity.values)
-                          ButtonSegment<CadenceGridDensity>(
-                            value: d,
-                            label: Text(d.label),
-                          ),
-                      ],
-                      selected: {widget.gridDensity},
-                      onSelectionChanged: (sel) =>
-                          widget.onGridDensityChanged(sel.first),
-                    ),
-                  ),
-                ],
-              ),
+              padding: const EdgeInsets.all(14),
+              child: themeCtrl == null
+                  ? IgnorePointer(
+                      child: Opacity(opacity: 0.5, child: themeControl),
+                    )
+                  : themeControl,
             ),
           ],
         ),
-        const SizedBox(height: 16),
-        _SettingsCard(
+        const SizedBox(height: 20),
+        AppleGroupedSection(
+          header: '发现页网格密度',
+          footer: '与发现页右上角显示选项实时双向同步。',
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
-              child: Text(
-                '内容与扩展',
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: colorScheme.primary,
+              padding: const EdgeInsets.all(14),
+              child: SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<CadenceGridDensity>(
+                  key: const ValueKey('settings_grid_density_segmented'),
+                  showSelectedIcon: false,
+                  segments: [
+                    for (final d in CadenceGridDensity.values)
+                      ButtonSegment<CadenceGridDensity>(
+                        value: d,
+                        label: Text(d.label),
+                      ),
+                  ],
+                  selected: {widget.gridDensity},
+                  onSelectionChanged: (sel) =>
+                      widget.onGridDensityChanged(sel.first),
                 ),
               ),
-            ),
-            SwitchListTile(
-              key: const ValueKey('settings_show_nsfw_switch'),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 4,
-              ),
-              secondary: const Icon(Icons.visibility_outlined),
-              title: const Text('显示 18+ 成人扩展（NSFW）'),
-              subtitle: const Text(
-                '仅本次会话生效，重启后自动恢复关闭；关闭后立即隐藏并停播 18+ 扩展',
-              ),
-              value: widget.showNsfw,
-              onChanged: widget.onShowNsfwChanged,
             ),
           ],
         ),
@@ -455,6 +426,7 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
   Widget _buildVideoPlaybackPanel(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final tokens = context.cadence;
     final prefs = widget.videoPreferences.value;
 
     void update(VideoPreferences next) {
@@ -464,7 +436,9 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _SettingsCard(
+        AppleGroupedSection(
+          header: '播放控制',
+          footer: '默认倍速仅在独看起播时自动应用，房内同步以房间权威倍速为准。',
           children: [
             Padding(
               padding: const EdgeInsets.all(16),
@@ -472,13 +446,6 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text('默认播放倍速', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 4),
-                  Text(
-                    '独看起播时自动应用，房内同步以房间权威倍速为准',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
                   const SizedBox(height: 12),
                   Wrap(
                     key: const ValueKey('settings_video_speed_group'),
@@ -503,7 +470,6 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
                 ],
               ),
             ),
-            const Divider(height: 1, indent: 16, endIndent: 16),
             Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
@@ -511,122 +477,100 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
                 children: [
                   Text('快进 / 快退步长', style: theme.textTheme.titleSmall),
                   const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: SegmentedButton<int>(
-                      key: const ValueKey('settings_video_seek_step_segmented'),
-                      showSelectedIcon: false,
-                      segments: [
-                        for (final sec in VideoPreferences.supportedSeekSteps)
-                          ButtonSegment<int>(
-                            value: sec,
-                            label: Text(
-                              '${sec}s',
-                              key: ValueKey('settings_video_seek_$sec'),
-                            ),
-                          ),
-                      ],
-                      selected: {prefs.seekStepSeconds},
-                      onSelectionChanged: (sel) =>
-                          update(prefs.copyWith(seekStepSeconds: sel.first)),
-                    ),
+                  AppleSlidingSegmentedControl<int>(
+                    key: const ValueKey('settings_video_seek_step_segmented'),
+                    expand: true,
+                    groupValue: prefs.seekStepSeconds,
+                    onValueChanged: (sec) =>
+                        update(prefs.copyWith(seekStepSeconds: sec)),
+                    children: {
+                      for (final sec in VideoPreferences.supportedSeekSteps)
+                        sec: Text(
+                          '${sec}s',
+                          key: ValueKey('settings_video_seek_$sec'),
+                        ),
+                    },
                   ),
                 ],
               ),
             ),
-            const Divider(height: 1, indent: 16, endIndent: 16),
-            SwitchListTile(
+          ],
+        ),
+        const SizedBox(height: 20),
+        AppleGroupedSection(
+          header: '播放行为',
+          dividerIndent: 56,
+          children: [
+            _AppleSwitchRow(
               key: const ValueKey('settings_video_autoplay_next_switch'),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 2,
-              ),
-              secondary: const Icon(Icons.skip_next_rounded),
-              title: const Text('自动连播下一集'),
-              subtitle: const Text('当前剧集播放完毕后自动切换至下一集'),
+              icon: Icons.skip_next_rounded,
+              iconBackground: colorScheme.primary,
+              title: '自动连播下一集',
+              subtitle: '当前剧集播放完毕后自动切换至下一集',
               value: prefs.autoPlayNextEpisode,
               onChanged: (v) =>
                   update(prefs.copyWith(autoPlayNextEpisode: v)),
             ),
-            const Divider(height: 1, indent: 16, endIndent: 16),
-            SwitchListTile(
+            _AppleSwitchRow(
               key: const ValueKey('settings_video_remember_progress_switch'),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 2,
-              ),
-              secondary: const Icon(Icons.history_rounded),
-              title: const Text('独看自动续播上次进度'),
-              subtitle: const Text('关闭后独看影片每次从头开始播放'),
+              icon: Icons.history_rounded,
+              iconBackground: colorScheme.secondary,
+              title: '独看自动续播上次进度',
+              subtitle: '关闭后独看影片每次从头开始播放',
               value: prefs.rememberSoloProgress,
               onChanged: (v) =>
                   update(prefs.copyWith(rememberSoloProgress: v)),
             ),
-            const Divider(height: 1, indent: 16, endIndent: 16),
-            SwitchListTile(
+            _AppleSwitchRow(
               key: const ValueKey('settings_video_autohide_hud_switch'),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 2,
-              ),
-              secondary: const Icon(Icons.visibility_off_outlined),
-              title: const Text('播放中自动隐藏控制栏'),
-              subtitle: const Text('开启后 3 秒无操作自动淡出视频浮层'),
+              icon: Icons.visibility_off_outlined,
+              iconBackground: const Color(0xFF8E8E93),
+              title: '播放中自动隐藏控制栏',
+              subtitle: '开启后 3 秒无操作自动淡出视频浮层',
               value: prefs.autoHideHud,
               onChanged: (v) => update(prefs.copyWith(autoHideHud: v)),
             ),
-            const Divider(height: 1, indent: 16, endIndent: 16),
+          ],
+        ),
+        const SizedBox(height: 20),
+        AppleGroupedSection(
+          header: '缓冲与预加载',
+          footer: '按内存预算调节前向预读（省流 / 均衡默认 / 流畅大缓存），切换即时生效。',
+          children: [
             Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text('视频缓冲策略', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 4),
-                  Text(
-                    '按内存预算调节前向预读（省流 / 均衡默认 / 流畅大缓存），切换即时生效',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
                   const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: SegmentedButton<VideoBufferProfile>(
-                      key: const ValueKey(
-                        'settings_video_buffer_profile_segmented',
-                      ),
-                      showSelectedIcon: false,
-                      segments: [
-                        for (final profile in VideoBufferProfile.values)
-                          ButtonSegment<VideoBufferProfile>(
-                            value: profile,
-                            label: Text(
-                              profile.label,
-                              key: ValueKey(
-                                'settings_video_buffer_${profile.name}',
-                              ),
-                            ),
-                          ),
-                      ],
-                      selected: {prefs.bufferProfile},
-                      onSelectionChanged: (sel) =>
-                          update(prefs.copyWith(bufferProfile: sel.first)),
+                  AppleSlidingSegmentedControl<VideoBufferProfile>(
+                    key: const ValueKey(
+                      'settings_video_buffer_profile_segmented',
                     ),
+                    expand: true,
+                    groupValue: prefs.bufferProfile,
+                    onValueChanged: (profile) =>
+                        update(prefs.copyWith(bufferProfile: profile)),
+                    children: {
+                      for (final profile in VideoBufferProfile.values)
+                        profile: Text(
+                          profile.label,
+                          key: ValueKey(
+                            'settings_video_buffer_${profile.name}',
+                          ),
+                        ),
+                    },
                   ),
                 ],
               ),
             ),
-            const Divider(height: 1, indent: 16, endIndent: 16),
-            SwitchListTile(
+            _AppleSwitchRow(
               key: const ValueKey('settings_video_preload_next_switch'),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 2,
-              ),
-              secondary: const Icon(Icons.bolt_rounded),
-              title: const Text('自动预解析下一集'),
-              subtitle: const Text('临近尾声时静默预解同线路下一集流地址，切集更快'),
+              icon: Icons.bolt_rounded,
+              iconBackground: tokens.semanticWarning,
+              title: '自动预解析下一集',
+              subtitle: '临近尾声时静默预解同线路下一集流地址，切集更快',
               value: prefs.preloadNextEpisode,
               onChanged: (v) =>
                   update(prefs.copyWith(preloadNextEpisode: v)),
@@ -650,6 +594,7 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
   Widget _buildComicReadingPanel(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final tokens = context.cadence;
     final prefs = widget.comicPreferences;
     final readingMode = _readingModeFromLayout(prefs.layout);
     final direction = prefs.layout == ComicLayout.rightToLeft
@@ -679,7 +624,9 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _SettingsCard(
+        AppleGroupedSection(
+          header: '阅读布局与纸色',
+          footer: '与漫画阅读器内抽屉设置实时双向同步。',
           children: [
             Padding(
               padding: const EdgeInsets.all(16),
@@ -687,13 +634,6 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text('默认阅读模式', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 4),
-                  Text(
-                    '与漫画阅读器内抽屉设置实时双向同步',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
                   const SizedBox(height: 12),
                   SizedBox(
                     width: double.infinity,
@@ -721,8 +661,7 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
                 ],
               ),
             ),
-            if (readingMode != ComicReadingMode.webtoon) ...[
-              const Divider(height: 1, indent: 16, endIndent: 16),
+            if (readingMode != ComicReadingMode.webtoon)
               Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
@@ -730,32 +669,21 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
                   children: [
                     Text('单页翻页方向', style: theme.textTheme.titleSmall),
                     const SizedBox(height: 10),
-                    SizedBox(
-                      width: double.infinity,
-                      child: SegmentedButton<ComicReadingDirection>(
-                        key: const ValueKey(
-                          'settings_comic_direction_segmented',
-                        ),
-                        showSelectedIcon: false,
-                        segments: const [
-                          ButtonSegment(
-                            value: ComicReadingDirection.ltr,
-                            label: Text('从左到右'),
-                          ),
-                          ButtonSegment(
-                            value: ComicReadingDirection.rtl,
-                            label: Text('从右到左'),
-                          ),
-                        ],
-                        selected: {direction},
-                        onSelectionChanged: (sel) => setDirection(sel.first),
+                    AppleSlidingSegmentedControl<ComicReadingDirection>(
+                      key: const ValueKey(
+                        'settings_comic_direction_segmented',
                       ),
+                      expand: true,
+                      groupValue: direction,
+                      onValueChanged: setDirection,
+                      children: const {
+                        ComicReadingDirection.ltr: Text('从左到右'),
+                        ComicReadingDirection.rtl: Text('从右到左'),
+                      },
                     ),
                   ],
                 ),
               ),
-            ],
-            const Divider(height: 1, indent: 16, endIndent: 16),
             Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
@@ -782,7 +710,6 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
                 ],
               ),
             ),
-            const Divider(height: 1, indent: 16, endIndent: 16),
             Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
@@ -806,7 +733,10 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
                             decoration: BoxDecoration(
                               color: paper.resolveBackgroundColor(colorScheme),
                               shape: BoxShape.circle,
-                              border: Border.all(color: colorScheme.outline),
+                              border: Border.all(
+                                color: colorScheme.outline,
+                                width: CadenceTokens.hairlineWidth,
+                              ),
                             ),
                           ),
                           onSelected: (_) => widget.onComicPreferencesChanged(
@@ -818,89 +748,76 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
                 ],
               ),
             ),
-            const Divider(height: 1, indent: 16, endIndent: 16),
-            SwitchListTile(
+          ],
+        ),
+        const SizedBox(height: 20),
+        AppleGroupedSection(
+          header: '阅读体验',
+          dividerIndent: 56,
+          children: [
+            _AppleSwitchRow(
               key: const ValueKey('settings_comic_single_cover_switch'),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 2,
-              ),
-              secondary: const Icon(Icons.menu_book_outlined),
-              title: const Text('双页封面单页偏移'),
-              subtitle: const Text('首页单独展示，避免跨页分镜错位'),
+              icon: Icons.menu_book_outlined,
+              iconBackground: colorScheme.primary,
+              title: '双页封面单页偏移',
+              subtitle: '首页单独展示，避免跨页分镜错位',
               value: prefs.singleCover,
               onChanged: (v) => widget.onComicPreferencesChanged(
                 prefs.copyWith(singleCover: v),
               ),
             ),
-            const Divider(height: 1, indent: 16, endIndent: 16),
-            SwitchListTile(
+            _AppleSwitchRow(
               key: const ValueKey('settings_corner_badge_switch'),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 2,
-              ),
-              secondary: const Icon(Icons.pin_outlined),
-              title: const Text('显示角落页码微标'),
-              subtitle: const Text('收起 HUD 时在角落保留轻淡页码'),
+              icon: Icons.pin_outlined,
+              iconBackground: const Color(0xFF8E8E93),
+              title: '显示角落页码微标',
+              subtitle: '收起 HUD 时在角落保留轻淡页码',
               value: prefs.showCornerPageBadge,
               onChanged: (v) => widget.onComicPreferencesChanged(
                 prefs.copyWith(showCornerPageBadge: v),
               ),
             ),
-            const Divider(height: 1, indent: 16, endIndent: 16),
+          ],
+        ),
+        const SizedBox(height: 20),
+        AppleGroupedSection(
+          header: '预加载与预取',
+          footer: '翻页时提前在后台下载后续页图，与阅读器内设置双向实时同步。',
+          children: [
             Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text('向后预加载页数', style: theme.textTheme.titleSmall),
-                  const SizedBox(height: 4),
-                  Text(
-                    '翻页时提前在后台下载后续页图，与阅读器内设置双向实时同步',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
-                  ),
                   const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: SegmentedButton<int>(
-                      key: const ValueKey(
-                        'settings_comic_preload_ahead_segmented',
-                      ),
-                      showSelectedIcon: false,
-                      segments: [
-                        for (final count
-                            in ComicPreferences.supportedPreloadAheadPages)
-                          ButtonSegment<int>(
-                            value: count,
-                            label: Text(
-                              '$count 页',
-                              key: ValueKey('settings_comic_preload_$count'),
-                            ),
-                          ),
-                      ],
-                      selected: {prefs.preloadAheadPages},
-                      onSelectionChanged: (sel) =>
-                          widget.onComicPreferencesChanged(
-                        prefs.copyWith(preloadAheadPages: sel.first),
-                      ),
+                  AppleSlidingSegmentedControl<int>(
+                    key: const ValueKey(
+                      'settings_comic_preload_ahead_segmented',
                     ),
+                    expand: true,
+                    groupValue: prefs.preloadAheadPages,
+                    onValueChanged: (count) => widget.onComicPreferencesChanged(
+                      prefs.copyWith(preloadAheadPages: count),
+                    ),
+                    children: {
+                      for (final count
+                          in ComicPreferences.supportedPreloadAheadPages)
+                        count: Text(
+                          '$count 页',
+                          key: ValueKey('settings_comic_preload_$count'),
+                        ),
+                    },
                   ),
                 ],
               ),
             ),
-            const Divider(height: 1, indent: 16, endIndent: 16),
-            SwitchListTile(
+            _AppleSwitchRow(
               key: const ValueKey('settings_comic_prefetch_next_switch'),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 2,
-              ),
-              secondary: const Icon(Icons.fast_forward_rounded),
-              title: const Text('自动预取下一话'),
-              subtitle: const Text('读至当前话末页附近时后台预热下一话前几页'),
+              icon: Icons.fast_forward_rounded,
+              iconBackground: tokens.semanticWarning,
+              title: '自动预取下一话',
+              subtitle: '读至当前话末页附近时后台预热下一话前几页',
               value: prefs.prefetchNextChapter,
               onChanged: (v) => widget.onComicPreferencesChanged(
                 prefs.copyWith(prefetchNextChapter: v),
@@ -923,163 +840,175 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
   }
 
   Widget _buildRoomsConnectionPanel(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final tokens = context.cadence;
     final roomPrefs = widget.roomPreferences.value;
 
-    return _SettingsCard(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        ListTile(
-          key: const ValueKey('settings_server_url_tile'),
-          onTap: widget.onOpenSyncConnectionDialog,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 6,
-          ),
-          leading: const Icon(Icons.dns_outlined),
-          title: const Text('中转服务器地址'),
-          subtitle: Text(
-            widget.effectiveServerUrl.trim().isEmpty
-                ? '未配置（支持 HTTP/HTTPS 与 /cadence 子路径）'
-                : widget.effectiveServerUrl,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          trailing: const Icon(Icons.chevron_right_rounded),
-        ),
-        const Divider(height: 1, indent: 16, endIndent: 16),
-        ListTile(
-          key: const ValueKey('settings_nickname_tile'),
-          onTap: widget.onOpenSyncConnectionDialog,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 6,
-          ),
-          leading: const Icon(Icons.person_outline_rounded),
-          title: const Text('默认昵称'),
-          subtitle: Text(widget.effectiveNickname),
-          trailing: const Icon(Icons.chevron_right_rounded),
-        ),
-        const Divider(height: 1, indent: 16, endIndent: 16),
-        SwitchListTile(
-          key: const ValueKey('settings_duo_effects_switch'),
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 4,
-          ),
-          secondary: const Icon(Icons.favorite_border_rounded),
-          title: const Text('情侣房亲密互动动效'),
-          subtitle: const Text('开启后展示柔光飘浮反应与动效；关闭后仅保留极简文字提示'),
-          value: roomPrefs.duoIntimateEffectsEnabled,
-          onChanged: (v) => unawaited(
-            widget.roomPreferences.update(
-              roomPrefs.copyWith(duoIntimateEffectsEnabled: v),
+        AppleGroupedSection(
+          header: '同步连接',
+          dividerIndent: 56,
+          children: [
+            AppleGroupedRow(
+              key: const ValueKey('settings_server_url_tile'),
+              icon: Icons.dns_outlined,
+              iconBackground: tokens.semanticSuccess,
+              title: '中转服务器地址',
+              subtitle: widget.effectiveServerUrl.trim().isEmpty
+                  ? '未配置（支持 HTTP/HTTPS 与 /cadence 子路径）'
+                  : widget.effectiveServerUrl,
+              showChevron: true,
+              onTap: widget.onOpenSyncConnectionDialog,
             ),
-          ),
+            AppleGroupedRow(
+              key: const ValueKey('settings_nickname_tile'),
+              icon: Icons.person_outline_rounded,
+              iconBackground: colorScheme.primary,
+              title: '默认昵称',
+              trailingText: widget.effectiveNickname,
+              showChevron: true,
+              onTap: widget.onOpenSyncConnectionDialog,
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
+        AppleGroupedSection(
+          header: '情侣房互动',
+          dividerIndent: 56,
+          children: [
+            _AppleSwitchRow(
+              key: const ValueKey('settings_duo_effects_switch'),
+              icon: Icons.favorite_rounded,
+              iconBackground: colorScheme.tertiary,
+              title: '情侣房亲密互动动效',
+              subtitle: '开启后展示柔光飘浮反应与动效；关闭后仅保留极简文字提示',
+              value: roomPrefs.duoIntimateEffectsEnabled,
+              onChanged: (v) => unawaited(
+                widget.roomPreferences.update(
+                  roomPrefs.copyWith(duoIntimateEffectsEnabled: v),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildContentSafetyPanel(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final tokens = context.cadence;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        AppleGroupedSection(
+          header: '成人扩展访问控制',
+          footer:
+              '默认隐藏 18+ 成人扩展。开启后仅本次会话有效，重启应用自动恢复关闭；关闭瞬间将立即隐藏所有 18+ 扩展、中止在途请求并停止正在播放的 18+ 内容。',
+          dividerIndent: 56,
+          children: [
+            _AppleSwitchRow(
+              key: const ValueKey('settings_show_nsfw_switch'),
+              icon: Icons.shield_outlined,
+              iconBackground: colorScheme.error,
+              title: '显示 18+ 成人扩展（NSFW）',
+              subtitle: '仅本次会话生效，绝不持久化保存',
+              value: widget.showNsfw,
+              onChanged: widget.onShowNsfwChanged,
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
+        AppleGroupedSection(
+          header: '安全保护说明',
+          dividerIndent: 56,
+          children: [
+            AppleGroupedRow(
+              icon: Icons.lock_outline_rounded,
+              iconBackground: colorScheme.primary,
+              title: '冷启动默认关闭',
+              subtitle: '应用每次重启均自动恢复隐藏状态，不写入本地配置',
+            ),
+            AppleGroupedRow(
+              icon: Icons.bolt_rounded,
+              iconBackground: tokens.semanticWarning,
+              title: '关闭即全链路撤权',
+              subtitle: '立即隐藏扩展与收藏命中、中止在途请求并停播当前内容',
+            ),
+            AppleGroupedRow(
+              icon: Icons.verified_user_outlined,
+              iconBackground: tokens.semanticSuccess,
+              title: 'HTTPS 扩展仓库校验',
+              subtitle: '所有扩展均通过 HTTPS 仓库按需安装并核验 SHA-256 签名',
+            ),
+          ],
         ),
       ],
     );
   }
 
   Widget _buildAboutDataPanel(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final tokens = context.cadence;
+    final colorScheme = Theme.of(context).colorScheme;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _SettingsCard(
+        AppleGroupedSection(
+          header: '应用信息',
+          dividerIndent: 56,
           children: [
-            ListTile(
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 6,
-              ),
-              leading: Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: colorScheme.primary,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Icon(
-                  Icons.play_arrow_rounded,
-                  color: colorScheme.onPrimary,
-                  size: 20,
-                ),
-              ),
-              title: const Text('Cadence'),
-              subtitle: const Text('跨端同步影音与漫画播放器'),
-              trailing: Text(
-                'v0.3',
-                style: CadenceTypography.tabular(
-                  theme.textTheme.labelMedium ?? const TextStyle(),
-                ),
-              ),
+            AppleGroupedRow(
+              icon: Icons.play_arrow_rounded,
+              iconBackground: colorScheme.primary,
+              title: 'Cadence',
+              subtitle: '跨端同步影音与漫画播放器',
+              trailingText: 'v0.3',
             ),
-            const Divider(height: 1, indent: 16, endIndent: 16),
-            ListTile(
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 2,
-              ),
-              title: const Text('设备标识'),
-              trailing: Text(
-                widget.deviceId,
-                style: CadenceTypography.tabular(
-                  theme.textTheme.bodySmall ??
-                      CadenceTypography.labelCaption(tokens),
-                ),
-              ),
+            AppleGroupedRow(
+              icon: Icons.perm_device_info_rounded,
+              iconBackground: const Color(0xFF8E8E93),
+              title: '设备标识',
+              trailingText: widget.deviceId,
             ),
           ],
         ),
-        const SizedBox(height: 16),
-        _SettingsCard(
+        const SizedBox(height: 20),
+        AppleGroupedSection(
+          header: '本地数据',
+          dividerIndent: 56,
           children: [
-            ListTile(
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 4,
-              ),
-              leading: const Icon(Icons.storage_outlined),
-              title: const Text('本地记录概览'),
-              subtitle: Text(
-                '独看记录 ${widget.soloHistoryCount} 条 · 漫画书架 ${widget.comicShelfCount} 部 · 已存房间 ${widget.savedRoomsCount} 个',
-                style: CadenceTypography.tabular(
-                  theme.textTheme.bodySmall ?? const TextStyle(),
-                ),
-              ),
+            AppleGroupedRow(
+              icon: Icons.storage_outlined,
+              iconBackground: colorScheme.secondary,
+              title: '本地记录概览',
+              subtitle:
+                  '独看记录 ${widget.soloHistoryCount} 条 · 漫画书架 ${widget.comicShelfCount} 部 · 已存房间 ${widget.savedRoomsCount} 个',
             ),
-            if (widget.onClearSavedRooms != null) ...[
-              const Divider(height: 1, indent: 16, endIndent: 16),
-              ListTile(
+            if (widget.onClearSavedRooms != null)
+              AppleGroupedRow(
                 key: const ValueKey('settings_clear_rooms_btn'),
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 4,
-                ),
-                leading: Icon(
-                  Icons.delete_outline_rounded,
-                  color: colorScheme.error,
-                ),
-                title: Text(
-                  '清空本机已保存房间列表',
-                  style: TextStyle(color: colorScheme.error),
-                ),
-                subtitle: const Text('仅移除本机凭证与缓存记录，不影响服务端状态'),
+                icon: Icons.delete_outline_rounded,
+                iconBackground: colorScheme.error,
+                title: '清空本机已保存房间列表',
+                titleColor: colorScheme.error,
+                subtitle: '仅移除本机凭证与缓存记录，不影响服务端状态',
                 onTap: () => unawaited(_confirmClearRooms(context)),
               ),
-            ],
           ],
         ),
-        const SizedBox(height: 16),
-        _SettingsCard(
-          children: const [
-            ListTile(
-              contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              leading: Icon(Icons.code_rounded),
-              title: Text('开源致谢'),
-              subtitle: Text('基于 Flutter Material 3、media_kit、QuickJS 与 Go 构建'),
+        const SizedBox(height: 20),
+        const AppleGroupedSection(
+          header: '开源致谢',
+          dividerIndent: 56,
+          children: [
+            AppleGroupedRow(
+              icon: Icons.code_rounded,
+              iconBackground: Color(0xFF8E8E93),
+              title: '开源技术栈',
+              subtitle: '基于 Flutter、media_kit、QuickJS 与 Go 构建',
             ),
           ],
         ),
@@ -1100,6 +1029,10 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
           ),
           FilledButton(
             key: const ValueKey('settings_clear_rooms_confirm_btn'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(dialogCtx).colorScheme.error,
+              foregroundColor: Theme.of(dialogCtx).colorScheme.onError,
+            ),
             onPressed: () => Navigator.of(dialogCtx).pop(true),
             child: const Text('确认清空'),
           ),
@@ -1117,6 +1050,41 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
         ComicFit.contain => '完整',
         ComicFit.original => '原图',
       };
+}
+
+class _AppleSwitchRow extends StatelessWidget {
+  final IconData icon;
+  final Color iconBackground;
+  final String title;
+  final String? subtitle;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  const _AppleSwitchRow({
+    super.key,
+    required this.icon,
+    required this.iconBackground,
+    required this.title,
+    this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return AppleGroupedRow(
+      icon: icon,
+      iconBackground: iconBackground,
+      iconColor: Colors.white,
+      title: title,
+      subtitle: subtitle,
+      onTap: onChanged == null ? null : () => onChanged!(!value),
+      trailing: CupertinoSwitch(
+        value: value,
+        onChanged: onChanged,
+      ),
+    );
+  }
 }
 
 class _DesktopCategoryTile extends StatelessWidget {
@@ -1137,24 +1105,39 @@ class _DesktopCategoryTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final tokens = context.cadence;
+    final isDark = theme.brightness == Brightness.dark;
+    final bgColor = selected
+        ? (isDark
+            ? colorScheme.primary.withValues(alpha: 0.20)
+            : colorScheme.primaryContainer.withValues(alpha: 0.78))
+        : Colors.transparent;
+
     return Material(
-      color: selected ? colorScheme.primaryContainer : Colors.transparent,
-      borderRadius: BorderRadius.circular(14),
+      color: bgColor,
+      borderRadius: BorderRadius.circular(10),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
           child: Row(
             children: [
-              Icon(
-                category.icon,
-                size: 20,
-                color: selected
-                    ? colorScheme.onPrimaryContainer
-                    : colorScheme.onSurfaceVariant,
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: category.badgeColor(colorScheme, tokens),
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  category.icon,
+                  size: 16,
+                  color: Colors.white,
+                ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 11),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1164,8 +1147,11 @@ class _DesktopCategoryTile extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelLarge?.copyWith(
+                        fontSize: 14,
+                        fontWeight:
+                            selected ? FontWeight.w600 : FontWeight.w500,
                         color: selected
-                            ? colorScheme.onPrimaryContainer
+                            ? colorScheme.primary
                             : colorScheme.onSurface,
                       ),
                     ),
@@ -1175,10 +1161,9 @@ class _DesktopCategoryTile extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.labelSmall?.copyWith(
+                        fontSize: 11.5,
                         color: selected
-                            ? colorScheme.onPrimaryContainer.withValues(
-                                alpha: 0.78,
-                              )
+                            ? colorScheme.primary.withValues(alpha: 0.80)
                             : colorScheme.onSurfaceVariant,
                       ),
                     ),
@@ -1188,25 +1173,6 @@ class _DesktopCategoryTile extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _SettingsCard extends StatelessWidget {
-  final List<Widget> children;
-
-  const _SettingsCard({required this.children});
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Theme.of(context).colorScheme.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(16),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: children,
       ),
     );
   }
@@ -1231,7 +1197,13 @@ class _MobileSettingsSubPage extends StatelessWidget {
           return const SizedBox.shrink();
         }
         return Scaffold(
-          appBar: AppBar(title: Text(category.title)),
+          appBar: AppBar(
+            title: Text(category.title),
+            bottom: const PreferredSize(
+              preferredSize: Size.fromHeight(CadenceTokens.hairlineWidth),
+              child: AppleHairlineDivider(),
+            ),
+          ),
           body: AnimatedBuilder(
             animation: refreshListenable,
             builder: (context, _) {
@@ -1243,7 +1215,7 @@ class _MobileSettingsSubPage extends StatelessWidget {
                 top: false,
                 child: SingleChildScrollView(
                   key: ValueKey('settings_subpage_${category.keyName}'),
-                  padding: EdgeInsets.fromLTRB(16, 12, 16, 28 + extraBottom),
+                  padding: EdgeInsets.fromLTRB(16, 16, 16, 28 + extraBottom),
                   child: bodyBuilder(context),
                 ),
               );

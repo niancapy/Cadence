@@ -100,7 +100,7 @@ void main() {
   });
 
   testWidgets(
-      'SettingsHubPage preserves strictly 5 categories, hot-applies video buffer profile & comic preload settings, and persists across cold restart',
+      'SettingsHubPage provides 6 Apple HIG categories (incl. deep 扩展与内容安全), hot-applies video buffer profile & comic preload settings, and persists across cold restart',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -153,15 +153,17 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Navigate to Settings -> verify strictly 5 categories.
+    // Navigate to Settings -> verify 6 Apple HIG categories (incl. contentSafety).
     await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
-    expect(SettingsCategory.values, hasLength(5));
+    expect(SettingsCategory.values, hasLength(6));
     expect(find.byKey(const ValueKey('settings_cat_appearance')), findsOneWidget);
     expect(find.byKey(const ValueKey('settings_cat_video')), findsOneWidget);
     expect(find.byKey(const ValueKey('settings_cat_comic')), findsOneWidget);
     expect(find.byKey(const ValueKey('settings_cat_rooms')), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings_cat_safety')), findsOneWidget);
     expect(find.byKey(const ValueKey('settings_cat_about')), findsOneWidget);
+    expect(find.textContaining('18+'), findsNothing);
 
     // Video playback category: select high (流畅) buffer profile & turn off preloadNextEpisode.
     await tester.tap(find.byKey(const ValueKey('settings_cat_video')));
@@ -255,7 +257,7 @@ void main() {
   });
 
   testWidgets(
-      'SettingsHubPage video & comic buffering settings render cleanly across 4 viewports (incl. 48dp Android nav) and 0x0/10x10 warm-up recovery',
+      'SettingsHubPage video, comic buffering & content safety settings render cleanly across 4 viewports (incl. 48dp Android nav), Light/OLED Dark themes, and 0x0/10x10 warm-up recovery',
       (tester) async {
     const sizes = [
       Size(390, 844),
@@ -267,13 +269,17 @@ void main() {
     final videoPrefs = VideoPreferencesController();
     final roomPrefs = RoomPreferencesController();
     var comicPrefs = const ComicPreferences();
+    var showNsfw = false;
 
-    Widget buildSettingsApp(Size size) {
+    Widget buildSettingsApp(Size size, {Brightness brightness = Brightness.light}) {
       final isDesktop = size.width >= 900;
       final isCompactLandscape =
           !isDesktop && size.width >= 600 && size.height < 500;
       return MaterialApp(
-        theme: buildCadenceLightTheme(SessionMode.solo),
+        key: ValueKey('settings_vp_${brightness}_$size'),
+        theme: brightness == Brightness.dark
+            ? buildCadenceDarkTheme(SessionMode.solo)
+            : buildCadenceLightTheme(SessionMode.solo),
         home: Scaffold(
           body: StatefulBuilder(
             builder: (context, setState) => SettingsHubPage(
@@ -292,6 +298,8 @@ void main() {
               effectiveServerUrl: 'https://relay.example.com',
               effectiveNickname: '念念',
               onOpenSyncConnectionDialog: () {},
+              showNsfw: showNsfw,
+              onShowNsfwChanged: (v) => setState(() => showNsfw = v),
             ),
           ),
         ),
@@ -307,48 +315,82 @@ void main() {
       expect(tester.takeException(), isNull, reason: 'tiny=$tiny');
     }
 
-    for (final size in sizes) {
-      tester.view.physicalSize = size;
-      tester.view.devicePixelRatio = 1.0;
-      if (size.width == 390 && size.height == 844) {
-        tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 48);
-        tester.view.padding = const FakeViewPadding(top: 24, bottom: 0);
-      } else {
-        tester.view.resetViewPadding();
-        tester.view.resetPadding();
-      }
-      await tester.pumpWidget(buildSettingsApp(size));
-      await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull, reason: 'root size=$size');
-
-      // Open video settings panel/subpage and check buffering controls.
-      await tester.tap(find.byKey(const ValueKey('settings_cat_video')));
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('settings_video_buffer_profile_segmented')),
-        findsOneWidget,
-        reason: 'video size=$size',
-      );
-      expect(tester.takeException(), isNull, reason: 'video size=$size');
-
-      if (size.width < 900) {
-        await tester.pageBack();
+    for (final brightness in Brightness.values) {
+      for (final size in sizes) {
+        showNsfw = false;
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        if (size.width == 390 && size.height == 844) {
+          tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 48);
+          tester.view.padding = const FakeViewPadding(top: 24, bottom: 0);
+        } else {
+          tester.view.resetViewPadding();
+          tester.view.resetPadding();
+        }
+        await tester.pumpWidget(buildSettingsApp(size, brightness: brightness));
         await tester.pumpAndSettle();
-      }
+        expect(tester.takeException(), isNull,
+            reason: 'root $brightness @ $size');
+        expect(find.textContaining('18+'), findsNothing,
+            reason: 'no 18+ text on root $brightness @ $size');
 
-      // Open comic settings panel/subpage and check preload controls.
-      await tester.tap(find.byKey(const ValueKey('settings_cat_comic')));
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('settings_comic_preload_ahead_segmented')),
-        findsOneWidget,
-        reason: 'comic size=$size',
-      );
-      expect(tester.takeException(), isNull, reason: 'comic size=$size');
-
-      if (size.width < 900) {
-        await tester.pageBack();
+        // Open video settings panel/subpage and check buffering controls.
+        await tester.tap(find.byKey(const ValueKey('settings_cat_video')));
         await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('settings_video_buffer_profile_segmented')),
+          findsOneWidget,
+          reason: 'video $brightness @ $size',
+        );
+        expect(tester.takeException(), isNull,
+            reason: 'video $brightness @ $size');
+
+        if (size.width < 900) {
+          await tester.pageBack();
+          await tester.pumpAndSettle();
+        }
+
+        // Open comic settings panel/subpage and check preload controls.
+        await tester.tap(find.byKey(const ValueKey('settings_cat_comic')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('settings_comic_preload_ahead_segmented')),
+          findsOneWidget,
+          reason: 'comic $brightness @ $size',
+        );
+        expect(tester.takeException(), isNull,
+            reason: 'comic $brightness @ $size');
+
+        if (size.width < 900) {
+          await tester.pageBack();
+          await tester.pumpAndSettle();
+        }
+
+        // Open deep 扩展与内容安全 category, toggle 18+ switch on & off, verify zero root 18+ text.
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('settings_cat_safety')),
+        );
+        await tester.tap(find.byKey(const ValueKey('settings_cat_safety')));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('settings_show_nsfw_switch')),
+          findsOneWidget,
+          reason: 'safety $brightness @ $size',
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('settings_show_nsfw_switch')),
+        );
+        await tester.pumpAndSettle();
+        expect(showNsfw, isTrue);
+        if (size.width < 900) {
+          await tester.pageBack();
+          await tester.pumpAndSettle();
+          // Even when showNsfw == true, top-level mobile Settings list never exposes "18+".
+          expect(find.textContaining('18+'), findsNothing,
+              reason: 'root ON $brightness @ $size');
+        }
+        expect(tester.takeException(), isNull,
+            reason: 'safety $brightness @ $size');
       }
     }
 
