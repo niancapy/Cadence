@@ -12,6 +12,11 @@
 
 ## 活跃条目
 
+### 串行队列空闲时清除队尾 Future，避免跨 Zone 等待
+- **证据**：[GuoappIsolateEngine](client/lib/core/plugin/guoapp_isolate_engine.dart) 在 Linux 等 POSIX 平台串行启动测试 worker。组件导入完成后若仍保留队尾，一次紧接着的 `runAsync` 浏览就会在 `await prev` 时把续体排到已暂停的 `FakeAsync` Zone，导致 Ubuntu CI 一直等到超时（`06361b0` 修复）。
+- **做法**：仅在有前驱时等待。退出时在 `finally` 中用 `identical` 确认当前任务仍是队尾才清空引用，再完成自己的 `gate`，让已排队的后继继续串行执行。在 Ubuntu 跑[小果导入联调](client/test/e2e_guoapp_video_import_wiring_test.dart)，验证组件导入后可立即浏览。
+- **计数**：Seen 1× (2026-12-26) | 状态：active
+
 ### 区分用户播控与平台缓冲，调速保留起播和追平意图
 - **证据**：`5ab18d4` 中成员长按加速时房主跳转，`c92944b` 中房主暂停，两次都让成员松手后房主仍以 2× 播放。迟到成员还会因调速取消起播计时，或在解析期间错过暂停后一直等待。
 - **做法**：`PLAY`、`PAUSE`、`SEEK` 保留加速者和基速，松手或失权时恢复。屏障已解除时，迟到的 `CLIENT_READY` 在播放中接收定向 `PLAY_AT`，暂停中接收权威快照。`SPEED` 只改速度，保留[预定起播](client/test/core/sync/sync_session_controller_test.dart)。按 `716480a` 的[双端回环](client/test/e2e_rooms_and_settings_wiring_test.dart)等到下一次 `SYNC_TICK`，核对双方恢复 1.5×、临时速度清空，迟到成员恢复后能反向跳转。
@@ -107,13 +112,10 @@
 - **做法**：[扩展工作台](client/lib/features/home/widgets/plugin_hub_sheet.dart)与[仓库管理面板](client/lib/features/plugins/widgets/extension_repos_sheet.dart)统计添加与刷新结果时统一按 `manifests.where(pluginHub.isVisible).length` 过滤。在[首轮复审回归](client/test/features/plugins/review_r1_fixes_regression_test.dart)用含安全源与 NSFW 源的混合仓库断言仅显示可见数量。
 - **计数**：Seen 1× (2026-12-25) | 状态：active
 
-### createPluginHub 的浏览与搜索桥接必须全链路透传 CancelToken
+### 浏览、搜索和批量更新全链路透传 CancelToken，已落盘的更新同步回写内存
 - **证据**：`c725b3c` 中 `PluginBrowsePageBridge` 与 `createPluginHub` 的 `onBrowsePopular`、`onBrowseLatest` 漏传 `CancelToken`，切页、换词或关闭 NSFW 时无法及时中止在途 Dio/QuickJS 请求（`a7f76d9` 修复）。
 - **做法**：[应用入口](client/lib/main.dart)的 `createPluginHub` 与[扩展控制器](client/lib/features/plugins/plugin_hub_controller.dart)在 `browsePopular`、`browseLatest`、`searchPluginPage` 三条链路均透传 `CancelToken` 直达 Dio 与 QuickJS 宿主。在[首轮复审回归](client/test/features/plugins/review_r1_fixes_regression_test.dart)核对取消后即时中止且底层 Dio 收到取消信号。
-- **计数**：Seen 1× (2026-12-25) | 状态：active
-
-### 批量更新取消须透传 CancelToken 并在落盘后同步内存态
-- **证据**：`c725b3c` 取消批量更新仅打标退出循环，未取消底层 `updatePlugin` 网络请求，且已落盘项未及时同步至控制器内存，导致磁盘版本与 `PluginHubController` 状态撕裂并在二次更新时触发过期错误（`a7f76d9` 修复）。
+- **批量更新**：`c725b3c` 取消批量更新仅打标退出循环，未取消底层 `updatePlugin` 网络请求，且已落盘项未及时同步至控制器内存，导致磁盘版本与 `PluginHubController` 状态撕裂并在二次更新时触发过期错误（`a7f76d9` 修复）。
 - **做法**：[扩展控制器](client/lib/features/plugins/plugin_hub_controller.dart)与[应用入口](client/lib/main.dart)通过 `onApplyUpdatesWithCancel` 向底层逐项透传 `_batchUpdateCancelToken`；网络挂起期取消直接中止传输，对已提交落盘的合法非撤权项立即同步回写内存态并跳过剩余队列。在[首轮复审回归](client/test/features/plugins/review_r1_fixes_regression_test.dart)覆盖下载前取消与首项落盘后取消接续再更新。
 - **计数**：Seen 1× (2026-12-25) | 状态：active
 
