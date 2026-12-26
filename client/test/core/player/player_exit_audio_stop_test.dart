@@ -22,22 +22,45 @@ class _DelayedPlayer extends FakePlayer {
   Future<void> open(Playable playable, {bool play = true}) async {
     expect(play, isFalse);
     await super.open(playable, play: play);
+    if (opening.isCompleted) return;
     opening.complete();
     await release.future;
   }
 }
 
-class _DelayedStop extends FakePlayer {
-  final stopping = Completer<void>();
+class _LateNativeOpen extends FakePlayer {
+  final opening = Completer<void>();
   final release = Completer<void>();
+  bool loaded = false;
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {
+    opening.complete();
+    await release.future;
+    await super.open(playable, play: play);
+    loaded = true;
+  }
 
   @override
   Future<void> stop() async {
-    if (!stopping.isCompleted) {
-      stopping.complete();
+    await super.stop();
+    loaded = false;
+  }
+}
+
+class _DelayedMute extends FakePlayer {
+  _DelayedMute() : super(playing: true, volume: 72);
+
+  final muting = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> setVolume(double volume) async {
+    if (volume == 0 && !muting.isCompleted) {
+      muting.complete();
       await release.future;
     }
-    await super.stop();
+    await super.setVolume(volume);
   }
 }
 
@@ -119,18 +142,22 @@ void main() {
     await local.stopPlayback();
     player.release.complete();
     await pending;
-    expect([
-      player.openCalls,
-      player.playCalls,
-      player.seekCalls,
-      player.stopCalls
-    ], [
-      1,
-      0,
-      0,
-      1
-    ]);
+    expect([player.openCalls, player.playCalls, player.seekCalls], [1, 0, 0]);
+    expect(player.stopCalls, 2);
     expect(player.state.playing, isFalse);
+  });
+
+  test('late open completion cannot stop a newer watch', () async {
+    final player = _DelayedPlayer();
+    final local = start(player);
+    final pending = local.openAndPlaySolo(episode);
+    await player.opening.future;
+    await local.stopPlayback();
+    await local.openAndPlaySolo(episode);
+    player.release.complete();
+    await pending;
+    expect([player.openCalls, player.playCalls, player.stopCalls], [2, 1, 1]);
+    expect(local.isPlaying, isTrue);
   });
 
   testWidgets('exit releases a pending duration wait before its timeout',
@@ -170,7 +197,7 @@ void main() {
 
   test('rapid re-entry waits for stop and restores the original volume',
       () async {
-    final player = _DelayedStop();
+    final player = DelayedStopPlayer();
     await player.setVolume(41);
     final local = start(player)..currentMedia = episode;
     final stop = local.stopPlayback();
@@ -194,5 +221,37 @@ void main() {
     await local.stopPlayback();
     expect(player.state.volume, 23);
     expect(player.stopCalls, 1);
+  });
+
+  test('P1-4 a late comic mute cannot overwrite the restored volume', () async {
+    final player = _DelayedMute();
+    final local = start(player)..currentMedia = episode;
+    final switching = local.suspendForCrossMedia();
+    await player.muting.future;
+    final secondSwitch = local.suspendForCrossMedia();
+    final stopping = local.stopPlayback();
+    await pumpEventQueue();
+    expect(player.stopCalls, 1);
+    player.release.complete();
+    await Future.wait([switching, secondSwitch, stopping]);
+    expect(player.state.volume, 72);
+    await local.openAndPlaySolo(episode);
+    expect(player.state.volume, 72);
+    expect(player.state.playing, isTrue);
+  });
+
+  test('P1-6 unload media accepted by native open after stop completed',
+      () async {
+    final player = _LateNativeOpen();
+    final local = start(player);
+    final opening = local.openAndPlaySolo(episode);
+    await player.opening.future;
+    await local.stopPlayback();
+    expect(player.stopCalls, 1);
+    player.release.complete();
+    await opening;
+    expect(player.loaded, isFalse);
+    expect([player.playCalls, player.seekCalls, player.stopCalls], [0, 0, 2]);
+    expect(local.currentMedia, isNull);
   });
 }

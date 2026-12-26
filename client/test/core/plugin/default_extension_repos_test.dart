@@ -403,6 +403,27 @@ void main() {
   });
 
   group('DefaultExtensionRepoSeeder offline lifecycle & invariants', () {
+    test('P2-1 disposing during the first index leaves the next URL unseeded',
+        () async {
+      var disposed = false;
+      final requests = <String>[];
+      final report = await const DefaultExtensionRepoSeeder().seedIfNeeded(
+        prefsProvider: SharedPreferences.getInstance,
+        existingRepoUrls: const [],
+        isStorageCorrupted: false,
+        isCancelled: () => disposed,
+        subscribeRepository: (url) async {
+          requests.add(url);
+          disposed = true;
+        },
+      );
+      expect(requests, [_fullUrl]);
+      expect(report.failedUrls, isEmpty);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getStringList(DefaultExtensionRepos.seededUrlsStorageKey),
+          [_fullUrl]);
+    });
+
     test(
         'first launch seeds both official HTTPS repos with exactly 2 index GETs, 0 script downloads, and NSFW hidden by default',
         () async {

@@ -325,7 +325,7 @@ Spec v2 对标 Mihon 扩展商店模型，在保持 `repo_url` 以 `.json` 结�
   - 纯视频扩展仓（仅影视）：`DefaultExtensionRepos.videoOnlyUrl`（`https://raw.githubusercontent.com/niancapy/cadence-extensions/main/video-index.v2.json`）。
 - **逐 URL 一次性种子（`DefaultExtensionRepoSeeder.seedIfNeeded`）**：
   - 持久化键 `cadence_seeded_default_repos_v1` 按规范化 URL 粒度记录已种子的内置仓，严格遵守 HTTPS 无片段校验、Spec v2 订阅阶段 **0 次脚本下载**与 `showNsfw == false` 默认隐藏硬隔离；
-  - 首次启动后台非阻塞补齐两仓；用户手动删除任一或全部内置仓后，因对应 URL 已记录于种子键中，**冷重启绝不再自动加回**；
+  - 首次启动后台非阻塞补齐两仓。应用卸载组件树时取消后续订阅，未开始的 URL 留待下次启动。用户手动删除任一或全部内置仓后，因对应 URL 已记录于种子键中，**冷重启绝不再自动加回**。
   - 老用户升级时若已存在其中一仓，直接将其采纳进种子键而不覆盖原有已装扩展、启停状态与置顶记录，仅静默补齐缺失仓；
   - 首次断网或部分仓库拉取失败时，失败 URL 不写入种子键，下次联网启动自动自愈补齐；若本地仓库存储处于损坏态（`isStorageCorrupted == true`），直接跳过并保持零网络、零落盘；
   - 默认测试构造不触发真实外网请求，全量离线行为与双仓同 ID 共存隔离由 [default_extension_repos_test.dart](../../../client/test/core/plugin/default_extension_repos_test.dart) 验证。

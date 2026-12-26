@@ -55,6 +55,8 @@ class LocalPlayerController extends ChangeNotifier {
   bool _retrying = false;
   int? _remoteRetryId;
   bool syncActive = false;
+  // Routes overlap during replacement. Only the latest page owns exit cleanup.
+  Object? watchOwner;
   double _defaultSpeed = 1.0;
 
   SharedMediaDescriptor? currentMedia;
@@ -74,6 +76,8 @@ class LocalPlayerController extends ChangeNotifier {
   Future<void>? _suspension;
   Future<void>? _stopping;
   double? _volumeBeforeStop;
+  double get effectiveVolume =>
+      _volumeBeforeStop ?? _volumeBeforeComic ?? player.state.volume;
 
   /// Optional callback wired when a sync session (`DUO_PRIVATE` or `PARTY_ROOM`) is attached.
   void Function(bool isPlaying)? onUserPlayPause;
@@ -279,6 +283,7 @@ class LocalPlayerController extends ChangeNotifier {
 
   Future<void> stopPlayback({String reason = 'exit'}) {
     if (_disposed) return Future.value();
+    unawaited(setBackgroundPrefetchSuspended(false));
     if (!_opening && _unloaded && _volumeBeforeComic == null) {
       return _stopping ?? Future.value();
     }
@@ -296,8 +301,9 @@ class LocalPlayerController extends ChangeNotifier {
     _updateStall();
 
     final id = _openId;
-    _volumeBeforeStop ??= _volumeBeforeComic ?? player.state.volume;
+    _volumeBeforeStop = effectiveVolume;
     _volumeBeforeComic = null;
+    final suspension = _suspension;
     _suspension = null;
     return _stopping ??= _runGuarded(() async {
       try {
@@ -306,6 +312,8 @@ class LocalPlayerController extends ChangeNotifier {
       } finally {
         if (!_disposed) await player.stop();
       }
+      // The comic mute may still land after the native stop.
+      if (suspension != null) await suspension;
       if (!_disposed && id == _openId) await _restoreStoppedVolume(id);
     }).whenComplete(() => _stopping = null);
   }
@@ -477,12 +485,17 @@ class LocalPlayerController extends ChangeNotifier {
 
   Future<void> suspendForCrossMedia() async {
     cancelPendingOpen();
-    _volumeBeforeComic ??= player.state.volume;
+    _volumeBeforeComic ??= effectiveVolume;
     baseSpeed = 1;
+    final previous = _suspension;
     // Issue the commands immediately, even if play state or disk I/O lags.
     final silence = _suspension = runRemoteAction(() async {
-      await Future.wait(
-          [player.setVolume(0), player.pause(), player.setRate(1)]);
+      await Future.wait([
+        if (previous != null) previous,
+        player.setVolume(0),
+        player.pause(),
+        player.setRate(1),
+      ]);
     });
     await Future.wait([silence, _persistLocalProgress()]);
   }
@@ -595,8 +608,13 @@ class LocalPlayerController extends ChangeNotifier {
           _percentage = 0;
           _buffering = false;
           _updateStall();
-          await player.open(Media(source.url, httpHeaders: source.headers),
-              play: false);
+          try {
+            await player.open(Media(source.url, httpHeaders: source.headers),
+                play: false);
+          } finally {
+            // A late native load can repopulate the playlist after route exit.
+            if (!_disposed && _unloaded && id != _openId) await player.stop();
+          }
           if (!stillOpening()) return;
         }
         if ((!solo || descriptor.startPositionMs > 0) &&

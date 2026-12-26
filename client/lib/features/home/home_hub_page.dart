@@ -1432,8 +1432,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
       );
       setState(() => _roomsError = '空间凭证保存失败，请重新连接重试');
     }
-    session.detachToSoloMode(silent: true);
-    await widget.localPlayer.stopPlayback(reason: 'watch_route_popped');
+    // A replacement completes push before its incoming WatchPage can mount.
+    if (widget.localPlayer.watchOwner == null) {
+      session.detachToSoloMode(silent: true);
+      await widget.localPlayer.stopPlayback(reason: 'watch_route_popped');
+    }
     if (!mounted) return;
     if (reading != null && session.localComic != null) {
       final reader = session.localComic!;

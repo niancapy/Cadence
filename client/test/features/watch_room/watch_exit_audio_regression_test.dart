@@ -43,15 +43,30 @@ void main() {
   late NavigatorState navigator;
   late Future<void> popped;
 
+  MaterialPageRoute<void> watchRoute(
+          {SharedMediaDescriptor? pending,
+          PlayerFullscreenAdapter? fullscreen}) =>
+      MaterialPageRoute<void>(
+          builder: (_) => WatchPage(
+              localPlayer: local,
+              syncSession: session,
+              deviceId: 'me',
+              pendingMedia: pending,
+              availableLines: lines,
+              fullscreenAdapter: fullscreen,
+              videoSurfaceBuilder: (_) => const SizedBox.expand()));
+
   Future<void> mount(
     WidgetTester tester, {
     bool room = false,
     bool pending = false,
     ResolveStreamCallback? resolve,
     PlayerFullscreenAdapter? fullscreen,
+    FakePlayer? initialPlayer,
   }) async {
     SharedPreferences.setMockInitialValues({});
-    player = FakePlayer(playing: !pending && !room, volume: 34);
+    player =
+        initialPlayer ?? FakePlayer(playing: !pending && !room, volume: 34);
     local = LocalPlayerController(
         player: player, resolveStream: resolve ?? (_) async => source);
     socket = TestSocket();
@@ -84,18 +99,162 @@ void main() {
     await tester.pumpWidget(MaterialApp(
         theme: buildCadenceDarkTheme(session.mode), home: const Scaffold()));
     navigator = tester.state<NavigatorState>(find.byType(Navigator));
-    popped = navigator.push(MaterialPageRoute<void>(
-        builder: (_) => WatchPage(
-            localPlayer: local,
-            syncSession: session,
-            deviceId: 'me',
-            pendingMedia: pending ? episode : null,
-            availableLines: lines,
-            fullscreenAdapter: fullscreen,
-            videoSurfaceBuilder: (_) => const SizedBox.expand())));
+    popped = navigator.push(
+        watchRoute(pending: pending ? episode : null, fullscreen: fullscreen));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
   }
+
+  testWidgets(
+      'P1-1 resume requests the room clock once and never sends stale PLAY',
+      (tester) async {
+    await mount(tester, room: true);
+    socket.receive('PLAY_AT', {'position_ms': 1000, 'target_server_ts': 10000},
+        seq: 3);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(local.isPlaying, isTrue);
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+      await tester.pump();
+    }
+    expect(local.isPlaying, isFalse);
+    expect(socket.sent.map((m) => m.$2['state'] ?? m.$1),
+        ['BACKGROUND', 'ONLINE', 'RESYNC_ME']);
+    await tester.tap(find.byKey(const ValueKey('watch_play_pause_btn')));
+    await tester.pump();
+    expect(local.isPlaying, isFalse);
+    expect(socket.sent.where((m) => m.$1 == 'PLAY_STATE'), isEmpty);
+    socket.receive('PLAY_AT', {'position_ms': 30000, 'target_server_ts': 10300},
+        seq: 3);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('watch_play_pause_btn')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(local.currentPositionMs, 30000);
+    expect(local.isPlaying, isTrue);
+    expect(socket.sent.where((m) => m.$1 == 'PLAY_STATE'), isEmpty);
+    socket.sent.clear();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    expect(socket.sent.last.$1, 'RESYNC_ME');
+    socket.receive('PLAY_STATE',
+        {'action': 'SEEK', 'is_playing': false, 'position_ms': 35000},
+        seq: 4);
+    await tester.pump();
+    expect(local.currentPositionMs, 35000);
+    expect(local.isPlaying, isFalse);
+    expect(await local.play(byUser: true), isTrue);
+    await local.pauseByUser();
+    socket.sent.clear();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(local.isPlaying, isFalse);
+    expect(socket.sent.map((m) => m.$2['state'] ?? m.$1),
+        ['BACKGROUND', 'ONLINE']);
+    await navigator.maybePop();
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('P1-2 replacement by an ordinary route stops during transition',
+      (tester) async {
+    await mount(tester);
+    navigator.pushReplacement(
+        MaterialPageRoute<void>(builder: (_) => const Scaffold()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.byType(WatchPage, skipOffstage: false), findsOneWidget);
+    expect(local.isPlaying, isFalse);
+    expect(player.stopCalls, 1);
+    await tester.pumpAndSettle();
+    expect(player.stopCalls, 1);
+  });
+
+  testWidgets('P1-2 replaced watch dispose spares the new watch and its room',
+      (tester) async {
+    await mount(tester);
+    final next =
+        SharedMediaDescriptor.fromJson({...episode.toJson(), 'ep_id': 'ep2'});
+    navigator.pushReplacement(watchRoute(pending: next));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(local.currentMedia?.epId, 'ep2');
+    expect(local.isPlaying, isTrue);
+    session.attachSpace(const SpaceCredentials(
+      serverBaseUrl: 'http://localhost',
+      spaceId: 'room',
+      spaceName: 'Test',
+      mode: SessionMode.partyRoom,
+      deviceId: 'me',
+      nickname: '我',
+      token: 'fixture',
+    ));
+    final stops = player.stopCalls;
+    await tester.pumpAndSettle();
+    expect(local.currentMedia?.epId, 'ep2');
+    expect(local.isPlaying, isTrue);
+    expect(socket.connected, isTrue);
+    expect(player.stopCalls, stops);
+    await navigator.maybePop();
+    await tester.pumpAndSettle();
+    expect(player.stopCalls, stops + 1);
+    expect(socket.connected, isFalse);
+  });
+
+  testWidgets('P1-3 exit while hidden must not lock the next foreground video',
+      (tester) async {
+    await mount(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    navigator.pop();
+    await tester.pumpWidget(const SizedBox.shrink());
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await local.openAndPlaySolo(episode);
+    expect(local.isPlaying, isTrue);
+    expect(await local.play(), isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets(
+      'P1-5 rapid watch re-entry shows restored volume and mutes on tap',
+      (tester) async {
+    final slow = DelayedStopPlayer();
+    await slow.setVolume(65);
+    await mount(tester, initialPlayer: slow);
+    navigator.pop();
+    await tester.idle();
+    expect(slow.stopping.isCompleted, isTrue);
+    expect(player.state.volume, 0);
+    navigator.push(watchRoute(pending: episode));
+    await tester.pump();
+    slow.release.complete();
+    await tester.pumpAndSettle();
+    expect(player.state.volume, 65);
+    final mute = find.byKey(const ValueKey('watch_mute_btn'));
+    expect(
+        find.descendant(
+            of: mute, matching: find.byIcon(Icons.volume_up_rounded)),
+        findsOneWidget);
+    await tester.tap(mute);
+    await tester.pump();
+    expect(player.state.volume, 0);
+    await tester.tap(mute);
+    await tester.pump();
+    expect(player.state.volume, 65);
+    await navigator.maybePop();
+    await tester.pumpAndSettle();
+  });
 
   testWidgets(
       'back button stops before the first exit frame and old dispose spares re-entry',
@@ -300,7 +459,7 @@ void main() {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       if (room) {
         expect(socket.sent.map((m) => m.$2['state'] ?? m.$1),
-            ['BACKGROUND', 'ONLINE']);
+            ['BACKGROUND', 'ONLINE', 'RESYNC_ME']);
       }
       await tester.pumpWidget(const SizedBox());
       expect(player.stopCalls, 1);

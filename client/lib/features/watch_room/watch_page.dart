@@ -211,6 +211,7 @@ class _WatchPageState extends State<WatchPage>
   StreamSubscription<Duration>? _posSub;
   StreamSubscription<Duration>? _durSub;
   StreamSubscription<bool>? _playingSub;
+  StreamSubscription<double>? _volumeSub;
   StreamSubscription<bool>? _completedSub;
 
   Duration _position = Duration.zero;
@@ -284,7 +285,8 @@ class _WatchPageState extends State<WatchPage>
   String? _desiredInitialControlMode;
   bool _initialControlModeRequested = false;
   bool _awaitingHotPromoteSnapshot = false;
-  bool _exiting = false;
+  final _owner = Object();
+  bool get _exiting => widget.localPlayer.watchOwner != _owner;
 
   VideoPreferencesController? get _videoPrefsController =>
       widget.videoPreferences ?? widget.localPlayer.videoPreferences;
@@ -308,6 +310,13 @@ class _WatchPageState extends State<WatchPage>
   @override
   void initState() {
     super.initState();
+    final local = widget.localPlayer;
+    if (local.watchOwner != null &&
+        widget.pendingMedia != null &&
+        widget.syncSession.isSolo) {
+      unawaited(local.stopPlayback(reason: 'watch_replaced'));
+    }
+    local.watchOwner = _owner;
     _rememberLines(
       widget.syncSession.isSolo
           ? widget.pendingMedia ?? _activeMedia
@@ -353,8 +362,15 @@ class _WatchPageState extends State<WatchPage>
     _position = playerState.position;
     _duration = playerState.duration;
     _isPlaying = playerState.playing;
-    _volumeBeforeMute = playerState.volume > 0 ? playerState.volume : 100.0;
-    _isMuted = playerState.volume == 0;
+    final volume = local.effectiveVolume;
+    _volumeBeforeMute = volume > 0 ? volume : 100.0;
+    _isMuted = volume == 0;
+    _volumeSub = local.player.stream.volume.listen((_) {
+      if (!mounted || _exiting) return;
+      final volume = local.effectiveVolume;
+      if (volume > 0) _volumeBeforeMute = volume;
+      if (_isMuted != (volume == 0)) setState(() => _isMuted = volume == 0);
+    });
 
     _posSub = widget.localPlayer.player.stream.position.listen((p) {
       if (!mounted) return;
@@ -367,7 +383,7 @@ class _WatchPageState extends State<WatchPage>
       _maybePrefetchNextEpisode();
     });
     _playingSub = widget.localPlayer.player.stream.playing.listen((playing) {
-      if (!mounted) return;
+      if (!mounted || _exiting) return;
       if (!playing && _isLongPressBoosting) {
         _onLongPressBoostEnd();
       }
@@ -411,7 +427,7 @@ class _WatchPageState extends State<WatchPage>
         descriptor: pending,
       );
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && widget.syncSession.isSolo) {
+        if (mounted && !_exiting && widget.syncSession.isSolo) {
           unawaited(_loadMedia(pending));
         }
       });
@@ -627,6 +643,7 @@ class _WatchPageState extends State<WatchPage>
   }
 
   void _onSessionChanged() {
+    if (_exiting) return;
     if (widget.syncSession.hasRoomSnapshot &&
         _episodeMedia?.sameTitle(_activeMedia) == false) {
       _rememberLines(null, const []);
@@ -732,12 +749,14 @@ class _WatchPageState extends State<WatchPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (_exiting) return;
-    widget.syncSession
-        .notifyAppLifecycle(inBackground: state != AppLifecycleState.resumed);
-    if (state == AppLifecycleState.inactive) return;
     final background = state != AppLifecycleState.resumed;
-    unawaited(widget.localPlayer.setBackgroundPrefetchSuspended(background));
-    if (background) unawaited(widget.localPlayer.pauseForAppBackground());
+    if (state != AppLifecycleState.inactive) {
+      unawaited(widget.localPlayer.setBackgroundPrefetchSuspended(background));
+    }
+    widget.syncSession.notifyAppLifecycle(
+      inBackground: background,
+      pauseVideo: background && state != AppLifecycleState.inactive,
+    );
   }
 
   void _revealHud({bool autoHide = true}) {
@@ -760,6 +779,14 @@ class _WatchPageState extends State<WatchPage>
     _route?.unregisterPopEntry(this);
     _route = route;
     _route?.registerPopEntry(this);
+    // Replacement completes popped without invoking PopEntry. Let the incoming
+    // page claim the player in its first frame, before the old route disposes.
+    route?.popped.then((_) {
+      if (!mounted || _exiting || _route != route) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _route == route) _exitPlayback('watch_replaced');
+      });
+    });
   }
 
   @override
@@ -774,14 +801,15 @@ class _WatchPageState extends State<WatchPage>
   void _exitPlayback(String reason) {
     // The outgoing route stays mounted while a new route can reuse the player.
     if (_exiting) return;
-    _exiting = true;
+    widget.localPlayer.watchOwner = null;
     final session = widget.syncSession;
     if (session.comic.active || session.comic.promoting) return;
     if (session.credentialsSaveError != null && reason == 'watch_pop') {
       // Let the route owner retain the only reconnect credentials on save failure.
       final credentials = session.activeCredentials;
       scheduleMicrotask(() {
-        if (session.activeCredentials == credentials) {
+        if (session.localPlayer.watchOwner == null &&
+            session.activeCredentials == credentials) {
           session.detachToSoloMode(silent: true);
         }
       });
@@ -1008,6 +1036,7 @@ class _WatchPageState extends State<WatchPage>
 
   Future<void> _togglePlayPause() async {
     if (_exiting || _emptyRoom) return;
+    if (!_isPlaying && widget.syncSession.awaitingVideoResync) return;
     final player = widget.localPlayer;
     HapticFeedback.selectionClick();
     if (_isPlaying) {
@@ -1044,14 +1073,10 @@ class _WatchPageState extends State<WatchPage>
   }
 
   Future<void> _adjustVolume(double delta) async {
-    final current = widget.localPlayer.player.state.volume;
+    final current = widget.localPlayer.effectiveVolume;
     final next = (current + delta).clamp(0.0, 100.0);
     await widget.localPlayer.player.setVolume(next);
     if (!mounted) return;
-    setState(() {
-      _isMuted = next == 0;
-      if (next > 0) _volumeBeforeMute = next;
-    });
     _showGestureIndicator(
       icon: next == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
       label: '音量 ${next.round()}%',
@@ -1108,13 +1133,9 @@ class _WatchPageState extends State<WatchPage>
     final span = (viewportHeight * 0.60).clamp(160.0, 420.0);
     final deltaFraction = -details.delta.dy / span;
     if (_verticalDraggingRight) {
-      final current = widget.localPlayer.player.state.volume;
+      final current = widget.localPlayer.effectiveVolume;
       final next = (current + deltaFraction * 100.0).clamp(0.0, 100.0);
       unawaited(widget.localPlayer.player.setVolume(next));
-      setState(() {
-        _isMuted = next == 0;
-        if (next > 0) _volumeBeforeMute = next;
-      });
       _showGestureIndicator(
         icon: next == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded,
         label: '音量 ${next.round()}%',
@@ -1206,16 +1227,12 @@ class _WatchPageState extends State<WatchPage>
     final player = widget.localPlayer.player;
     if (_isMuted) {
       await player.setVolume(_volumeBeforeMute);
-      if (mounted) setState(() => _isMuted = false);
       _showGestureIndicator(
         icon: Icons.volume_up_rounded,
         label: '音量 ${_volumeBeforeMute.round()}%',
       );
     } else {
-      final current = player.state.volume;
-      if (current > 0) _volumeBeforeMute = current;
       await player.setVolume(0);
-      if (mounted) setState(() => _isMuted = true);
       _showGestureIndicator(
         icon: Icons.volume_off_rounded,
         label: '已静音',
@@ -1683,10 +1700,10 @@ class _WatchPageState extends State<WatchPage>
     widget.syncSession.removeListener(_onSessionChanged);
     _exitPlayback('watch_dispose');
     canPopNotifier.dispose();
-    if (_isLongPressBoosting) {
+    if (_isLongPressBoosting && widget.localPlayer.watchOwner == null) {
       unawaited(widget.localPlayer.clearTemporarySpeed());
     }
-    if (_fullscreenAdapter.isFullscreen) {
+    if (widget.localPlayer.watchOwner == null && _fullscreenAdapter.isFullscreen) {
       unawaited(_fullscreenAdapter.exitFullscreen());
     }
     WidgetsBinding.instance.removeObserver(this);
@@ -1714,6 +1731,7 @@ class _WatchPageState extends State<WatchPage>
     _posSub?.cancel();
     _durSub?.cancel();
     _playingSub?.cancel();
+    _volumeSub?.cancel();
     _completedSub?.cancel();
     _pokeRippleCtrl.dispose();
     _bubbleInput.dispose();

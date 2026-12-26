@@ -301,6 +301,7 @@ class DefaultExtensionRepoSeeder {
     required Iterable<String> existingRepoUrls,
     required bool isStorageCorrupted,
     required Future<void> Function(String repoUrl) subscribeRepository,
+    bool Function()? isCancelled,
     List<String> defaultUrls = DefaultExtensionRepos.urls,
   }) async {
     if (isStorageCorrupted) {
@@ -353,6 +354,7 @@ class DefaultExtensionRepoSeeder {
     final adoptedExisting = <String>[];
 
     for (final url in canonicalDefaults) {
+      if (isCancelled?.call() == true) break;
       if (seeded.contains(url)) {
         skippedAlreadySeeded.add(url);
         continue;

@@ -262,6 +262,7 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
           existingRepoUrls: _pluginHub.repositories.map((r) => r.repoUrl),
           isStorageCorrupted: _pluginHub.hasCorruptedReposStorage,
           subscribeRepository: _pluginHub.subscribeRepository,
+          isCancelled: () => !mounted,
         );
       }
     } on Object catch (error) {
@@ -287,9 +288,9 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (defaultTargetPlatform != TargetPlatform.android) return;
     if (state == AppLifecycleState.resumed ||
-        state == AppLifecycleState.paused) {
+        (defaultTargetPlatform == TargetPlatform.android &&
+            state == AppLifecycleState.paused)) {
       unawaited(_localPlayer
           .setBackgroundPrefetchSuspended(state == AppLifecycleState.paused));
     }

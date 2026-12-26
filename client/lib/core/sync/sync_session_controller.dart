@@ -79,6 +79,9 @@ class SyncSessionController extends ChangeNotifier {
   ({SharedMediaDescriptor media, int? seq})? _pendingVideoStart;
   int? _lastPlayAtSeq;
   bool _awaitingVideoResync = false;
+  bool _resumeVideoOnForeground = false;
+  bool get awaitingVideoResync =>
+      _awaitingVideoResync || _scheduledPlayTimer?.isActive == true;
   SharedMediaDescriptor? _roomMedia;
   SharedMediaDescriptor? get roomMedia => _roomMedia;
   ActiveRoomMediaKind get activeMediaKind {
@@ -514,6 +517,7 @@ class SyncSessionController extends ChangeNotifier {
 
   void _cancelVideoResync() {
     _awaitingVideoResync = false;
+    _resumeVideoOnForeground = false;
     _scheduledPlayTimer?.cancel();
   }
 
@@ -553,8 +557,18 @@ class SyncSessionController extends ChangeNotifier {
     _setNotice('已轻轻戳了戳对方 ✨');
   }
 
-  void notifyAppLifecycle({required bool inBackground}) {
+  void notifyAppLifecycle({required bool inBackground, bool pauseVideo = false}) {
     if (inBackground) unawaited(localComic?.flush());
+    // Inactive may already have announced BACKGROUND before the actual pause.
+    if (pauseVideo) {
+      if (_roomMedia != null &&
+          !isDetached &&
+          !isWaitingRoomReady &&
+          localPlayer.isPlaying) {
+        _resumeVideoOnForeground = true;
+      }
+      unawaited(localPlayer.pauseForAppBackground());
+    }
     if (isSolo || comic._background == inBackground) return;
     comic._background = inBackground;
     if (inBackground) _resetStall();
@@ -569,7 +583,13 @@ class SyncSessionController extends ChangeNotifier {
     _wsClient?.send('PEER_STATUS', {
       'state': inBackground ? 'BACKGROUND' : 'ONLINE',
     });
-    if (!inBackground) _bufferChanged();
+    if (!inBackground) {
+      if (_resumeVideoOnForeground) {
+        _resumeVideoOnForeground = false;
+        resyncToRoom();
+      }
+      _bufferChanged();
+    }
   }
 
   void _clearOfflinePause() {
@@ -1022,7 +1042,10 @@ class SyncSessionController extends ChangeNotifier {
   }
 
   Future<void> _playAuthorized() async {
-    if (comic._background) return;
+    if (comic._background) {
+      _resumeVideoOnForeground = true;
+      return;
+    }
     final generation = _generation;
     if (!await localPlayer.play() && generation == _generation && !isDetached) {
       _reportMediaFailure(_roomMedia!, StateError('Video source changed'));
@@ -1083,6 +1106,7 @@ class SyncSessionController extends ChangeNotifier {
     }
     final posMs = (payload['position_ms'] as num).toInt();
     final isPlaying = payload['is_playing'] as bool;
+    if (!isPlaying) _resumeVideoOnForeground = false;
     _saveRoomPosition(posMs);
     await localPlayer.runRemoteAction(() async {
       final diff = (localPlayer.currentPositionMs - posMs).abs();

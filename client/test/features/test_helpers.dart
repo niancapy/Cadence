@@ -144,6 +144,20 @@ class FakePlayer implements Player {
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 
+class DelayedStopPlayer extends FakePlayer {
+  final stopping = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> stop() async {
+    if (!stopping.isCompleted) {
+      stopping.complete();
+      await release.future;
+    }
+    await super.stop();
+  }
+}
+
 /// Real `SyncSessionController` with deterministic state injection for headless Widget tests.
 class TestSyncSessionController extends SyncSessionController {
   final StreamController<FloatingBubbleItem> _testBubbleCtrl =
