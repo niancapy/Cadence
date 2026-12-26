@@ -560,6 +560,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
         sourceLabel: _plugin.name,
         subtitle: detail.desc,
         year: detail.year,
+        status: detail.status ?? '',
         tags: detail.tags,
         duration: Duration.zero,
         coverUrl: detail.cover.isNotEmpty ? detail.cover : item.cover,
@@ -584,6 +585,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
         MaterialPageRoute(
           builder: (_) => VideoDetailPage(
             item: catalogItem,
+            pluginHub: widget.pluginHub,
             onPlayEpisode: widget.onPlayEpisode,
           ),
         ),

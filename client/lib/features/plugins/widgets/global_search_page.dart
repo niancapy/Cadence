@@ -152,6 +152,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
         sourceLang: plugin.lang,
         sourceIsAdult: plugin.nsfw || plugin.contentWarning == 'nsfw',
         year: detail.year,
+        status: detail.status ?? '',
         tags: detail.tags,
         subtitle: detail.desc,
         duration: Duration.zero,
@@ -170,6 +171,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
       final route = MaterialPageRoute<void>(
         builder: (_) => VideoDetailPage(
           item: catalogItem,
+          pluginHub: widget.pluginHub,
           onPlayEpisode: widget.onPlayEpisode,
         ),
       );

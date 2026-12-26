@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:cadence_client/core/player/local_history_store.dart';
@@ -8,6 +9,7 @@ import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:cadence_client/features/comic/comic_hub_controller.dart';
 import 'package:cadence_client/features/comic/comic_ui_models.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
+import 'package:cadence_client/features/home/video_detail_page.dart';
 import 'package:cadence_client/features/home/widgets/mihon_poster_card.dart';
 import 'package:cadence_client/features/home/widgets/solo_hero_section.dart';
 import 'package:cadence_client/features/home/widgets/space_cards.dart';
@@ -1441,6 +1443,168 @@ void main() {
         fabRect.bottom,
         lessThanOrEqualTo(screenSize.height - navBarHeight),
       );
+    });
+
+    testWidgets(
+        'V3: Home external video search hit opens VideoDetailPage (not WatchPage) and aborts if showNsfw turns false mid-getDetail',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      const repoUrl = 'https://home-v3.cadence.test/index.v2.json';
+      const sha =
+          '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      final safePlugin = PluginManifest(
+        id: 'home_safe_vid',
+        name: '首页安全影视',
+        version: '1.0.0',
+        type: 'video',
+        repoUrl: repoUrl,
+        schemaVersion: 2,
+        lang: 'zh-Hans',
+        capabilities: const ['search', 'detail', 'streams'],
+        sha256: sha,
+      );
+      final adultPlugin = PluginManifest(
+        id: 'home_adult_vid',
+        name: '首页成人影视',
+        version: '1.0.0',
+        type: 'video',
+        repoUrl: repoUrl,
+        schemaVersion: 2,
+        lang: 'ja',
+        nsfw: true,
+        contentWarning: 'nsfw',
+        capabilities: const ['search', 'detail', 'streams'],
+        sha256: sha,
+      );
+
+      final adultDetailCompleter = Completer<MediaDetail>();
+      final hub = PluginHubController(
+        onListCatalogPlugins: () async => [safePlugin, adultPlugin],
+        onListInstalledPlugins: () async => [safePlugin, adultPlugin],
+        onSearchPlugin: (plugin, query) async {
+          if (plugin.id == safePlugin.id) {
+            return [
+              const MediaSearchItem(
+                mediaId: 'safe_1',
+                title: '星海漫游记',
+                cover: '',
+                remark: 'HD',
+              ),
+            ];
+          }
+          return [
+            const MediaSearchItem(
+              mediaId: 'adult_1',
+              title: '星海成人篇',
+              cover: '',
+              remark: '18+',
+            ),
+          ];
+        },
+        onGetDetail: (plugin, mediaId) async {
+          if (plugin.id == adultPlugin.id) {
+            return adultDetailCompleter.future;
+          }
+          return const MediaDetail(
+            title: '星海漫游记',
+            cover: '',
+            desc: '真实外部视频简介',
+            year: '',
+            status: '完结',
+            tags: ['科幻'],
+            lines: [
+              PlayLine(
+                name: '主线路',
+                episodes: [EpisodeItem(epId: 'ep1', title: '第1集')],
+              ),
+            ],
+          );
+        },
+      );
+      await hub.loadSavedRepositories();
+      hub.showNsfw = true;
+
+      final player = FakePlayer();
+      final localPlayer = createTestLocalPlayer(player: player);
+      final syncSession = TestSyncSessionController(localPlayer: localPlayer);
+      addTearDown(() async {
+        hub.dispose();
+        syncSession.dispose();
+        localPlayer.dispose();
+        await player.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildCadenceLightTheme(SessionMode.solo),
+          home: HomeHubPage(
+            localPlayer: localPlayer,
+            syncSession: syncSession,
+            deviceId: 'dev_home_v3',
+            pluginHub: hub,
+            videoSurfaceBuilder: (_) => const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Search from Home
+      await tester.tap(find.byKey(const ValueKey('home_search_toggle_btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('home_search_input')),
+        '星海',
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Tap safe external hit -> opens VideoDetailPage (not WatchPage), zero 2026 / 00:00
+      await tester.tap(
+        find.byKey(const ValueKey('home_external_hit_home_safe_vid_safe_1')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(WatchPage), findsNothing);
+      expect(find.byType(VideoDetailPage), findsOneWidget);
+      expect(find.textContaining('2026'), findsNothing);
+      expect(find.textContaining('00:00'), findsNothing);
+      expect(find.text('完结 · 首页安全影视'), findsOneWidget);
+
+      // Go back to Home search
+      await tester.tap(find.byKey(const ValueKey('video_detail_back_btn')));
+      await tester.pumpAndSettle();
+
+      // 2. Tap adult external hit -> while getDetail is pending, flip showNsfw=false
+      await tester.tap(
+        find.byKey(const ValueKey('home_external_hit_home_adult_vid_adult_1')),
+      );
+      await tester.pump();
+      hub.showNsfw = false;
+      await tester.pumpAndSettle();
+      adultDetailCompleter.complete(
+        const MediaDetail(
+          title: '星海成人篇',
+          cover: '',
+          desc: '',
+          lines: [
+            PlayLine(
+              name: '专线',
+              episodes: [EpisodeItem(epId: 'ep_r', title: '第1集')],
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Must NOT push VideoDetailPage or WatchPage, and must NOT leak adult title
+      expect(find.byType(VideoDetailPage), findsNothing);
+      expect(find.byType(WatchPage), findsNothing);
+      expect(find.text('星海成人篇'), findsNothing);
+      expect(tester.takeException(), isNull);
     });
   });
 }

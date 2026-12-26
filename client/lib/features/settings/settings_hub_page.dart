@@ -61,6 +61,8 @@ class SettingsHubPage extends StatefulWidget {
   final int comicShelfCount;
   final int savedRoomsCount;
   final Future<void> Function()? onClearSavedRooms;
+  final bool showNsfw;
+  final ValueChanged<bool>? onShowNsfwChanged;
   final Widget? mobileThemeToggle;
   final Listenable? externalRefreshListenable;
 
@@ -84,6 +86,8 @@ class SettingsHubPage extends StatefulWidget {
     this.comicShelfCount = 0,
     this.savedRoomsCount = 0,
     this.onClearSavedRooms,
+    this.showNsfw = false,
+    this.onShowNsfwChanged,
     this.mobileThemeToggle,
     this.externalRefreshListenable,
   });
@@ -108,7 +112,9 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
       case SettingsCategory.appearance:
         final themeLabel = widget.themeController?.label ??
             (theme.brightness == Brightness.dark ? '暗黑' : '明亮');
-        return '$themeLabel · 网格${widget.gridDensity.label}';
+        return widget.showNsfw
+            ? '$themeLabel · 网格${widget.gridDensity.label} · 显示 18+'
+            : '$themeLabel · 网格${widget.gridDensity.label}';
       case SettingsCategory.videoPlayback:
         final v = widget.videoPreferences.value;
         return '${v.defaultSpeed}x · 快进 ${v.seekStepSeconds}s · ${v.bufferProfile.label}缓冲';
@@ -333,80 +339,114 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
             ? ThemeMode.dark
             : ThemeMode.light);
 
-    return _SettingsCard(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('主题模式', style: theme.textTheme.titleSmall),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<ThemeMode>(
-                  key: const ValueKey('settings_theme_mode_segmented'),
-                  segments: const [
-                    ButtonSegment<ThemeMode>(
-                      value: ThemeMode.system,
-                      icon: Icon(Icons.brightness_auto_outlined, size: 17),
-                      label: Text('跟随系统'),
+        _SettingsCard(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('主题模式', style: theme.textTheme.titleSmall),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<ThemeMode>(
+                      key: const ValueKey('settings_theme_mode_segmented'),
+                      segments: const [
+                        ButtonSegment<ThemeMode>(
+                          value: ThemeMode.system,
+                          icon: Icon(Icons.brightness_auto_outlined, size: 17),
+                          label: Text('跟随系统'),
+                        ),
+                        ButtonSegment<ThemeMode>(
+                          value: ThemeMode.light,
+                          icon: Icon(Icons.light_mode_outlined, size: 17),
+                          label: Text('明亮'),
+                        ),
+                        ButtonSegment<ThemeMode>(
+                          value: ThemeMode.dark,
+                          icon: Icon(Icons.dark_mode_outlined, size: 17),
+                          label: Text('暗黑'),
+                        ),
+                      ],
+                      selected: {selectedMode},
+                      onSelectionChanged: themeCtrl == null
+                          ? null
+                          : (selection) => unawaited(
+                                themeCtrl.setThemeMode(selection.first),
+                              ),
                     ),
-                    ButtonSegment<ThemeMode>(
-                      value: ThemeMode.light,
-                      icon: Icon(Icons.light_mode_outlined, size: 17),
-                      label: Text('明亮'),
-                    ),
-                    ButtonSegment<ThemeMode>(
-                      value: ThemeMode.dark,
-                      icon: Icon(Icons.dark_mode_outlined, size: 17),
-                      label: Text('暗黑'),
-                    ),
-                  ],
-                  selected: {selectedMode},
-                  onSelectionChanged: themeCtrl == null
-                      ? null
-                      : (selection) =>
-                          unawaited(themeCtrl.setThemeMode(selection.first)),
-                ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+            const Divider(height: 1, indent: 16, endIndent: 16),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('发现页网格密度', style: theme.textTheme.titleSmall),
+                  const SizedBox(height: 4),
+                  Text(
+                    '与发现页右上角显示选项实时双向同步',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<CadenceGridDensity>(
+                      key: const ValueKey('settings_grid_density_segmented'),
+                      showSelectedIcon: false,
+                      segments: [
+                        for (final d in CadenceGridDensity.values)
+                          ButtonSegment<CadenceGridDensity>(
+                            value: d,
+                            label: Text(d.label),
+                          ),
+                      ],
+                      selected: {widget.gridDensity},
+                      onSelectionChanged: (sel) =>
+                          widget.onGridDensityChanged(sel.first),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
-        const Divider(height: 1, indent: 16, endIndent: 16),
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('发现页网格密度', style: theme.textTheme.titleSmall),
-              const SizedBox(height: 4),
-              Text(
-                '与发现页右上角显示选项实时双向同步',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
+        const SizedBox(height: 16),
+        _SettingsCard(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+              child: Text(
+                '内容与扩展',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: colorScheme.primary,
                 ),
               ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<CadenceGridDensity>(
-                  key: const ValueKey('settings_grid_density_segmented'),
-                  showSelectedIcon: false,
-                  segments: [
-                    for (final d in CadenceGridDensity.values)
-                      ButtonSegment<CadenceGridDensity>(
-                        value: d,
-                        label: Text(d.label),
-                      ),
-                  ],
-                  selected: {widget.gridDensity},
-                  onSelectionChanged: (sel) =>
-                      widget.onGridDensityChanged(sel.first),
-                ),
+            ),
+            SwitchListTile(
+              key: const ValueKey('settings_show_nsfw_switch'),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 4,
               ),
-            ],
-          ),
+              secondary: const Icon(Icons.visibility_outlined),
+              title: const Text('显示 18+ 成人扩展（NSFW）'),
+              subtitle: const Text(
+                '仅本次会话生效，重启后自动恢复关闭；关闭后立即隐藏并停播 18+ 扩展',
+              ),
+              value: widget.showNsfw,
+              onChanged: widget.onShowNsfwChanged,
+            ),
+          ],
         ),
       ],
     );

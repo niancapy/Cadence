@@ -232,7 +232,7 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                          '正在解析所选剧集，就绪后可发起同看…',
+                          '正在解析所选剧集，就绪后可发起一起看…',
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: colorScheme.onSurfaceVariant,
                           ),

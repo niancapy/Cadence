@@ -29,6 +29,7 @@ class LocalCatalogItem {
   final String sourceLabel;
   final String subtitle;
   final String year;
+  final String status;
   final List<String> tags;
   final Duration duration;
   final int updatedAtMs;
@@ -44,6 +45,7 @@ class LocalCatalogItem {
     required this.sourceLabel,
     required this.subtitle,
     this.year = '',
+    this.status = '',
     this.tags = const [],
     required this.duration,
     this.updatedAtMs = 0,
