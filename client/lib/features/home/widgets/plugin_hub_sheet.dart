@@ -1324,111 +1324,118 @@ class _PluginUpdatesDialogState extends State<_PluginUpdatesDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final updates = widget.pluginHub.availableUpdates;
-    final isWide = isCadenceDialogViewport(context);
+    return ListenableBuilder(
+      listenable: widget.pluginHub,
+      builder: (context, _) {
+        final theme = Theme.of(context);
+        final colorScheme = theme.colorScheme;
+        final updates = widget.pluginHub.availableUpdates;
+        final isWide = isCadenceDialogViewport(context);
 
-    final body = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (!isWide) ...[
-          AppleSheetHeader(
-            title: '扩展更新',
-            showGrabber: false,
-            onClose: _busy ? null : () => Navigator.of(context).pop(),
-          ),
-          const SizedBox(height: 14),
-        ],
-        if (updates.isEmpty && _error == null)
-          Text('所有扩展均为最新版本', style: theme.textTheme.bodyMedium)
-        else if (updates.isNotEmpty)
-          AppleGroupedSection(
-            children: [
-              for (final update in updates)
-                AppleGroupedRow(
-                  title: update.latest.name,
-                  subtitle: update.isNewPlugin
-                      ? '新增扩展 · v${update.latest.version}'
-                      : 'v${update.current!.version} → v${update.latest.version}',
-                ),
+        final body = Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (!isWide) ...[
+              AppleSheetHeader(
+                title: '扩展更新',
+                showGrabber: false,
+                onClose: _busy ? null : () => Navigator.of(context).pop(),
+              ),
+              const SizedBox(height: 14),
             ],
-          ),
-        if (_error != null) ...[
-          const SizedBox(height: 12),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: colorScheme.errorContainer,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Text(
-              _error!,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: colorScheme.onErrorContainer,
+            if (updates.isEmpty && _error == null)
+              Text('所有扩展均为最新版本', style: theme.textTheme.bodyMedium)
+            else if (updates.isNotEmpty)
+              AppleGroupedSection(
+                children: [
+                  for (final update in updates)
+                    AppleGroupedRow(
+                      title: update.latest.name,
+                      subtitle: update.isNewPlugin
+                          ? '新增扩展 · v${update.latest.version}'
+                          : 'v${update.current!.version} → v${update.latest.version}',
+                    ),
+                ],
               ),
-            ),
-          ),
-        ],
-        TextButton(
-          onPressed: _busy ? null : () => _runUpdateAction(apply: false),
-          child: const Text('重新检查'),
-        ),
-        if (!isWide) ...[
-          const SizedBox(height: 20),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: _busy ? null : () => Navigator.of(context).pop(),
-                  child: const Text('稍后'),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: colorScheme.errorContainer,
+                  borderRadius: BorderRadius.circular(10),
                 ),
-              ),
-              if (updates.isNotEmpty) ...[
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton(
-                    key: const ValueKey('plugin_apply_updates_btn'),
-                    onPressed:
-                        _busy ? null : () => _runUpdateAction(apply: true),
-                    child: const Text('全部更新'),
+                child: Text(
+                  _error!,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colorScheme.onErrorContainer,
                   ),
                 ),
-              ],
+              ),
             ],
-          ),
-        ],
-      ],
-    );
+            TextButton(
+              onPressed: _busy ? null : () => _runUpdateAction(apply: false),
+              child: const Text('重新检查'),
+            ),
+            if (!isWide) ...[
+              const SizedBox(height: 20),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed:
+                          _busy ? null : () => Navigator.of(context).pop(),
+                      child: const Text('稍后'),
+                    ),
+                  ),
+                  if (updates.isNotEmpty) ...[
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton(
+                        key: const ValueKey('plugin_apply_updates_btn'),
+                        onPressed:
+                            _busy ? null : () => _runUpdateAction(apply: true),
+                        child: const Text('全部更新'),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ],
+        );
 
-    if (!isWide) return SingleChildScrollView(child: body);
+        if (!isWide) return SingleChildScrollView(child: body);
 
-    return AlertDialog(
-      title: const Text('扩展更新'),
-      content: SizedBox(
-        width: 420,
-        child: SingleChildScrollView(child: body),
-      ),
-      actions: [
-        TextButton(
-          onPressed: _busy ? null : () => Navigator.of(context).pop(),
-          child: const Text('稍后'),
-        ),
-        if (updates.isNotEmpty)
-          FilledButton(
-            key: const ValueKey('plugin_apply_updates_btn'),
-            onPressed: _busy ? null : () => _runUpdateAction(apply: true),
-            child: _busy
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Text('全部更新'),
+        return AlertDialog(
+          title: const Text('扩展更新'),
+          content: SizedBox(
+            width: 420,
+            child: SingleChildScrollView(child: body),
           ),
-      ],
+          actions: [
+            TextButton(
+              onPressed: _busy ? null : () => Navigator.of(context).pop(),
+              child: const Text('稍后'),
+            ),
+            if (updates.isNotEmpty)
+              FilledButton(
+                key: const ValueKey('plugin_apply_updates_btn'),
+                onPressed: _busy ? null : () => _runUpdateAction(apply: true),
+                child: _busy
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('全部更新'),
+              ),
+          ],
+        );
+      },
     );
   }
 }

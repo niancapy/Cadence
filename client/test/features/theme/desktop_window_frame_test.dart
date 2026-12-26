@@ -269,4 +269,25 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1));
     expect(calls.last.method, 'close');
   });
+
+  testWidgets(
+      'P1-4: window control buttons span [width-132, width]x[0, 38] and inner edges (right-3,19) and (right-66,3) activate close/maximize',
+      (tester) async {
+    controller.attach();
+    await tester.pumpWidget(app());
+    const width = 800.0;
+    expect(tester.getRect(minimize), const Rect.fromLTWH(width - 132, 0, 44, 38));
+    expect(tester.getRect(maximize), const Rect.fromLTWH(width - 88, 0, 44, 38));
+    expect(tester.getRect(close), const Rect.fromLTWH(width - 44, 0, 44, 38));
+
+    // Inner top edge of maximize button (right - 66, top + 3)
+    await tester.tapAt(const Offset(width - 66, 3));
+    await tester.pumpAndSettle();
+    expect(calls.last.method, 'toggleMaximize');
+
+    // Inner right edge of close button (right - 3, top + 19)
+    await tester.tapAt(const Offset(width - 3, 19));
+    await tester.pumpAndSettle();
+    expect(calls.last.method, 'close');
+  });
 }

@@ -316,12 +316,34 @@ void Win32Window::ResizeChild() {
 }
 
 LRESULT Win32Window::HitTest(LPARAM position) {
-  if (is_native_fullscreen_ || IsZoomed(window_handle_)) return HTCLIENT;
   RECT rect;
   GetWindowRect(window_handle_, &rect);
-  const int edge = MulDiv(6, GetDpiForWindow(window_handle_), 96);
-  const int x = GET_X_LPARAM(position);
-  const int y = GET_Y_LPARAM(position);
+  return HitTestPoint(rect, GET_X_LPARAM(position), GET_Y_LPARAM(position),
+                      GetDpiForWindow(window_handle_), is_native_fullscreen_,
+                      IsZoomed(window_handle_) != FALSE);
+}
+
+LRESULT Win32Window::HitTestPoint(const RECT& rect, int x, int y, UINT dpi,
+                                  bool is_fullscreen, bool is_maximized) {
+  if (is_fullscreen || is_maximized) return HTCLIENT;
+  const int edge = MulDiv(6, dpi, 96);
+  const int width = rect.right - rect.left;
+  const int height = rect.bottom - rect.top;
+  const int title_bar_height = MulDiv(38, dpi, 96);
+  const int controls_width = MulDiv(132, dpi, 96);
+  const int min_bar_width = MulDiv(260, dpi, 96);
+  const int min_frame_height = MulDiv(120, dpi, 96);
+  // Keep 2dp top-right corner grip for 8-way HTTOPRIGHT while letting every
+  // interior pixel of the 3x 44x38dp window controls reach Flutter as HTCLIENT.
+  const int corner_rim = MulDiv(2, dpi, 96);
+  if (width >= min_bar_width && height >= min_frame_height &&
+      x >= rect.right - controls_width && x < rect.right &&
+      y >= rect.top && y < rect.top + title_bar_height) {
+    if (x >= rect.right - corner_rim && y < rect.top + corner_rim) {
+      return HTTOPRIGHT;
+    }
+    return HTCLIENT;
+  }
   const bool left = x < rect.left + edge;
   const bool right = x >= rect.right - edge;
   if (y < rect.top + edge) {

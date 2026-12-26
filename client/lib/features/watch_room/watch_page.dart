@@ -233,6 +233,7 @@ class _WatchPageState extends State<WatchPage>
   VideoController? _videoController;
   final GlobalKey<VideoState> _videoKey = GlobalKey<VideoState>();
   late final PlayerFullscreenAdapter _fullscreenAdapter;
+  late final bool _ownsFullscreenAdapter;
   late final Widget _persistentVideoSurface;
   late final SpaceApiClient _api;
   late final AnimationController _pokeRippleCtrl;
@@ -365,9 +366,11 @@ class _WatchPageState extends State<WatchPage>
     WidgetsBinding.instance.addObserver(this);
     _api = widget.apiClient ??
         SpaceApiClient(credentialsStore: widget.syncSession.credentialsStore);
+    _ownsFullscreenAdapter = widget.fullscreenAdapter == null;
     _fullscreenAdapter =
         widget.fullscreenAdapter ?? MediaKitFullscreenAdapter();
-    canPopNotifier.value = !_fullscreenAdapter.isFullscreen;
+    _fullscreenAdapter.changes?.addListener(_onFullscreenAdapterChanged);
+    canPopNotifier.value = _fullscreenCanPop;
 
     // RED LINE 1: Build the video surface ONCE so Solo <-> Duo <-> Party mode
     // switches, HUD toggles, aspect ratio changes, and fullscreen NEVER
@@ -861,14 +864,32 @@ class _WatchPageState extends State<WatchPage>
   @override
   void onPopInvoked(bool didPop) => onPopInvokedWithResult(didPop, null);
 
+  bool get _fullscreenCanPop =>
+      !_fullscreenAdapter.isFullscreen && !_fullscreenAdapter.isTransitioning;
+
+  void _onFullscreenAdapterChanged() {
+    if (!mounted) return;
+    final shouldCanPop = _fullscreenCanPop;
+    if (canPopNotifier.value != shouldCanPop) {
+      setState(() => canPopNotifier.value = shouldCanPop);
+    } else {
+      setState(() {});
+    }
+  }
+
   Future<void> _toggleFullscreen() async {
-    if (_fullscreenActiveOrPending) {
+    final requested = !_fullscreenActiveOrPending;
+    if (!requested) {
       await _exitFullscreenIfActive();
     } else {
       setState(() => canPopNotifier.value = false);
       await _fullscreenAdapter.enterFullscreen();
+      if (mounted) {
+        setState(() => canPopNotifier.value = _fullscreenCanPop);
+      }
     }
     if (!mounted ||
+        _fullscreenAdapter.isFullscreen != requested ||
         _fullscreenActiveOrPending != _fullscreenAdapter.isFullscreen) {
       return;
     }
@@ -881,9 +902,15 @@ class _WatchPageState extends State<WatchPage>
   }
 
   Future<void> _exitFullscreenIfActive() async {
-    if (!_fullscreenAdapter.isFullscreen) return;
+    if (!_fullscreenAdapter.isFullscreen &&
+        !_fullscreenAdapter.isTransitioning &&
+        !_fullscreenActiveOrPending) {
+      return;
+    }
     await _fullscreenAdapter.exitFullscreen();
-    if (mounted) setState(() => canPopNotifier.value = true);
+    if (mounted) {
+      setState(() => canPopNotifier.value = _fullscreenCanPop);
+    }
   }
 
   void _setAspectMode(VideoAspectMode mode) {
@@ -1742,8 +1769,13 @@ class _WatchPageState extends State<WatchPage>
     if (_isLongPressBoosting && widget.localPlayer.watchOwner == null) {
       unawaited(widget.localPlayer.clearTemporarySpeed());
     }
+    _fullscreenAdapter.changes?.removeListener(_onFullscreenAdapterChanged);
     if (widget.localPlayer.watchOwner == null && _fullscreenAdapter.isFullscreen) {
-      unawaited(_fullscreenAdapter.exitFullscreen());
+      unawaited(_fullscreenAdapter.exitFullscreen().whenComplete(() {
+        if (_ownsFullscreenAdapter) _fullscreenAdapter.dispose();
+      }));
+    } else if (_ownsFullscreenAdapter) {
+      _fullscreenAdapter.dispose();
     }
     WidgetsBinding.instance.removeObserver(this);
     _videoPrefsController?.removeListener(_onVideoPreferencesChanged);

@@ -34,6 +34,8 @@ class DesktopWindowChromeController extends ChangeNotifier {
   void detach() {
     _channel.setMethodCallHandler(null);
     _onCloseRequested = null;
+    _maximized = false;
+    _fullscreen = false;
     _closing = false;
     _brightness = null;
     _revision++;
@@ -113,6 +115,7 @@ class DesktopWindowChromeController extends ChangeNotifier {
   }
 
   Future<void> setFullscreen(bool enabled) async {
+    final previous = _fullscreen;
     _update(_maximized, enabled);
     try {
       await _channel
@@ -120,6 +123,9 @@ class DesktopWindowChromeController extends ChangeNotifier {
       if (!enabled) await refreshWindowState();
     } on MissingPluginException {
       // No native chrome handler registered.
+    } on PlatformException {
+      _update(_maximized, previous);
+      rethrow;
     }
   }
 

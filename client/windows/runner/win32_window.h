@@ -55,6 +55,10 @@ class Win32Window {
   // Return a RECT representing the bounds of the current client area.
   RECT GetClientArea();
 
+  // Pure non-client hit-test logic shared by WM_NCHITTEST and native tests.
+  static LRESULT HitTestPoint(const RECT& rect, int x, int y, UINT dpi,
+                              bool is_fullscreen, bool is_maximized);
+
  protected:
   void SetDarkMode(BOOL dark);
   void SetFullscreenFlag(bool fullscreen);

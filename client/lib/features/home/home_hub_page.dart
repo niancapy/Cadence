@@ -142,7 +142,6 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   late String _serverUrl;
   String _nickname = '念念';
-  SharedMediaDescriptor? _savedSoloMedia;
   List<SoloHistoryEntry> _recentHistory = const [];
   final ValueNotifier<List<SoloHistoryEntry>> _historyNotifier =
       ValueNotifier<List<SoloHistoryEntry>>(const []);
@@ -834,7 +833,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
     final installed =
         _findInstalledPlugin(descriptor.repoUrl, descriptor.pluginId);
     final effective = installed ?? catalog;
-    if (effective == null) return true;
+    if (effective == null) {
+      if (_isLocalCatalogVideo(descriptor)) return true;
+      return descriptor.repoUrl.isEmpty;
+    }
     if ((_isPluginManifestAdult(installed) || _isPluginManifestAdult(catalog)) &&
         !_pluginHub.showNsfw) {
       return false;
@@ -880,6 +882,25 @@ class _HomeHubPageState extends State<HomeHubPage> {
       final desc = entry.descriptor;
       final catalog = _findCatalogPlugin(desc.repoUrl, desc.pluginId);
       final installed = _findInstalledPlugin(desc.repoUrl, desc.pluginId);
+      final isLocalCatalog = _isLocalCatalogVideo(desc);
+      final isExternalRepo = desc.repoUrl.isNotEmpty &&
+          desc.repoUrl != PluginManifest.localRepoUrl;
+      final isCustomLocal =
+          desc.repoUrl == PluginManifest.localRepoUrl && !isLocalCatalog;
+
+      if (isExternalRepo || isCustomLocal) {
+        final effective = installed ?? catalog;
+        if (effective == null) return false;
+        if ((_isPluginManifestAdult(installed) ||
+                _isPluginManifestAdult(catalog)) &&
+            !_pluginHub.showNsfw) {
+          return false;
+        }
+        if (!_pluginHub.isVisible(effective)) return false;
+        if (catalog != null && !_pluginHub.isVisible(catalog)) return false;
+        return true;
+      }
+
       if ((_isPluginManifestAdult(installed) ||
               _isPluginManifestAdult(catalog)) &&
           !_pluginHub.showNsfw) {
@@ -887,6 +908,15 @@ class _HomeHubPageState extends State<HomeHubPage> {
       }
       if (installed != null && !_pluginHub.isVisible(installed)) return false;
       if (catalog != null && !_pluginHub.isVisible(catalog)) return false;
+      if (desc.repoUrl.isEmpty && !_pluginHub.showNsfw) {
+        final hasAdultMatch = _pluginHub.allPlugins.any(
+              (p) => p.id == desc.pluginId && _isPluginManifestAdult(p),
+            ) ||
+            _pluginHub.installedPlugins.any(
+              (p) => p.id == desc.pluginId && _isPluginManifestAdult(p),
+            );
+        if (hasAdultMatch) return false;
+      }
       return true;
     }).toList();
   }
@@ -1219,7 +1249,6 @@ class _HomeHubPageState extends State<HomeHubPage> {
     if (mounted) {
       setState(() {
         _recentHistory = entries;
-        _savedSoloMedia = entries.isNotEmpty ? entries.first.descriptor : null;
       });
       _historyNotifier.value = List<SoloHistoryEntry>.unmodifiable(entries);
     }
@@ -1421,7 +1450,10 @@ class _HomeHubPageState extends State<HomeHubPage> {
       ),
     );
     if (routeFullscreenAdapter.isFullscreen) {
-      unawaited(routeFullscreenAdapter.exitFullscreen());
+      await routeFullscreenAdapter.exitFullscreen();
+    }
+    if (widget.fullscreenAdapter == null) {
+      routeFullscreenAdapter.dispose();
     }
     if (!mounted) return;
     if (!session.isSolo && session.credentialsSaveError != null) {
@@ -2379,6 +2411,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           savedRoomsCount: _rooms.length,
           onClearSavedRooms: _clearAllSavedRooms,
           showNsfw: _pluginHub.showNsfw,
+          showNsfwGetter: () => _pluginHub.showNsfw,
           onShowNsfwChanged: (value) => _pluginHub.showNsfw = value,
           mobileThemeToggle:
               isDesktop ? null : _buildThemeToggleButton(context),
@@ -2718,7 +2751,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                 _buildFavoritesWall(context)
               else if (_discoveryFilter == DiscoveryMediaFilter.video)
                 SoloHeroSection(
-                  savedSoloMedia: _savedSoloMedia,
+                  savedSoloMedia: _visibleRecentHistory.firstOrNull?.descriptor,
                   recentHistory: _visibleRecentHistory,
                   searchQuery: _searchCtrl.text,
                   localCatalog: videos,
@@ -2807,7 +2840,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SoloHeroSection(
-            savedSoloMedia: _savedSoloMedia,
+            savedSoloMedia: _visibleRecentHistory.firstOrNull?.descriptor,
             recentHistory: _visibleRecentHistory,
             searchQuery: query,
             hasAnyEnabledSources: hasAnyEnabled,

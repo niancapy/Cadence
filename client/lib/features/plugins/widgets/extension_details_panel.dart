@@ -60,7 +60,7 @@ class ExtensionDetailsPanel extends StatelessWidget {
 /// Full-screen pushed route wrapper around [ExtensionDetailsPanel] for mobile
 /// and tablet viewports, including `< 260×120` warm-up protection and Android
 /// 48dp navigation bar clearance.
-class ExtensionDetailsPage extends StatelessWidget {
+class ExtensionDetailsPage extends StatefulWidget {
   final PluginManifest plugin;
   final PluginHubController pluginHub;
   final ValueChanged<PluginManifest>? onBrowsePopular;
@@ -80,51 +80,103 @@ class ExtensionDetailsPage extends StatelessWidget {
   });
 
   @override
+  State<ExtensionDetailsPage> createState() => _ExtensionDetailsPageState();
+}
+
+class _ExtensionDetailsPageState extends State<ExtensionDetailsPage> {
+  ModalRoute<dynamic>? _ownRoute;
+  bool _revocationPopScheduled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.pluginHub.addListener(_onHubChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _ownRoute = ModalRoute.of(context);
+  }
+
+  @override
+  void didUpdateWidget(covariant ExtensionDetailsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.pluginHub != widget.pluginHub) {
+      oldWidget.pluginHub.removeListener(_onHubChanged);
+      widget.pluginHub.addListener(_onHubChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.pluginHub.removeListener(_onHubChanged);
+    super.dispose();
+  }
+
+  void _onHubChanged() {
+    if (!mounted) return;
+    final resolved = _resolveManifest(widget.pluginHub, widget.plugin);
+    final visible = resolved != null && widget.pluginHub.isVisible(resolved);
+    if (!visible) {
+      if (!_revocationPopScheduled) {
+        _revocationPopScheduled = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final route = _ownRoute;
+          if (route != null && route.isActive && !route.isFirst) {
+            Navigator.of(context).removeRoute(route);
+          }
+        });
+      }
+    } else {
+      _revocationPopScheduled = false;
+    }
+    setState(() {});
+  }
+
+  @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
         if (constraints.maxWidth < 260 || constraints.maxHeight < 120) {
           return const SizedBox.shrink();
         }
-        return ListenableBuilder(
-          listenable: pluginHub,
-          builder: (context, _) {
-            final resolved = _resolveManifest(pluginHub, plugin);
-            final visible = resolved != null && pluginHub.isVisible(resolved);
-            return Scaffold(
-              key: const ValueKey('extension_details_page'),
-              appBar: AppBar(
-                leading: IconButton(
-                  key: const ValueKey('extension_details_back_btn'),
-                  tooltip: '返回',
-                  onPressed: () => Navigator.of(context).maybePop(),
-                  icon: const Icon(Icons.arrow_back_rounded),
-                ),
-                title: Text(
-                  visible ? resolved.name : '扩展详情',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                bottom: const PreferredSize(
-                  preferredSize: Size.fromHeight(CadenceTokens.hairlineWidth),
-                  child: AppleHairlineDivider(),
-                ),
-              ),
-              body: SafeArea(
-                top: false,
-                child: ExtensionDetailsPanel(
-                  plugin: resolved ?? plugin,
-                  pluginHub: pluginHub,
-                  isSidePane: false,
-                  onClose: () => Navigator.of(context).maybePop(),
-                  onBrowsePopular: onBrowsePopular,
-                  onBrowseLatest: onBrowseLatest,
-                  onBrowseSearch: onBrowseSearch,
-                  onStatusFeedback: onStatusFeedback,
-                ),
-              ),
-            );
-          },
+        final resolved = _resolveManifest(widget.pluginHub, widget.plugin);
+        final visible =
+            resolved != null && widget.pluginHub.isVisible(resolved);
+        return Scaffold(
+          key: const ValueKey('extension_details_page'),
+          appBar: AppBar(
+            leading: IconButton(
+              key: const ValueKey('extension_details_back_btn'),
+              tooltip: '返回',
+              onPressed: () => Navigator.of(context).maybePop(),
+              icon: const Icon(Icons.arrow_back_rounded),
+            ),
+            title: Text(
+              visible ? resolved.name : '扩展详情',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            bottom: const PreferredSize(
+              preferredSize: Size.fromHeight(CadenceTokens.hairlineWidth),
+              child: AppleHairlineDivider(),
+            ),
+          ),
+          body: SafeArea(
+            top: false,
+            child: ExtensionDetailsPanel(
+              plugin: resolved ?? widget.plugin,
+              pluginHub: widget.pluginHub,
+              isSidePane: false,
+              onClose: () => Navigator.of(context).maybePop(),
+              onBrowsePopular: widget.onBrowsePopular,
+              onBrowseLatest: widget.onBrowseLatest,
+              onBrowseSearch: widget.onBrowseSearch,
+              onStatusFeedback: widget.onStatusFeedback,
+            ),
+          ),
         );
       },
     );

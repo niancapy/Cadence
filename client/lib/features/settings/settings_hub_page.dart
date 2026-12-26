@@ -78,6 +78,7 @@ class SettingsHubPage extends StatefulWidget {
   final int savedRoomsCount;
   final Future<void> Function()? onClearSavedRooms;
   final bool showNsfw;
+  final bool Function()? showNsfwGetter;
   final ValueChanged<bool>? onShowNsfwChanged;
   final Widget? mobileThemeToggle;
   final Listenable? externalRefreshListenable;
@@ -103,6 +104,7 @@ class SettingsHubPage extends StatefulWidget {
     this.savedRoomsCount = 0,
     this.onClearSavedRooms,
     this.showNsfw = false,
+    this.showNsfwGetter,
     this.onShowNsfwChanged,
     this.mobileThemeToggle,
     this.externalRefreshListenable,
@@ -114,8 +116,44 @@ class SettingsHubPage extends StatefulWidget {
 
 class _SettingsHubPageState extends State<SettingsHubPage> {
   SettingsCategory _selected = SettingsCategory.appearance;
+  late bool _fallbackShowNsfw;
+  final ValueNotifier<int> _localRefreshTick = ValueNotifier<int>(0);
+
+  @override
+  void initState() {
+    super.initState();
+    _fallbackShowNsfw = widget.showNsfw;
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsHubPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.showNsfw != widget.showNsfw) {
+      _fallbackShowNsfw = widget.showNsfw;
+    }
+  }
+
+  @override
+  void dispose() {
+    _localRefreshTick.dispose();
+    super.dispose();
+  }
+
+  bool get _effectiveShowNsfw =>
+      widget.showNsfwGetter?.call() ?? _fallbackShowNsfw;
+
+  void _handleShowNsfwChanged(bool next) {
+    final cb = widget.onShowNsfwChanged;
+    if (cb == null) return;
+    if (widget.showNsfwGetter == null) {
+      _fallbackShowNsfw = next;
+      _localRefreshTick.value++;
+    }
+    cb(next);
+  }
 
   Listenable get _mergedListenable => Listenable.merge([
+        _localRefreshTick,
         widget.videoPreferences,
         widget.roomPreferences,
         if (widget.themeController != null) widget.themeController!,
@@ -144,7 +182,7 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
             : '服务已配置';
         return '$server · ${widget.effectiveNickname}';
       case SettingsCategory.contentSafety:
-        return widget.showNsfw ? '会话级内容限制已放宽' : '已启用内容安全保护';
+        return _effectiveShowNsfw ? '会话级内容限制已放宽' : '已启用内容安全保护';
       case SettingsCategory.aboutData:
         return 'Cadence v0.3 · ${widget.savedRoomsCount} 个房间';
     }
@@ -916,8 +954,10 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
               iconBackground: colorScheme.error,
               title: '显示 18+ 成人扩展（NSFW）',
               subtitle: '仅本次会话生效，绝不持久化保存',
-              value: widget.showNsfw,
-              onChanged: widget.onShowNsfwChanged,
+              value: _effectiveShowNsfw,
+              onChanged: widget.onShowNsfwChanged == null
+                  ? null
+                  : _handleShowNsfwChanged,
             ),
           ],
         ),
