@@ -32,6 +32,7 @@ test-plugins: validate-json
 	node scripts/check-plugin-syntax.mjs
 	node --test plugins-repo/test/*.test.js plugins/test/*.test.js
 	node --test tools/keiyoushi-converter/test/*.test.mjs
+	node --test tools/vod-converter/test/*.test.mjs
 	node --test scripts/comic-schema.test.mjs
 	node --test scripts/release-naming.test.mjs
 

@@ -115,6 +115,7 @@ function extractSite(site, baseUrl, sites, skip) {
     if (live.test(apiUrl)) return skip('live_unsupported');
     const name = site.name || site.key || 'VOD';
     const result = { type, engine, name, key: site.key, lang: site.lang || 'zh', apiUrl, api: apiUrl };
+    if (Array.isArray(site.categories)) result.categories = site.categories;
     if (engine === 'drpy2') result.ext = apiUrl;
     sites.push(result);
   }
@@ -147,7 +148,11 @@ function extractSite(site, baseUrl, sites, skip) {
     return;
   }
   if (/^csp_/i.test(api)) return skip('jar_spider');
-  if (/\.js(?:[?#]|$)/i.test(api)) return add(ext || api, 3, 'drpy2', baseUrl);
+  if (/\.js(?:[?#]|$)/i.test(api)) {
+    if (/\.py(?:[?#;]|$)/i.test(ext)) return skip('py_spider');
+    if (/\.jar(?:[?#;]|$)/i.test(ext)) return skip('jar_spider');
+    return add(ext || api, 3, 'drpy2', baseUrl);
+  }
   skip('unsupported_type');
 }
 
@@ -162,8 +167,11 @@ export function parseTvboxBytes(buffer, { baseUrl = '', sourceLabel = '' } = {})
     skip('encrypted_unsupported');
     return result;
   }
+  if (Array.isArray(config)) config = { urls: config };
   if (Array.isArray(config.storeHouse)) result.kind = 'multi_repo';
   else if (Array.isArray(config.urls)) result.kind = 'multi_route';
+  result.siteCount = Array.isArray(config.sites) ? config.sites.length : 0;
+  result.liveCount = Array.isArray(config.lives) ? config.lives.length : 0;
   for (const field of ['storeHouse', 'urls']) {
     if (!Array.isArray(config[field])) continue;
     for (const route of config[field]) {

@@ -310,6 +310,12 @@ Spec v2 对标 Mihon 扩展商店模型，在保持 `repo_url` 以 `.json` 结�
 
 ---
 
+### 5.4 TVBox 点播转换与合并
+
+[点播转换器](../../../tools/vod-converter/README.md) 将 MacCMS XML / JSON、Type 4、AppYsV2 和声明式 drpy2 规则编译为 `mediaType: "video"` 的 Spec v2.2 脚本，沿用现有五个异步导出。视频和剧集使用 `v1:` 逻辑键。纯成人源标记 `nsfw`，综合站的 `mixed` 脚本默认过滤成人分类与关键词。转换报告单独记录来源，视频清单省略 Keiyoushi 专用的 `origin`。
+
+`--probe-live` 逐跳校验公网地址并抽检目录、详情和直链。`--verify-only` 按同一 Schema、脚本摘要与清单验证整个仓库。`--merge-into` 保留漫画条目，拒绝重复 ID，更新统一索引与纯视频 `video-index.v2.json`。订阅、显式安装和取流见 [QuickJS 回环测试](../../../client/test/e2e_vod_converter_quickjs_test.dart)。
+
 ## 六、小果影视源（`guoapp` `api: 1` / `api: 2`）兼容运行与四入口直导
 
 为在零新增第三方依赖与零服务端改动前提下原生运行未修改的 `guoapp` 同步 CommonJS 影视源模块，Spec v2 在 `PluginManifest` 与 `RepoMetadata` 中分别向后兼容扩展了可选字段 `engine`（默认 `'cadence'`，小果源为 `'guoapp'`）与 `repoFormat`（默认 `'cadence'`，小果仓库为 `'guoapp'`），并建立完整兼容链路：

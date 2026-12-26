@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual, types } from 'node:util';
 import { Script, createContext } from 'node:vm';
@@ -57,19 +57,36 @@ export function verifyVideoPlugin(sourceBytesOrString) {
   return { ...manifest, sha256 };
 }
 
-export function verifyIndexBundle(outDir) {
-  const index = JSON.parse(readFileSync(join(outDir, 'index.v2.json'), 'utf8'));
+export function readVerifiedIndex(outDir) {
+  const read = path => {
+    const file = join(outDir, path);
+    if (!lstatSync(file).isFile()) throw Error('Invalid bundle file');
+    return readFileSync(file);
+  };
+  const index = JSON.parse(read('index.v2.json'));
   if (!accepts(schema, index)) throw Error('Invalid index');
+  if (index.plugins.length && !lstatSync(join(outDir, 'plugins')).isDirectory()) throw Error('Invalid plugins directory');
+  if (existsSync(join(outDir, 'video-index.v2.json'))) {
+    const video = JSON.parse(read('video-index.v2.json'));
+    if (!accepts(schema, video) ||
+        !isDeepStrictEqual(video.plugins, index.plugins.filter(p => p.mediaType === 'video'))) {
+      throw Error('Video index mismatch');
+    }
+  }
   const ids = new Set();
   for (const { scriptUrl, ...entry } of index.plugins) {
     if (scriptUrl !== './plugins/' + entry.id + '.js' || ids.has(entry.id)) {
       throw Error('Invalid script path or duplicate');
     }
     ids.add(entry.id);
-    const bytes = readFileSync(join(outDir, scriptUrl));
+    const bytes = read(scriptUrl);
     if (digest(bytes) !== entry.sha256) throw Error('Digest mismatch');
     const verify = entry.mediaType === 'comic' ? verifyComicPlugin : verifyVideoPlugin;
     if (!isDeepStrictEqual(verify(bytes), entry)) throw Error('Manifest mismatch');
   }
-  return { verified: ids.size };
+  return index;
+}
+
+export function verifyIndexBundle(outDir) {
+  return { verified: readVerifiedIndex(outDir).plugins.length };
 }
