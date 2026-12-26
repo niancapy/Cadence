@@ -151,7 +151,7 @@ class SoloHistoryController {
     return mergedList;
   }
 
-  Future<void> recordWatch(
+  Future<List<SoloHistoryEntry>> recordWatch(
     SharedMediaDescriptor media, {
     int? durationMs,
     bool? isAdult,
@@ -188,6 +188,7 @@ class SoloHistoryController {
     ].take(_maxEntries).toList();
 
     await _writeStoredList(updated);
+    return updated;
   }
 
   Future<void> persistEntries(List<SoloHistoryEntry> entries) =>

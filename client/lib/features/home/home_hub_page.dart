@@ -941,7 +941,9 @@ class _HomeHubPageState extends State<HomeHubPage> {
     if (!changed) return;
     _recentHistory = updated;
     _syncVisibleHistoryNotifier();
-    unawaited(_historyController.persistEntries(updated));
+    unawaited(_runSerializedHistoryIo(
+      () => _historyController.persistEntries(updated),
+    ));
   }
 
   List<SoloHistoryEntry> get _visibleRecentHistory {
@@ -1351,8 +1353,45 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   int _historyRefreshGeneration = 0;
   int _soloOpenGeneration = 0;
-  bool _soloOpenInFlight = false;
+  _PendingSoloOpen? _activePendingSoloOpen;
+  Future<void>? _historyIoQueue;
   bool _watchRouteActive = false;
+
+  Future<T> _runSerializedHistoryIo<T>(Future<T> Function() task) {
+    final previous = _historyIoQueue;
+    final next = previous == null
+        ? task()
+        : previous.catchError((Object _) {}).then((_) => task());
+    late final Future<void> tracked;
+    tracked = next.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
+      if (identical(_historyIoQueue, tracked)) {
+        _historyIoQueue = null;
+      }
+    });
+    _historyIoQueue = tracked;
+    return next;
+  }
+
+  Future<void> _flushPendingHistoryIo() async {
+    while (_historyIoQueue != null) {
+      final pending = _historyIoQueue!;
+      await pending;
+      if (identical(_historyIoQueue, pending)) break;
+    }
+  }
+
+  bool _isPendingSoloOpenStillValid(_PendingSoloOpen pending) {
+    if (!mounted) return false;
+    if (pending.generation != _soloOpenGeneration) return false;
+    if (_activeTab != pending.tab) return false;
+    if (pending.catalogRevision != _pluginHub.catalogRevision ||
+        pending.visibilityRevision != _pluginHub.visibilityRevision) {
+      return false;
+    }
+    final route = pending.expectedRoute;
+    if (route != null && !route.isCurrent) return false;
+    return true;
+  }
 
   Future<void> _refreshSoloHistory({bool flushPending = true}) async {
     final generation = ++_historyRefreshGeneration;
@@ -1360,7 +1399,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
       await widget.localPlayer.flushPendingHistoryPersist();
       if (!mounted || generation != _historyRefreshGeneration) return;
     }
-    final entries = await _historyController.loadEntries();
+    final entries =
+        await _runSerializedHistoryIo(() => _historyController.loadEntries());
     if (!mounted || generation != _historyRefreshGeneration) return;
     setState(() {
       _recentHistory = entries;
@@ -1377,27 +1417,46 @@ class _HomeHubPageState extends State<HomeHubPage> {
     bool? resumeFromHistory,
     ModalRoute<dynamic>? callerRoute,
   }) async {
-    if (_soloOpenInFlight || _watchRouteActive) return;
-    _soloOpenInFlight = true;
-    final openGen = ++_soloOpenGeneration;
-    final startTab = _activeTab;
-    final startCatalogRev = _pluginHub.catalogRevision;
-    final startVisibilityRev = _pluginHub.visibilityRevision;
+    if (_watchRouteActive) return;
     final expectedRoute = callerRoute ?? ModalRoute.of(context);
     final shouldRefreshResumePos =
         resumeFromHistory ?? (item.startPositionMs > 0);
+    final targetSignature = [
+      identityHashCode(expectedRoute),
+      _activeTab.name,
+      item.repoUrl,
+      item.pluginId,
+      item.mediaId,
+      item.lineIndex,
+      item.epId,
+      shouldRefreshResumePos,
+      autoOpenHotPromote,
+      forceAdult,
+    ].join('\u001f');
+
+    final existing = _activePendingSoloOpen;
+    if (existing != null &&
+        _isPendingSoloOpenStillValid(existing) &&
+        existing.targetSignature == targetSignature) {
+      return;
+    }
+
+    final openGen = ++_soloOpenGeneration;
+    final request = _PendingSoloOpen(
+      generation: openGen,
+      tab: _activeTab,
+      catalogRevision: _pluginHub.catalogRevision,
+      visibilityRevision: _pluginHub.visibilityRevision,
+      expectedRoute: expectedRoute,
+      targetSignature: targetSignature,
+    );
+    _activePendingSoloOpen = request;
 
     bool canStillOpen(SharedMediaDescriptor candidate) {
       if (!mounted) return false;
-      if (openGen != _soloOpenGeneration) return false;
-      if (_activeTab != startTab) return false;
-      if (startCatalogRev != _pluginHub.catalogRevision ||
-          startVisibilityRev != _pluginHub.visibilityRevision) {
-        return false;
-      }
-      if (expectedRoute != null && !expectedRoute.isCurrent) {
-        return false;
-      }
+      if (_watchRouteActive) return false;
+      if (!identical(_activePendingSoloOpen, request)) return false;
+      if (!_isPendingSoloOpenStillValid(request)) return false;
       final catalog = _findCatalogPlugin(candidate.repoUrl, candidate.pluginId);
       final installed =
           _findInstalledPlugin(candidate.repoUrl, candidate.pluginId);
@@ -1427,8 +1486,15 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
     late final SharedMediaDescriptor readyItem;
     try {
-      await widget.localPlayer.flushPendingHistoryPersist();
-      if (!canStillOpen(item)) return;
+      if (widget.localPlayer.hasPendingHistoryPersist) {
+        await widget.localPlayer.flushPendingHistoryPersist();
+        if (!canStillOpen(item)) return;
+      }
+
+      if (_historyIoQueue != null) {
+        await _flushPendingHistoryIo();
+        if (!canStillOpen(item)) return;
+      }
 
       var effectiveItem = item;
       if (shouldRefreshResumePos) {
@@ -1440,6 +1506,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   await LocalHistoryStore.isMarkedAdultInRecentHistory(
                     latestRecord.media,
                   ));
+          if (!canStillOpen(item)) return;
           if (isHiddenAdultRecord) return;
           effectiveItem = item.copyWith(
             startPositionMs: latestRecord.media.startPositionMs,
@@ -1448,7 +1515,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
       }
       if (!canStillOpen(effectiveItem)) return;
 
-      widget.syncSession.detachToSoloMode();
+      // Irreversible commit point: zero awaits from here until WatchPage push,
+      // so cancelled pre-open requests produce zero history or activity writes.
       final mediaKey = _externalFavoriteKey(
         effectiveItem.repoUrl,
         effectiveItem.pluginId,
@@ -1466,20 +1534,28 @@ class _HomeHubPageState extends State<HomeHubPage> {
           (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
       if (isAdultAtSave) {
         _confirmedAdultMediaKeys.add(mediaKey);
+        widget.localPlayer.markMediaAdult(effectiveItem);
       }
-      await _historyController.recordWatch(
-        effectiveItem,
-        isAdult: isAdultAtSave ? true : null,
-      );
-      if (!canStillOpen(effectiveItem)) return;
-
-      await _refreshSoloHistory(flushPending: false);
-      if (!canStillOpen(effectiveItem)) return;
-
+      widget.syncSession.detachToSoloMode();
       readyItem = effectiveItem;
       _watchRouteActive = true;
+      final commitRefreshGen = _historyRefreshGeneration;
+      unawaited(_runSerializedHistoryIo(() async {
+        final entries = await _historyController.recordWatch(
+          readyItem,
+          isAdult: isAdultAtSave ? true : null,
+        );
+        if (!mounted || _historyRefreshGeneration != commitRefreshGen) return;
+        setState(() {
+          _recentHistory = entries;
+        });
+        _reconcileRecentHistoryRatings();
+        _syncVisibleHistoryNotifier();
+      }));
     } finally {
-      _soloOpenInFlight = false;
+      if (identical(_activePendingSoloOpen, request)) {
+        _activePendingSoloOpen = null;
+      }
     }
 
     try {
@@ -3888,4 +3964,22 @@ class _ExternalFavoriteVideo {
       isAdult: rawIsAdult as bool?,
     );
   }
+}
+
+class _PendingSoloOpen {
+  final int generation;
+  final _HomeTab tab;
+  final int catalogRevision;
+  final int visibilityRevision;
+  final ModalRoute<dynamic>? expectedRoute;
+  final String targetSignature;
+
+  const _PendingSoloOpen({
+    required this.generation,
+    required this.tab,
+    required this.catalogRevision,
+    required this.visibilityRevision,
+    required this.expectedRoute,
+    required this.targetSignature,
+  });
 }

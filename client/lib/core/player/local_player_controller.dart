@@ -92,6 +92,17 @@ class LocalPlayerController extends ChangeNotifier {
   Duration? Function()? _outputSeek;
   Timer? _historySaveTimer;
   Future<void>? _historyPersistQueue;
+  final Set<String> _confirmedAdultTitleKeys = <String>{};
+
+  static String _titleKey(SharedMediaDescriptor media) =>
+      '${media.repoUrl}\u001f${media.pluginId}\u001f${media.mediaId}';
+
+  /// Monotonically records that [media]'s title is known to be adult-rated so
+  /// subsequent local progress writes inherit `is_adult: true` even while
+  /// background recent-history persistence is still settling.
+  void markMediaAdult(SharedMediaDescriptor media) {
+    _confirmedAdultTitleKeys.add(_titleKey(media));
+  }
 
   LocalPlayerController({
     required this.player,
@@ -783,6 +794,8 @@ class LocalPlayerController extends ChangeNotifier {
 
   Future<SharedMediaDescriptor?> loadSavedSoloProgress() => historyStore.load();
 
+  bool get hasPendingHistoryPersist => _historyPersistQueue != null;
+
   /// Waits for any queued local progress writes (such as the final position
   /// persisted on `stopPlayback`) to settle before callers read back
   /// [LocalHistoryStore].
@@ -799,7 +812,9 @@ class LocalPlayerController extends ChangeNotifier {
     PluginRepositoryService? repository,
     bool forceAdult = false,
   }) {
-    if (forceAdult) return true;
+    if (forceAdult || _confirmedAdultTitleKeys.contains(_titleKey(media))) {
+      return true;
+    }
     if (repository != null) {
       try {
         if (repository.isKnownAdultSource(media.repoUrl, media.pluginId)) {
