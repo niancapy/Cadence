@@ -1347,6 +1347,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   Future<void> _refreshSoloHistory() async {
     final generation = ++_historyRefreshGeneration;
+    await widget.localPlayer.flushPendingHistoryPersist();
+    if (!mounted || generation != _historyRefreshGeneration) return;
     final entries = await _historyController.loadEntries();
     if (!mounted || generation != _historyRefreshGeneration) return;
     setState(() {

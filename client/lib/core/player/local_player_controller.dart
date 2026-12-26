@@ -777,6 +777,17 @@ class LocalPlayerController extends ChangeNotifier {
 
   Future<SharedMediaDescriptor?> loadSavedSoloProgress() => historyStore.load();
 
+  /// Waits for any queued local progress writes (such as the final position
+  /// persisted on `stopPlayback`) to settle before callers read back
+  /// [LocalHistoryStore].
+  Future<void> flushPendingHistoryPersist() async {
+    while (_historyPersistQueue != null) {
+      final pending = _historyPersistQueue!;
+      await pending;
+      if (_historyPersistQueue == pending) break;
+    }
+  }
+
   bool _isMediaAdult(
     SharedMediaDescriptor media, {
     PluginRepositoryService? repository,
