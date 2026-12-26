@@ -1,8 +1,17 @@
 #include "flutter_window.h"
 
+#include <flutter/standard_method_codec.h>
+
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+using flutter::EncodableMap;
+using flutter::EncodableValue;
+constexpr UINT_PTR kCloseTimer = 0xCA01;
+constexpr UINT kRestoreFrame = WM_APP + 0xCA;
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -25,6 +34,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  RegisterWindowChrome();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -40,6 +50,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  chrome_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -47,10 +58,113 @@ void FlutterWindow::OnDestroy() {
   Win32Window::OnDestroy();
 }
 
+void FlutterWindow::RegisterWindowChrome() {
+  chrome_ = std::make_unique<flutter::MethodChannel<EncodableValue>>(
+      flutter_controller_->engine()->messenger(), "cadence/window_chrome",
+      &flutter::StandardMethodCodec::GetInstance());
+  chrome_->SetMethodCallHandler([this](const auto& call, auto result) {
+    const auto& method = call.method_name();
+    const auto hwnd = GetHandle();
+    if (method == "startDragging") {
+      if (!is_native_fullscreen_) {
+        POINT cursor;
+        GetCursorPos(&cursor);
+        ReleaseCapture();
+        SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION,
+                    MAKELPARAM(cursor.x, cursor.y));
+      }
+    } else if (method == "minimize") {
+      ShowWindow(hwnd, SW_MINIMIZE);
+    } else if (method == "toggleMaximize" || method == "isMaximized") {
+      if (method == "toggleMaximize" && !is_native_fullscreen_) {
+        ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+      }
+      result->Success(EncodableValue(IsZoomed(hwnd) != FALSE));
+      return;
+    } else if (method == "close" || method == "confirmClose") {
+      ConfirmClose();
+    } else if (method == "setBrightness" || method == "setFullscreenFlag") {
+      const bool brightness = method == "setBrightness";
+      const auto args = std::get_if<EncodableMap>(call.arguments());
+      const EncodableValue key(brightness ? "isDark" : "fullscreen");
+      if (!args || !args->count(key) ||
+          !std::holds_alternative<bool>(args->at(key))) {
+        result->Error("invalid_arguments", "Expected a boolean window flag");
+        return;
+      }
+      const bool flag = std::get<bool>(args->at(key));
+      if (brightness) {
+        SetDarkMode(flag);
+      } else {
+        SetFullscreenFlag(flag);
+      }
+    } else {
+      result->NotImplemented();
+      return;
+    }
+    result->Success();
+  });
+}
+
+void FlutterWindow::NotifyWindowState() {
+  maximized_ = IsZoomed(GetHandle()) != FALSE;
+  chrome_->InvokeMethod(
+      "windowStateChanged",
+      std::make_unique<EncodableValue>(EncodableMap{
+          {EncodableValue("isMaximized"), EncodableValue(maximized_)},
+          {EncodableValue("isFullscreen"),
+           EncodableValue(is_native_fullscreen_)}}));
+}
+
+void FlutterWindow::ConfirmClose() {
+  KillTimer(GetHandle(), kCloseTimer);
+  allow_immediate_close_ = true;
+  PostMessage(GetHandle(), WM_CLOSE, 0, 0);
+}
+
 LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // Handle close before Flutter's own application-exit interception.
+  if (message == WM_CLOSE) {
+    if (!chrome_ || allow_immediate_close_) {
+      return DefWindowProc(hwnd, message, wparam, lparam);
+    }
+    if (!close_pending_) {
+      close_pending_ = true;
+      if (!SetTimer(hwnd, kCloseTimer, 600, nullptr)) {
+        ConfirmClose();
+      }
+      chrome_->InvokeMethod("closeRequested", nullptr);
+    }
+    return 0;
+  }
+  if (message == WM_TIMER && wparam == kCloseTimer) {
+    ConfirmClose();
+    return 0;
+  }
+  if (message == kRestoreFrame) {
+    if (!is_native_fullscreen_) SetFullscreenFlag(false);
+    return 0;
+  }
+  if (chrome_ && message == WM_STYLECHANGED &&
+      wparam == static_cast<WPARAM>(GWL_STYLE)) {
+    // media_kit removes WS_OVERLAPPEDWINDOW for native fullscreen.
+    const auto style = reinterpret_cast<STYLESTRUCT*>(lparam);
+    const bool was_fullscreen = (style->styleOld & WS_OVERLAPPEDWINDOW) == 0;
+    const bool fullscreen = (style->styleNew & WS_OVERLAPPEDWINDOW) == 0;
+    if (fullscreen != was_fullscreen) {
+      is_native_fullscreen_ = fullscreen;
+      if (!fullscreen) PostMessage(hwnd, kRestoreFrame, 0, 0);
+      NotifyWindowState();
+    }
+  }
+  if (chrome_ && message == WM_SIZE && wparam != SIZE_MINIMIZED &&
+      maximized_ != (IsZoomed(hwnd) != FALSE)) {
+    NotifyWindowState();
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

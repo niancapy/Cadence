@@ -1,7 +1,11 @@
 #include "win32_window.h"
 
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <flutter_windows.h>
+#include <windowsx.h>
+
+#pragma comment(lib, "comctl32.lib")
 
 #include "resource.h"
 
@@ -35,6 +39,36 @@ using EnableNonClientDpiScaling = BOOL __stdcall(HWND hwnd);
 // scale factor
 int Scale(int source, double scale_factor) {
   return static_cast<int>(source * scale_factor);
+}
+
+SIZE FrameSize(UINT dpi) {
+  const int padding = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+  return {GetSystemMetricsForDpi(SM_CXFRAME, dpi) + padding,
+          GetSystemMetricsForDpi(SM_CYFRAME, dpi) + padding};
+}
+
+MONITORINFO WindowMonitor(HWND hwnd) {
+  MONITORINFO monitor{};
+  monitor.cbSize = sizeof(monitor);
+  GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor);
+  return monitor;
+}
+
+void ExtendFrame(HWND hwnd) {
+  const MARGINS margins{0, 0, 1, 0};
+  DwmExtendFrameIntoClientArea(hwnd, &margins);
+}
+
+LRESULT CALLBACK ChildWindowProc(HWND hwnd, UINT message, WPARAM wparam,
+                                 LPARAM lparam, UINT_PTR id, DWORD_PTR) {
+  if (message == WM_NCHITTEST &&
+      SendMessage(GetParent(hwnd), message, wparam, lparam) != HTCLIENT) {
+    return HTTRANSPARENT;
+  }
+  if (message == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, ChildWindowProc, id);
+  }
+  return DefSubclassProc(hwnd, message, wparam, lparam);
 }
 
 // Dynamically loads the |EnableNonClientDpiScaling| from the User32 module.
@@ -144,7 +178,12 @@ bool Win32Window::Create(const std::wstring& title,
     return false;
   }
 
-  UpdateTheme(window);
+  UpdateTheme();
+  // DWMWA_WINDOW_CORNER_PREFERENCE / DWMWCP_ROUND on Windows 11.
+  const DWORD round = 2;
+  DwmSetWindowAttribute(window, 33, &round, sizeof(round));
+  ExtendFrame(window);
+  SetFullscreenFlag(false);
 
   return OnCreate();
 }
@@ -179,6 +218,35 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
+    case WM_NCCALCSIZE:
+      if (wparam && !is_native_fullscreen_ && IsZoomed(hwnd)) {
+        auto& client = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0];
+        const auto border = FrameSize(GetDpiForWindow(hwnd));
+        const auto monitor = WindowMonitor(hwnd);
+        InflateRect(&client, -border.cx, -border.cy);
+        IntersectRect(&client, &client, &monitor.rcWork);
+      }
+      return 0;
+
+    case WM_NCHITTEST:
+      return HitTest(lparam);
+
+    case WM_GETMINMAXINFO: {
+      if (is_native_fullscreen_) break;
+      auto info = reinterpret_cast<MINMAXINFO*>(lparam);
+      const UINT dpi = GetDpiForWindow(hwnd);
+      info->ptMinTrackSize = {MulDiv(480, dpi, 96), MulDiv(360, dpi, 96)};
+      const auto monitor = WindowMonitor(hwnd);
+      const auto border = FrameSize(dpi);
+      RECT bounds = monitor.rcWork;
+      // The outer frame extends beyond rcWork. Only the client fits inside.
+      InflateRect(&bounds, border.cx, border.cy);
+      info->ptMaxPosition = {bounds.left - monitor.rcMonitor.left,
+                             bounds.top - monitor.rcMonitor.top};
+      info->ptMaxSize = {bounds.right - bounds.left, bounds.bottom - bounds.top};
+      return 0;
+    }
+
     case WM_DESTROY:
       window_handle_ = nullptr;
       Destroy();
@@ -194,18 +262,13 @@ Win32Window::MessageHandler(HWND hwnd,
 
       SetWindowPos(hwnd, nullptr, newRectSize->left, newRectSize->top, newWidth,
                    newHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+      ResizeChild();
 
       return 0;
     }
-    case WM_SIZE: {
-      RECT rect = GetClientArea();
-      if (child_content_ != nullptr) {
-        // Size and position the child window.
-        MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
-                   rect.bottom - rect.top, TRUE);
-      }
+    case WM_SIZE:
+      ResizeChild();
       return 0;
-    }
 
     case WM_ACTIVATE:
       if (child_content_ != nullptr) {
@@ -213,8 +276,8 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       return 0;
 
-    case WM_DWMCOLORIZATIONCOLORCHANGED:
-      UpdateTheme(hwnd);
+    case WM_DWMCOMPOSITIONCHANGED:
+      ExtendFrame(hwnd);
       return 0;
   }
 
@@ -241,12 +304,57 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
 void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
   SetParent(content, window_handle_);
-  RECT frame = GetClientArea();
-
-  MoveWindow(content, frame.left, frame.top, frame.right - frame.left,
-             frame.bottom - frame.top, true);
-
+  SetWindowSubclass(content, ChildWindowProc, 1, 0);
+  ResizeChild();
   SetFocus(child_content_);
+}
+
+void Win32Window::ResizeChild() {
+  if (!child_content_) return;
+  const auto frame = GetClientArea();
+  MoveWindow(child_content_, 0, 0, frame.right, frame.bottom, TRUE);
+}
+
+LRESULT Win32Window::HitTest(LPARAM position) {
+  if (is_native_fullscreen_ || IsZoomed(window_handle_)) return HTCLIENT;
+  RECT rect;
+  GetWindowRect(window_handle_, &rect);
+  const int edge = MulDiv(6, GetDpiForWindow(window_handle_), 96);
+  const int x = GET_X_LPARAM(position);
+  const int y = GET_Y_LPARAM(position);
+  const bool left = x < rect.left + edge;
+  const bool right = x >= rect.right - edge;
+  if (y < rect.top + edge) {
+    if (left) return HTTOPLEFT;
+    if (right) return HTTOPRIGHT;
+    return HTTOP;
+  }
+  if (y >= rect.bottom - edge) {
+    if (left) return HTBOTTOMLEFT;
+    if (right) return HTBOTTOMRIGHT;
+    return HTBOTTOM;
+  }
+  if (left) return HTLEFT;
+  if (right) return HTRIGHT;
+  return HTCLIENT;
+}
+
+void Win32Window::SetFullscreenFlag(bool fullscreen) {
+  is_native_fullscreen_ = fullscreen;
+  if (fullscreen) return;
+  // media_kit leaves a zoomed window at the full monitor bounds on exit.
+  if (IsZoomed(window_handle_)) {
+    RECT bounds = WindowMonitor(window_handle_).rcWork;
+    const auto border = FrameSize(GetDpiForWindow(window_handle_));
+    InflateRect(&bounds, border.cx, border.cy);
+    SetWindowPos(window_handle_, nullptr, bounds.left, bounds.top,
+                 bounds.right - bounds.left, bounds.bottom - bounds.top,
+                 SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE);
+    return;
+  }
+  SetWindowPos(window_handle_, nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                   SWP_NOACTIVATE);
 }
 
 RECT Win32Window::GetClientArea() {
@@ -272,7 +380,7 @@ void Win32Window::OnDestroy() {
   // No-op; provided for subclasses.
 }
 
-void Win32Window::UpdateTheme(HWND const window) {
+void Win32Window::UpdateTheme() {
   DWORD light_mode;
   DWORD light_mode_size = sizeof(light_mode);
   LSTATUS result = RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
@@ -281,8 +389,11 @@ void Win32Window::UpdateTheme(HWND const window) {
                                &light_mode_size);
 
   if (result == ERROR_SUCCESS) {
-    BOOL enable_dark_mode = light_mode == 0;
-    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                          &enable_dark_mode, sizeof(enable_dark_mode));
+    SetDarkMode(light_mode == 0);
   }
+}
+
+void Win32Window::SetDarkMode(BOOL dark) {
+  DwmSetWindowAttribute(window_handle_, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                        &dark, sizeof(dark));
 }

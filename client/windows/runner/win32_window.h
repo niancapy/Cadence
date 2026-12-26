@@ -56,6 +56,10 @@ class Win32Window {
   RECT GetClientArea();
 
  protected:
+  void SetDarkMode(BOOL dark);
+  void SetFullscreenFlag(bool fullscreen);
+  bool is_native_fullscreen_ = false;
+
   // Processes and route salient window messages for mouse handling,
   // size change and DPI. Delegates handling of these to member overloads that
   // inheriting classes can handle.
@@ -87,8 +91,9 @@ class Win32Window {
   // Retrieves a class instance pointer for |window|
   static Win32Window* GetThisFromHandle(HWND const window) noexcept;
 
-  // Update the window frame's theme to match the system theme.
-  static void UpdateTheme(HWND const window);
+  void UpdateTheme();
+  void ResizeChild();
+  LRESULT HitTest(LPARAM position);
 
   bool quit_on_close_ = false;
 
