@@ -124,6 +124,13 @@
 
 ## 已固化的 P0 回归（移出活跃清单）
 
+### 外部视频收藏要记住已知成人分级，写入失败后仍能重试
+- **收藏分级**：`96c6ce7`、`f77df1a` 修复外部及小果收藏在仓库改级后重新出现的问题。按仓库和插件交叉核验已装与目录清单，任一标为成人就将收藏的 `isAdult` 锁存为真。[旧收藏回归](client/test/features/plugins/review_r2_video_parity_regressions_test.dart)让两份清单先后转为常规，再冷启核对隔离。`e2b91f0` 在 `SharedPreferences` 返回 `false` 或抛错时保留脏标记，后续周期重试，只有当前版本写入成功才清除。
+- **提示与写队列**：`90d6263` 修复 `showSnackBar` 断言中断后续写入的问题。用 `GlobalKey<ScaffoldState>` 确认挂载，遇到 `0×0`、`10×10` 预热帧延迟提示。提示用 `try/catch` 隔离，串行队列用 `.catchError` 恢复并保留脏标记。[预热回归](client/test/features/plugins/review_r4_video_parity_regressions_test.dart)交叉覆盖两种尺寸和两类写失败，重启核对落盘结果。
+- **徽标一致性**：`f77df1a`、`e2b91f0` 修复分级冲突时漏标。十处展示位统一按 `PluginHubController.isEffectivelyAdult` 的保守口径判级，徽标只在 `isAdult && showNsfw` 时绘制。[已装、可更新及语言筛选行](client/test/features/plugins/review_r3_video_parity_regressions_test.dart)要互换两份清单的分级验证，关闭时小果导入预览只显示拦截提示。
+- **语言筛选**：`96c6ce7`、`f77df1a` 将显示名和筛选键分开。界面显示中文或原语名称，查不到时显示「其他语言」。未知 BCP-47 标签保留完整规范化键，用 `ast-Latn-ES` 与 `ast-Latn-GB` 验证保存、重载后仍可分别筛选。
+- **计数**：Seen 1× (2026-12-26) | 状态：已固化（`96c6ce7` 至 `90d6263`）
+
 ### 视频源转换要从多仓输入验证到冷房播放
 - **证据**：`ad97526` 的产物校验放行了含私网请求模板的脚本，冷房播放也能绕过详情过滤。首轮审阅发现 2 项 P0、5 项 P1 和 2 项 P2，`dfa4487` 修复并补齐回归。
 - **公网地址**：[drpy2 与 player_aaaa](tools/vod-converter/test/drpy2.test.mjs) 在编译和运行时对请求、播放直链与封面统一使用 `isPublicHttpUrl`。页面请求填参后复核同源，GET 和 POST 均禁重定向。封面与直链可用公网 CDN。`verifyVideoPlugin` 同步校验内嵌模板，阻断旧脚本和被篡改脚本的私网 SSRF。
@@ -175,7 +182,8 @@
 ### Android 冷启先等视口可布局，海报网格独立保证非负宽度
 - **证据**：`7b10447` 在 API 36 模拟器的 `0×0` 预热帧按三列计算 `(0 − 2 × 10) / 3 ≈ −6.7dp`，导致 `Wrap` 挂载中断。筛选后残留三张视频卡，搜索聚焦触发 `_FocusInheritedScope`、`_dependents.isEmpty` 红屏，白屏点击时报 `RenderStack NEEDS-LAYOUT`。仅拦截零尺寸仍漏掉 `10×10` 小正视口。
 - **做法**：按[布局约束](docs/architecture/subsystems/ui-design.md)，宽不足 260dp **或**高不足 120dp 时延后首页布局。各分区共用 `mihonGridLayout`，列间距占满可用宽度时退为单列，剩余宽度下限为 0。[首页回归](client/test/features/home/home_hub_page_test.dart)覆盖三种密度、书架先后恢复、零尺寸与小正视口恢复、筛选和搜索收起。
-- **计数**：Seen 1× (2026-12-23) | 状态：已固化（`c315008`、`bdcee46`）
+- **移动端弹层**：`fa2f97d` 的 `RoomMediaSwitcherSheet` 在 `10×10` 帧底部溢出 257 px。弹层按可用高度限高，宽不足 260 dp 或高不足 120 dp 时直接返回 `SizedBox.shrink()`。[弹层回归](client/test/features/plugins/review_r1_video_parity_regressions_test.dart)覆盖弹出与直接挂载两种路径，恢复正常尺寸后核对搜索状态。
+- **计数**：Seen 2× (2026-12-23、2026-12-26) | 状态：已固化（`c315008`、`bdcee46`、`96c6ce7`）
 
 ### 写进度或解除起播屏障前先校验视频装载代次
 - **证据**：`92ae19d` 从第一集切到漫画再切第二集后，迟到的旧 `PAUSE` 把新集进度写成 98765 ms 并取消了就绪屏障。客户端消息序号与服务端装载序号独立，同集重载也会换代。

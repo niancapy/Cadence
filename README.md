@@ -35,6 +35,8 @@ Cadence 是本地优先的视频播放器和漫画阅读器。你可以独自看
 
 在「扩展」顶栏的「仓库管理」或「添加仓库」中粘贴[独立扩展仓](https://github.com/niancapy/cadence-extensions)的索引地址，已订阅仓库支持单仓或全仓刷新。订阅时只下载索引，安装时校验脚本 SHA-256，支持批量检查更新、失败回滚与跨源并发全局搜索；不同仓库的同 ID 插件可独立启停。
 
+图源、扩展、搜索结果和视频详情用 Mihon 风格的徽标显示语言。开启「显示 18+」后，成人源会带有 `18+` 标记。开关仅在本次运行生效，关闭后立即隐藏相关源和收藏。仅支持搜索的视频源打开后直接进入源内搜索，外部和小果视频也可加入收藏。
+
 ```text
 https://raw.githubusercontent.com/niancapy/cadence-extensions/main/index.v2.json
 ```
