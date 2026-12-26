@@ -5,8 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/protocol/ws_models.dart';
 import 'material_compat.dart';
 
-/// Refined, low-saturation deep slate-indigo seed color for Material 3.
-const Color kCadenceSeedColor = Color(0xFF3A4F7A);
+/// Apple HIG System Blue seed color for the Cadence visual system.
+const Color kCadenceSeedColor = Color(0xFF007AFF);
 
 /// Poster wall grid density preference shared across Discovery and Settings.
 enum CadenceGridDensity {
@@ -116,8 +116,9 @@ class CadenceThemeController extends ChangeNotifier {
       };
 }
 
-/// Builds a restrained, gallery-grade Material 3 [ColorScheme] derived from
-/// [ColorScheme.fromSeed] and fine-tuned for pure neutral light/dark hierarchy.
+/// Builds an Apple HIG inspired [ColorScheme] with crisp Light (`#F2F2F7` /
+/// `#FFFFFF`) and OLED Dark (`#000000` / `#1C1C1E` / `#2C2C2E`) layering,
+/// restrained Apple System Blue primary accent, and iOS System Red error role.
 ColorScheme buildCadenceColorScheme({
   required Brightness brightness,
   Color seedColor = kCadenceSeedColor,
@@ -128,61 +129,61 @@ ColorScheme buildCadenceColorScheme({
   );
   if (brightness == Brightness.dark) {
     return base.copyWith(
-      primary: const Color(0xFF9DB7E5),
-      onPrimary: const Color(0xFF0E1B33),
-      primaryContainer: const Color(0xFF21304C),
-      onPrimaryContainer: const Color(0xFFDCE6FA),
-      secondary: const Color(0xFF83C0CE),
-      onSecondary: const Color(0xFF0C262E),
-      secondaryContainer: const Color(0xFF1C353D),
-      onSecondaryContainer: const Color(0xFFD2EEF5),
-      tertiary: const Color(0xFFE29CAA),
-      onTertiary: const Color(0xFF38131B),
-      tertiaryContainer: const Color(0xFF3F2028),
-      onTertiaryContainer: const Color(0xFFFCE4E9),
-      surface: const Color(0xFF0F1115),
-      surfaceContainerLowest: const Color(0xFF0A0C0F),
-      surfaceContainerLow: const Color(0xFF171A21),
-      surfaceContainer: const Color(0xFF1E222B),
-      surfaceContainerHigh: const Color(0xFF252A35),
-      surfaceContainerHighest: const Color(0xFF303645),
-      onSurface: const Color(0xFFF1F3F7),
-      onSurfaceVariant: const Color(0xFF9BA4B5),
-      outline: const Color(0xFF475063),
-      outlineVariant: const Color(0xFF272D39),
-      error: const Color(0xFFF28B82),
-      onError: const Color(0xFF420D0C),
-      errorContainer: const Color(0xFF4A1D1D),
-      onErrorContainer: const Color(0xFFFFDAD6),
+      primary: const Color(0xFF0A84FF),
+      onPrimary: const Color(0xFFFFFFFF),
+      primaryContainer: const Color(0xFF112A4A),
+      onPrimaryContainer: const Color(0xFF8CC3FF),
+      secondary: const Color(0xFF5E5CE6),
+      onSecondary: const Color(0xFFFFFFFF),
+      secondaryContainer: const Color(0xFF1E1D4B),
+      onSecondaryContainer: const Color(0xFFB8B7FF),
+      tertiary: const Color(0xFFFF375F),
+      onTertiary: const Color(0xFFFFFFFF),
+      tertiaryContainer: const Color(0xFF471221),
+      onTertiaryContainer: const Color(0xFFFFB2C2),
+      surface: const Color(0xFF000000),
+      surfaceContainerLowest: const Color(0xFF000000),
+      surfaceContainerLow: const Color(0xFF1C1C1E),
+      surfaceContainer: const Color(0xFF2C2C2E),
+      surfaceContainerHigh: const Color(0xFF3A3A3C),
+      surfaceContainerHighest: const Color(0xFF48484A),
+      onSurface: const Color(0xFFFFFFFF),
+      onSurfaceVariant: const Color(0xFF98989D),
+      outline: const Color(0xFF636366),
+      outlineVariant: const Color(0xFF38383A),
+      error: const Color(0xFFFF453A),
+      onError: const Color(0xFFFFFFFF),
+      errorContainer: const Color(0xFF481715),
+      onErrorContainer: const Color(0xFFFFB4AE),
     );
   }
   return base.copyWith(
-    primary: const Color(0xFF2D436B),
+    primary: const Color(0xFF007AFF),
     onPrimary: const Color(0xFFFFFFFF),
-    primaryContainer: const Color(0xFFE5ECF8),
-    onPrimaryContainer: const Color(0xFF172744),
-    secondary: const Color(0xFF2B6474),
+    primaryContainer: const Color(0xFFE5F1FF),
+    onPrimaryContainer: const Color(0xFF004A99),
+    secondary: const Color(0xFF5856D6),
     onSecondary: const Color(0xFFFFFFFF),
-    secondaryContainer: const Color(0xFFE2F0F4),
-    onSecondaryContainer: const Color(0xFF12343F),
-    tertiary: const Color(0xFF964F5E),
+    secondaryContainer: const Color(0xFFECEBFF),
+    onSecondaryContainer: const Color(0xFF2D2B8F),
+    tertiary: const Color(0xFFFF2D55),
     onTertiary: const Color(0xFFFFFFFF),
-    tertiaryContainer: const Color(0xFFF7E7EB),
-    onTertiaryContainer: const Color(0xFF491B26),
-    surface: const Color(0xFFF8F9FB),
+    tertiaryContainer: const Color(0xFFFFE5EB),
+    onTertiaryContainer: const Color(0xFF8C0D2A),
+    surface: const Color(0xFFF2F2F7),
     surfaceContainerLowest: const Color(0xFFFFFFFF),
     surfaceContainerLow: const Color(0xFFFFFFFF),
-    surfaceContainer: const Color(0xFFF0F3F8),
-    surfaceContainerHigh: const Color(0xFFE8ECF3),
-    surfaceContainerHighest: const Color(0xFFDFE4EE),
-    onSurface: const Color(0xFF141820),
-    onSurfaceVariant: const Color(0xFF5B6474),
-    outline: const Color(0xFFBDC5D4),
-    outlineVariant: const Color(0xFFE6EAF1),
-    error: const Color(0xFFC23B3B),
+    surfaceContainer: const Color(0xFFE5E5EA),
+    surfaceContainerHigh: const Color(0xFFD1D1D6),
+    surfaceContainerHighest: const Color(0xFFC7C7CC),
+    onSurface: const Color(0xFF000000),
+    onSurfaceVariant: const Color(0xFF6C6C70),
+    outline: const Color(0xFFAEAEB2),
+    outlineVariant: const Color(0xFFC6C6C8),
+    error: const Color(0xFFFF3B30),
     onError: const Color(0xFFFFFFFF),
-    errorContainer: const Color(0xFFFCEAEA),
-    onErrorContainer: const Color(0xFF691818),
+    errorContainer: const Color(0xFFFFE8E6),
+    onErrorContainer: const Color(0xFFB31B12),
   );
 }
 
@@ -382,18 +383,18 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
       surfaceCinema: const Color(0xFF000000),
       surfaceCanvas: scheme.surface,
       surfacePanel: isDark
-          ? const Color(0xFF12151B)
-          : const Color(0xFFF3F5F9),
+          ? const Color(0xFF161618)
+          : const Color(0xFFF9F9FB),
       surfaceCard: scheme.surfaceContainerLow,
       surfaceElevated: isDark
           ? scheme.surfaceContainerHigh
           : scheme.surfaceContainerLowest,
       surfaceInput: scheme.surfaceContainer,
-      overlayHud: const Color(0xA60B0D12),
-      overlayHudStrong: const Color(0xE011141B),
+      overlayHud: const Color(0xB80B0C10),
+      overlayHudStrong: const Color(0xE6141418),
       videoHudForeground: const Color(0xFFFFFFFF),
       videoHudSecondary: const Color(0xC8FFFFFF),
-      videoHudBorder: const Color(0x24FFFFFF),
+      videoHudBorder: const Color(0x28FFFFFF),
       borderSubtle: scheme.outlineVariant,
       borderDefault: scheme.outline,
       borderFocus: scheme.primary,
@@ -402,14 +403,17 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
       textMuted: scheme.onSurfaceVariant.withValues(alpha: 0.72),
       textOnAccent: palette.onAccent,
       semanticSuccess:
-          isDark ? const Color(0xFF6DD58C) : const Color(0xFF1F8751),
+          isDark ? const Color(0xFF30D158) : const Color(0xFF34C759),
       semanticWarning:
-          isDark ? const Color(0xFFFFB74D) : const Color(0xFFB66E00),
+          isDark ? const Color(0xFFFF9F0A) : const Color(0xFFFF9500),
       semanticDanger: scheme.error,
       semanticInfo: scheme.primary,
       modePalette: palette,
     );
   }
+
+  /// Hairline separator thickness matching Apple HIG `0.5px` rule.
+  static const double hairlineWidth = 0.5;
 
   factory CadenceTokens.light(SessionMode mode) => CadenceTokens.fromColorScheme(
         buildCadenceColorScheme(brightness: Brightness.light),
@@ -629,29 +633,83 @@ class CadenceTokens extends ThemeExtension<CadenceTokens> {
       ]);
 }
 
-/// Clean Material 3 typography ladder & tabular-figure formatting helpers.
+/// Apple HIG typography ladder & tabular-figure formatting helpers.
 abstract final class CadenceTypography {
   static const List<String> fontFallback = [
+    'SF Pro Display',
+    'SF Pro Text',
+    'PingFang SC',
     'Segoe UI Variable',
     'Segoe UI',
     'Microsoft YaHei UI',
-    'SF Pro Text',
-    'PingFang SC',
     'Roboto',
     'Noto Sans CJK SC',
   ];
 
-  static TextStyle displayPage(CadenceTokens t) => TextStyle(
-        fontSize: 24,
-        fontWeight: FontWeight.w600,
+  static TextStyle largeTitle(CadenceTokens t, {bool compact = false}) =>
+      TextStyle(
+        fontSize: compact ? 22 : 28,
+        fontWeight: FontWeight.w700,
+        height: 1.20,
+        letterSpacing: compact ? -0.35 : -0.5,
+        color: t.textPrimary,
+        fontFamilyFallback: fontFallback,
+      );
+
+  static TextStyle title2(CadenceTokens t) => TextStyle(
+        fontSize: 22,
+        fontWeight: FontWeight.w700,
         height: 1.24,
-        letterSpacing: -0.4,
+        letterSpacing: -0.35,
+        color: t.textPrimary,
+        fontFamilyFallback: fontFallback,
+      );
+
+  static TextStyle headline(CadenceTokens t, {Color? color}) => TextStyle(
+        fontSize: 17,
+        fontWeight: FontWeight.w600,
+        height: 1.30,
+        letterSpacing: -0.2,
+        color: color ?? t.textPrimary,
+        fontFamilyFallback: fontFallback,
+      );
+
+  static TextStyle subhead(CadenceTokens t, {Color? color}) => TextStyle(
+        fontSize: 14.5,
+        fontWeight: FontWeight.w400,
+        height: 1.40,
+        color: color ?? t.textSecondary,
+        fontFamilyFallback: fontFallback,
+      );
+
+  static TextStyle footnote(CadenceTokens t, {Color? color}) => TextStyle(
+        fontSize: 13,
+        fontWeight: FontWeight.w400,
+        height: 1.36,
+        color: color ?? t.textSecondary,
+        fontFamilyFallback: fontFallback,
+      );
+
+  static TextStyle displayPage(CadenceTokens t) => TextStyle(
+        fontSize: 28,
+        fontWeight: FontWeight.w700,
+        height: 1.20,
+        letterSpacing: -0.5,
         color: t.textPrimary,
         fontFamilyFallback: fontFallback,
       );
 
   static TextStyle titleCard(CadenceTokens t) => TextStyle(
-        fontSize: 16,
+        fontSize: 17,
+        fontWeight: FontWeight.w600,
+        height: 1.30,
+        letterSpacing: -0.2,
+        color: t.textPrimary,
+        fontFamilyFallback: fontFallback,
+      );
+
+  static TextStyle titleSection(CadenceTokens t) => TextStyle(
+        fontSize: 15.5,
         fontWeight: FontWeight.w600,
         height: 1.32,
         letterSpacing: -0.15,
@@ -659,25 +717,16 @@ abstract final class CadenceTypography {
         fontFamilyFallback: fontFallback,
       );
 
-  static TextStyle titleSection(CadenceTokens t) => TextStyle(
-        fontSize: 15,
-        fontWeight: FontWeight.w600,
-        height: 1.32,
-        letterSpacing: -0.1,
-        color: t.textPrimary,
-        fontFamilyFallback: fontFallback,
-      );
-
   static TextStyle bodyPrimary(CadenceTokens t) => TextStyle(
-        fontSize: 14,
+        fontSize: 15.5,
         fontWeight: FontWeight.w400,
-        height: 1.50,
+        height: 1.45,
         color: t.textPrimary,
         fontFamilyFallback: fontFallback,
       );
 
   static TextStyle bodyCompact(CadenceTokens t, {Color? color}) => TextStyle(
-        fontSize: 13.5,
+        fontSize: 14.5,
         fontWeight: FontWeight.w500,
         height: 1.38,
         color: color ?? t.textPrimary,
@@ -685,9 +734,9 @@ abstract final class CadenceTypography {
       );
 
   static TextStyle labelCaption(CadenceTokens t, {Color? color}) => TextStyle(
-        fontSize: 12.5,
-        fontWeight: FontWeight.w500,
-        height: 1.32,
+        fontSize: 13,
+        fontWeight: FontWeight.w400,
+        height: 1.36,
         color: color ?? t.textSecondary,
         fontFamilyFallback: fontFallback,
       );
@@ -756,83 +805,84 @@ abstract final class CadenceTypography {
     final onVariant = scheme.onSurfaceVariant;
     return TextTheme(
       headlineMedium: TextStyle(
-        fontSize: 26,
-        fontWeight: FontWeight.w600,
-        height: 1.24,
-        letterSpacing: -0.45,
+        fontSize: 28,
+        fontWeight: FontWeight.w700,
+        height: 1.20,
+        letterSpacing: -0.5,
         color: onSurface,
         fontFamilyFallback: fontFallback,
       ),
       headlineSmall: TextStyle(
         fontSize: 22,
-        fontWeight: FontWeight.w600,
+        fontWeight: FontWeight.w700,
+        height: 1.24,
+        letterSpacing: -0.35,
+        color: onSurface,
+        fontFamilyFallback: fontFallback,
+      ),
+      titleLarge: TextStyle(
+        fontSize: 20,
+        fontWeight: FontWeight.w700,
         height: 1.26,
         letterSpacing: -0.3,
         color: onSurface,
         fontFamilyFallback: fontFallback,
       ),
-      titleLarge: TextStyle(
-        fontSize: 18,
+      titleMedium: TextStyle(
+        fontSize: 17,
         fontWeight: FontWeight.w600,
         height: 1.30,
         letterSpacing: -0.2,
         color: onSurface,
         fontFamilyFallback: fontFallback,
       ),
-      titleMedium: TextStyle(
-        fontSize: 16,
-        fontWeight: FontWeight.w600,
-        height: 1.34,
-        letterSpacing: -0.1,
-        color: onSurface,
-        fontFamilyFallback: fontFallback,
-      ),
       titleSmall: TextStyle(
-        fontSize: 14.5,
+        fontSize: 15,
         fontWeight: FontWeight.w600,
-        height: 1.35,
+        height: 1.32,
+        letterSpacing: -0.15,
         color: onSurface,
         fontFamilyFallback: fontFallback,
       ),
       bodyLarge: TextStyle(
-        fontSize: 15,
+        fontSize: 15.5,
         fontWeight: FontWeight.w400,
-        height: 1.50,
+        height: 1.45,
         color: onSurface,
         fontFamilyFallback: fontFallback,
       ),
       bodyMedium: TextStyle(
-        fontSize: 14,
+        fontSize: 14.5,
         fontWeight: FontWeight.w400,
-        height: 1.48,
+        height: 1.44,
         color: onSurface,
         fontFamilyFallback: fontFallback,
       ),
       bodySmall: TextStyle(
-        fontSize: 12.5,
+        fontSize: 13,
         fontWeight: FontWeight.w400,
-        height: 1.42,
+        height: 1.38,
         color: onVariant,
         fontFamilyFallback: fontFallback,
       ),
       labelLarge: TextStyle(
-        fontSize: 13.5,
+        fontSize: 14,
         fontWeight: FontWeight.w600,
-        height: 1.30,
+        height: 1.28,
         color: onSurface,
         fontFamilyFallback: fontFallback,
       ),
       labelMedium: TextStyle(
         fontSize: 12.5,
         fontWeight: FontWeight.w500,
-        height: 1.30,
+        height: 1.28,
         color: onVariant,
         fontFamilyFallback: fontFallback,
       ),
       labelSmall: TextStyle(
         fontSize: 11.5,
         fontWeight: FontWeight.w500,
-        height: 1.25,
+        height: 1.24,
         color: onVariant,
         fontFamilyFallback: fontFallback,
       ),
@@ -884,10 +934,10 @@ ThemeData buildCadenceTheme(
     ),
     dialogTheme: DialogThemeData(
       backgroundColor: isDark
-          ? colorScheme.surfaceContainerHigh
+          ? colorScheme.surfaceContainerLow
           : colorScheme.surfaceContainerLowest,
       surfaceTintColor: Colors.transparent,
-      elevation: isDark ? 6 : 3,
+      elevation: isDark ? 8 : 4,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(tokens.radiusSheet),
       ),
@@ -898,8 +948,8 @@ ThemeData buildCadenceTheme(
           : colorScheme.surfaceContainerLowest,
       surfaceTintColor: Colors.transparent,
       showDragHandle: true,
-      dragHandleColor: colorScheme.onSurfaceVariant.withValues(alpha: 0.32),
-      dragHandleSize: const Size(36, 4),
+      dragHandleColor: colorScheme.onSurfaceVariant.withValues(alpha: 0.34),
+      dragHandleSize: const Size(36, 5),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(
           top: Radius.circular(tokens.radiusSheet),
@@ -914,7 +964,7 @@ ThemeData buildCadenceTheme(
         tapTargetSize: MaterialTapTargetSize.padded,
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
         textStyle: const TextStyle(
-          fontSize: 13.5,
+          fontSize: 14,
           fontWeight: FontWeight.w600,
           fontFamilyFallback: CadenceTypography.fontFallback,
         ),
@@ -927,12 +977,11 @@ ThemeData buildCadenceTheme(
         tapTargetSize: MaterialTapTargetSize.padded,
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
         side: BorderSide(
-          color: colorScheme.outlineVariant.withValues(
-            alpha: isDark ? 0.72 : 0.90,
-          ),
+          color: colorScheme.outlineVariant,
+          width: CadenceTokens.hairlineWidth,
         ),
         textStyle: const TextStyle(
-          fontSize: 13.5,
+          fontSize: 14,
           fontWeight: FontWeight.w500,
           fontFamilyFallback: CadenceTypography.fontFallback,
         ),
@@ -948,10 +997,10 @@ ThemeData buildCadenceTheme(
     ),
     popupMenuTheme: PopupMenuThemeData(
       color: isDark
-          ? colorScheme.surfaceContainerHigh
+          ? colorScheme.surfaceContainer
           : colorScheme.surfaceContainerLowest,
       surfaceTintColor: Colors.transparent,
-      elevation: isDark ? 6 : 3,
+      elevation: isDark ? 8 : 4,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
       ),
@@ -961,9 +1010,8 @@ ThemeData buildCadenceTheme(
         shape: WidgetStatePropertyAll(controlShape),
         side: WidgetStatePropertyAll(
           BorderSide(
-            color: colorScheme.outlineVariant.withValues(
-              alpha: isDark ? 0.52 : 0.78,
-            ),
+            color: colorScheme.outlineVariant,
+            width: CadenceTokens.hairlineWidth,
           ),
         ),
         visualDensity: VisualDensity.comfortable,
@@ -971,13 +1019,18 @@ ThemeData buildCadenceTheme(
     ),
     navigationRailTheme: NavigationRailThemeData(
       backgroundColor: tokens.surfacePanel,
-      indicatorColor: colorScheme.primaryContainer,
-      selectedIconTheme: IconThemeData(color: colorScheme.onPrimaryContainer),
+      indicatorColor: isDark
+          ? colorScheme.primary.withValues(alpha: 0.18)
+          : colorScheme.primaryContainer,
+      indicatorShape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+      ),
+      selectedIconTheme: IconThemeData(color: colorScheme.primary),
       unselectedIconTheme: IconThemeData(color: colorScheme.onSurfaceVariant),
       selectedLabelTextStyle: TextStyle(
         fontSize: 12.5,
         fontWeight: FontWeight.w600,
-        color: colorScheme.onSurface,
+        color: colorScheme.primary,
         fontFamilyFallback: CadenceTypography.fontFallback,
       ),
       unselectedLabelTextStyle: TextStyle(
@@ -990,10 +1043,18 @@ ThemeData buildCadenceTheme(
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: tokens.surfacePanel,
       surfaceTintColor: Colors.transparent,
-      indicatorColor: colorScheme.primaryContainer,
+      indicatorColor: Colors.transparent,
       elevation: 0,
-      height: 66,
+      height: 56,
       labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+      iconTheme: _AppleNavBarIconTheme(
+        selectedColor: colorScheme.primary,
+        unselectedColor: colorScheme.onSurfaceVariant,
+      ),
+      labelTextStyle: _AppleNavBarLabelStyle(
+        selectedColor: colorScheme.primary,
+        unselectedColor: colorScheme.onSurfaceVariant,
+      ),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
@@ -1017,9 +1078,9 @@ ThemeData buildCadenceTheme(
       ),
     ),
     dividerTheme: DividerThemeData(
-      color: colorScheme.outlineVariant.withValues(alpha: isDark ? 0.55 : 0.72),
-      thickness: 1,
-      space: 1,
+      color: colorScheme.outlineVariant,
+      thickness: CadenceTokens.hairlineWidth,
+      space: CadenceTokens.hairlineWidth,
     ),
     snackBarTheme: SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
@@ -1036,6 +1097,73 @@ ThemeData buildCadenceTheme(
       side: BorderSide.none,
     ),
   );
+}
+
+/// Value-equal [WidgetStateProperty] for Apple HIG [NavigationBar] icons so
+/// repeated [buildCadenceTheme] calls preserve [ThemeData] equality and never
+/// trigger spurious [AnimatedTheme] transitions.
+@immutable
+class _AppleNavBarIconTheme implements WidgetStateProperty<IconThemeData?> {
+  final Color selectedColor;
+  final Color unselectedColor;
+
+  const _AppleNavBarIconTheme({
+    required this.selectedColor,
+    required this.unselectedColor,
+  });
+
+  @override
+  IconThemeData? resolve(Set<WidgetState> states) {
+    final selected = states.contains(WidgetState.selected);
+    return IconThemeData(
+      size: 24,
+      color: selected ? selectedColor : unselectedColor,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _AppleNavBarIconTheme &&
+          other.selectedColor == selectedColor &&
+          other.unselectedColor == unselectedColor;
+
+  @override
+  int get hashCode => Object.hash(selectedColor, unselectedColor);
+}
+
+/// Value-equal [WidgetStateProperty] for Apple HIG [NavigationBar] labels so
+/// repeated [buildCadenceTheme] calls preserve [ThemeData] equality.
+@immutable
+class _AppleNavBarLabelStyle implements WidgetStateProperty<TextStyle?> {
+  final Color selectedColor;
+  final Color unselectedColor;
+
+  const _AppleNavBarLabelStyle({
+    required this.selectedColor,
+    required this.unselectedColor,
+  });
+
+  @override
+  TextStyle? resolve(Set<WidgetState> states) {
+    final selected = states.contains(WidgetState.selected);
+    return TextStyle(
+      fontSize: 11.5,
+      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+      color: selected ? selectedColor : unselectedColor,
+      fontFamilyFallback: CadenceTypography.fontFallback,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _AppleNavBarLabelStyle &&
+          other.selectedColor == selectedColor &&
+          other.unselectedColor == unselectedColor;
+
+  @override
+  int get hashCode => Object.hash(selectedColor, unselectedColor);
 }
 
 /// Builds the refined Material 3 Light theme for [mode].
@@ -1104,7 +1232,7 @@ class _CadenceHoverSurfaceState extends State<CadenceHoverSurface> {
       onExit: (_) => setState(() => _hovered = false),
       child: AnimatedScale(
         scale: (_hovered && widget.enableScale && widget.onTap != null)
-            ? 1.015
+            ? 1.012
             : 1.0,
         duration: CadenceTokens.modeTransitionDuration,
         curve: CadenceTokens.modeTransitionCurve,
@@ -1119,6 +1247,7 @@ class _CadenceHoverSurfaceState extends State<CadenceHoverSurface> {
                     color: _hovered && widget.onTap != null
                         ? activeBorder
                         : baseBorder,
+                    width: CadenceTokens.hairlineWidth,
                   )
                 : null,
             boxShadow: _hovered && widget.onTap != null
@@ -1149,23 +1278,23 @@ class _CadenceHoverSurfaceState extends State<CadenceHoverSurface> {
   }
 }
 
-/// Translucent frosted Material 3 tonal surface colors for floating reader and
+/// Translucent frosted Apple HIG surface colors for floating reader and
 /// co-read HUD capsules in both Light and Dark themes.
 abstract final class CadenceHudSurface {
   static Color capsuleFill(ColorScheme scheme) =>
       scheme.brightness == Brightness.dark
-          ? scheme.surfaceContainerLow.withValues(alpha: 0.90)
-          : scheme.surfaceContainerLowest.withValues(alpha: 0.92);
+          ? scheme.surfaceContainerLow.withValues(alpha: 0.84)
+          : scheme.surfaceContainerLowest.withValues(alpha: 0.86);
 
   static Color subtleBorder(ColorScheme scheme) =>
       scheme.outlineVariant.withValues(
-        alpha: scheme.brightness == Brightness.dark ? 0.55 : 0.65,
+        alpha: scheme.brightness == Brightness.dark ? 0.72 : 0.80,
       );
 
   static List<BoxShadow> capsuleShadow(ColorScheme scheme) => [
         BoxShadow(
           color: Colors.black.withValues(
-            alpha: scheme.brightness == Brightness.dark ? 0.36 : 0.10,
+            alpha: scheme.brightness == Brightness.dark ? 0.40 : 0.10,
           ),
           blurRadius: 18,
           offset: const Offset(0, 6),
@@ -1233,11 +1362,11 @@ enum ComicPaperTheme {
 
   Color resolveBackgroundColor(ColorScheme scheme) => switch (this) {
         ComicPaperTheme.followTheme => scheme.brightness == Brightness.dark
-            ? const Color(0xFF12141A)
-            : const Color(0xFFF3F5F8),
+            ? const Color(0xFF000000)
+            : const Color(0xFFF2F2F7),
         ComicPaperTheme.pureWhite => const Color(0xFFFFFFFF),
         ComicPaperTheme.warmSepia => const Color(0xFFF5EFE0),
-        ComicPaperTheme.pureBlack => const Color(0xFF0B0C0F),
+        ComicPaperTheme.pureBlack => const Color(0xFF000000),
       };
 
   bool isDarkSurface(ColorScheme scheme) => switch (this) {
