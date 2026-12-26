@@ -49,7 +49,7 @@ Cadence 是一款**本地优先（Local-First）**的跨端视频播放器与漫
   - **多人房（`PARTY_ROOM`）**：支持共同控场（`CO_CONTROL`）与房主控场（`HOST_ONLY`）两种模式。房主离线且主持人空缺时，在线成员按加入顺序自动接任；房主或当前主持人可随时移交主持权，房主重连后自动恢复主持权。
   - **离线保护与跨媒体续播**：两类房间全员离线时，服务端自动冻结并持久化当前视频进度（`ALL_OFFLINE`），重连后手动续播；房内可在视频与漫画之间自由切换，保留同一房间连接与成员状态。
 - **Mihon 风格扩展生态与多协议兼容**：
-  - **公开扩展仓**：独立仓库 [`niancapy/cadence-extensions`](https://github.com/niancapy/cadence-extensions) 现已提供 **1,243 个漫画扩展 + 33 个实网验证视频扩展**，统一展示语言徽标与 `18+`（NSFW）标记。成人内容默认隐藏，「显示 18+」开关仅在本次运行生效，关闭后立即隐藏相关扩展与收藏。
+  - **公开扩展仓（首启内置双官方仓）**：独立仓库 [`niancapy/cadence-extensions`](https://github.com/niancapy/cadence-extensions) 现已提供 **1,243 个漫画扩展 + 33 个实网验证视频扩展**，拆分为全量扩展仓（`index.v2.json`）与纯视频扩展仓（`video-index.v2.json`）两个官方 HTTPS 索引。客户端首次启动会自动后台订阅两仓（仅拉取轻量索引、零脚本下载；按 URL 一次性种子化，手动删除后重启绝不自动回弹），并统一展示语言徽标与 `18+`（NSFW）标记。成人内容默认隐藏，「显示 18+」开关仅在本次运行生效，关闭后立即隐藏相关扩展与收藏。
   - **原生兼容 `Xanerix/guoapp` 影视源（`api: 1` / `api: 2`）**：零新增第三方依赖、无需改动服务端，支持 HTTPS `index.json`（`format: 1`）懒安装仓库、HTTPS `.zip` 模块包直导、桌面本机 `.zip` 路径导入以及粘贴 `manifest.json` + `main.js` 四入口直导。脚本运行于独立 QuickJS Worker Isolate，受回环随机口令 RPC、域名白名单与播放直链公网校验保护（详见 [Spec v2.2 第六节](docs/architecture/subsystems/extension-spec-v2.md)）。
   - **内置零依赖转换器**：提供 [`tools/vod-converter`](tools/vod-converter/README.md)（将 TVBox 多仓中的 MacCMS、Type 4 与声明式 drpy2 点播源转换为 Spec v2.2 视频插件）与 [`tools/keiyoushi-converter`](tools/keiyoushi-converter/README.md)（v1.2 漫画源批量转换器，含 38 个中文站点模板）。
 - **零新增依赖的流畅播放、缓冲与预加载**：
@@ -94,14 +94,18 @@ shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 
 ### 快速上手（扩展订阅、导入影视源与连接房间服）
 
-1. **添加公开扩展仓订阅**
-   打开客户端进入 **「扩展」**，点击顶栏 **「仓库管理」** 或 **「添加仓库」**，粘贴下方公开扩展仓索引地址：
+1. **官方内置扩展仓与自定义仓库订阅**
+   客户端首次启动会自动在后台订阅两个官方 HTTPS 扩展仓（按 URL 一次性种子化；若你在 **「扩展 → 仓库管理」** 中手动删除了任一官方仓，重启后绝不会自动加回）。如需在离线首启后手动添加、或重新订阅已删官方仓，可点击顶栏 **「仓库管理」** 或 **「添加仓库」** 粘贴以下地址：
 
    ```text
+   # 全量扩展仓（漫画 + 影视）
    https://raw.githubusercontent.com/niancapy/cadence-extensions/main/index.v2.json
+
+   # 纯视频扩展仓（仅影视）
+   https://raw.githubusercontent.com/niancapy/cadence-extensions/main/video-index.v2.json
    ```
 
-   订阅阶段仅拉取索引元数据，实际安装插件时会自动校验脚本 SHA-256；已订阅仓库支持单仓/全仓刷新、批量更新与失败回滚，不同仓库的同 ID 插件可独立启停。
+   订阅阶段仅拉取索引元数据（零脚本下载），实际安装插件时会自动校验脚本 SHA-256；仓库管理页会自动消歧两仓展示名与同域名路径，支持单仓/全仓刷新、批量更新与失败回滚，不同仓库的同 ID 插件可独立安装与启停。
 
 2. **导入 `guoapp` 影视源（可选）**
    在 **「扩展 → 仓库管理 / 导入小果影视源」** 中，任选以下四种方式导入：
