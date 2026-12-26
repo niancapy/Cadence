@@ -1,5 +1,15 @@
-// Embedded copy of plugins/repo/examples/mock_comic_demo.js for offline import.
-// The Node contract test checks that both copies match.
+import 'package:cadence_client/core/plugin/plugin_models.dart';
+import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
+
+extension ComicDemoFixture on PluginRepositoryService {
+  Future<PluginManifest> importComicDemo() => importLocalComicPlugin(
+        id: 'mock_comic_demo',
+        name: '离线漫画演示源',
+        version: '1.0.0',
+        sourceCode: comicDemoSource,
+      );
+}
+
 const comicDemoSource = r'''
 // Cadence comic SDK example. All artwork is embedded, original indexed PNG.
 globalThis.manifest = {

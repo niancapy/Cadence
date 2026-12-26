@@ -6,7 +6,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:cadence_client/core/plugin/comic_demo.dart';
 import 'package:cadence_client/core/plugin/js_plugin_runtime.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
@@ -14,6 +13,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'test_runtime.dart';
+import '../../fixtures/comic_demo_fixture.dart';
 
 const repo = 'https://repo.test/plugins/comic-index.json';
 const script = 'https://repo.test/plugins/examples/mock_comic_demo.js';

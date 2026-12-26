@@ -18,7 +18,6 @@ import 'package:cadence_client/features/comic/comic_reader_page.dart';
 import 'package:cadence_client/features/comic/comic_ui_models.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
 import 'package:cadence_client/features/home/solo_history_controller.dart';
-import 'package:cadence_client/features/home/widgets/solo_hero_section.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
@@ -29,6 +28,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/plugin/test_runtime.dart';
 import '../../core/sync/test_socket.dart';
 import '../test_helpers.dart';
+import '../../fixtures/demo_catalog_fixtures.dart';
 
 class _R2RecordingSpaceApiClient extends SpaceApiClient {
   final List<({SessionMode mode, String? controlMode, String serverUrl})>
@@ -128,6 +128,8 @@ void main() {
           MaterialApp(
             theme: buildCadenceLightTheme(SessionMode.solo),
             home: HomeHubPage(
+              localCatalog: demoCatalog,
+              pluginHub: await demoVideoHub(),
               localPlayer: localPlayer,
               syncSession: session,
               deviceId: 'dev_host',
@@ -382,6 +384,8 @@ void main() {
         MaterialApp(
           theme: buildCadenceLightTheme(SessionMode.solo),
           home: HomeHubPage(
+            localCatalog: demoCatalog,
+            pluginHub: await demoVideoHub(),
             localPlayer: localPlayer,
             syncSession: session,
             deviceId: 'dev_host',
@@ -520,6 +524,8 @@ void main() {
             MaterialApp(
               theme: buildCadenceLightTheme(SessionMode.solo),
               home: HomeHubPage(
+                localCatalog: demoCatalog,
+                pluginHub: await demoVideoHub(),
                 localPlayer: localPlayer,
                 syncSession: session,
                 deviceId: 'me',
@@ -622,6 +628,7 @@ void main() {
           return const [];
         },
       );
+      await installDemoVideo(pluginHub);
       await pluginHub.importLocalPlugin(
         id: 'ext_source',
         name: '外部测试影视源',
@@ -720,7 +727,7 @@ void main() {
         tester.view.resetDevicePixelRatio();
       });
 
-      final bbb = LocalCatalogItem.builtInCatalog.first.descriptor;
+      final bbb = demoCatalog.first.descriptor;
       const historyStore = LocalHistoryStore();
       const historyCtrl = SoloHistoryController(historyStore: historyStore);
       final repo = PluginRepositoryService(storage: MemoryStorage());
@@ -763,6 +770,8 @@ void main() {
             MaterialApp(
               theme: buildCadenceLightTheme(SessionMode.solo),
               home: HomeHubPage(
+                localCatalog: demoCatalog,
+                pluginHub: await demoVideoHub(),
                 localPlayer: localPlayer,
                 syncSession: session,
                 deviceId: 'dev_p1_4_cold',

@@ -8,20 +8,17 @@ import 'package:uuid/uuid.dart';
 
 import 'core/comic/local_comic_controller.dart';
 import 'core/config/room_preferences.dart';
-import 'core/plugin/comic_demo.dart';
 import 'features/comic/comic_hub_controller.dart';
 import 'features/comic/comic_library.dart';
 import 'core/player/local_history_store.dart';
 import 'core/player/local_player_controller.dart';
 import 'core/player/video_buffer_config.dart';
 import 'core/player/video_preferences.dart';
-import 'core/plugin/plugin_models.dart';
 import 'core/plugin/plugin_repository_service.dart';
 import 'core/sync/space_api_client.dart';
 import 'core/sync/space_credentials_store.dart';
 import 'core/sync/sync_session_controller.dart';
 import 'features/home/home_hub_page.dart';
-import 'features/home/widgets/solo_hero_section.dart';
 import 'features/plugins/plugin_hub_controller.dart';
 import 'features/plugins/widgets/guoapp_import_sheet.dart'
     show GuoappImportPreview;
@@ -48,7 +45,6 @@ PluginHubController createPluginHub(
       if (version == null) {
         throw const PluginHubException('脚本缺少明确的 manifest.version 声明');
       }
-      if (code == comicDemoSource.trim()) return repository.importComicDemo();
       final importPlugin = PluginHubController.declaresComic(code)
           ? repository.importLocalComicPlugin
           : repository.importLocalPlugin;
@@ -109,12 +105,6 @@ PluginHubController createPluginHub(
       cancelToken: cancelToken,
     ),
     onSearchPluginPage: (plugin, keyword, {int page = 1, cancelToken}) async {
-      if (PluginHubController.isBuiltInPlugin(plugin)) {
-        return MediaPageResult(
-          items: page == 1 ? LocalCatalogItem.searchBuiltIn(keyword) : const [],
-          hasNextPage: false,
-        );
-      }
       return repository.searchPluginPage(
         repoUrl: plugin.repoUrl,
         pluginId: plugin.id,
@@ -229,8 +219,6 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
     }
 
     // Base layer (Red Line 1): 100% Local-First offline foundation.
-    // Routes built-in demo episodes and subscribed QuickJS repository plugins
-    // through PluginHubController without any hardcoded single HLS stream.
     _localPlayer = LocalPlayerController(
       player: _player,
       historyStore: _historyStore,
@@ -256,7 +244,7 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
   Future<void> _initializeLibrary() async {
     try {
       await _pluginHub.loadSavedRepositories();
-      await initializeComicDemo(_pluginHub);
+      await cleanupLegacyAutoComicDemo(_pluginHub);
       if (!mounted) return;
       _pluginHub.addListener(_onCatalogChanged);
       _onCatalogChanged();

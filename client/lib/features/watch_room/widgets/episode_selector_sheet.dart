@@ -25,7 +25,7 @@ class EpisodeSelectorPanel extends StatefulWidget {
     required this.canControl,
     required this.onClose,
     required this.onSelectEpisode,
-    this.quickCatalog = LocalCatalogItem.builtInCatalog,
+    this.quickCatalog = const [],
     this.onSelectCatalogMedia,
     this.onOpenPluginSearch,
     this.isSidePanel = true,
@@ -329,7 +329,7 @@ class _EpisodeSelectorPanelState extends State<EpisodeSelectorPanel> {
           const SizedBox(height: 20),
         ],
         Text(
-          '精选片库',
+          widget.quickCatalog.isEmpty ? '请搜索已启用的影视扩展，或前往扩展页安装' : '精选片库',
           style: theme.textTheme.labelMedium,
         ),
         const SizedBox(height: 10),

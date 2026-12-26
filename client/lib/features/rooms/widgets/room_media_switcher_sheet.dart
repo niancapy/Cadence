@@ -10,7 +10,6 @@ import '../../../theme/material_compat.dart';
 import '../../comic/comic_hub_controller.dart';
 import '../../comic/comic_library.dart';
 import '../../comic/comic_ui_models.dart';
-import '../../home/widgets/solo_hero_section.dart';
 import '../../plugins/plugin_hub_controller.dart';
 import '../../plugins/widgets/extension_meta_badges.dart';
 
@@ -285,23 +284,6 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
     }
   }
 
-  void _openBuiltInVideo(LocalCatalogItem item) {
-    _videoDetailGeneration++;
-    setState(() {
-      _videoDetailLoading = false;
-      _videoDetailError = null;
-      _selectedLineIndex = 0;
-      _selectedVideo = _SelectedVideoDetail(
-        pluginId: item.descriptor.pluginId,
-        repoUrl: item.descriptor.repoUrl,
-        mediaId: item.descriptor.mediaId,
-        title: item.descriptor.title,
-        sourceLabel: item.sourceLabel,
-        lines: item.lines,
-      );
-    });
-  }
-
   Future<void> _openPluginVideo(PluginSearchHit hit) async {
     final hub = widget.pluginHub;
     if (hub == null) return;
@@ -413,35 +395,9 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
       ) ??
       true;
 
-  List<LocalCatalogItem> _matchingBuiltInCatalog(String query) {
-    if (!_videoEnabled('', PluginHubController.builtInDemoManifest.id)) {
-      return const [];
-    }
-    final q = query.trim().toLowerCase();
-    if (q.isEmpty) return LocalCatalogItem.builtInCatalog;
-    return LocalCatalogItem.builtInCatalog
-        .where(
-          (item) =>
-              item.descriptor.title.toLowerCase().contains(q) ||
-              item.subtitle.toLowerCase().contains(q) ||
-              item.tags.any((t) => t.toLowerCase().contains(q)),
-        )
-        .toList(growable: false);
-  }
-
   List<ComicShelfEntry> _matchingComics(ComicHubController? hub) {
     final q = _comicQuery.trim();
-    if (hub == null) {
-      if (q.isEmpty) return ComicHubController.builtInDemoComics;
-      final lower = q.toLowerCase();
-      return ComicHubController.builtInDemoComics
-          .where(
-            (c) =>
-                c.title.toLowerCase().contains(lower) ||
-                c.author.toLowerCase().contains(lower),
-          )
-          .toList(growable: false);
-    }
+    if (hub == null) return const [];
     if (q.isEmpty) {
       return hub.allComics;
     }
@@ -608,7 +564,7 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
                   filled: true,
                   fillColor: colorScheme.surfaceContainerLow,
                   hintText: _selectedKind == RoomMediaKind.video
-                      ? '搜索影片名称或选择内置演示…'
+                      ? '搜索影片名称…'
                       : '搜索漫画或选择书架漫画…',
                   prefixIcon: const Icon(Icons.search_rounded, size: 19),
                   suffixIcon: Row(
@@ -817,7 +773,6 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
     }
 
     final query = _searchCtrl.text.trim();
-    final builtIns = _matchingBuiltInCatalog(query);
 
     return ListView(
       padding: EdgeInsets.fromLTRB(20, 12, 20, 20 + extraBottom),
@@ -900,38 +855,12 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
             ),
           const SizedBox(height: 12),
         ],
-        if (builtIns.isNotEmpty) ...[
-          Text('精选与演示影片', style: theme.textTheme.labelMedium),
-          const SizedBox(height: 6),
-          for (final item in builtIns)
-            ListTile(
-              key:
-                  ValueKey('switcher_video_builtin_${item.descriptor.mediaId}'),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              leading: const Icon(Icons.video_library_outlined),
-              title: Text(
-                item.descriptor.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: Text(
-                '${item.sourceLabel} · 共 ${item.totalEpisodeCount} 集',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: const Icon(Icons.chevron_right_rounded, size: 18),
-              onTap: () => _openBuiltInVideo(item),
-            ),
-        ],
-        if (!_videoSearching && _videoHits.isEmpty && builtIns.isEmpty)
+        if (!_videoSearching && _videoHits.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 28),
             child: Center(
               child: Text(
-                '未找到匹配影片，请尝试其他关键词',
+                query.isEmpty ? '搜索已启用的影视源，或前往扩展页安装' : '未找到匹配影片，请尝试其他关键词',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: colorScheme.onSurfaceVariant,
                 ),

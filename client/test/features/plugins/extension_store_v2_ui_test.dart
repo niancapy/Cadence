@@ -25,6 +25,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/player/test_player.dart';
 import '../../core/plugin/test_runtime.dart';
+import '../../fixtures/demo_catalog_fixtures.dart';
 
 const _v2RepoUrl = 'https://store.cadence.test/index.v2.json';
 
@@ -197,7 +198,7 @@ void main() {
     testWidgets(
         'search-only video sources open search from installed and update rows',
         (tester) async {
-      const demo = PluginHubController.builtInDemoManifest;
+      const demo = demoVideo;
       PluginManifest video(String version) => PluginManifest(
             id: 'search_vod',
             name: '仅搜索影视源',
@@ -230,6 +231,7 @@ void main() {
       );
       addTearDown(hub.dispose);
       await hub.loadSavedRepositories();
+      await installDemoVideo(hub);
       await tester.binding.setSurfaceSize(const Size(390, 844));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(MaterialApp(
@@ -241,7 +243,9 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('plugin_tab_extensions')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('ext_badge_lang_::mock_vod_demo')),
+      expect(
+          find.byKey(
+              const ValueKey('ext_badge_lang_local://custom::mock_vod_demo')),
           findsOneWidget);
       expect(find.text('多语言'), findsOneWidget);
       expect(find.text(current.name), findsNothing);
@@ -320,6 +324,7 @@ void main() {
         );
         addTearDown(hub.dispose);
         await hub.loadSavedRepositories();
+        await installDemoVideo(hub);
         hub.showNsfw = true;
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
@@ -474,6 +479,7 @@ void main() {
           return const [];
         },
       );
+      await installDemoVideo(hub);
       addTearDown(() {
         hub.dispose();
         repoService.dispose();
@@ -522,7 +528,7 @@ void main() {
 
       // Default hides the 2 NSFW entries (denominator strictly excludes hidden NSFW!)
       // and applies default common languages {zh, all, en, ja}, hiding the 1 'ko' entry.
-      // 258 visible v2 + 1 built-in demo = 259 total visible; 257 matched v2 + 1 built-in = 258.
+      // 258 visible v2 + 1 fixture demo = 259 total visible; 257 matched v2 + 1 fixture = 258.
       expect(find.byKey(const ValueKey('store_filtered_count')), findsOneWidget);
       expect(find.text('258 / 259'), findsOneWidget);
       expect(find.text('成人限定漫画'), findsNothing);
@@ -536,7 +542,7 @@ void main() {
       expect(find.textContaining('片源'), findsNothing);
       expect(find.textContaining('同看'), findsNothing);
 
-      // Persistent multi-select Language Filter: 仅中文 -> shows zh, zh-Hans, zh-Hant (3 safe v2 + 1 built-in installed)
+      // Persistent multi-select Language Filter: 仅中文 -> shows zh, zh-Hans, zh-Hant (3 safe v2 + 1 fixture installed)
       await tester.tap(find.byKey(const ValueKey('store_lang_filter_sheet_btn')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('language_preset_zh_only')));
@@ -576,8 +582,7 @@ void main() {
       expect(find.text('1 / 261'), findsOneWidget);
       expect(find.text('成人限定漫画'), findsOneWidget);
       expect(find.text('漫画屋中文站'), findsNothing);
-      expect(find.text(PluginHubController.builtInDemoManifest.name),
-          findsNothing);
+      expect(find.text(demoVideo.name), findsNothing);
       hub.showNsfw = false;
       await tester.pump();
       expect(adultOnly, findsNothing);
@@ -597,7 +602,7 @@ void main() {
       expect(find.text('4 / 259'), findsOneWidget);
       expect(find.text('成人限定漫画'), findsNothing);
 
-      // Media filter: 影视 + 仅中文 -> 极光中文影视 + built-in demo video
+      // Media filter: 影视 + 仅中文 -> 极光中文影视 + fixture demo video
       await tester.tap(find.byKey(const ValueKey('store_media_filter_video')));
       await tester.pumpAndSettle();
       expect(find.text('2 / 259'), findsOneWidget);

@@ -4,10 +4,8 @@ import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/sync/space_credentials_store.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
-import 'package:cadence_client/features/home/widgets/solo_hero_section.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
-import 'package:cadence_client/main.dart' show createPluginHub;
 import 'package:cadence_client/theme/cadence_theme.dart';
 import 'package:cadence_client/theme/material_compat.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -16,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/plugin/test_runtime.dart';
 import '../core/sync/test_socket.dart';
 import 'test_helpers.dart';
+import '../fixtures/demo_catalog_fixtures.dart';
 
 const _duo = SpaceCredentials(
   serverBaseUrl: 'https://relay.test',
@@ -28,16 +27,26 @@ const _duo = SpaceCredentials(
 );
 
 void main() {
+  setUpAll(() => buildQuickJs(directory: 'playback_fixture_quickjs'));
   const store = SpaceCredentialsStore();
   late SyncSessionController session;
   late TestSocket socket;
   late PluginHubController hub;
 
-  setUp(() {
+  setUp(() async {
     SharedPreferences.setMockInitialValues({});
     final player = FakePlayer();
     final repository = PluginRepositoryService(storage: MemoryStorage());
-    hub = createPluginHub(repository);
+    hub = PluginHubController(
+      repositoryService: repository,
+      onImportLocalPlugin: ({required id, required name, required code}) =>
+          repository.importLocalPlugin(
+              id: id, name: name, version: demoVideo.version, sourceCode: code),
+      onResolveStream: (media) async => media.pluginId == demoVideo.id
+          ? demoStreams[media.epId]!
+          : repository.resolve(media),
+    );
+    await installDemoVideo(hub);
     final local =
         LocalPlayerController(player: player, resolveStream: hub.resolveStream);
     session = SyncSessionController(
@@ -58,10 +67,10 @@ void main() {
 
   test('reusing an episode without a repository URL respects the hub switch',
       () async {
-    final media = LocalCatalogItem.builtInCatalog.first.descriptor;
+    final media = legacyDemoVideo;
     session.attachSpace(_duo);
     expect(await socket.exchange('LOAD_MEDIA', media.toJson()), 'CLIENT_READY');
-    await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
+    await hub.setPluginEnabled(demoVideo, false);
     expect(await socket.exchange('LOAD_MEDIA', media.toJson()), 'PEER_STATUS');
     expect(session.mediaError?.cause, PluginDisabledError);
   });
@@ -127,7 +136,8 @@ void main() {
           syncSession: session,
           deviceId: 'saved-device',
           pluginHub: hub,
-          pendingMedia: LocalCatalogItem.builtInCatalog.first.descriptor,
+          pendingMedia: legacyDemoVideo,
+          availableLines: demoCatalog.first.lines,
           videoSurfaceBuilder: (_) => const SizedBox.expand(),
         ),
       ),

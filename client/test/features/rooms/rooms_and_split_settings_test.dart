@@ -9,7 +9,6 @@ import 'package:cadence_client/core/storage/local_comic_store.dart';
 import 'package:cadence_client/core/sync/space_api_client.dart';
 import 'package:cadence_client/core/sync/space_credentials_store.dart';
 import 'package:cadence_client/core/sync/sync_session_controller.dart';
-import 'package:cadence_client/features/comic/comic_hub_controller.dart';
 import 'package:cadence_client/features/comic/comic_reader_adapter.dart';
 import 'package:cadence_client/features/comic/comic_reader_page.dart';
 import 'package:cadence_client/features/comic/comic_ui_models.dart';
@@ -25,6 +24,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/sync/test_socket.dart';
 import '../test_helpers.dart';
+import '../../fixtures/demo_comic_fixtures.dart';
 
 class _RecordingRoomsApiClient extends SpaceApiClient {
   Map<String, RoomSummaryItem> summaryResponse;
@@ -503,7 +503,7 @@ void main() {
       mobileView(tester, const Size(844, 390));
       final sent = <(DuoReactionKind, String)>[];
       final adapter = ComicReaderAdapter(
-        comic: ComicHubController.builtInDemoComics.first,
+        comic: demoComics.first,
         initialSyncState: const ComicSyncSnapshot(mode: SessionMode.duoPrivate),
         onSendDuoReaction: (kind, {text = ''}) => sent.add((kind, text)),
       );
@@ -549,7 +549,7 @@ void main() {
         (tester) async {
       mobileView(tester, const Size(844, 390));
       final adapter = ComicReaderAdapter(
-        comic: ComicHubController.builtInDemoComics.first,
+        comic: demoComics.first,
         initialSyncState: const ComicSyncSnapshot(mode: SessionMode.duoPrivate),
       );
       addTearDown(adapter.dispose);
@@ -759,7 +759,7 @@ void main() {
       // ComicReaderPage Duo intimate reactions + Red Line 1 canvas preservation
       final sentFromComic = <({DuoReactionKind kind, String text})>[];
       final comicAdapter = ComicReaderAdapter(
-        comic: ComicHubController.builtInDemoComics.first,
+        comic: demoComics.first,
         initialSyncState: const ComicSyncSnapshot(
           mode: SessionMode.duoPrivate,
           spaceName: '双人漫房',
@@ -1015,7 +1015,7 @@ void main() {
 
       // 3. ComicReaderPage Party room: non-controller hint + ALL_OFFLINE pill + owner settings
       final comicAdapter = ComicReaderAdapter(
-        comic: ComicHubController.builtInDemoComics.first,
+        comic: demoComics.first,
         initialSyncState: const ComicSyncSnapshot(
           mode: SessionMode.partyRoom,
           spaceName: '多人漫房',

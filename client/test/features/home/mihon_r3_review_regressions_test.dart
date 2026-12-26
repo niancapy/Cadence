@@ -16,7 +16,6 @@ import 'package:cadence_client/features/comic/comic_library.dart';
 import 'package:cadence_client/features/comic/comic_reader_page.dart';
 import 'package:cadence_client/features/home/home_hub_page.dart';
 import 'package:cadence_client/features/home/solo_history_controller.dart';
-import 'package:cadence_client/features/home/widgets/solo_hero_section.dart';
 import 'package:cadence_client/features/watch_room/watch_page.dart';
 import 'package:cadence_client/features/watch_room/widgets/hot_promote_sheet.dart';
 import 'package:cadence_client/theme/cadence_theme.dart';
@@ -27,6 +26,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/plugin/test_runtime.dart';
 import '../../core/sync/test_socket.dart';
 import '../test_helpers.dart';
+import '../../fixtures/demo_catalog_fixtures.dart';
 
 class _R3RecordingSpaceApiClient extends SpaceApiClient {
   final List<
@@ -119,6 +119,8 @@ void main() {
           MaterialApp(
             theme: buildCadenceLightTheme(SessionMode.solo),
             home: HomeHubPage(
+              localCatalog: demoCatalog,
+              pluginHub: await demoVideoHub(),
               localPlayer: localPlayer,
               syncSession: session,
               deviceId: 'dev_r3',
@@ -357,7 +359,7 @@ void main() {
 
       const historyStore = LocalHistoryStore();
       final repo = PluginRepositoryService(storage: MemoryStorage());
-      final bbb = LocalCatalogItem.builtInCatalog.first.descriptor;
+      final bbb = demoCatalog.first.descriptor;
       final riverMedia = ComicMedia(
         book: (
           pluginId: 'mock_comic_demo',
@@ -419,6 +421,8 @@ void main() {
         MaterialApp(
           theme: buildCadenceLightTheme(SessionMode.solo),
           home: HomeHubPage(
+            localCatalog: demoCatalog,
+            pluginHub: await demoVideoHub(),
             localPlayer: localPlayer,
             syncSession: session,
             deviceId: 'dev_r3_p1_4',

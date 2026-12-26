@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:cadence_client/core/comic/comic_models.dart';
-import 'package:cadence_client/core/plugin/comic_demo.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
 import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
@@ -23,6 +22,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/plugin/test_runtime.dart';
 import '../test_helpers.dart';
+import '../../fixtures/demo_catalog_fixtures.dart';
+import '../../fixtures/demo_comic_fixtures.dart';
+import '../../fixtures/comic_demo_fixture.dart';
 
 class _FailingListWritePrefs extends Fake implements SharedPreferences {
   final Map<String, Object> _store = <String, Object>{};
@@ -241,6 +243,8 @@ void main() {
         MaterialApp(
           theme: buildCadenceLightTheme(SessionMode.solo),
           home: HomeHubPage(
+            localCatalog: demoCatalog,
+            pluginHub: await demoVideoHub(),
             localPlayer: localPlayer,
             syncSession: session,
             deviceId: 'dev_v2_density',
@@ -322,7 +326,7 @@ void main() {
       final player = FakePlayer();
       final localPlayer = createTestLocalPlayer(player: player);
       final session = TestSyncSessionController(localPlayer: localPlayer);
-      final comicHub = ComicHubController();
+      final comicHub = ComicHubController(initialComics: demoComics);
       final externalVideoQueries = <String>[];
       final pluginHub = PluginHubController(
         onSearchPlugin: (plugin, keyword) async {
@@ -564,6 +568,7 @@ void main() {
           return const [];
         },
       );
+      await installDemoVideo(pluginHub);
       await pluginHub.importLocalPlugin(
         name: '远端漫画扩展',
         id: 'remote_comic_ext',
@@ -636,7 +641,7 @@ void main() {
       // Disable all video extensions leaving ONLY the comic extension enabled ->
       // MUST NOT show「暂无已启用的扩展」or「暂无已启用的图源」
       await pluginHub.setPluginEnabled(
-        PluginHubController.builtInDemoManifest,
+        demoVideo,
         false,
       );
       await tester.pumpAndSettle();
@@ -1048,7 +1053,8 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       var mode = 0; // 0: broken fails; 1: healthy hits + broken fails; 2: both healthy
       final pluginHub = PluginHubController(
         onSearchPlugin: (plugin, keyword) async {
-          if (PluginHubController.isBuiltInPlugin(plugin)) {
+          if (plugin.id == demoVideo.id &&
+              plugin.repoUrl == demoVideo.repoUrl) {
             return const [
               MediaSearchItem(
                 mediaId: 'bbb_demo',
@@ -1085,6 +1091,7 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
           return const [];
         },
       );
+      await installDemoVideo(pluginHub);
       await pluginHub.importLocalPlugin(
         name: '健康漫画源',
         id: 'healthy_comic',
@@ -1140,7 +1147,8 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       );
       expect(
         find.byKey(
-          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+          const ValueKey(
+              'global_search_card_local://custom::mock_vod_demo::bbb_demo'),
         ),
         findsOneWidget,
       );
@@ -1158,7 +1166,8 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       );
       expect(
         find.byKey(
-          const ValueKey('global_search_card_::mock_vod_demo::bbb_demo'),
+          const ValueKey(
+              'global_search_card_local://custom::mock_vod_demo::bbb_demo'),
         ),
         findsOneWidget,
       );
@@ -1401,7 +1410,8 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       Completer<void>? altSearchGate;
       final pluginHub = PluginHubController(
         onSearchPlugin: (plugin, keyword) async {
-          if (PluginHubController.isBuiltInPlugin(plugin)) {
+          if (plugin.id == demoVideo.id &&
+              plugin.repoUrl == demoVideo.repoUrl) {
             if (keyword.trim().toLowerCase().contains('bunny')) {
               return const [
                 MediaSearchItem(
@@ -1439,6 +1449,7 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       );
       addTearDown(pluginHub.dispose);
 
+      await installDemoVideo(pluginHub);
       await pluginHub.importLocalPlugin(
         id: 'alt_video',
         name: '备用影视扩展',
@@ -1459,7 +1470,9 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       );
       await tester.pumpAndSettle();
 
-      final altManifest = pluginHub.localPlugins.single.manifest;
+      final altManifest = pluginHub.localPlugins
+          .singleWhere((p) => p.manifest.id == 'alt_video')
+          .manifest;
       await pluginHub.togglePluginPin(altManifest);
 
       await tester
@@ -1472,14 +1485,14 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
 
-      final builtIn = PluginHubController.builtInDemoManifest;
-      final builtInBunnyKey = ValueKey(
-        'global_search_card_${builtIn.repoUrl}::${builtIn.id}::bbb_demo',
+      const fixture = demoVideo;
+      final demoBunnyKey = ValueKey(
+        'global_search_card_${fixture.repoUrl}::${fixture.id}::bbb_demo',
       );
       const altBunnyKey = ValueKey(
         'global_search_card_local://custom::alt_video::alt_bunny',
       );
-      expect(find.byKey(builtInBunnyKey), findsOneWidget);
+      expect(find.byKey(demoBunnyKey), findsOneWidget);
       expect(find.byKey(altBunnyKey), findsOneWidget);
 
       // Switch scope to pinned-only (alt_video) while its search is suspended
@@ -1489,8 +1502,8 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       );
       await tester.pump();
 
-      // While in-flight, stale built-in Bunny card MUST NOT be visible or clickable
-      expect(find.byKey(builtInBunnyKey), findsNothing);
+      // While in-flight, stale fixture Bunny card MUST NOT be visible or clickable
+      expect(find.byKey(demoBunnyKey), findsNothing);
       expect(find.byKey(altBunnyKey), findsNothing);
       expect(
         find.byKey(const ValueKey('global_search_progress_bar')),
@@ -1500,7 +1513,7 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       // Release suspended pinned-only search -> only alt_video result renders
       altSearchGate.complete();
       await tester.pumpAndSettle();
-      expect(find.byKey(builtInBunnyKey), findsNothing);
+      expect(find.byKey(demoBunnyKey), findsNothing);
       expect(find.byKey(altBunnyKey), findsOneWidget);
       expect(find.text('Alt Video Bunny'), findsOneWidget);
     });
@@ -1518,7 +1531,8 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       Completer<void>? sintelGate;
       final pluginHub = PluginHubController(
         onSearchPlugin: (plugin, keyword) async {
-          if (PluginHubController.isBuiltInPlugin(plugin)) {
+          if (plugin.id == demoVideo.id &&
+              plugin.repoUrl == demoVideo.repoUrl) {
             if (keyword.trim().toLowerCase().contains('bunny')) {
               return const [
                 MediaSearchItem(
@@ -1559,6 +1573,7 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       );
       addTearDown(pluginHub.dispose);
 
+      await installDemoVideo(pluginHub);
       await pluginHub.importLocalPlugin(
         id: 'alt_video',
         name: '备用影视扩展',
@@ -1589,14 +1604,14 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pumpAndSettle();
 
-      final builtIn = PluginHubController.builtInDemoManifest;
-      final builtInBunnyKey = ValueKey(
-        'global_search_card_${builtIn.repoUrl}::${builtIn.id}::bbb_demo',
+      const fixture = demoVideo;
+      final demoBunnyKey = ValueKey(
+        'global_search_card_${fixture.repoUrl}::${fixture.id}::bbb_demo',
       );
       const altSintelKey = ValueKey(
         'global_search_card_local://custom::alt_video::alt_sintel',
       );
-      expect(find.byKey(builtInBunnyKey), findsOneWidget);
+      expect(find.byKey(demoBunnyKey), findsOneWidget);
 
       // Change query to Sintel while alt_video search is suspended
       sintelGate = Completer<void>();
@@ -1608,7 +1623,7 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       await tester.pump();
 
       // While in-flight, old Bunny card MUST be cleared (0 clickable hits)
-      expect(find.byKey(builtInBunnyKey), findsNothing);
+      expect(find.byKey(demoBunnyKey), findsNothing);
       expect(find.byKey(altSintelKey), findsNothing);
       expect(
         find.byKey(const ValueKey('global_search_progress_bar')),
@@ -1618,13 +1633,13 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       // Release suspended search -> only Sintel hits render
       sintelGate.complete();
       await tester.pumpAndSettle();
-      expect(find.byKey(builtInBunnyKey), findsNothing);
+      expect(find.byKey(demoBunnyKey), findsNothing);
       expect(find.byKey(altSintelKey), findsOneWidget);
       expect(find.text('Alt Sintel 4K'), findsOneWidget);
     });
 
     testWidgets(
-        'R2 P1-2a: empty bookshelf Discover comic search survives disabling unrelated built-in video extension in Extensions',
+        'R2 P1-2a: empty bookshelf Discover comic search survives disabling unrelated fixture video extension in Extensions',
         (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
@@ -1671,6 +1686,7 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       }
 
       await tester.runAsync(() async {
+        await installDemoVideo(pluginHub);
         await pluginHub.importLocalPlugin(
           id: 'another_demo',
           name: '星夜漫画扩展',
@@ -1719,7 +1735,7 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       await settleQuickJsSearch(tester, comicHub);
       expect(find.text('星夜之舟'), findsOneWidget);
 
-      // Switch to 扩展 → 扩展段 and disable unrelated built-in video extension
+      // Switch to 扩展 → 扩展段 and disable unrelated fixture video extension
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationRail),
@@ -1729,10 +1745,10 @@ globalThis.getChapterPages = async (c) => ({ pages: [] });
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('plugin_tab_extensions')));
       await tester.pumpAndSettle();
-      final builtIn = PluginHubController.builtInDemoManifest;
+      const fixture = demoVideo;
       await tester.tap(
         find.byKey(
-          ValueKey('plugin_switch_${builtIn.repoUrl}_${builtIn.id}'),
+          ValueKey('plugin_switch_${fixture.repoUrl}_${fixture.id}'),
         ),
       );
       await tester.pump();

@@ -1,10 +1,12 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/comic/comic_disk_image_cache.dart';
 import '../../core/comic/comic_models.dart';
 import '../../core/comic/local_comic_controller.dart';
-import '../../core/plugin/comic_demo.dart';
 import '../../core/plugin/plugin_models.dart' show inheritedCoverHeaders;
 import '../../core/plugin/plugin_repository_service.dart';
 import '../../core/storage/local_comic_store.dart';
@@ -13,23 +15,40 @@ import '../plugins/plugin_hub_controller.dart';
 import 'comic_hub_controller.dart';
 import 'comic_ui_models.dart';
 
-Future<void> initializeComicDemo(PluginHubController plugins) async {
-  const key = 'cadence_comic_demo_initialized';
+Future<void> cleanupLegacyAutoComicDemo(PluginHubController plugins) async {
+  const cleaned = 'cadence_legacy_comic_demo_cleaned_v1';
   const id = 'mock_comic_demo';
-  final prefs = await SharedPreferences.getInstance();
-  if (prefs.getBool(key) == true || plugins.hasCorruptedLocalPluginsStorage) {
+  if (plugins.hasCorruptedLocalPluginsStorage ||
+      plugins.hasCorruptedReposStorage) {
     return;
   }
-  final repository = plugins.repositoryService;
-  final installed = await repository.listPlugins();
-  if (!installed.any((p) => p.id == id && p.repoUrl == 'local://custom') &&
-      !plugins.localPlugins.any((p) => p.manifest.id == id) &&
-      await repository.isPluginEnabled(id,
-          repoUrl: PluginHubController.localPluginRepoUrl)) {
-    await plugins.importLocalPlugin(
-        id: id, name: '离线漫画演示源', code: comicDemoSource);
+  final prefs = await SharedPreferences.getInstance();
+  if (prefs.getBool('cadence_comic_demo_initialized') != true ||
+      prefs.getBool(cleaned) == true) {
+    return;
   }
-  if (!await prefs.setBool(key, true)) throw StateError('漫画演示源初始化记录保存失败');
+
+  // v0.3.0 also set the marker when a user script already occupied this ID.
+  final record =
+      plugins.localPlugins.where((p) => p.manifest.id == id).firstOrNull;
+  if (record != null &&
+      record.manifest.isLocalCustom &&
+      record.manifest.type == 'comic') {
+    // The repository appends a fallback manifest to imported scripts.
+    final code = record.code.replaceAll('\r\n', '\n').trim();
+    final suffix =
+        '\nglobalThis.manifest ??= ${jsonEncode(record.manifest.toJson())};';
+    final source = code.endsWith(suffix)
+        ? code.substring(0, code.length - suffix.length).trimRight()
+        : code;
+    if (sha256.convert(utf8.encode(source)).toString() ==
+        '8d6344523fe31f673081c2cf7ee4cb953f5d25d530292b732de5184f95587a38') {
+      await plugins.removeLocalPlugin(id);
+    }
+  }
+  if (!await prefs.setBool(cleaned, true)) {
+    throw StateError('旧版漫画源清理记录保存失败');
+  }
 }
 
 LocalComicController createLocalComic(PluginRepositoryService repository,
@@ -214,9 +233,9 @@ Future<void> restoreComicLibrary(ComicHubController hub, LocalComicStore store,
       comicFromMedia(
         entry.media,
         entry,
-        lastReadAtMs:
-            activityTimestamps[RecentActivityStore.comicKey(entry.media.book)] ??
-                0,
+        lastReadAtMs: activityTimestamps[
+                RecentActivityStore.comicKey(entry.media.book)] ??
+            0,
       ),
   ];
   hub.replaceComics(books);
@@ -232,30 +251,4 @@ Future<void> restoreComicLibrary(ComicHubController hub, LocalComicStore store,
   hub.pruneRemoteResults(
     (entry) => enabledComicKeys.contains((entry.repoUrl, entry.pluginId)),
   );
-  if (!enabledComicKeys.contains(('local://custom', 'mock_comic_demo'))) {
-    return;
-  }
-  final demo = await repository.searchComics(
-      repoUrl: 'local://custom', pluginId: 'mock_comic_demo', keyword: '');
-  hub.replaceComics([
-    ...books,
-    for (final item in demo)
-      if (!entries.any((e) =>
-          e.media.book ==
-          (
-            pluginId: 'mock_comic_demo',
-            repoUrl: 'local://custom',
-            mediaId: item.mediaId
-          )))
-        ComicShelfEntry(
-            pluginId: 'mock_comic_demo',
-            repoUrl: 'local://custom',
-            mediaId: item.mediaId,
-            title: item.title,
-            coverUrl: item.cover,
-            coverHeaders: item.coverHeaders,
-            coverTransform: item.coverTransform,
-            statusText: item.remark,
-            isFavorited: false),
-  ]);
 }

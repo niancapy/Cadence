@@ -25,6 +25,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/sync/test_socket.dart';
 import '../test_helpers.dart';
+import '../../fixtures/demo_comic_fixtures.dart';
 
 class _LifecycleTrackingComicCanvas extends StatefulWidget {
   final VoidCallback onInit;
@@ -68,7 +69,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  ComicShelfEntry buildSampleComic() => ComicHubController.builtInDemoComics[0];
+  ComicShelfEntry buildSampleComic() => demoComics[0];
 
   for (final mode in [SessionMode.duoPrivate, SessionMode.partyRoom]) {
     Future<
@@ -655,6 +656,7 @@ void main() {
                 localPlayer: localPlayer,
                 syncSession: session,
                 deviceId: 'dev_comic_shelf',
+                comicHub: ComicHubController(initialComics: demoComics),
                 initialDiscoveryFilter: DiscoveryMediaFilter.comic,
                 videoSurfaceBuilder: (_) => const SizedBox.expand(),
               ),

@@ -10,6 +10,7 @@ import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../fixtures/demo_catalog_fixtures.dart';
 
 class _FailingWritePrefs extends Fake implements SharedPreferences {
   final Map<String, Object> _store;
@@ -161,23 +162,21 @@ void main() {
     expect(hub.availableUpdates, isEmpty);
   });
 
-  group('Built-in demo catalog stream resolution (Red Line 3 & distinct URLs)',
-      () {
+  group('Fixture catalog stream resolution (Red Line 3 & distinct URLs)', () {
     test(
-        'resolves every built-in episode and backup line to distinct non-Akamai HTTPS streams with strictly logical ep_ids',
+        'resolves every fixture episode and backup line to distinct non-Akamai HTTPS streams with strictly logical ep_ids',
         () async {
-      final hub = PluginHubController();
-      addTearDown(hub.dispose);
+      final hub = await demoVideoHub();
 
-      expect(LocalCatalogItem.builtInCatalog.length, 3);
+      expect(demoCatalog.length, 3);
       expect(
-        LocalCatalogItem.builtInCatalog.map((item) => item.descriptor.mediaId),
+        demoCatalog.map((item) => item.descriptor.mediaId),
         ['bbb_demo', 'sintel_demo', 'tos_demo'],
       );
 
       final resolvedUrls = <String, String>{};
 
-      for (final item in LocalCatalogItem.builtInCatalog) {
+      for (final item in demoCatalog) {
         for (int lineIdx = 0; lineIdx < item.lines.length; lineIdx++) {
           final line = item.lines[lineIdx];
           for (final ep in line.episodes) {
@@ -188,7 +187,7 @@ void main() {
             expect(ep.epId.endsWith('.mp4'), isFalse, reason: ep.epId);
 
             final descriptor = SharedMediaDescriptor(
-              pluginId: PluginHubController.builtInDemoManifest.id,
+              pluginId: demoVideo.id,
               repoUrl: '',
               mediaId: item.descriptor.mediaId,
               lineIndex: lineIdx,
@@ -227,7 +226,7 @@ void main() {
       ]) {
         final source = await hub.resolveStream(
           SharedMediaDescriptor(
-            pluginId: PluginHubController.builtInDemoManifest.id,
+            pluginId: demoVideo.id,
             repoUrl: '',
             mediaId: alias.mediaId,
             lineIndex: 0,
@@ -254,9 +253,9 @@ void main() {
     test('linesForMedia returns empty list for unknown mediaId instead of falling back to BBB',
         () {
       expect(LocalCatalogItem.linesForMedia('unknown_media_id'), isEmpty);
-      expect(LocalCatalogItem.linesForMedia('bbb_demo').length, 2);
-      expect(LocalCatalogItem.linesForMedia('sintel_demo').length, 1);
-      expect(LocalCatalogItem.linesForMedia('tos_demo').length, 2);
+      expect(demoLines('bbb_demo').length, 2);
+      expect(demoLines('sintel_demo').length, 1);
+      expect(demoLines('tos_demo').length, 2);
     });
   });
 
@@ -277,10 +276,11 @@ async function getPlayUrl(epId) { return { url: 'https://example.test/a.m3u8', f
         },
       );
       addTearDown(hub.dispose);
+      await installDemoVideo(hub);
 
-      expect(hub.isPluginEnabled(PluginHubController.builtInDemoManifest), isTrue);
-      await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
-      expect(hub.isPluginEnabled(PluginHubController.builtInDemoManifest), isFalse);
+      expect(hub.isPluginEnabled(demoVideo), isTrue);
+      await hub.setPluginEnabled(demoVideo, false);
+      expect(hub.isPluginEnabled(demoVideo), isFalse);
       expect(hub.enabledPlugins, isEmpty);
       expect(toggled, [('mock_vod_demo', false)]);
 
@@ -293,7 +293,7 @@ async function getPlayUrl(epId) { return { url: 'https://example.test/a.m3u8', f
       addTearDown(restored.dispose);
       await restored.loadSavedRepositories();
       expect(
-        restored.isPluginEnabled(PluginHubController.builtInDemoManifest),
+        restored.isPluginEnabled(demoVideo),
         isFalse,
       );
     });
@@ -458,11 +458,11 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
 
       // Failed toggle leaves plugin enabled in UI state
       await expectLater(
-        () => hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false),
+        () => hub.setPluginEnabled(demoVideo, false),
         throwsA(isA<PluginHubException>()),
       );
       expect(
-        hub.isPluginEnabled(PluginHubController.builtInDemoManifest),
+        hub.isPluginEnabled(demoVideo),
         isTrue,
       );
 
@@ -484,11 +484,11 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
       failToggle = false;
       failUnsubscribe = false;
       failRemoveLocal = false;
-      await hub.setPluginEnabled(PluginHubController.builtInDemoManifest, false);
+      await hub.setPluginEnabled(demoVideo, false);
       await hub.removeRepository(repoUrl);
       await hub.removeLocalPlugin('custom_local');
       expect(
-        hub.isPluginEnabled(PluginHubController.builtInDemoManifest),
+        hub.isPluginEnabled(demoVideo),
         isFalse,
       );
       expect(hub.repositories, isEmpty);
@@ -610,14 +610,13 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
 
       await expectLater(
         () => hubWithFailingPrefs.setPluginEnabled(
-          PluginHubController.builtInDemoManifest,
+          demoVideo,
           false,
         ),
         throwsA(isA<PluginHubException>()),
       );
       expect(
-        hubWithFailingPrefs
-            .isPluginEnabled(PluginHubController.builtInDemoManifest),
+        hubWithFailingPrefs.isPluginEnabled(demoVideo),
         isTrue,
       );
 
@@ -639,11 +638,11 @@ async function getPlayUrl(ep) { return { url: 'https://example.test/a.m3u8', for
           if (plugin.id == 'broken_local') {
             throw StateError('源站超时');
           }
-          return LocalCatalogItem.searchBuiltIn(keyword);
+          return searchDemo(keyword);
         },
       );
       addTearDown(hub.dispose);
-
+      await installDemoVideo(hub);
       const brokenScript = '''
 globalThis.manifest = { id: 'broken_local', name: '异常测试源', version: '1.0.0', type: 'video' };
 async function search(keyword) { return []; }

@@ -223,7 +223,6 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
   }
 
   String _repoSubtitle(PluginManifest plugin) {
-    if (PluginHubController.isBuiltInPlugin(plugin)) return '内置演示源';
     if (PluginHubController.isLocalPlugin(plugin)) return '本地扩展';
     return widget.pluginHub.metadataForRepo(plugin.repoUrl).displayName;
   }
@@ -657,8 +656,7 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
               ),
             ),
             if (allEnabledVisible.isEmpty)
-              SliverFillRemaining(
-                hasScrollBody: false,
+              SliverToBoxAdapter(
                 child: Center(
                   child: Padding(
                     padding: EdgeInsets.fromLTRB(
@@ -984,7 +982,6 @@ class _SourceRowTileState extends State<_SourceRowTile> {
     final colorScheme = theme.colorScheme;
     final plugin = widget.plugin;
     final prefix = widget.isLastUsedSlot ? 'source_last_used' : 'source';
-    final isBuiltIn = PluginHubController.isBuiltInPlugin(plugin);
     final isLocal = PluginHubController.isLocalPlugin(plugin);
     final scopeKey = PluginHubController.pluginKey(plugin.repoUrl, plugin.id);
 
@@ -1190,18 +1187,11 @@ class _SourceRowTileState extends State<_SourceRowTile> {
       },
     );
 
-    if (!widget.isLastUsedSlot) {
-      if (isBuiltIn) {
-        tileBody = KeyedSubtree(
-          key: const ValueKey('plugin_builtin_demo_card'),
-          child: tileBody,
-        );
-      } else if (isLocal) {
-        tileBody = KeyedSubtree(
-          key: ValueKey('plugin_local_card_${plugin.id}'),
-          child: tileBody,
-        );
-      }
+    if (!widget.isLastUsedSlot && isLocal) {
+      tileBody = KeyedSubtree(
+        key: ValueKey('plugin_local_card_${plugin.id}'),
+        child: tileBody,
+      );
     }
 
     return Padding(

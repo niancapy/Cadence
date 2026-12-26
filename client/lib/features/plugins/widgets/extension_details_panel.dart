@@ -363,7 +363,6 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
   }
 
   String _repoLabel(PluginManifest plugin) {
-    if (PluginHubController.isBuiltInPlugin(plugin)) return '内置演示源';
     if (PluginHubController.isLocalPlugin(plugin)) return '本地自定义脚本';
     final meta = widget.pluginHub.metadataForRepo(plugin.repoUrl);
     final host = Uri.tryParse(plugin.repoUrl)?.host ?? '';
@@ -468,7 +467,6 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
           );
         }
 
-        final isBuiltIn = PluginHubController.isBuiltInPlugin(active);
         final isLocal = PluginHubController.isLocalPlugin(active);
         final isInstalled = hub.isPluginInstalled(active);
         _syncGuoappManifestLoad(active, isInstalled);
@@ -480,7 +478,7 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
         final isBusy = isInstalling || isUninstalling || actionState.isBusy;
         final isAdult = hub.isEffectivelyAdult(active);
         final canUninstall =
-            isInstalled && !isBuiltIn && (isLocal || active.schemaVersion == 2);
+            isInstalled && (isLocal || active.schemaVersion == 2);
         final matchingUpdate = hub.availableUpdates
             .where((u) =>
                 u.repoUrl == active.repoUrl &&
