@@ -158,6 +158,21 @@ class DesktopWindowChromeController extends ChangeNotifier {
     }
   }
 
+  /// Reconciles local chrome fullscreen visibility directly from a confirmed
+  /// native media-kit fullscreen outcome (for example after a compensating exit
+  /// succeeds or fails), unless a newer host `windowStateChanged` event has
+  /// already superseded [expectedEventRevision].
+  void syncFullscreenFromNative(
+    bool enabled, {
+    int? expectedEventRevision,
+  }) {
+    if (expectedEventRevision != null &&
+        _fullscreenEventRevision != expectedEventRevision) {
+      return;
+    }
+    _update(_maximized, enabled);
+  }
+
   Future<void> syncBrightness(Brightness brightness) async {
     if (_brightness == brightness) return;
     _brightness = brightness;

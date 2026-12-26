@@ -169,11 +169,22 @@ class MediaKitFullscreenAdapter extends PlayerFullscreenAdapter {
         // unless a newer host event already moved the window out of fullscreen.
         if (_chrome.fullscreenEventRevision == chromeCallRev ||
             _chrome.isFullscreen) {
+          final rollbackEventRev = _chrome.fullscreenEventRevision;
+          var rollbackSucceeded = false;
           try {
             await _mediaKitChannel
                 .invokeMethod<void>('Utils.ExitNativeFullscreen');
+            rollbackSucceeded = true;
           } on Object {
-            // Best-effort rollback.
+            rollbackSucceeded = false;
+          }
+          // Converge chrome & adapter to the actual native outcome unless a
+          // newer host notification arrived during the compensating exit.
+          if (_chrome.fullscreenEventRevision == rollbackEventRev) {
+            _chrome.syncFullscreenFromNative(
+              !rollbackSucceeded,
+              expectedEventRevision: rollbackEventRev,
+            );
           }
         }
         if (seq == _requestSeq) {

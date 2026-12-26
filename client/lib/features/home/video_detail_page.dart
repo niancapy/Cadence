@@ -254,6 +254,11 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
     } else if (initial) {
       _lastWatchedEpId = widget.lastWatchedEpId;
       _watchedEpIds = Set<String>.from(widget.watchedEpIds);
+    } else {
+      _lastWatchedEpId = null;
+      _lastWatchedLineIndex = null;
+      _lastWatchedPositionMs = 0;
+      _watchedEpIds = const {};
     }
   }
 

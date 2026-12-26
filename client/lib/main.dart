@@ -255,12 +255,17 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
     );
   }
 
+  bool _catalogListenerAttached = false;
+
   Future<void> _initializeLibrary() async {
     try {
       await _pluginHub.loadSavedRepositories();
       await cleanupLegacyAutoComicDemo(_pluginHub);
       if (!mounted) return;
-      _pluginHub.addListener(_onCatalogChanged);
+      if (!_catalogListenerAttached) {
+        _catalogListenerAttached = true;
+        _pluginHub.addListener(_onCatalogChanged);
+      }
       _onCatalogChanged();
       if (widget.enableDefaultRepoSeeding) {
         await const DefaultExtensionRepoSeeder().seedIfNeeded(
@@ -273,6 +278,10 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
       }
     } on Object catch (error) {
       if (mounted) {
+        if (!_catalogListenerAttached) {
+          _catalogListenerAttached = true;
+          _pluginHub.addListener(_onCatalogChanged);
+        }
         _comicHub.reportError('漫画源初始化失败，请检查扩展设置（${error.runtimeType}）');
       }
     }

@@ -1798,6 +1798,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     notifyListeners();
     final isNew = !_repositories.any((r) => r.repoUrl == normalizedUrl);
     SubscribedRepoRecord? record;
+    var committed = false;
     try {
       final manifests = await repositoryService.subscribe(normalizedUrl);
       record = SubscribedRepoRecord(
@@ -1813,6 +1814,20 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       await _syncEnablement(manifests);
       await _persistRepositories();
       if (!_repositories.contains(record)) throw RepositoryNotSubscribedError();
+      committed = true;
+      if (_catalogReconcilePending) {
+        final beforeReconcile = jsonEncode(_repositories);
+        await _reconcileCatalog();
+        _catalogReconcilePending = false;
+        _loaded = true;
+        if (!_reposStorageCorrupted &&
+            beforeReconcile != jsonEncode(_repositories)) {
+          await _persistRepositories();
+        }
+        if (!showNsfw) {
+          await _clearAdultLastUsed();
+        }
+      }
       await _syncRepoMetadataFromCore(onlyRepoUrl: normalizedUrl);
       if (!_repoMetadata.containsKey(normalizedUrl)) {
         _repoMetadata[normalizedUrl] = RepoMetadata(
@@ -1849,7 +1864,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       if (e is PluginHubException) rethrow;
       throw PluginHubException(formatPluginError(e));
     } finally {
-      if (record != null && _repositories.contains(record)) {
+      if (committed && _repositories.any((r) => r.repoUrl == normalizedUrl)) {
         _availableUpdates = _availableUpdates
             .where((item) => item.repoUrl != normalizedUrl)
             .toList();

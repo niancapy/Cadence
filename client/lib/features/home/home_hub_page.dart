@@ -315,6 +315,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     if (!mounted) return;
     _reconcileExternalFavoriteRatings();
     _reconcileRecentHistoryRatings();
+    _syncVisibleHistoryNotifier();
     final currentRevision = _pluginHub.catalogRevision;
     final currentVisibilityRevision = _pluginHub.visibilityRevision;
     if (currentRevision != _lastObservedCatalogRevision ||
@@ -568,6 +569,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
       }
     });
     _reconcileExternalFavoriteRatings();
+    _reconcileRecentHistoryRatings();
+    _syncVisibleHistoryNotifier();
     _settingsChangeTick.value++;
     await _refreshRooms(fetchSummaries: false);
   }
@@ -792,7 +795,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   SharedMediaDescriptor _resumeDescriptorForVideo(LocalCatalogItem item) {
-    for (final entry in _recentHistory) {
+    for (final entry in _visibleRecentHistory) {
       final d = entry.descriptor;
       if (d.mediaId == item.descriptor.mediaId &&
           d.pluginId == item.descriptor.pluginId &&
@@ -889,10 +892,15 @@ class _HomeHubPageState extends State<HomeHubPage> {
     return (plugin: effective, isAdult: isAdult);
   }
 
-  /// Monotonically latches any observed adult rating (`installed` or `catalog`)
-  /// onto persisted recent-watch entries so subsequent catalog refreshes,
-  /// uninstalls, or reinstalls of a non-adult version never re-expose
-  /// previously adult history while `showNsfw == false`.
+  void _syncVisibleHistoryNotifier() {
+    _historyNotifier.value =
+        List<SoloHistoryEntry>.unmodifiable(_visibleRecentHistory);
+  }
+
+  /// Monotonically latches any observed adult rating (`installed`, `catalog`,
+  /// or persisted external favorite) onto persisted recent-watch entries so
+  /// subsequent catalog refreshes, uninstalls, or reinstalls of a non-adult
+  /// version never re-expose previously adult history while `showNsfw == false`.
   void _reconcileRecentHistoryRatings() {
     if (!_pluginHub.isCatalogReady || _recentHistory.isEmpty) return;
     var changed = false;
@@ -905,9 +913,11 @@ class _HomeHubPageState extends State<HomeHubPage> {
       final desc = entry.descriptor;
       final catalog = _findCatalogPlugin(desc.repoUrl, desc.pluginId);
       final installed = _findInstalledPlugin(desc.repoUrl, desc.pluginId);
-      final adultNow =
+      final fav = _externalFavoriteVideos[
+          _externalFavoriteKey(desc.repoUrl, desc.pluginId, desc.mediaId)];
+      final adultNow = fav?.isAdult == true ||
           (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
-              (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
+          (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
       if (adultNow) {
         updated.add(entry.copyWith(isAdult: true));
         changed = true;
@@ -917,7 +927,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
     }
     if (!changed) return;
     _recentHistory = updated;
-    _historyNotifier.value = List<SoloHistoryEntry>.unmodifiable(updated);
+    _syncVisibleHistoryNotifier();
     unawaited(_historyController.persistEntries(updated));
   }
 
@@ -926,6 +936,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
       final desc = entry.descriptor;
       final catalog = _findCatalogPlugin(desc.repoUrl, desc.pluginId);
       final installed = _findInstalledPlugin(desc.repoUrl, desc.pluginId);
+      final fav = _externalFavoriteVideos[
+          _externalFavoriteKey(desc.repoUrl, desc.pluginId, desc.mediaId)];
       final isLocalCatalog = _isLocalCatalogVideo(desc);
       final isExternalRepo = desc.repoUrl.isNotEmpty &&
           desc.repoUrl != PluginManifest.localRepoUrl;
@@ -941,6 +953,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           return false;
         }
         final isAdult = entry.isAdult == true ||
+            fav?.isAdult == true ||
             _pluginHub.isEffectivelyAdult(effective) ||
             (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
             (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
@@ -953,7 +966,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
         return true;
       }
 
-      if (entry.isAdult == true && !_pluginHub.showNsfw) {
+      if ((entry.isAdult == true || fav?.isAdult == true) &&
+          !_pluginHub.showNsfw) {
         return false;
       }
       if (((installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
@@ -1089,7 +1103,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
   }
 
   Future<void> _openVideoDetail(LocalCatalogItem item) async {
-    final matching = _recentHistory
+    _syncVisibleHistoryNotifier();
+    final matching = _visibleRecentHistory
         .where(
           (e) =>
               e.descriptor.mediaId == item.descriptor.mediaId &&
@@ -1110,10 +1125,19 @@ class _HomeHubPageState extends State<HomeHubPage> {
           pluginHub: _pluginHub,
           onToggleFavorite: () => unawaited(_toggleVideoFavoriteItem(item)),
           onPlayEpisode: (desc, lines) {
-            unawaited(_openSolo(desc, lines: lines));
+            unawaited(_openSolo(
+              desc,
+              lines: lines,
+              forceAdult: item.sourceIsAdult,
+            ));
           },
           onCoWatch: (desc, lines) {
-            unawaited(_openSolo(desc, lines: lines, autoOpenHotPromote: true));
+            unawaited(_openSolo(
+              desc,
+              lines: lines,
+              autoOpenHotPromote: true,
+              forceAdult: item.sourceIsAdult,
+            ));
           },
         ),
       ),
@@ -1305,8 +1329,8 @@ class _HomeHubPageState extends State<HomeHubPage> {
       setState(() {
         _recentHistory = entries;
       });
-      _historyNotifier.value = List<SoloHistoryEntry>.unmodifiable(entries);
       _reconcileRecentHistoryRatings();
+      _syncVisibleHistoryNotifier();
     }
   }
 
@@ -1314,11 +1338,15 @@ class _HomeHubPageState extends State<HomeHubPage> {
     SharedMediaDescriptor item, {
     List<PlayLine>? lines,
     bool autoOpenHotPromote = false,
+    bool forceAdult = false,
   }) async {
     widget.syncSession.detachToSoloMode();
     final catalog = _findCatalogPlugin(item.repoUrl, item.pluginId);
     final installed = _findInstalledPlugin(item.repoUrl, item.pluginId);
-    final isAdultAtSave =
+    final savedFav = _externalFavoriteVideos[
+        _externalFavoriteKey(item.repoUrl, item.pluginId, item.mediaId)];
+    final isAdultAtSave = forceAdult ||
+        savedFav?.isAdult == true ||
         (installed != null && _pluginHub.isEffectivelyAdult(installed)) ||
             (catalog != null && _pluginHub.isEffectivelyAdult(catalog));
     await _historyController.recordWatch(
@@ -2470,7 +2498,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
           effectiveServerUrl: _serverUrl,
           effectiveNickname: _nickname,
           onOpenSyncConnectionDialog: () => unawaited(_openSyncSettings()),
-          soloHistoryCount: _recentHistory.length,
+          soloHistoryCount: _visibleRecentHistory.length,
           comicShelfCount: _comicHub.shelfComics.length,
           savedRoomsCount: _rooms.length,
           onClearSavedRooms: _clearAllSavedRooms,
