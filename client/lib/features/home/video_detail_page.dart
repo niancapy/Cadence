@@ -195,7 +195,9 @@ class _VideoDetailPageState extends State<VideoDetailPage> {
         : (sourcePlugin?.lang ?? 'all');
     final effectiveIsAdult = widget.item.sourceIsAdult ||
         (sourcePlugin != null &&
-            (sourcePlugin.nsfw || sourcePlugin.contentWarning == 'nsfw'));
+            (widget.pluginHub?.isEffectivelyAdult(sourcePlugin) ??
+                (sourcePlugin.nsfw ||
+                    sourcePlugin.contentWarning == 'nsfw')));
     return ExtensionMetaBadges(
       key: badgeBarKey,
       mediaType: 'video',

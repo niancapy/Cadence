@@ -88,6 +88,7 @@ class ExtensionMetaBadges extends StatelessWidget {
     PluginManifest plugin, {
     Key? key,
     required bool showNsfw,
+    bool? isAdultOverride,
     bool allowAdultPreview = false,
     bool showMediaType = true,
     bool showLanguage = true,
@@ -108,7 +109,8 @@ class ExtensionMetaBadges extends StatelessWidget {
       key: key,
       mediaType: plugin.type,
       lang: plugin.lang,
-      isAdult: plugin.nsfw || plugin.contentWarning == 'nsfw',
+      isAdult:
+          isAdultOverride ?? (plugin.nsfw || plugin.contentWarning == 'nsfw'),
       showNsfw: showNsfw,
       allowAdultPreview: allowAdultPreview,
       isGuoapp: (showGuoapp ?? !singleLine) && plugin.isGuoapp,

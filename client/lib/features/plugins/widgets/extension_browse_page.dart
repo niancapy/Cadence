@@ -579,7 +579,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
             ),
         lines: detail.lines,
         sourceLang: _plugin.lang,
-        sourceIsAdult: _plugin.nsfw || _plugin.contentWarning == 'nsfw',
+        sourceIsAdult: widget.pluginHub.isEffectivelyAdult(_plugin),
       );
       await Navigator.of(context).push(
         MaterialPageRoute(
@@ -682,6 +682,8 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                     child: ExtensionMetaBadges.fromManifest(
                       _plugin,
                       showNsfw: widget.pluginHub.showNsfw,
+                      isAdultOverride:
+                          widget.pluginHub.isEffectivelyAdult(_plugin),
                       singleLine: true,
                       compact: true,
                       keyPrefix: 'browse',

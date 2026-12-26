@@ -550,7 +550,42 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   static bool _isAdultManifest(PluginManifest plugin) =>
       plugin.nsfw || plugin.contentWarning == 'nsfw';
 
-  bool isVisible(PluginManifest plugin) => showNsfw || !_isAdultManifest(plugin);
+  /// Returns the subscribed catalog manifest for the same `(repoUrl, id)` scope,
+  /// if present.
+  PluginManifest? catalogManifestFor(PluginManifest plugin) {
+    if (isBuiltInPlugin(plugin)) return builtInDemoManifest;
+    if (isLocalPlugin(plugin)) {
+      return _localPlugins
+          .where((item) => item.manifest.id == plugin.id)
+          .firstOrNull
+          ?.manifest;
+    }
+    for (final repo in _repositories) {
+      if (repo.repoUrl != plugin.repoUrl) continue;
+      for (final candidate in repo.plugins) {
+        if (candidate.id == plugin.id) {
+          return candidate;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Conservative effective adult rating across [plugin], its installed
+  /// manifest, and its subscribed catalog manifest for the same `(repoUrl, id)`
+  /// scope. Keeps installed manifest as the script source while unifying
+  /// visibility and `18+` badges across search, favorites, and details.
+  bool isEffectivelyAdult(PluginManifest plugin) {
+    if (_isAdultManifest(plugin)) return true;
+    final installed = installedManifestFor(plugin);
+    if (installed != null && _isAdultManifest(installed)) return true;
+    final catalog = catalogManifestFor(plugin);
+    if (catalog != null && _isAdultManifest(catalog)) return true;
+    return false;
+  }
+
+  bool isVisible(PluginManifest plugin) =>
+      showNsfw || !isEffectivelyAdult(plugin);
 
   Future<void> _clearAdultLastUsed() => _sourcePreferences.clearLastUsedIf(
         (record) {
@@ -558,7 +593,12 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
               .where((p) =>
                   p.repoUrl == record.repoUrl && p.id == record.pluginId)
               .firstOrNull;
-          return match != null && _isAdultManifest(match);
+          final installed = installedPlugins
+              .where((p) =>
+                  p.repoUrl == record.repoUrl && p.id == record.pluginId)
+              .firstOrNull;
+          return (match != null && isEffectivelyAdult(match)) ||
+              (installed != null && isEffectivelyAdult(installed));
         },
       );
 
@@ -693,7 +733,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       if (plugin.isGuoapp) '引擎：小果兼容引擎 (guoapp)',
       '类型：${plugin.type == 'comic' ? '漫画' : '影视'}',
       '语言：$langLabel ($normalizedLang)',
-      '分级：${_isAdultManifest(plugin) ? '18+ (nsfw)' : plugin.contentWarning}',
+      '分级：${isEffectivelyAdult(plugin) ? '18+ (nsfw)' : plugin.contentWarning}',
       '所属仓库：$repoLine',
       '状态：${statusParts.join(' / ')}',
       '能力：${plugin.capabilities.join(', ')}',

@@ -287,8 +287,8 @@ class GlobalSearchController extends ChangeNotifier {
       _pluginHub.isPluginEnabled(plugin) &&
       _pluginHub.isVisible(plugin);
 
-  static bool _isAdult(PluginManifest plugin) =>
-      plugin.nsfw || plugin.contentWarning == 'nsfw';
+  bool _isAdult(PluginManifest plugin) =>
+      _pluginHub.isEffectivelyAdult(plugin);
 
   List<PluginManifest> _selectTargetSources() {
     final lastUsed = _pluginHub.lastUsedVisibleSource;

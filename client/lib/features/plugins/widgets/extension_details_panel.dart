@@ -478,7 +478,7 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
         final isUninstalling = hub.isPluginUninstalling(active);
         final actionState = hub.actionStateFor(active);
         final isBusy = isInstalling || isUninstalling || actionState.isBusy;
-        final isAdult = active.nsfw || active.contentWarning == 'nsfw';
+        final isAdult = hub.isEffectivelyAdult(active);
         final canUninstall =
             isInstalled && !isBuiltIn && (isLocal || active.schemaVersion == 2);
         final matchingUpdate = hub.availableUpdates
@@ -576,6 +576,7 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
                             ExtensionMetaBadges.fromManifest(
                               active,
                               showNsfw: hub.showNsfw,
+                              isAdultOverride: hub.isEffectivelyAdult(active),
                               showSourceOrigin: true,
                               keyPrefix: 'detail_$scopeKey',
                             ),

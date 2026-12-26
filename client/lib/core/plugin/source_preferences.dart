@@ -117,8 +117,10 @@ class ExtensionLanguageCatalog {
     'wuu': '吴语',
   };
 
+  static final RegExp _asciiLettersOnly = RegExp(r'^[a-z]+$');
+
   /// Normalizes BCP-47 tags for grouping/filtering (e.g. `zh-Hans` -> `zh-Hans`,
-  /// `en-US` -> `en`, `pt-BR` -> `pt-BR`, empty -> `all`).
+  /// `en-US` -> `en`, `pt-BR` -> `pt-BR`, `ast-Latn-ES` -> `ast-Latn-ES`, empty -> `all`).
   static String normalizeTag(String rawLang) {
     final cleaned = rawLang.trim().replaceAll('_', '-');
     if (cleaned.isEmpty) return 'all';
@@ -161,13 +163,26 @@ class ExtensionLanguageCatalog {
     if (_displayNames.containsKey(primary)) {
       return primary;
     }
-    final second = parts[1];
-    final formattedSecond = second.length == 2
-        ? second.toUpperCase()
-        : (second.length == 4
-            ? '${second[0].toUpperCase()}${second.substring(1)}'
-            : second);
-    return '$primary-$formattedSecond';
+    final formatted = <String>[primary];
+    var afterSingleton = false;
+    for (var i = 1; i < parts.length; i++) {
+      final subtag = parts[i];
+      if (afterSingleton) {
+        formatted.add(subtag);
+        continue;
+      }
+      if (subtag.length == 1) {
+        afterSingleton = true;
+        formatted.add(subtag);
+      } else if (subtag.length == 4 && _asciiLettersOnly.hasMatch(subtag)) {
+        formatted.add('${subtag[0].toUpperCase()}${subtag.substring(1)}');
+      } else if (subtag.length == 2 && _asciiLettersOnly.hasMatch(subtag)) {
+        formatted.add(subtag.toUpperCase());
+      } else {
+        formatted.add(subtag);
+      }
+    }
+    return formatted.join('-');
   }
 
   /// Broad language bucket key used by default presets (`zh-Hans`/`zh-Hant` -> `zh`).

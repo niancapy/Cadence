@@ -142,6 +142,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
   Set<String> _favoriteVideoIds = <String>{};
   Map<String, _ExternalFavoriteVideo> _externalFavoriteVideos =
       <String, _ExternalFavoriteVideo>{};
+  Future<void> _externalFavPersistQueue = Future<void>.value();
   List<RoomDisplayItem> _rooms = const [];
   final Map<String, SavedSpace> _memorySpaces = {};
   bool _loadingRoomSummaries = false;
@@ -301,6 +302,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
 
   void _onDependencyChanged() {
     if (!mounted) return;
+    _reconcileExternalFavoriteRatings();
     final currentRevision = _pluginHub.catalogRevision;
     final currentVisibilityRevision = _pluginHub.visibilityRevision;
     if (currentRevision != _lastObservedCatalogRevision ||
@@ -558,8 +560,50 @@ class _HomeHubPageState extends State<HomeHubPage> {
         _gridDensity = CadenceGridDensity.parse(storedGridDensity);
       }
     });
+    _reconcileExternalFavoriteRatings();
     _settingsChangeTick.value++;
     await _refreshRooms(fetchSummaries: false);
+  }
+
+  /// Monotonically latches any observed adult rating (`installed` or `catalog`)
+  /// onto persisted external video favorites (including legacy entries that
+  /// lacked an `isAdult` field) so subsequent upgrades to a safe version or
+  /// cold reboots can never re-expose previously adult favorites while
+  /// `showNsfw == false`.
+  void _reconcileExternalFavoriteRatings() {
+    if (_externalFavoriteVideos.isEmpty) return;
+    var changed = false;
+    final updated = Map<String, _ExternalFavoriteVideo>.from(
+      _externalFavoriteVideos,
+    );
+    for (final entry in _externalFavoriteVideos.entries) {
+      final fav = entry.value;
+      if (fav.isAdult == true) continue;
+      final catalog = _findCatalogPlugin(fav.repoUrl, fav.pluginId);
+      final installed = _findInstalledPlugin(fav.repoUrl, fav.pluginId);
+      if (_isPluginManifestAdult(installed) ||
+          _isPluginManifestAdult(catalog)) {
+        updated[entry.key] = fav.copyWith(isAdult: true);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    _externalFavoriteVideos = updated;
+    unawaited(_persistExternalFavorites());
+  }
+
+  Future<void> _persistExternalFavorites() {
+    _externalFavPersistQueue = _externalFavPersistQueue.then((_) async {
+      final snapshot = _externalFavoriteVideos.values
+          .map((e) => e.toJson())
+          .toList(growable: false);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _externalFavoriteVideosPrefKey,
+        jsonEncode(snapshot),
+      );
+    }).catchError((_) {});
+    return _externalFavPersistQueue;
   }
 
   static bool _isBuiltInVideoDescriptor(SharedMediaDescriptor descriptor) =>
@@ -646,11 +690,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
       );
     }
     setState(() => _externalFavoriteVideos = next);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      _externalFavoriteVideosPrefKey,
-      jsonEncode(next.values.map((e) => e.toJson()).toList()),
-    );
+    await _persistExternalFavorites();
   }
 
   Future<void> _updateComicPreferences(ComicPreferences next) async {
@@ -2616,6 +2656,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
                   sortOrder: _sortOrder,
                   gridDensity: _gridDensity,
                   showNsfw: _pluginHub.showNsfw,
+                  isPluginAdult: _pluginHub.isEffectivelyAdult,
                   onPlaySolo: (desc) => _openSolo(desc),
                   onOpenVideoDetail: (item) =>
                       unawaited(_openVideoDetail(item)),
@@ -2694,6 +2735,7 @@ class _HomeHubPageState extends State<HomeHubPage> {
             gridDensity: _gridDensity,
             showTypeBadge: true,
             showNsfw: _pluginHub.showNsfw,
+            isPluginAdult: _pluginHub.isEffectivelyAdult,
             onPlaySolo: (desc) => _openSolo(desc),
             onOpenVideoDetail: (item) => unawaited(_openVideoDetail(item)),
             onCoWatchVideo: (item) => _openSolo(
@@ -3507,6 +3549,17 @@ class _ExternalFavoriteVideo {
     required this.savedAtMs,
     this.isAdult,
   });
+
+  _ExternalFavoriteVideo copyWith({bool? isAdult}) => _ExternalFavoriteVideo(
+        repoUrl: repoUrl,
+        pluginId: pluginId,
+        mediaId: mediaId,
+        title: title,
+        sourceLabel: sourceLabel,
+        coverUrl: coverUrl,
+        savedAtMs: savedAtMs,
+        isAdult: isAdult ?? this.isAdult,
+      );
 
   static String safePersistableCoverUrl(String raw) {
     final trimmed = raw.trim();

@@ -150,7 +150,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
         ),
         sourceLabel: plugin.name,
         sourceLang: plugin.lang,
-        sourceIsAdult: plugin.nsfw || plugin.contentWarning == 'nsfw',
+        sourceIsAdult: widget.pluginHub.isEffectivelyAdult(plugin),
         year: detail.year,
         status: detail.status ?? '',
         tags: detail.tags,
@@ -591,6 +591,8 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
                     return _GlobalSearchSourceSection(
                       result: result,
                       showNsfw: widget.pluginHub.showNsfw,
+                      isAdult:
+                          widget.pluginHub.isEffectivelyAdult(result.plugin),
                       isPinned: widget.pluginHub.isPluginPinned(result.plugin),
                       cardWidth: cardWidth,
                       cardHeight: cardHeight,
@@ -613,6 +615,7 @@ class _GlobalSearchPageState extends State<GlobalSearchPage> {
 class _GlobalSearchSourceSection extends StatelessWidget {
   final GlobalSearchSourceResult result;
   final bool showNsfw;
+  final bool isAdult;
   final bool isPinned;
   final double cardWidth;
   final double cardHeight;
@@ -623,6 +626,7 @@ class _GlobalSearchSourceSection extends StatelessWidget {
   const _GlobalSearchSourceSection({
     required this.result,
     required this.showNsfw,
+    required this.isAdult,
     required this.isPinned,
     required this.cardWidth,
     required this.cardHeight,
@@ -685,6 +689,7 @@ class _GlobalSearchSourceSection extends StatelessWidget {
                             child: ExtensionMetaBadges.fromManifest(
                               plugin,
                               showNsfw: showNsfw,
+                              isAdultOverride: isAdult,
                               singleLine: true,
                               keyPrefix: 'gs_$scopedKey',
                             ),

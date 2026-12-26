@@ -247,7 +247,7 @@ class ExtensionsCatalogCache {
         (repoFilter == null || plugin.repoUrl == repoFilter) &&
         matchesExtensionMedia(plugin.type, mediaFilter) &&
         matchesExtensionNsfwFilter(
-          isAdult: plugin.nsfw || plugin.contentWarning == 'nsfw',
+          isAdult: pluginHub.isEffectivelyAdult(plugin),
           showNsfw: pluginHub.showNsfw,
           filter: nsfwFilter,
         ) &&

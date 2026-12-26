@@ -295,6 +295,7 @@ class SoloHeroSection extends StatelessWidget {
   final CadenceGridDensity gridDensity;
   final bool showTypeBadge;
   final bool showNsfw;
+  final bool Function(PluginManifest)? isPluginAdult;
   final ValueChanged<SharedMediaDescriptor> onPlaySolo;
   final ValueChanged<LocalCatalogItem>? onOpenVideoDetail;
   final ValueChanged<LocalCatalogItem>? onCoWatchVideo;
@@ -322,6 +323,7 @@ class SoloHeroSection extends StatelessWidget {
     this.gridDensity = CadenceGridDensity.comfortable,
     this.showTypeBadge = false,
     this.showNsfw = false,
+    this.isPluginAdult,
     required this.onPlaySolo,
     this.onOpenVideoDetail,
     this.onCoWatchVideo,
@@ -730,6 +732,8 @@ class SoloHeroSection extends StatelessWidget {
                                       ExtensionMetaBadges.fromManifest(
                                         hit.plugin,
                                         showNsfw: showNsfw,
+                                        isAdultOverride:
+                                            isPluginAdult?.call(hit.plugin),
                                         compact: true,
                                         keyPrefix: 'home_$scopeKey',
                                         trailingMeta: Text(

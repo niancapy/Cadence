@@ -167,8 +167,8 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
     }
   }
 
-  static bool _isAdultPlugin(PluginManifest plugin) =>
-      plugin.nsfw || plugin.contentWarning == 'nsfw';
+  bool _isAdultPlugin(PluginManifest plugin) =>
+      widget.pluginHub.isEffectivelyAdult(plugin);
 
   void _emitFeedback(String message, {required bool isError}) {
     final callback = widget.onClearCacheFeedback;
@@ -470,6 +470,8 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                                 ExtensionMetaBadges.fromManifest(
                                   plugin,
                                   showNsfw: hub.showNsfw,
+                                  isAdultOverride:
+                                      hub.isEffectivelyAdult(plugin),
                                   compact: true,
                                   keyPrefix: 'menu_$scopeKey',
                                   trailingMeta: Text(
@@ -799,6 +801,7 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                           plugin: entry.plugin,
                           subtitle: _repoSubtitle(entry.plugin),
                           showNsfw: hub.showNsfw,
+                          isAdult: hub.isEffectivelyAdult(entry.plugin),
                           isLastUsedSlot: entry.isLastUsedSlot,
                           isPinned: entry.isPinned,
                           isSelected: entry.isSelected,
@@ -939,6 +942,7 @@ class _SourceRowTile extends StatefulWidget {
   final PluginManifest plugin;
   final String subtitle;
   final bool showNsfw;
+  final bool isAdult;
   final bool isLastUsedSlot;
   final bool isPinned;
   final bool isSelected;
@@ -954,6 +958,7 @@ class _SourceRowTile extends StatefulWidget {
     required this.plugin,
     required this.subtitle,
     required this.showNsfw,
+    required this.isAdult,
     required this.isLastUsedSlot,
     required this.isPinned,
     required this.isSelected,
@@ -1020,6 +1025,7 @@ class _SourceRowTileState extends State<_SourceRowTile> {
                     ExtensionMetaBadges.fromManifest(
                       plugin,
                       showNsfw: widget.showNsfw,
+                      isAdultOverride: widget.isAdult,
                       keyPrefix: widget.isLastUsedSlot
                           ? 'last_used_$scopeKey'
                           : scopeKey,

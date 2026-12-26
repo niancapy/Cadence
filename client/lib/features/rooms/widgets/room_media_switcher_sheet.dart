@@ -709,6 +709,8 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
             ExtensionMetaBadges.fromManifest(
               selected.plugin!,
               showNsfw: widget.pluginHub?.showNsfw ?? false,
+              isAdultOverride:
+                  widget.pluginHub?.isEffectivelyAdult(selected.plugin!),
               showMediaType: false,
               compact: true,
               trailingMeta: Text(
@@ -876,6 +878,8 @@ class _RoomMediaSwitcherSheetState extends State<RoomMediaSwitcherSheet> {
                     child: ExtensionMetaBadges.fromManifest(
                       hit.plugin,
                       showNsfw: widget.pluginHub?.showNsfw ?? false,
+                      isAdultOverride:
+                          widget.pluginHub?.isEffectivelyAdult(hit.plugin),
                       showMediaType: false,
                       compact: true,
                       keyPrefix: 'switcher_$scopeKey',
