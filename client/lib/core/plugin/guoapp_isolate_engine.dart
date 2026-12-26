@@ -93,7 +93,7 @@ class _WorkerHandle {
 /// Dedicated Dart worker [Isolate] running `QuickJsRuntime2(64 MiB)` for
 /// synchronous CommonJS `guoapp` video source modules (`api: 1` & `api: 2`).
 class GuoappIsolateEngine {
-  static Future<void> _testSpawnQueue = Future<void>.value();
+  static Future<void>? _testSpawnQueue;
 
   GuoappIsolateEngine({
     required Dio dio,
@@ -374,7 +374,7 @@ class GuoappIsolateEngine {
     final prev = _testSpawnQueue;
     final gate = Completer<void>();
     _testSpawnQueue = gate.future;
-    await prev;
+    if (prev != null) await prev;
     try {
       final libRoot = _findTestQuickJsBuildRoot();
       if (libRoot == null) {
@@ -388,7 +388,9 @@ class GuoappIsolateEngine {
         Directory.current = originalCwd;
       }
     } finally {
-      if (!gate.isCompleted) gate.complete();
+      // A completed Future can still schedule runAsync listeners in a paused FakeAsync zone.
+      if (identical(_testSpawnQueue, gate.future)) _testSpawnQueue = null;
+      gate.complete();
     }
   }
 
