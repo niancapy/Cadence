@@ -72,7 +72,7 @@ Cadence 是一款**本地优先（Local-First）**的跨端视频播放器与漫
 | **Windows（x64）** | `cadence-<version>-windows-x64.zip` | 将压缩包内**全部文件**解压到独立目录，双击 `cadence_client.exe` 启动（请勿仅单独拖出 `.exe`）。 |
 | **Android（通用）** | `cadence-<version>-android-universal.apk` | 在手机端下载后允许安装未知来源应用，直接点击安装即可。 |
 
-> **提示**：如未在仓库 Actions Secrets 配置正式签名证书，构建出的测试 APK 会使用 Gradle debug 签名，跨构建覆盖安装时可能需要先卸载旧版。
+> **Android 首次升级**　早期测试包（包括 `v0.3.0`、`v0.4.0`）使用临时 debug 证书。换到首个正式签名版时，需先卸载一次旧包。卸载会清除本机应用数据，请先备份重要数据。此后使用同一正式证书、包名相同且版本号递增的发布包均可直接覆盖升级。
 
 **下载后校验 SHA-256（将 `v0.4.0` 替换为实际版本号）**：
 
@@ -792,7 +792,23 @@ node scripts/rule-index.mjs for server/internal/hub/room.go
 | `cadence-<version>-android-universal.apk` | `client/` 运行 `flutter build apk --release`，输出 `build/app/outputs/flutter-apk/app-release.apk` |
 
 - **默认服务端地址变量**：发版前可在仓库 Actions Variables 设置 `CADENCE_SERVER_URL`（如 `https://cadence.example.com`），Windows 与 Android 发布包会自动编入该地址；留空时默认使用 `http://127.0.0.1:8080`。
-- **Android 正式签名**：需在仓库 Actions Secrets 同时配置 `ANDROID_KEYSTORE_BASE64`（密钥库文件的 Base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 与 `ANDROID_KEY_PASSWORD`，工作流将通过 `apksigner` 重签并验签。四项全空时保留 [Gradle 的 debug 签名](client/android/app/build.gradle.kts) 并输出告警（仅供测试，跨构建可能无法覆盖安装）；仅配置部分字段会直接终止构建。
+
+### Android 正式签名
+
+妥善备份正式密钥库和密码，后续版本持续使用同一把签名密钥。在 GitHub 仓库 **Settings → Secrets and variables → Actions → Secrets** 配置以下四项。
+
+| Secret | 内容 |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | 密钥库文件的 Base64 编码（单行） |
+| `ANDROID_KEYSTORE_PASSWORD` | 密钥库密码 |
+| `ANDROID_KEY_ALIAS` | 正式签名密钥的别名 |
+| `ANDROID_KEY_PASSWORD` | 该密钥的密码 |
+
+推送 `v*` 标签时，缺少任一项都会在 Android 构建前终止。手动预演（`workflow_dispatch`）仅在四项全空时允许使用 debug 签名并发出告警，部分配置也会终止。四项齐全时，工作流使用 `apksigner` 重签 APK。
+
+可在同页 **Variables** 设置 `ANDROID_EXPECTED_CERT_SHA256`，填入从可信正式 APK 的 `apksigner verify --print-certs` 输出中取得的 `Signer #1 certificate SHA-256 digest`（64 位十六进制，不带冒号，忽略大小写）。工作流会在上传前验签，配置了指纹时还会核对证书，任何不匹配都会终止，包括手动预演。
+
+本地构建时，[Gradle](client/android/app/build.gradle.kts) 从 `client/android/key.properties` 读取 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`。每行写一个 `键=值`，`storeFile` 可用绝对路径或相对 `client/android/` 的路径，Windows 路径建议使用 `/`。文件缺失时本地 release 构建使用 debug 签名，文件存在但字段缺失或为空时构建失败。密钥库、密码文件和 Base64 内容均须保留在版本控制之外。
 
 ---
 
