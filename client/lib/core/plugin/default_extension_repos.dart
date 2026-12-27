@@ -46,8 +46,21 @@ class DefaultExtensionRepos {
   /// (HTTPS only, default port, no userinfo/query/fragment, no path traversal)
   /// to append the official jsDelivr CDN mirror as a transparent fallback.
   /// Any third-party repository URL is returned verbatim as `[canonicalUri]`.
-  static List<Uri> transportCandidatesFor(Uri canonicalUri) {
+  ///
+  /// When [rawSource] (the unnormalized repository URL or raw relative
+  /// `scriptUrl` before [pluginHttpUri] resolves dot segments) is provided,
+  /// any raw dot segment (`.`, `..`, or percent-encoded equivalents such as
+  /// `%2e`, `%2e%2e`, `.%2e`) is rejected segment-by-segment before mirror
+  /// selection (a single leading literal `./` prefix on a relative `scriptUrl`
+  /// is permitted for standard `./plugins/<id>.js` entries).
+  static List<Uri> transportCandidatesFor(
+    Uri canonicalUri, {
+    String? rawSource,
+  }) {
     final single = List<Uri>.unmodifiable(<Uri>[canonicalUri]);
+    if (rawSource != null && !_isRawPathEligibleForMirror(rawSource)) {
+      return single;
+    }
     if (canonicalUri.scheme != 'https' ||
         canonicalUri.host.toLowerCase() != _officialRawHost ||
         (canonicalUri.hasPort && canonicalUri.port != 443) ||
@@ -107,6 +120,56 @@ class DefaultExtensionRepos {
     }
 
     return List<Uri>.unmodifiable(<Uri>[canonicalUri, mirror]);
+  }
+
+  static bool _isRawPathEligibleForMirror(String rawSource) {
+    if (rawSource.isEmpty ||
+        RegExp(r'[\s\x00-\x1f\x7f\\?#]').hasMatch(rawSource) ||
+        RegExp(r'%2f|%5c', caseSensitive: false).hasMatch(rawSource)) {
+      return false;
+    }
+
+    String rawPath;
+    if (RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(rawSource)) {
+      final schemeEnd = rawSource.indexOf('://');
+      final pathStart = rawSource.indexOf('/', schemeEnd + 3);
+      if (pathStart < 0) return false;
+      rawPath = rawSource.substring(pathStart + 1);
+    } else if (rawSource.startsWith('//')) {
+      return false;
+    } else {
+      rawPath = rawSource;
+      if (rawPath.startsWith('./')) {
+        // Allow exactly one standard literal `./` prefix on relative paths
+        // (e.g. `./plugins/kei.zh.demo.js`); never strip `%2e/`, `././`, or `../`.
+        rawPath = rawPath.substring(2);
+      } else if (rawPath.startsWith('/')) {
+        rawPath = rawPath.substring(1);
+      }
+    }
+
+    if (rawPath.isEmpty || rawPath.endsWith('/')) return false;
+
+    for (final segment in rawPath.split('/')) {
+      if (segment.isEmpty || segment == '.' || segment == '..') {
+        return false;
+      }
+      final String decoded;
+      try {
+        decoded = Uri.decodeComponent(segment);
+      } on ArgumentError {
+        return false;
+      }
+      if (decoded.isEmpty ||
+          decoded == '.' ||
+          decoded == '..' ||
+          decoded.contains('/') ||
+          decoded.contains(r'\') ||
+          RegExp(r'[\x00-\x1f\x7f]').hasMatch(decoded)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// Resolves a clear, human-readable repository display name that always
@@ -447,6 +510,7 @@ class DefaultExtensionRepoSeeder {
         seeded.add(url);
         await _persistSeededUrls(prefs, seeded);
       } on Object catch (error) {
+        if (isCancelled?.call() == true) break;
         failed[url] = error;
       }
     }

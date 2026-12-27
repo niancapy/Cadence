@@ -21,6 +21,7 @@ import 'plugin_models.dart';
 typedef _Entry = ({
   PluginManifest manifest,
   Uri script,
+  String? rawScriptPath,
   String? generation,
   GuoappIndexEntry? guoappEntry,
 });
@@ -99,7 +100,7 @@ class PluginRepositoryService extends ChangeNotifier {
 
   void _changed(String? repo, String? id) {
     _revisions[(repo, id)] = ++_nextGeneration;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   static const _indexPrefix = 'plugin.index:';
@@ -119,8 +120,10 @@ class PluginRepositoryService extends ChangeNotifier {
       _enablementChanges.stream;
 
   bool _showNsfw = false;
+  bool _disposed = false;
   final _adultSources = <(String, String)>{};
   final _adultTransferTokens = <CancelToken>{};
+  final _activeSubscribeTokens = <CancelToken>{};
   int _visibilityRevision = 0;
   bool get showNsfw => _showNsfw;
   int get visibilityRevision => _visibilityRevision;
@@ -154,7 +157,7 @@ class PluginRepositoryService extends ChangeNotifier {
         }
       }
     }
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   Future<T> _runWithTransferCancelToken<T>(
@@ -233,15 +236,22 @@ class PluginRepositoryService extends ChangeNotifier {
     return false;
   }
 
-  Future<String> _fetch(Uri url, {CancelToken? cancelToken}) async {
-    if (cancelToken?.isCancelled == true) {
+  Future<String> _fetch(
+    Uri url, {
+    String? rawSource,
+    CancelToken? cancelToken,
+  }) async {
+    if (_disposed || cancelToken?.isCancelled == true) {
       throw StateError('Plugin call cancelled');
     }
-    final candidates = DefaultExtensionRepos.transportCandidatesFor(url);
+    final candidates = DefaultExtensionRepos.transportCandidatesFor(
+      url,
+      rawSource: rawSource,
+    );
     Object? lastError;
     StackTrace? lastStack;
     for (var i = 0; i < candidates.length; i++) {
-      if (cancelToken?.isCancelled == true) {
+      if (_disposed || cancelToken?.isCancelled == true) {
         throw StateError('Plugin call cancelled');
       }
       final candidate = candidates[i];
@@ -419,10 +429,16 @@ class PluginRepositoryService extends ChangeNotifier {
       return bundle.encode();
     }
     if (entry.manifest.schemaVersion == 1) {
-      return _fetch(entry.script, cancelToken: cancelToken);
+      return _fetch(
+        entry.script,
+        rawSource: entry.rawScriptPath,
+        cancelToken: cancelToken,
+      );
     }
-    final candidates =
-        DefaultExtensionRepos.transportCandidatesFor(entry.script);
+    final candidates = DefaultExtensionRepos.transportCandidatesFor(
+      entry.script,
+      rawSource: entry.rawScriptPath,
+    );
     List<int>? bytes;
     Object? lastError;
     StackTrace? lastStack;
@@ -598,6 +614,7 @@ class PluginRepositoryService extends ChangeNotifier {
     return (
       manifest: manifest,
       script: script,
+      rawScriptPath: path,
       generation: generation,
       guoappEntry: guoappEntry,
     );
@@ -704,15 +721,38 @@ class PluginRepositoryService extends ChangeNotifier {
   }
 
   /// Only an explicit subscription can authorize a repository for LOAD_MEDIA.
-  Future<List<PluginManifest>> subscribe(String repoUrl) async {
+  Future<List<PluginManifest>> subscribe(
+    String repoUrl, {
+    CancelToken? cancelToken,
+    bool Function()? isCancelled,
+  }) async {
     final repo = pluginHttpUri(repoUrl);
     if (repo.scheme != 'https' || repo.hasFragment) {
       throw const FormatException('Expected HTTPS repository index');
     }
     if (_subscriptionsBlocked) throw RepositoryNotSubscribedError();
+
+    final linked = CancelToken();
+    bool isAborted() =>
+        _disposed || linked.isCancelled || isCancelled?.call() == true;
+    if (isAborted()) {
+      throw StateError('Plugin call cancelled');
+    }
+    _activeSubscribeTokens.add(linked);
+    if (cancelToken != null) {
+      unawaited(cancelToken.whenCancel.then((_) {
+        if (!linked.isCancelled) linked.cancel('external_cancelled');
+      }));
+    }
+
     final generation = _pendingSubscriptions[repo] = ++_nextGeneration;
     try {
-      final index = await _fetch(repo);
+      final index = await _fetch(
+        repo,
+        rawSource: repoUrl,
+        cancelToken: linked,
+      );
+      if (isAborted()) throw StateError('Plugin call cancelled');
       final entries = _parse(repo, index);
       final data = _normalizeIndexPayload(repo, index);
       final v2 = data['schemaVersion'] == 2;
@@ -720,6 +760,7 @@ class PluginRepositoryService extends ChangeNotifier {
           data['repoFormat'] == 'guoapp' ? 'guoapp' : 'cadence';
       final key = '$_indexPrefix$repo';
       final previous = await _storage.getString(key);
+      if (isAborted()) throw StateError('Plugin call cancelled');
       final replacements = <_Entry, String>{};
       if (previous != null) {
         final prevData = jsonDecode(previous) as Map<String, dynamic>;
@@ -743,12 +784,19 @@ class PluginRepositoryService extends ChangeNotifier {
               await isPluginEnabled(next.manifest.id,
                   repoUrl: next.manifest.repoUrl) &&
               await _cachedScript(_cacheKey(old)) != null) {
-            replacements[next] = await _fetch(next.script);
+            replacements[next] = await _fetch(
+              next.script,
+              rawSource: next.rawScriptPath,
+              cancelToken: linked,
+            );
           }
         }
       }
       await _serialized(() async {
         void checkGeneration() {
+          if (isAborted()) {
+            throw StateError('Plugin call cancelled');
+          }
           if (_subscriptionsBlocked ||
               _pendingSubscriptions[repo] != generation) {
             throw RepositoryNotSubscribedError();
@@ -761,6 +809,7 @@ class PluginRepositoryService extends ChangeNotifier {
           // A failed unsubscribe may have left executable code under any version.
           // Erase it before granting access, even when remove() still fails.
           for (final orphan in await _scriptKeys(repo)) {
+            checkGeneration();
             await _storage.setString(orphan, '');
           }
           checkGeneration();
@@ -794,11 +843,13 @@ class PluginRepositoryService extends ChangeNotifier {
         _refreshedAtMs[repo.toString()] = DateTime.now().millisecondsSinceEpoch;
         _changed(repo.toString(), null);
       });
+      if (isAborted()) throw StateError('Plugin call cancelled');
       if (_pendingSubscriptions[repo] != generation) {
         throw RepositoryNotSubscribedError();
       }
       return entries.values.map((entry) => entry.manifest).toList();
     } finally {
+      _activeSubscribeTokens.remove(linked);
       if (_pendingSubscriptions[repo] == generation) {
         _pendingSubscriptions.remove(repo);
       }
@@ -877,15 +928,25 @@ class PluginRepositoryService extends ChangeNotifier {
     return Map<String, bool>.from(value as Map);
   }
 
-  /// Batch-reads all persisted `plugin.enabled:` overrides in a single key
-  /// scan, performing zero `getString` reads when no overrides exist.
-  Future<Map<String, Map<String, bool>>> readAllEnablements() async {
+  /// Batch-reads persisted `plugin.enabled:` overrides in a single key scan,
+  /// performing zero `getString` reads when no matching overrides exist.
+  ///
+  /// When [pluginIds] is provided, only keys whose ID is in [pluginIds] are
+  /// read and decoded so corrupted legacy/deleted keys outside the active
+  /// target set cannot break healthy repository loads or subscriptions.
+  Future<Map<String, Map<String, bool>>> readAllEnablements({
+    Set<String>? pluginIds,
+  }) async {
+    if (pluginIds != null && pluginIds.isEmpty) {
+      return const {};
+    }
     final keys = await _storage.getKeys();
     final result = <String, Map<String, bool>>{};
     for (final key in keys) {
       if (!key.startsWith(_enablementPrefix)) continue;
       final id = key.substring(_enablementPrefix.length);
       if (id.isEmpty) continue;
+      if (pluginIds != null && !pluginIds.contains(id)) continue;
       final raw = await _storage.getString(key);
       if (raw == null) continue;
       final value = jsonDecode(raw);
@@ -1795,6 +1856,7 @@ class PluginRepositoryService extends ChangeNotifier {
     final key = _cacheKey((
       manifest: plugin,
       script: entry.script,
+      rawScriptPath: entry.rawScriptPath,
       generation: generation,
       guoappEntry: entry.guoappEntry,
     ));
@@ -2430,6 +2492,17 @@ class PluginRepositoryService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    final subTokens = _activeSubscribeTokens.toList();
+    _activeSubscribeTokens.clear();
+    for (final token in subTokens) {
+      if (!token.isCancelled) token.cancel('disposed');
+    }
+    final adultTokens = _adultTransferTokens.toList();
+    _adultTransferTokens.clear();
+    for (final token in adultTokens) {
+      if (!token.isCancelled) token.cancel('disposed');
+    }
     _roomInstalls.close();
     _enablementChanges.close();
     super.dispose();

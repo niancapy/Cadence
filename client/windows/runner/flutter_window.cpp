@@ -14,24 +14,59 @@ using flutter::EncodableValue;
 constexpr UINT_PTR kCloseTimer = 0xCA01;
 constexpr UINT kRestoreFrame = WM_APP + 0xCA;
 
+bool IsHexDigit(char ch) {
+  return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+         (ch >= 'A' && ch <= 'F');
+}
+
+bool HasPercentEncodedControl(const std::string& url) {
+  const size_t len = url.size();
+  for (size_t i = 0; i + 2 < len; ++i) {
+    if (url[i] != '%') continue;
+    const char h1 = url[i + 1];
+    const char h2 = url[i + 2];
+    if ((h1 == '0' || h1 == '1') && IsHexDigit(h2)) return true;
+    if (h1 == '7' && (h2 == 'f' || h2 == 'F')) return true;
+    if ((h1 == 'c' || h1 == 'C') && h2 == '2' && i + 5 < len &&
+        url[i + 3] == '%' && (url[i + 4] == '8' || url[i + 4] == '9') &&
+        IsHexDigit(url[i + 5])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool IsUnicodeWhitespace(wchar_t wc) {
+  return wc == L' ' || (wc >= 0x0009 && wc <= 0x000D) || wc == 0x0085 ||
+         wc == 0x00A0 || wc == 0x1680 || (wc >= 0x2000 && wc <= 0x200A) ||
+         wc == 0x2028 || wc == 0x2029 || wc == 0x202F || wc == 0x205F ||
+         wc == 0x3000 || wc == 0xFEFF;
+}
+
+bool IsUnsafeWideChar(wchar_t wc) {
+  return wc <= 0x001F || wc == 0x007F || (wc >= 0x0080 && wc <= 0x009F) ||
+         wc == L'"' || wc == L'\\' || IsUnicodeWhitespace(wc);
+}
+
 bool OpenHttpsUrl(const std::string& url) {
-  if (url.compare(0, 8, "https://") != 0 ||
-      std::any_of(url.begin(), url.end(), [](unsigned char ch) {
-        return ch <= 0x20 || ch == 0x7f || ch == '\\' || ch == '"';
-      })) {
+  if (url.compare(0, 8, "https://") != 0 || HasPercentEncodedControl(url)) {
     return false;
   }
   const auto authority = url.substr(8, url.find_first_of("/?#", 8) - 8);
   if (authority.empty() || authority.front() == ':' ||
-      authority.find('@') != std::string::npos) {
+      authority.find('@') != std::string::npos ||
+      authority.find('%') != std::string::npos) {
     return false;
   }
   const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
                                        url.c_str(), -1, nullptr, 0);
-  if (!size) return false;
+  if (size <= 1) return false;
   std::wstring wide(size, L'\0');
   if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url.c_str(), -1,
                            wide.data(), size)) {
+    return false;
+  }
+  if (std::any_of(wide.begin(), wide.begin() + (size - 1), IsUnsafeWideChar)) {
     return false;
   }
   const auto opened = ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr,

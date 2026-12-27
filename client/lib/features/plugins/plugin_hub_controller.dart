@@ -440,6 +440,8 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   String? _reposStorageError;
   DefaultRepoSeedState _defaultRepoSeedState = DefaultRepoSeedState.idle;
   Future<DefaultRepoSeedReport>? _defaultRepoSeedInFlight;
+  bool _lastSeedBypassedMarker = false;
+  final Set<CancelToken> _activeSubCancelTokens = <CancelToken>{};
   bool _disposed = false;
 
   PluginHubController({
@@ -483,8 +485,12 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     if (repositoryService != null) _listenToRepository(repositoryService);
   }
 
+  void _safeNotifyListeners() {
+    if (!_disposed) notifyListeners();
+  }
+
   void _onSourcePreferencesChanged() {
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   void _listenToRepository(PluginRepositoryService service) {
@@ -496,7 +502,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
 
   void _onRepositoryServiceChanged() {
     final service = _repositoryService;
-    if (service == null) return;
+    if (service == null || _disposed) return;
     if (service.visibilityRevision != _lastServiceVisibilityRevision) {
       _lastServiceVisibilityRevision = service.visibilityRevision;
       _showNsfw = service.showNsfw;
@@ -504,7 +510,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
         unawaited(_clearAdultLastUsed());
       }
       _bumpCatalogRevision();
-      notifyListeners();
+      _safeNotifyListeners();
     }
   }
 
@@ -1402,12 +1408,14 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     ];
     if (targets.isEmpty) return;
 
+    final targetIds = <String>{for (final plugin in targets) plugin.id};
     final beforeByKey = <String, int>{
       for (final plugin in targets)
         _toggleKey(plugin):
             service.registrationGeneration(plugin.repoUrl, plugin.id),
     };
-    final allEnablements = await service.readAllEnablements();
+    final allEnablements =
+        await service.readAllEnablements(pluginIds: targetIds);
 
     for (final plugin in targets) {
       final toggle = _toggleFor(plugin);
@@ -1888,8 +1896,15 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
 
   /// Validates and subscribes an HTTPS repository `index.json` via
   /// `PluginRepositoryService.subscribe`.
-  Future<List<PluginManifest>> subscribeRepository(String rawUrl) async {
+  Future<List<PluginManifest>> subscribeRepository(
+    String rawUrl, {
+    CancelToken? cancelToken,
+    bool Function()? isCancelled,
+  }) async {
     _requireHealthyRepos();
+    if (_disposed || isCancelled?.call() == true) {
+      throw const PluginHubException('操作已取消');
+    }
     if (rawUrl.trim().isEmpty) {
       throw const PluginHubException('请输入 HTTPS 插件仓库 index.json 地址');
     }
@@ -1910,12 +1925,29 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     if (!_subscribing.add(normalizedUrl)) {
       throw const PluginHubException('该仓库正在刷新，请稍后重试');
     }
-    notifyListeners();
+    final linkedToken = CancelToken();
+    _activeSubCancelTokens.add(linkedToken);
+    if (cancelToken != null) {
+      unawaited(cancelToken.whenCancel.then((_) {
+        if (!linkedToken.isCancelled) linkedToken.cancel('external_cancelled');
+      }));
+    }
+    bool isAborted() =>
+        _disposed || linkedToken.isCancelled || isCancelled?.call() == true;
+
+    _safeNotifyListeners();
     final isNew = !_repositories.any((r) => r.repoUrl == normalizedUrl);
     SubscribedRepoRecord? record;
     var committed = false;
     try {
-      final manifests = await repositoryService.subscribe(normalizedUrl);
+      final manifests = await repositoryService.subscribe(
+        normalizedUrl,
+        cancelToken: linkedToken,
+        isCancelled: isAborted,
+      );
+      if (isAborted()) {
+        throw const PluginHubException('操作已取消');
+      }
       record = SubscribedRepoRecord(
         repoUrl: normalizedUrl,
         plugins: manifests,
@@ -1927,6 +1959,9 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       ];
       await _syncInstalledFromCore();
       await _syncEnablement(manifests);
+      if (isAborted()) {
+        throw const PluginHubException('操作已取消');
+      }
       await _persistRepositories();
       if (!_repositories.contains(record)) throw RepositoryNotSubscribedError();
       committed = true;
@@ -1961,6 +1996,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
         await _persistRepoMetadata();
       }
       if (normalizedUrl == DefaultExtensionRepos.fullCatalogUrl) {
+        _lastSeedBypassedMarker = false;
         _defaultRepoSeedState = DefaultRepoSeedState.ready;
       }
       return manifests;
@@ -1968,12 +2004,16 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       // Revoking a refresh would also delete the existing script cache.
       if (isNew && record != null && _repositories.contains(record)) {
         try {
-          final revoke = onUnsubscribeRepo ?? repositoryService.unsubscribe;
-          await revoke(normalizedUrl);
+          if (!_disposed) {
+            final revoke = onUnsubscribeRepo ?? repositoryService.unsubscribe;
+            await revoke(normalizedUrl);
+          }
         } finally {
           _repositories = _repositories.where((item) => item != record).toList();
         }
-      } else if (!isNew && _repositories.any((r) => r.repoUrl == normalizedUrl)) {
+      } else if (!isNew &&
+          !_disposed &&
+          _repositories.any((r) => r.repoUrl == normalizedUrl)) {
         final msg = e is PluginHubException ? e.message : formatPluginError(e);
         _repoMetadata[normalizedUrl] = _rawMetadataForRepo(normalizedUrl).copyWith(
           lastSyncError: msg,
@@ -1982,14 +2022,33 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       if (e is PluginHubException) rethrow;
       throw PluginHubException(formatPluginError(e));
     } finally {
-      if (committed && _repositories.any((r) => r.repoUrl == normalizedUrl)) {
+      _activeSubCancelTokens.remove(linkedToken);
+      if (committed &&
+          !_disposed &&
+          _repositories.any((r) => r.repoUrl == normalizedUrl)) {
         _availableUpdates = _availableUpdates
             .where((item) => item.repoUrl != normalizedUrl)
             .toList();
         _bumpCatalogRevision();
       }
       _subscribing.remove(normalizedUrl);
-      notifyListeners();
+      _safeNotifyListeners();
+    }
+  }
+
+  Future<void> _recordOfficialRepoSeeded(String canonicalUrl) async {
+    try {
+      final prefs = await _prefsProvider();
+      final existing = <String>{
+        ...?prefs.getStringList(DefaultExtensionRepos.seededUrlsStorageKey),
+        canonicalUrl,
+      };
+      await prefs.setStringList(
+        DefaultExtensionRepos.seededUrlsStorageKey,
+        existing.toList(growable: false),
+      );
+    } on Object {
+      // Non-fatal: subscription/removal state itself is already persisted.
     }
   }
 
@@ -2025,14 +2084,27 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       await _catalogWriteFailed(e);
     }
 
-    if (repoUrl == DefaultExtensionRepos.fullCatalogUrl &&
-        _defaultRepoSeedState.isReady) {
-      _defaultRepoSeedState = DefaultRepoSeedState.idle;
+    String canonicalRemoved = repoUrl;
+    try {
+      canonicalRemoved = pluginHttpUri(repoUrl, trim: true).toString();
+    } on FormatException {
+      // Preserve raw URL if non-HTTP.
+    }
+    if (DefaultExtensionRepos.urls.contains(canonicalRemoved)) {
+      // Persist explicit user deletion intent so a manually added & deleted
+      // official repo will not be resurrected on the next cold start.
+      await _recordOfficialRepoSeeded(canonicalRemoved);
+    }
+    if (canonicalRemoved == DefaultExtensionRepos.fullCatalogUrl) {
+      _lastSeedBypassedMarker = false;
+      if (_defaultRepoSeedState.isReady) {
+        _defaultRepoSeedState = DefaultRepoSeedState.idle;
+      }
     }
     unawaited(_sourcePreferences.removeByRepo(repoUrl));
     unawaited(_persistRepoMetadata());
     _bumpCatalogRevision();
-    notifyListeners();
+    _safeNotifyListeners();
     if (cleanupError != null) {
       throw PluginHubException(
           '已退订，脚本缓存清理失败，请检查存储权限：${formatPluginError(cleanupError)}');
@@ -2071,16 +2143,17 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     final inFlight = _defaultRepoSeedInFlight;
     if (inFlight != null) return inFlight;
 
-    final future = _runDefaultRepoSeedingInternal(
-      isCancelled: isCancelled,
-      defaultUrls: defaultUrls,
-    );
-    _defaultRepoSeedInFlight = future;
-    future.whenComplete(() {
-      if (identical(_defaultRepoSeedInFlight, future)) {
+    final future = () async {
+      try {
+        return await _runDefaultRepoSeedingInternal(
+          isCancelled: isCancelled,
+          defaultUrls: defaultUrls,
+        );
+      } finally {
         _defaultRepoSeedInFlight = null;
       }
-    });
+    }();
+    _defaultRepoSeedInFlight = future;
     return future;
   }
 
@@ -2088,89 +2161,139 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     bool Function()? isCancelled,
     required List<String> defaultUrls,
   }) async {
-    if (_disposed || isCancelled?.call() == true) {
-      return const DefaultRepoSeedReport();
-    }
-    if (_reposStorageCorrupted) {
-      _defaultRepoSeedState = DefaultRepoSeedState.idle;
-      return const DefaultRepoSeedReport(skippedBecauseCorrupted: true);
-    }
-
-    _defaultRepoSeedState = DefaultRepoSeedState.seeding;
-    notifyListeners();
-
-    final report = await const DefaultExtensionRepoSeeder().seedIfNeeded(
-      prefsProvider: _prefsProvider,
-      existingRepoUrls: _repositories.map((r) => r.repoUrl),
-      isStorageCorrupted: _reposStorageCorrupted,
-      subscribeRepository: subscribeRepository,
-      isCancelled: () => _disposed || isCancelled?.call() == true,
-      defaultUrls: defaultUrls,
-    );
-
-    if (_disposed) return report;
-
-    if (report.skippedBecauseCorrupted) {
-      _defaultRepoSeedState = DefaultRepoSeedState.idle;
-    } else if (report.hasFailures) {
-      final firstError = report.failedUrls.values.first;
-      _defaultRepoSeedState = DefaultRepoSeedState(
-        status: DefaultRepoSeedStatus.failed,
-        errorMessage: _formatSeedError(firstError),
-      );
-    } else if (report.subscribedUrls.isNotEmpty ||
-        report.adoptedExistingUrls.isNotEmpty ||
-        isOfficialRepoSubscribed) {
-      _defaultRepoSeedState = DefaultRepoSeedState.ready;
-    } else {
-      _defaultRepoSeedState = DefaultRepoSeedState.idle;
-    }
-    notifyListeners();
-    return report;
-  }
-
-  /// Retries official repository seeding in the current session after an
-  /// earlier offline/network failure.
-  Future<DefaultRepoSeedReport> retryDefaultRepoSeeding({
-    bool Function()? isCancelled,
-  }) =>
-      runDefaultRepoSeeding(isCancelled: isCancelled);
-
-  /// Explicitly restores the official full-catalog repository even when the
-  /// user previously deleted it (bypassing the one-shot seeded marker while
-  /// keeping the marker recorded afterwards so future deletions stay respected).
-  Future<List<PluginManifest>> restoreOfficialRepository() async {
-    _requireHealthyRepos();
-    const url = DefaultExtensionRepos.fullCatalogUrl;
-    _defaultRepoSeedState = DefaultRepoSeedState.seeding;
-    notifyListeners();
+    bool isAborted() => _disposed || isCancelled?.call() == true;
     try {
-      final manifests = await subscribeRepository(url);
-      try {
-        final prefs = await _prefsProvider();
-        final existing = <String>{
-          ...?prefs.getStringList(DefaultExtensionRepos.seededUrlsStorageKey),
+      if (isAborted()) {
+        return const DefaultRepoSeedReport();
+      }
+      if (_reposStorageCorrupted) {
+        _defaultRepoSeedState = DefaultRepoSeedState.idle;
+        return const DefaultRepoSeedReport(skippedBecauseCorrupted: true);
+      }
+
+      _lastSeedBypassedMarker = false;
+      _defaultRepoSeedState = DefaultRepoSeedState.seeding;
+      _safeNotifyListeners();
+
+      final report = await const DefaultExtensionRepoSeeder().seedIfNeeded(
+        prefsProvider: _prefsProvider,
+        existingRepoUrls: _repositories.map((r) => r.repoUrl),
+        isStorageCorrupted: _reposStorageCorrupted,
+        subscribeRepository: (url) => subscribeRepository(
           url,
-        };
-        await prefs.setStringList(
-          DefaultExtensionRepos.seededUrlsStorageKey,
-          existing.toList(growable: false),
+          isCancelled: isAborted,
+        ),
+        isCancelled: isAborted,
+        defaultUrls: defaultUrls,
+      );
+
+      if (_disposed) return report;
+
+      if (report.skippedBecauseCorrupted) {
+        _defaultRepoSeedState = DefaultRepoSeedState.idle;
+      } else if (report.hasFailures) {
+        final firstError = report.failedUrls.values.first;
+        _defaultRepoSeedState = DefaultRepoSeedState(
+          status: DefaultRepoSeedStatus.failed,
+          errorMessage: _formatSeedError(firstError),
         );
-      } on Object {
-        // Non-fatal: subscription itself is persisted.
-      }
-      if (!_disposed) {
+      } else if (report.subscribedUrls.isNotEmpty ||
+          report.adoptedExistingUrls.isNotEmpty ||
+          isOfficialRepoSubscribed) {
         _defaultRepoSeedState = DefaultRepoSeedState.ready;
-        notifyListeners();
+      } else {
+        _defaultRepoSeedState = DefaultRepoSeedState.idle;
       }
-      return manifests;
-    } catch (error) {
+      _safeNotifyListeners();
+      return report;
+    } on Object catch (error) {
       if (!_disposed) {
         _defaultRepoSeedState = DefaultRepoSeedState(
           status: DefaultRepoSeedStatus.failed,
           errorMessage: _formatSeedError(error),
         );
-        notifyListeners();
+        _safeNotifyListeners();
+      }
+      final failedKey = defaultUrls.isNotEmpty
+          ? defaultUrls.first
+          : DefaultExtensionRepos.fullCatalogUrl;
+      return DefaultRepoSeedReport(
+        failedUrls: Map.unmodifiable(<String, Object>{failedKey: error}),
+      );
+    }
+  }
+
+  /// Retries official repository seeding in the current session after an
+  /// earlier offline/network failure. When the failed attempt originated from
+  /// an explicit [restoreOfficialRepository] request, preserves that explicit
+  /// restore intent (bypassing the prior deletion marker).
+  Future<DefaultRepoSeedReport> retryDefaultRepoSeeding({
+    bool Function()? isCancelled,
+  }) {
+    if (!_lastSeedBypassedMarker) {
+      return runDefaultRepoSeeding(isCancelled: isCancelled);
+    }
+    final inFlight = _defaultRepoSeedInFlight;
+    if (inFlight != null) return inFlight;
+
+    final future = () async {
+      try {
+        if (_disposed || isCancelled?.call() == true) {
+          return const DefaultRepoSeedReport();
+        }
+        if (_reposStorageCorrupted) {
+          _defaultRepoSeedState = DefaultRepoSeedState.idle;
+          return const DefaultRepoSeedReport(skippedBecauseCorrupted: true);
+        }
+        await restoreOfficialRepository(isCancelled: isCancelled);
+        return const DefaultRepoSeedReport(
+          subscribedUrls: <String>[DefaultExtensionRepos.fullCatalogUrl],
+        );
+      } on Object catch (error) {
+        return DefaultRepoSeedReport(
+          failedUrls: Map.unmodifiable(<String, Object>{
+            DefaultExtensionRepos.fullCatalogUrl: error,
+          }),
+        );
+      } finally {
+        _defaultRepoSeedInFlight = null;
+      }
+    }();
+    _defaultRepoSeedInFlight = future;
+    return future;
+  }
+
+  /// Explicitly restores the official full-catalog repository even when the
+  /// user previously deleted it (bypassing the one-shot seeded marker while
+  /// keeping the marker recorded afterwards so future deletions stay respected).
+  Future<List<PluginManifest>> restoreOfficialRepository({
+    bool Function()? isCancelled,
+  }) async {
+    _requireHealthyRepos();
+    const url = DefaultExtensionRepos.fullCatalogUrl;
+    _lastSeedBypassedMarker = true;
+    _defaultRepoSeedState = DefaultRepoSeedState.seeding;
+    _safeNotifyListeners();
+    try {
+      final manifests = await subscribeRepository(
+        url,
+        isCancelled: isCancelled,
+      );
+      await _recordOfficialRepoSeeded(url);
+      if (!_disposed) {
+        _lastSeedBypassedMarker = false;
+        _defaultRepoSeedState = DefaultRepoSeedState.ready;
+        _safeNotifyListeners();
+      }
+      return manifests;
+    } catch (error) {
+      if (!_disposed) {
+        _lastSeedBypassedMarker = true;
+        _defaultRepoSeedState = DefaultRepoSeedState(
+          status: DefaultRepoSeedStatus.failed,
+          errorMessage: _formatSeedError(error),
+        );
+        _safeNotifyListeners();
       }
       if (error is PluginHubException) rethrow;
       throw PluginHubException(formatPluginError(error));
@@ -3676,6 +3799,11 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       batchToken.cancel('disposed');
     }
     _batchUpdateCancelToken = null;
+    final subTokens = _activeSubCancelTokens.toList();
+    _activeSubCancelTokens.clear();
+    for (final token in subTokens) {
+      if (!token.isCancelled) token.cancel('disposed');
+    }
     _sourcePreferences.removeListener(_onSourcePreferencesChanged);
     if (_ownsSourcePreferences) {
       _sourcePreferences.dispose();

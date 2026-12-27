@@ -20,9 +20,39 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    private val percentEncodedControl = Regex(
+        "%(?:0[0-9a-f]|1[0-9a-f]|7f|c2%[89][0-9a-f])",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun isUnsafeUrlChar(ch: Char): Boolean {
+        val code = ch.code
+        return code in 0x00..0x1F ||
+            code == 0x7F ||
+            code in 0x80..0x9F ||
+            ch == '"' ||
+            ch == '\\' ||
+            ch.isWhitespace() ||
+            Character.isSpaceChar(ch)
+    }
+
     private fun openUrl(url: String?): Boolean {
-        if (url == null || !url.startsWith("https://") ||
-            url.any { it.isISOControl() || it.isWhitespace() || it == '\\' }) return false
+        if (url == null ||
+            !url.startsWith("https://") ||
+            url.any(::isUnsafeUrlChar) ||
+            percentEncodedControl.containsMatchIn(url)) {
+            return false
+        }
+        val authority = url.substring(8)
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+        if (authority.isEmpty() ||
+            authority.startsWith(':') ||
+            authority.contains('@') ||
+            authority.contains('%')) {
+            return false
+        }
         val uri = Uri.parse(url)
         if (uri.host.isNullOrEmpty() || uri.userInfo != null) return false
         return try {
