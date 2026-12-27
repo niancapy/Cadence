@@ -42,6 +42,15 @@ test('verify the final APK and enforce a configured certificate SHA-256 before u
   assert.ok(beforeUpload.includes('ANDROID_EXPECTED_CERT_SHA256: ${{ vars.ANDROID_EXPECTED_CERT_SHA256 }}'));
   assert.ok(beforeUpload.includes('verification=$("$signer" verify --verbose --print-certs "$apk")'));
   assert.match(beforeUpload, /if \[\[ -n "\$ANDROID_EXPECTED_CERT_SHA256" \]\]; then\s+actual=.*certificate SHA-256 digest: .*"\$verification"/);
+  const extractor = beforeUpload.match(/sed -nE 's\/([^/]+)\/\\2\/p'/);
+  assert.ok(extractor, 'extract the certificate digest from the second capture');
+  const digest = 'a1'.repeat(32);
+  const certificate = new RegExp(extractor[1]);
+  for (const prefix of ['Signer #1', 'V3.0 Signer:']) {
+    assert.equal(certificate.exec(`${prefix} certificate SHA-256 digest: ${digest}`)?.[2], digest);
+  }
+  assert.doesNotMatch(`V3.0 Signer: public key SHA-256 digest: ${digest}`, certificate);
+  assert.doesNotMatch(`V3.0 Signer: certificate SHA-256 digest: ${digest}0`, certificate);
   assert.match(beforeUpload, /if \[\[ "\$\{actual,,\}" != "\$\{ANDROID_EXPECTED_CERT_SHA256,,\}" \]\]; then\s+echo "::error::[^"]+"\s+exit 1/);
 });
 

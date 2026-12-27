@@ -806,7 +806,7 @@ node scripts/rule-index.mjs for server/internal/hub/room.go
 
 推送 `v*` 标签时，缺少任一项都会在 Android 构建前终止。手动预演（`workflow_dispatch`）仅在四项全空时允许使用 debug 签名并发出告警，部分配置也会终止。四项齐全时，工作流使用 `apksigner` 重签 APK。
 
-可在同页 **Variables** 设置 `ANDROID_EXPECTED_CERT_SHA256`，填入从可信正式 APK 的 `apksigner verify --print-certs` 输出中取得的 `Signer #1 certificate SHA-256 digest`（64 位十六进制，不带冒号，忽略大小写）。工作流会在上传前验签，配置了指纹时还会核对证书，任何不匹配都会终止，包括手动预演。
+可在同页 **Variables** 设置 `ANDROID_EXPECTED_CERT_SHA256`，填入可信正式 APK 的 `apksigner verify --print-certs` 输出中 `certificate SHA-256 digest` 的值（行首可能是 `Signer #1` 或 `V3.0 Signer:`，指纹为 64 位十六进制，不带冒号，忽略大小写）。工作流会在上传前验签，配置了指纹时还会核对证书，任何不匹配都会终止，包括手动预演。
 
 本地构建时，[Gradle](client/android/app/build.gradle.kts) 从 `client/android/key.properties` 读取 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`。每行写一个 `键=值`，`storeFile` 可用绝对路径或相对 `client/android/` 的路径，Windows 路径建议使用 `/`。文件缺失时本地 release 构建使用 debug 签名，文件存在但字段缺失或为空时构建失败。密钥库、密码文件和 Base64 内容均须保留在版本控制之外。
 

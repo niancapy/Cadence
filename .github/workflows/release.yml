@@ -159,7 +159,7 @@ jobs:
           verification=$("$signer" verify --verbose --print-certs "$apk")
           printf '%s\n' "$verification"
           if [[ -n "$ANDROID_EXPECTED_CERT_SHA256" ]]; then
-            actual=$(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]{64})$/\1/p' <<< "$verification")
+            actual=$(sed -nE 's/^(Signer #[0-9]+|V[0-9]+[.][0-9]+ Signer:) certificate SHA-256 digest: ([0-9a-fA-F]{64})$/\2/p' <<< "$verification")
             if [[ "${actual,,}" != "${ANDROID_EXPECTED_CERT_SHA256,,}" ]]; then
               echo "::error::APK signing certificate mismatch. Check the signing key and ANDROID_EXPECTED_CERT_SHA256."
               exit 1
