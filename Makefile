@@ -35,6 +35,7 @@ test-plugins: validate-json
 	node --test tools/vod-converter/test/*.test.mjs
 	node --test scripts/comic-schema.test.mjs
 	node --test scripts/release-naming.test.mjs
+	node --test scripts/release-workflow-signing.test.mjs
 
 test-client: client-get
 	cd client && $(FLUTTER) analyze --no-pub

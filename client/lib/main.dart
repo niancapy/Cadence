@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import 'core/comic/local_comic_controller.dart';
@@ -16,7 +15,6 @@ import 'core/player/local_player_controller.dart';
 import 'core/player/video_buffer_config.dart';
 import 'core/player/video_preferences.dart';
 import 'core/platform/desktop_window_chrome_controller.dart';
-import 'core/plugin/default_extension_repos.dart';
 import 'core/plugin/plugin_repository_service.dart';
 import 'core/sync/space_api_client.dart';
 import 'core/sync/space_credentials_store.dart';
@@ -268,11 +266,7 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
       }
       _onCatalogChanged();
       if (widget.enableDefaultRepoSeeding) {
-        await const DefaultExtensionRepoSeeder().seedIfNeeded(
-          prefsProvider: SharedPreferences.getInstance,
-          existingRepoUrls: _pluginHub.repositories.map((r) => r.repoUrl),
-          isStorageCorrupted: _pluginHub.hasCorruptedReposStorage,
-          subscribeRepository: _pluginHub.subscribeRepository,
+        await _pluginHub.runDefaultRepoSeeding(
           isCancelled: () => !mounted,
         );
       }

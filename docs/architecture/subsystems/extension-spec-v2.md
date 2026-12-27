@@ -316,20 +316,25 @@ Spec v2 对标 Mihon 扩展商店模型，在保持 `repo_url` 以 `.json` 结�
 
 `--probe-live` 逐跳校验公网地址并抽检目录、详情和直链。`--verify-only` 按同一 Schema、脚本摘要与清单验证整个仓库。`--merge-into` 保留漫画条目，拒绝重复 ID，更新统一索引与纯视频 `video-index.v2.json`。订阅、显式安装和取流见 [QuickJS 回环测试](../../../client/test/e2e_vod_converter_quickjs_test.dart)。
 
-### 5.5 默认内置官方订阅源与一次性防回弹种子
+### 5.5 默认内置官方订阅源、CDN 镜像回退、批量读与状态恢复
 
-为让新用户免手动粘贴地址即可直接体验按需懒安装生态，[default_extension_repos.dart](../../../client/lib/core/plugin/default_extension_repos.dart) 冻结两个官方 HTTPS 扩展订阅源与一次性种子策略：
+为让新老用户在复杂网络环境下也能稳定开箱体验按需懒安装生态，[default_extension_repos.dart](../../../client/lib/core/plugin/default_extension_repos.dart)、[plugin_repository_service.dart](../../../client/lib/core/plugin/plugin_repository_service.dart) 与 [plugin_hub_controller.dart](../../../client/lib/features/plugins/plugin_hub_controller.dart) 冻结以下官方仓契约：
 
-- **双官方 HTTPS 索引**：
-  - 全量扩展仓（漫画 + 影视）：`DefaultExtensionRepos.fullCatalogUrl`（`https://raw.githubusercontent.com/niancapy/cadence-extensions/main/index.v2.json`）；
-  - 纯视频扩展仓（仅影视）：`DefaultExtensionRepos.videoOnlyUrl`（`https://raw.githubusercontent.com/niancapy/cadence-extensions/main/video-index.v2.json`）。
-- **逐 URL 一次性种子（`DefaultExtensionRepoSeeder.seedIfNeeded`）**：
-  - 持久化键 `cadence_seeded_default_repos_v1` 按规范化 URL 粒度记录已种子的内置仓，严格遵守 HTTPS 无片段校验、Spec v2 订阅阶段 **0 次脚本下载**与 `showNsfw == false` 默认隐藏硬隔离；
-  - 首次启动后台非阻塞补齐两仓。应用卸载组件树时取消后续订阅，未开始的 URL 留待下次启动。用户手动删除任一或全部内置仓后，因对应 URL 已记录于种子键中，**冷重启绝不再自动加回**。
-  - 老用户升级时若已存在其中一仓，直接将其采纳进种子键而不覆盖原有已装扩展、启停状态与置顶记录，仅静默补齐缺失仓；
-  - 首次断网或部分仓库拉取失败时，失败 URL 不写入种子键，下次联网启动自动自愈补齐；若本地仓库存储处于损坏态（`isStorageCorrupted == true`），直接跳过并保持零网络、零落盘；
-  - 默认测试构造不触发真实外网请求，全量离线行为与双仓同 ID 共存隔离由 [default_extension_repos_test.dart](../../../client/test/core/plugin/default_extension_repos_test.dart) 验证。
-- **同名与同 host 展示消歧**：由于 `--merge-into` 产出的 `video-index.v2.json` 复用 `index.v2.json` 的 `repo` 元数据且共享 `raw.githubusercontent.com` 主机，`DefaultExtensionRepos.resolveDisplayName`（幂等，自动区分 `（全量）` / `（纯视频）` 及任意同名仓库的文件名/主机/路径）与 `DefaultExtensionRepos.formatRepoSubtitle`（同 host 时展示 `host/…/<filename>`）统一为仓库管理页与扩展筛选胶囊提供无碰撞展示。
+- **默认单全量仓收口与老用户无损补齐**：
+  - 全量官方扩展仓（同时囊括 1,243+ 漫画源与 33+ 影视源）：`DefaultExtensionRepos.fullCatalogUrl`（`https://raw.githubusercontent.com/niancapy/cadence-extensions/main/index.v2.json`）；
+  - 默认首启列表 `DefaultExtensionRepos.urls` 收口为仅包含 `[fullCatalogUrl]`，彻底消除同时订阅全量仓与纯视频仓导致的 32+ 影视源重复条目；
+  - 保留 `DefaultExtensionRepos.videoOnlyUrl`（`.../video-index.v2.json`）向后兼容常量：升级自旧版且仅订阅了 `video-index.v2.json` 的老用户（从未手动删过 `index.v2.json`），冷启执行 `runDefaultRepoSeeding` 时保留其原有仓与已装扩展，并自动补齐缺失的 `fullCatalogUrl` 找回全部官方漫画源。
+- **官方仓专属 HTTPS CDN 传输镜像回退与 SHA-256 红线**：
+  - `DefaultExtensionRepos.transportCandidatesFor(Uri canonicalUri)` 严格限定**仅对官方前缀** `https://raw.githubusercontent.com/niancapy/cadence-extensions/main/<subpath>`（仅 HTTPS、默认端口、无 userinfo/query/fragment、拒绝 `..` 及编码路径穿越）按序返回 `[canonicalUri, https://cdn.jsdelivr.net/gh/niancapy/cadence-extensions@main/<subpath>]`；任意第三方仓库严格原样返回 `[canonicalUri]`，绝不擅自改写域名；
+  - `PluginRepositoryService` 的索引拉取（`_fetch`）与 Spec v2 脚本下载（`_download`）仅在传输层遇到连接/超时/5xx `DioException` 时透明回退到官方 jsDelivr 镜像，**逻辑主键 `repoUrl` 保持规范 `raw.githubusercontent.com` 不变**；镜像拉取的脚本字节仍强制执行完整 64 位十六进制 `sha256` 校验与写盘前 NSFW 双重原子复核，任何 1 字节篡改立即拒收且零落盘。
+- **批量读取启停配置（`readAllEnablements`）**：
+  - `PluginRepositoryService.readAllEnablements()` 先单次调用 `_storage.getKeys()` 过滤 `plugin.enabled:` 前缀，仅读取实际落盘的用户启停记录，避免对 1,276+ 扩展目录执行 O(N) 串行平台通道读盘，显著降低冷启与首次订阅耗时。
+- **逐 URL 一次性种子、可观测状态机（`DefaultRepoSeedState`）与一键恢复**：
+  - 持久化键 `cadence_seeded_default_repos_v1` 按规范化 URL 粒度记录已种子的内置仓，严格遵守 HTTPS 无片段校验、Spec v2 订阅阶段 **0 次脚本下载**与 `showNsfw == false` 默认隐藏硬隔离；用户手动删除官方仓后，因该 URL 已记入种子键，冷重启绝不回弹；若本地存储损坏（`isStorageCorrupted == true`），直接跳过并保持零网络、零落盘；
+  - 应用入口 [main.dart](../../../client/lib/main.dart) 通过 `await _pluginHub.runDefaultRepoSeeding(isCancelled: () => !mounted)` 驱动初始化，将种子生命周期暴露为 `DefaultRepoSeedState`（`idle` / `seeding` / `ready` / `failed` + 脱敏中文 `errorMessage`）；
+  - 网络不可达导致失败时，失败 URL 不写入种子键，界面（`ExtensionsTabView` 与 `ExtensionReposPanel`）展示可关闭柔和提示横幅及同会话「立即重试」（`retryDefaultRepoSeeding`）；当用户曾手动删光官方仓，可在仓库管理页通过「一键恢复官方扩展仓」（`restoreOfficialRepository`，显式绕过旧种子标记并在成功后重新写回）随时找回；
+  - 离线行为、CDN 回退、防篡改与老用户补齐由 [default_extension_repos_test.dart](../../../client/test/core/plugin/default_extension_repos_test.dart)、[extensions_chip_and_seed_ux_test.dart](../../../client/test/features/plugins/extensions_chip_and_seed_ux_test.dart) 与 [e2e_v041_android_feedback_test.dart](../../../client/test/e2e_v041_android_feedback_test.dart) 覆盖。
+- **规范官方命名与芯片短名消歧**：`DefaultExtensionRepos.resolveDisplayName` 对官方全量仓统一展示 `Cadence 官方扩展仓`（与纯视频仓并存时为 `Cadence 官方扩展仓（全量）`）、对纯视频仓无论单仓还是双仓统一展示 `Cadence 官方影视仓（纯视频）`，彻底根除因上游 `--merge-into` 复用 `repo.name` 而将纯视频仓误标为 `Cadence Keiyoushi Converted Repo` 的问题；`DefaultExtensionRepos.shortChipLabel` 提供紧凑芯片名（`官方扩展仓` / `官方影视仓`），`formatRepoSubtitle` 对同 host 仓库展示 `host/…/<filename>`。
 
 ## 六、小果影视源（`guoapp` `api: 1` / `api: 2`）兼容运行与四入口直导
 

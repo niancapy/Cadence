@@ -683,6 +683,9 @@ void main() {
     final second = createPluginHub(repository);
     addTearDown(second.dispose);
     await second.loadSavedRepositories();
+    // Persist an initial enablement record so batch `readAllEnablements()`
+    // performs `getString('plugin.enabled:demo')` and pauses with stale `true`.
+    await repository.setPluginEnabled(plugin.id, true, repoUrl: plugin.repoUrl);
     storage.pauseRead.add('plugin.enabled:demo');
     final loading = primary.loadSavedRepositories();
     await storage.reading.future;
