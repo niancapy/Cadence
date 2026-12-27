@@ -14,8 +14,25 @@ class RecentActivityStore {
   static const String _prefsKey = 'cadence_recent_activity_v1';
   static final Expando<_ActivityStoreState> _stateByPrefs =
       Expando<_ActivityStoreState>('cadence_recent_activity_state');
+  static int _clockCursorMs = 0;
 
   const RecentActivityStore();
+
+  /// Synchronously allocates a strictly monotonic millisecond timestamp before
+  /// any `await` so concurrent or overlapping callers preserve their exact
+  /// invocation order even when earlier awaits suspend out of order.
+  static int allocateMonotonicTs({int floor = 0}) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    var next = now;
+    if (floor >= next) next = floor + 1;
+    if (_clockCursorMs >= next) next = _clockCursorMs + 1;
+    _clockCursorMs = next;
+    return next;
+  }
+
+  static void _observeTs(int ts) {
+    if (ts > _clockCursorMs) _clockCursorMs = ts;
+  }
 
   static _ActivityStoreState _stateFor(SharedPreferences prefs) {
     var state = _stateByPrefs[prefs];
@@ -24,6 +41,11 @@ class RecentActivityStore {
       _stateByPrefs[prefs] = state;
     }
     return state;
+  }
+
+  static Future<bool> _isBoundPrefsActive(SharedPreferences boundPrefs) async {
+    final activePrefs = await SharedPreferences.getInstance();
+    return identical(activePrefs, boundPrefs);
   }
 
   static String videoKey(SharedMediaDescriptor descriptor) =>
@@ -56,6 +78,7 @@ class RecentActivityStore {
         final ts = (val['ts'] as num?)?.toInt() ?? 0;
         final sig = val['sig'] as String? ?? '';
         if (ts > 0) {
+          _observeTs(ts);
           out[key] = _ActivityRecord(ts: ts, sig: sig);
         }
       }
@@ -74,7 +97,7 @@ class RecentActivityStore {
     final map = _decodeAll(prefs.getString(_prefsKey));
     final state = _stateByPrefs[prefs];
     if (state == null) return map;
-    if (state.isDirty) {
+    if (state.isDirty || state.inFlightWriteIds.isNotEmpty) {
       for (final entry in state.dirtyOverrides.entries) {
         final existing = map[entry.key];
         if (existing == null || entry.value.ts >= existing.ts) {
@@ -93,7 +116,9 @@ class RecentActivityStore {
     return map;
   }
 
-  Future<void> _writeAll(
+  /// Zero-await synchronous state registration followed by a single platform
+  /// write and overlap-convergence protocol.
+  Future<void> _dispatchWrite(
     SharedPreferences prefs,
     Map<String, _ActivityRecord> map, {
     Map<String, _ActivityRecord> mutatedOverrides = const {},
@@ -118,8 +143,15 @@ class RecentActivityStore {
     final myWriteId = ++state.writeSeq;
     state.latestWriteId = myWriteId;
     state.latestDesiredMap = Map<String, _ActivityRecord>.from(mergedMap);
-    state.dirtyOverrides.addAll(mutatedOverrides);
+    for (final entry in mutatedOverrides.entries) {
+      final prev = state.dirtyOverrides[entry.key];
+      if (prev == null || entry.value.ts >= prev.ts) {
+        state.dirtyOverrides[entry.key] = entry.value;
+      }
+    }
     state.isDirty = true;
+    state.needsOverlapRewrite = false;
+    state.inFlightWriteIds.add(myWriteId);
 
     final payload = {
       for (final e in mergedMap.entries)
@@ -128,27 +160,54 @@ class RecentActivityStore {
     final encoded = jsonEncode(payload);
     try {
       final ok = await prefs.setString(_prefsKey, encoded);
+      state.inFlightWriteIds.remove(myWriteId);
       if (ok) {
         if (myWriteId == state.latestWriteId) {
-          state.isDirty = false;
-          state.dirtyOverrides.clear();
-        } else if (myWriteId < state.latestWriteId && !state.isDirty) {
-          // A strictly older write finished after newer writes had already
-          // succeeded, potentially clobbering the backend with stale data:
-          // immediately self-heal using the latest desired snapshot.
-          await _writeAll(
-            prefs,
-            Map<String, _ActivityRecord>.from(state.latestDesiredMap),
-          );
+          if (state.needsOverlapRewrite) {
+            // An older write committed while this latest write was in flight:
+            // keep dirty and issue a convergence confirmation write.
+            await _convergeIfNeeded(prefs);
+          } else {
+            state.isDirty = false;
+            state.dirtyOverrides.clear();
+          }
+        } else if (myWriteId < state.latestWriteId) {
+          if (state.inFlightWriteIds.contains(state.latestWriteId)) {
+            // Latest write is still in flight; require it to confirm when done.
+            state.needsOverlapRewrite = true;
+          } else if (!state.isDirty) {
+            // Latest write already succeeded before this stale write landed:
+            // immediately self-heal the backend to latestDesiredMap.
+            state.needsOverlapRewrite = true;
+            await _convergeIfNeeded(prefs);
+          }
+          // Otherwise latest write failed and state.isDirty is already true:
+          // leave it dirty for the next refresh retry without clearing it.
         }
       } else {
         debugPrint('Cadence: failed to persist $_prefsKey (returned false)');
       }
     } on Object catch (error) {
+      state.inFlightWriteIds.remove(myWriteId);
       debugPrint(
         'Cadence: failed to persist $_prefsKey (${error.runtimeType})',
       );
     }
+  }
+
+  Future<void> _convergeIfNeeded(SharedPreferences boundPrefs) async {
+    if (!await _isBoundPrefsActive(boundPrefs)) return;
+    final state = _stateByPrefs[boundPrefs];
+    if (state == null) return;
+    if (state.inFlightWriteIds.contains(state.latestWriteId)) {
+      state.needsOverlapRewrite = true;
+      return;
+    }
+    if (!state.isDirty && !state.needsOverlapRewrite) return;
+    await _dispatchWrite(
+      boundPrefs,
+      Map<String, _ActivityRecord>.from(state.latestDesiredMap),
+    );
   }
 
   /// Retries persisting any previously failed activity map write so the real
@@ -156,9 +215,16 @@ class RecentActivityStore {
   Future<void> flushPendingPersist() async {
     final prefs = await SharedPreferences.getInstance();
     final state = _stateByPrefs[prefs];
-    if (state == null || !state.isDirty) return;
+    if (state == null ||
+        (!state.hasFailedPendingWrite && !state.needsOverlapRewrite)) {
+      return;
+    }
+    if (state.inFlightWriteIds.contains(state.latestWriteId)) {
+      state.needsOverlapRewrite = true;
+      return;
+    }
     final reconciled = _reconcileMap(prefs);
-    await _writeAll(
+    await _dispatchWrite(
       prefs,
       reconciled,
       mutatedOverrides: Map<String, _ActivityRecord>.from(state.dirtyOverrides),
@@ -173,23 +239,45 @@ class RecentActivityStore {
     for (final rec in map.values) {
       if (rec.ts > maxTs) maxTs = rec.ts;
     }
-    final now = DateTime.now().millisecondsSinceEpoch;
-    return now > maxTs ? now : maxTs + 1;
+    return allocateMonotonicTs(floor: maxTs);
   }
 
   /// Explicitly records a brand-new watch/read interaction at the current
-  /// monotonic millisecond clock and persists it.
+  /// monotonic millisecond clock (or a caller-preallocated [explicitTs]) and
+  /// persists it. When [expectedPrefs] is supplied and no longer matches the
+  /// active [SharedPreferences] singleton, aborts with 0 writes.
   Future<int> record(
     String key,
     String signature, {
     int? minTimestampMs,
+    int? explicitTs,
+    SharedPreferences? expectedPrefs,
   }) async {
     final prefs = await SharedPreferences.getInstance();
+    if (expectedPrefs != null && !identical(prefs, expectedPrefs)) {
+      return explicitTs ?? 0;
+    }
+    final state = _stateByPrefs[prefs];
     final map = _reconcileMap(prefs);
+    final existing = map[key];
+    if (explicitTs != null) {
+      _observeTs(explicitTs);
+      if (existing != null && existing.ts > explicitTs) {
+        if (state != null &&
+            (state.hasFailedPendingWrite || state.needsOverlapRewrite)) {
+          await _convergeIfNeeded(prefs);
+        }
+        return existing.ts;
+      }
+      final updated = _ActivityRecord(ts: explicitTs, sig: signature);
+      map[key] = updated;
+      await _dispatchWrite(prefs, map, mutatedOverrides: {key: updated});
+      return explicitTs;
+    }
     final ts = _nextMonotonicTs(map, floor: minTimestampMs ?? 0);
     final updated = _ActivityRecord(ts: ts, sig: signature);
     map[key] = updated;
-    await _writeAll(prefs, map, mutatedOverrides: {key: updated});
+    await _dispatchWrite(prefs, map, mutatedOverrides: {key: updated});
     return ts;
   }
 
@@ -210,17 +298,19 @@ class RecentActivityStore {
     final map = _reconcileMap(prefs);
     final existing = map[key];
     if (existing != null && existing.sig == signature && existing.ts > 0) {
-      if (state != null && state.isDirty) {
-        await _writeAll(prefs, map);
+      if (state != null &&
+          (state.hasFailedPendingWrite || state.needsOverlapRewrite)) {
+        await _convergeIfNeeded(prefs);
       }
       return existing.ts;
     }
     final ts = (existing == null && fallbackTimestampMs > 0)
         ? fallbackTimestampMs
         : _nextMonotonicTs(map);
+    _observeTs(ts);
     final updated = _ActivityRecord(ts: ts, sig: signature);
     map[key] = updated;
-    await _writeAll(prefs, map, mutatedOverrides: {key: updated});
+    await _dispatchWrite(prefs, map, mutatedOverrides: {key: updated});
     return ts;
   }
 
@@ -251,8 +341,10 @@ class RecentActivityStore {
       map[item.key] = updated;
       mutated[item.key] = updated;
     }
-    if (mutated.isNotEmpty || (state != null && state.isDirty)) {
-      await _writeAll(prefs, map, mutatedOverrides: mutated);
+    if (mutated.isNotEmpty ||
+        (state != null &&
+            (state.hasFailedPendingWrite || state.needsOverlapRewrite))) {
+      await _dispatchWrite(prefs, map, mutatedOverrides: mutated);
     }
     return {
       for (final item in mostRecentFirst) item.key: map[item.key]?.ts ?? 0,
@@ -264,9 +356,14 @@ class _ActivityStoreState {
   int writeSeq = 0;
   int latestWriteId = 0;
   bool isDirty = false;
+  bool needsOverlapRewrite = false;
+  final Set<int> inFlightWriteIds = <int>{};
   Map<String, _ActivityRecord> latestDesiredMap = <String, _ActivityRecord>{};
   final Map<String, _ActivityRecord> dirtyOverrides =
       <String, _ActivityRecord>{};
+
+  bool get hasFailedPendingWrite =>
+      isDirty && !inFlightWriteIds.contains(latestWriteId);
 }
 
 class _ActivityRecord {

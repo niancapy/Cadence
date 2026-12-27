@@ -1322,6 +1322,7 @@ class _WatchPageState extends State<WatchPage>
       _duoReactionsOpen = false;
       _localResolve = MediaResolveState.idle;
       _expectedSoloMedia = widget.localPlayer.currentMedia;
+      _currentLoadAllowAutoResume = true;
     });
     _showLocalToast('已退出房间 · 当前进度已保留');
   }
@@ -1381,12 +1382,19 @@ class _WatchPageState extends State<WatchPage>
     );
   }
 
+  bool _currentLoadAllowAutoResume = true;
+
   Future<void> _loadMedia(
     SharedMediaDescriptor descriptor, {
     bool retry = false,
-    bool allowAutoResume = true,
+    bool? allowAutoResume,
   }) async {
     if (!mounted || _exiting) return;
+    final effectiveAllowAutoResume =
+        allowAutoResume ?? (retry ? _currentLoadAllowAutoResume : true);
+    if (!retry) {
+      _currentLoadAllowAutoResume = effectiveAllowAutoResume;
+    }
     final session = widget.syncSession;
     if (retry && session.mediaError != null) {
       session.resyncToRoom();
@@ -1408,7 +1416,10 @@ class _WatchPageState extends State<WatchPage>
       if (customRetry != null) {
         await customRetry(descriptor);
       } else {
-        await session.loadMedia(descriptor, allowAutoResume: allowAutoResume);
+        await session.loadMedia(
+          descriptor,
+          allowAutoResume: effectiveAllowAutoResume,
+        );
       }
       if (mounted && _localResolve == loading) {
         if (customRetry == null && session.isSolo) {
@@ -2764,6 +2775,8 @@ class _WatchPageState extends State<WatchPage>
                                             _loadMedia(
                                               retryTarget,
                                               retry: true,
+                                              allowAutoResume:
+                                                  _currentLoadAllowAutoResume,
                                             ),
                                           );
                                         }
@@ -2928,6 +2941,8 @@ class _WatchPageState extends State<WatchPage>
                                                       _loadMedia(
                                                         _expectedSoloMedia!,
                                                         retry: true,
+                                                        allowAutoResume:
+                                                            _currentLoadAllowAutoResume,
                                                       ),
                                                     ),
                                             errorText: _promoteError,

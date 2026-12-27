@@ -94,13 +94,19 @@ class SoloHistoryController {
     return state;
   }
 
+  static Future<bool> _isBoundPrefsActive(SharedPreferences boundPrefs) async {
+    final activePrefs = await SharedPreferences.getInstance();
+    return identical(activePrefs, boundPrefs);
+  }
+
   static String _titleKey(SharedMediaDescriptor d) =>
       '${d.repoUrl}\u001f${d.pluginId}\u001f${d.mediaId}';
 
   /// Reconciles the current [SharedPreferences] list snapshot with any
-  /// unconfirmed pending entries and monotonically confirmed adult titles on
-  /// this [prefs] instance so same-instance `prefs.reload()` or concurrent
-  /// older readers never drop pending progress or confirmed adult ratings.
+  /// unconfirmed pending/in-flight entries and monotonically confirmed adult
+  /// titles on this [prefs] instance so same-instance `prefs.reload()` or
+  /// concurrent callers never drop pending progress, sibling episodes, or
+  /// confirmed adult ratings.
   List<SoloHistoryEntry> _reconcileBaseEntries(SharedPreferences prefs) {
     final diskEntries = _decodeStoredList(prefs.getString(_recentListKey));
     final state = _stateByPrefs[prefs];
@@ -117,9 +123,9 @@ class SoloHistoryController {
       }
     }
 
-    final base = (state.isDirty && state.latestDesiredEntries.isNotEmpty)
-        ? state.latestDesiredEntries
-        : diskEntries;
+    final useInMemory = (state.isDirty || state.inFlightWriteIds.isNotEmpty) &&
+        state.latestDesiredEntries.isNotEmpty;
+    final base = useInMemory ? state.latestDesiredEntries : diskEntries;
     return base
         .map(
           (e) => state.confirmedAdultTitleKeys.contains(_titleKey(e.descriptor))
@@ -148,9 +154,10 @@ class SoloHistoryController {
 
     if (latestRecord == null) {
       await activityStore.flushPendingPersist();
+      if (!await _isBoundPrefsActive(prefs)) return const [];
       final reconciled = _reconcileBaseEntries(prefs);
-      if (state.isDirty) {
-        return _writeStoredList(reconciled);
+      if (state.hasFailedPendingWrite || state.needsOverlapRewrite) {
+        return _dispatchWrite(prefs, reconciled);
       }
       return reconciled;
     }
@@ -182,13 +189,15 @@ class SoloHistoryController {
           : 0,
     );
 
+    if (!await _isBoundPrefsActive(prefs)) return const [];
+
     // If newer writes committed on this same SharedPreferences instance while
     // we awaited `activityStore.syncSingle`, do NOT write our stale pre-await
     // snapshot over them; return/flush the current reconciled baseline instead.
     if (state.commitEpoch != startEpoch) {
       final fresh = _reconcileBaseEntries(prefs);
-      if (state.isDirty) {
-        return _writeStoredList(fresh);
+      if (state.hasFailedPendingWrite || state.needsOverlapRewrite) {
+        return _dispatchWrite(prefs, fresh);
       }
       return fresh;
     }
@@ -210,11 +219,86 @@ class SoloHistoryController {
         existing.updatedAtMs != persistedTs ||
         existing.isAdult != resolvedAdult ||
         existingIdx != 0;
-    if (changed || state.isDirty) {
-      return _writeStoredList(mergedList);
+    if (changed || state.hasFailedPendingWrite || state.needsOverlapRewrite) {
+      return _dispatchWrite(prefs, mergedList);
     }
 
     return mergedList;
+  }
+
+  static ({List<SoloHistoryEntry> entries, bool mutated}) _mergeEpisode(
+    List<SoloHistoryEntry> working,
+    _HistoryStoreState state, {
+    required SharedMediaDescriptor descriptor,
+    required int orderTs,
+    int? durationMs,
+    bool? isAdult,
+  }) {
+    final existingIdx = working.indexWhere(
+      (entry) => entry.descriptor.sameEpisode(descriptor),
+    );
+    final existing = existingIdx >= 0 ? working[existingIdx] : null;
+    final titleKey = _titleKey(descriptor);
+    final titleHasAdultHistory =
+        state.confirmedAdultTitleKeys.contains(titleKey) ||
+            working.any(
+              (entry) =>
+                  entry.descriptor.sameTitle(descriptor) &&
+                  entry.isAdult == true,
+            );
+    final resolvedAdult =
+        (isAdult == true || existing?.isAdult == true || titleHasAdultHistory)
+            ? true
+            : (isAdult ?? existing?.isAdult);
+    if (resolvedAdult == true) {
+      state.confirmedAdultTitleKeys.add(titleKey);
+    }
+    final resolvedDuration = durationMs ??
+        (existing != null && existing.estimatedDurationMs > 0
+            ? existing.estimatedDurationMs
+            : LocalCatalogItem.estimatedDurationFor(descriptor.mediaId)
+                    ?.inMilliseconds ??
+                0);
+
+    // If a strictly newer call already committed this exact episode, never roll
+    // its position/timestamp back; only propagate a monotonic adult upgrade.
+    if (existing != null && existing.updatedAtMs > orderTs) {
+      if (resolvedAdult == true && existing.isAdult != true) {
+        final upgraded = [
+          for (final e in working)
+            e.descriptor.sameTitle(descriptor) ? e.copyWith(isAdult: true) : e,
+        ];
+        return (entries: upgraded, mutated: true);
+      }
+      return (entries: working, mutated: false);
+    }
+
+    final nextEntry = SoloHistoryEntry(
+      descriptor: descriptor,
+      estimatedDurationMs: resolvedDuration,
+      updatedAtMs: orderTs,
+      isAdult: resolvedAdult,
+    );
+    final merged = [
+      nextEntry,
+      ...working.where((entry) => !entry.descriptor.sameEpisode(descriptor)),
+    ];
+    return (entries: merged, mutated: true);
+  }
+
+  static List<SoloHistoryEntry> _stableSortDescAndTruncate(
+    List<SoloHistoryEntry> entries,
+  ) {
+    final indexed = [
+      for (var i = 0; i < entries.length; i++) (idx: i, entry: entries[i]),
+    ];
+    indexed.sort((a, b) {
+      final cmp = b.entry.updatedAtMs.compareTo(a.entry.updatedAtMs);
+      return cmp != 0 ? cmp : a.idx.compareTo(b.idx);
+    });
+    return [
+      for (final item in indexed.take(_maxEntries)) item.entry,
+    ];
   }
 
   Future<List<SoloHistoryEntry>> recordWatch(
@@ -224,129 +308,75 @@ class SoloHistoryController {
     SharedMediaDescriptor? previousMedia,
     bool? previousIsAdult,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
-    final state = _stateFor(prefs);
-    final startEpoch = state.commitEpoch;
+    // Freeze monotonic call-order timestamps synchronously BEFORE any `await`
+    // so an older call suspended on `previousMedia` activity persistence can
+    // never acquire a newer timestamp than subsequent calls.
+    final hasPrevious =
+        previousMedia != null && !previousMedia.sameEpisode(media);
+    final int? prevOrderTs =
+        hasPrevious ? RecentActivityStore.allocateMonotonicTs() : null;
+    final int currOrderTs = RecentActivityStore.allocateMonotonicTs();
 
-    int? prevTs;
-    if (previousMedia != null && !previousMedia.sameEpisode(media)) {
-      prevTs = await activityStore.record(
+    final prefs = await SharedPreferences.getInstance();
+
+    if (hasPrevious && prevOrderTs != null) {
+      await activityStore.record(
         RecentActivityStore.videoKey(previousMedia),
         RecentActivityStore.videoSignature(previousMedia),
+        explicitTs: prevOrderTs,
+        expectedPrefs: prefs,
       );
     }
-    final recordedTs = await activityStore.record(
+    await activityStore.record(
       RecentActivityStore.videoKey(media),
       RecentActivityStore.videoSignature(media),
+      explicitTs: currOrderTs,
+      expectedPrefs: prefs,
     );
 
-    // Always rebase onto the latest reconciled entries AFTER awaiting activity
-    // persistence so an older stalled `recordWatch` can never clobber a newer
-    // committed entry or downgrade a monotonically confirmed adult rating.
+    if (!await _isBoundPrefsActive(prefs)) return const [];
+
+    // Zero-await synchronous critical section: read authoritative entries,
+    // incrementally merge this call's episodes while preserving all sibling
+    // episodes from concurrent calls, stable-sort newest-first, truncate to 10,
+    // and register the new desired snapshot + writeId before touching storage.
+    final state = _stateFor(prefs);
     var working = _reconcileBaseEntries(prefs);
+    var mutated = false;
 
-    var prevMutated = false;
-    if (previousMedia != null &&
-        prevTs != null &&
-        !previousMedia.sameEpisode(media)) {
-      final prevIdx = working.indexWhere(
-        (entry) => entry.descriptor.sameEpisode(previousMedia),
+    if (hasPrevious && prevOrderTs != null) {
+      final prevResult = _mergeEpisode(
+        working,
+        state,
+        descriptor: previousMedia,
+        orderTs: prevOrderTs,
+        isAdult: previousIsAdult,
       );
-      final prevExisting = prevIdx >= 0 ? working[prevIdx] : null;
-      final prevTitleAdult = working.any(
-        (entry) =>
-            entry.descriptor.sameTitle(previousMedia) && entry.isAdult == true,
-      );
-      final prevDuration = prevExisting != null &&
-              prevExisting.estimatedDurationMs > 0
-          ? prevExisting.estimatedDurationMs
-          : LocalCatalogItem.estimatedDurationFor(previousMedia.mediaId)
-                  ?.inMilliseconds ??
-              0;
-      final prevAdult = (previousIsAdult == true ||
-              prevExisting?.isAdult == true ||
-              prevTitleAdult)
-          ? true
-          : (previousIsAdult ?? prevExisting?.isAdult);
-      if (prevExisting != null && prevExisting.updatedAtMs > prevTs) {
-        if (prevAdult == true && prevExisting.isAdult != true) {
-          working = [
-            for (final e in working)
-              e.descriptor.sameEpisode(previousMedia)
-                  ? e.copyWith(isAdult: true)
-                  : e,
-          ];
-          prevMutated = true;
-        }
-      } else {
-        working = [
-          SoloHistoryEntry(
-            descriptor: previousMedia,
-            estimatedDurationMs: prevDuration,
-            updatedAtMs: prevTs,
-            isAdult: prevAdult,
-          ),
-          ...working
-              .where((entry) => !entry.descriptor.sameEpisode(previousMedia)),
-        ].take(_maxEntries).toList();
-        prevMutated = true;
-      }
+      working = prevResult.entries;
+      mutated = mutated || prevResult.mutated;
     }
 
-    final existingIdx = working.indexWhere(
-      (entry) => entry.descriptor.sameEpisode(media),
-    );
-    final existing = existingIdx >= 0 ? working[existingIdx] : null;
-    final titleHasAdultHistory = working.any(
-      (entry) => entry.descriptor.sameTitle(media) && entry.isAdult == true,
-    );
-    final resolvedDuration = durationMs ??
-        existing?.estimatedDurationMs ??
-        LocalCatalogItem.estimatedDurationFor(media.mediaId)?.inMilliseconds ??
-        0;
-    final resolvedAdult =
-        (isAdult == true || existing?.isAdult == true || titleHasAdultHistory)
-            ? true
-            : (isAdult ?? existing?.isAdult);
-
-    // If a strictly newer watch of the SAME episode already committed while we
-    // were awaiting activity persistence, do not roll it back to our older
-    // descriptor; only propagate any monotonic adult rating upgrade or
-    // previous-episode update.
-    if (existing != null && existing.updatedAtMs > recordedTs) {
-      if (resolvedAdult == true && existing.isAdult != true) {
-        final upgraded = [
-          for (final e in working)
-            e.descriptor.sameTitle(media) ? e.copyWith(isAdult: true) : e,
-        ];
-        return _writeStoredList(upgraded);
-      }
-      if (prevMutated) {
-        return _writeStoredList(working);
-      }
-      return working;
-    }
-
-    final newEntry = SoloHistoryEntry(
+    final currResult = _mergeEpisode(
+      working,
+      state,
       descriptor: media,
-      estimatedDurationMs: resolvedDuration,
-      updatedAtMs: recordedTs,
-      isAdult: resolvedAdult,
+      orderTs: currOrderTs,
+      durationMs: durationMs,
+      isAdult: isAdult,
     );
-    var updated = [
-      newEntry,
-      ...working.where((entry) => !entry.descriptor.sameEpisode(media)),
-    ];
-    if (state.commitEpoch != startEpoch) {
-      updated.sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
-    }
-    updated = updated.take(_maxEntries).toList();
+    working = currResult.entries;
+    mutated = mutated || currResult.mutated;
 
-    return _writeStoredList(updated);
+    final sorted = _stableSortDescAndTruncate(working);
+    if (!mutated && !state.hasFailedPendingWrite && !state.needsOverlapRewrite) {
+      return sorted;
+    }
+    return _dispatchWrite(prefs, sorted);
   }
 
   Future<void> persistEntries(List<SoloHistoryEntry> entries) async {
-    await _writeStoredList(entries.take(_maxEntries).toList());
+    final prefs = await SharedPreferences.getInstance();
+    await _dispatchWrite(prefs, entries.take(_maxEntries).toList());
   }
 
   List<SoloHistoryEntry> _decodeStoredList(String? raw) {
@@ -374,10 +404,12 @@ class SoloHistoryController {
     }
   }
 
-  Future<List<SoloHistoryEntry>> _writeStoredList(
+  /// Zero-await synchronous state registration followed by a single platform
+  /// write and overlap-convergence protocol.
+  Future<List<SoloHistoryEntry>> _dispatchWrite(
+    SharedPreferences prefs,
     List<SoloHistoryEntry> entries,
   ) async {
-    final prefs = await SharedPreferences.getInstance();
     final state = _stateFor(prefs);
     for (final e in state.latestDesiredEntries) {
       if (e.isAdult == true) {
@@ -413,18 +445,34 @@ class SoloHistoryController {
     state.latestWriteId = myWriteId;
     state.latestDesiredEntries = normalized;
     state.isDirty = true;
+    state.needsOverlapRewrite = false;
+    state.inFlightWriteIds.add(myWriteId);
 
     final payload = jsonEncode(normalized.map((e) => e.toJson()).toList());
     try {
       final ok = await prefs.setString(_recentListKey, payload);
+      state.inFlightWriteIds.remove(myWriteId);
       if (ok) {
         if (myWriteId == state.latestWriteId) {
-          state.isDirty = false;
-        } else if (myWriteId < state.latestWriteId && !state.isDirty) {
-          // Older write landed on the backend after newer writes had already
-          // succeeded: immediately self-heal backend/cache to the latest
-          // desired entries without clearing any pending dirty state.
-          await _writeStoredList(state.latestDesiredEntries);
+          if (state.needsOverlapRewrite) {
+            // An older write landed while this latest write was in flight:
+            // keep dirty and issue a convergence confirmation write.
+            await _convergeIfNeeded(prefs);
+          } else {
+            state.isDirty = false;
+          }
+        } else if (myWriteId < state.latestWriteId) {
+          if (state.inFlightWriteIds.contains(state.latestWriteId)) {
+            // Latest write is still in flight; require it to confirm when done.
+            state.needsOverlapRewrite = true;
+          } else if (!state.isDirty) {
+            // Latest write already succeeded before this stale write landed:
+            // immediately self-heal the backend to latestDesiredEntries.
+            state.needsOverlapRewrite = true;
+            await _convergeIfNeeded(prefs);
+          }
+          // Otherwise latest write failed and state.isDirty is already true:
+          // leave it dirty for the next refresh retry without clearing it.
         }
       } else {
         debugPrint(
@@ -432,11 +480,24 @@ class SoloHistoryController {
         );
       }
     } on Object catch (error) {
+      state.inFlightWriteIds.remove(myWriteId);
       debugPrint(
         'Cadence: failed to persist $_recentListKey (${error.runtimeType})',
       );
     }
     return normalized;
+  }
+
+  Future<void> _convergeIfNeeded(SharedPreferences boundPrefs) async {
+    if (!await _isBoundPrefsActive(boundPrefs)) return;
+    final state = _stateByPrefs[boundPrefs];
+    if (state == null) return;
+    if (state.inFlightWriteIds.contains(state.latestWriteId)) {
+      state.needsOverlapRewrite = true;
+      return;
+    }
+    if (!state.isDirty && !state.needsOverlapRewrite) return;
+    await _dispatchWrite(boundPrefs, state.latestDesiredEntries);
   }
 }
 
@@ -445,6 +506,11 @@ class _HistoryStoreState {
   int commitEpoch = 0;
   int latestWriteId = 0;
   bool isDirty = false;
+  bool needsOverlapRewrite = false;
+  final Set<int> inFlightWriteIds = <int>{};
   List<SoloHistoryEntry> latestDesiredEntries = const [];
   final Set<String> confirmedAdultTitleKeys = <String>{};
+
+  bool get hasFailedPendingWrite =>
+      isDirty && !inFlightWriteIds.contains(latestWriteId);
 }

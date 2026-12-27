@@ -771,7 +771,10 @@ class LocalPlayerController extends ChangeNotifier {
           );
         }
         await _persistLocalProgress(
-            positionMs: repository == null ? null : descriptor.startPositionMs);
+          positionMs: repository == null && allowAutoResume
+              ? null
+              : descriptor.startPositionMs,
+        );
       }
     } finally {
       if (id == _openId) {
