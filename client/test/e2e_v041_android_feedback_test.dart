@@ -29,6 +29,7 @@ const _fullRawUrl = DefaultExtensionRepos.fullCatalogUrl;
 const _fullMirrorUrl =
     'https://cdn.jsdelivr.net/gh/niancapy/cadence-extensions@main/index.v2.json';
 const _videoRawUrl = DefaultExtensionRepos.videoOnlyUrl;
+const _currentVersion = 'v0.4.1';
 const _releasePageUrl =
     'https://github.com/niancapy/Cadence/releases/tag/v0.5.0';
 const _androidApkName = 'cadence-v0.5.0-android-universal.apk';
@@ -287,7 +288,7 @@ void main() {
     );
 
     testWidgets(
-      '2a. Settings shows real v0.4.0 version, checks update v0.5.0 on Android, matches APK and opens HTTPS URL via cadence/external_url',
+      '2a. Settings shows $_currentVersion, checks update v0.5.0 on Android, matches APK and opens HTTPS URL via cadence/external_url',
       (tester) async {
         _setViewport(tester, const Size(390, 844));
         const channel = MethodChannel('cadence/external_url');
@@ -333,19 +334,19 @@ void main() {
         ));
         await tester.pumpAndSettle();
 
-        expect(AppConfig.displayVersion, 'v0.4.0');
-        expect(find.textContaining('Cadence v0.4.0 ·'), findsOneWidget);
+        expect(AppConfig.displayVersion, _currentVersion);
+        expect(find.textContaining('Cadence $_currentVersion ·'), findsOneWidget);
         expect(find.textContaining('v0.3'), findsNothing);
 
         await tester.tap(find.byKey(const ValueKey('settings_cat_about')));
         await tester.pumpAndSettle();
-        expect(find.text('v0.4.0'), findsOneWidget);
+        expect(find.text(_currentVersion), findsOneWidget);
         expect(find.text('v0.3'), findsNothing);
 
         await tester.tap(find.text('检查更新'));
         await tester.pumpAndSettle();
         expect(find.byType(AppUpdateSheet), findsOneWidget);
-        expect(find.text('v0.4.0 → v0.5.0'), findsOneWidget);
+        expect(find.text('$_currentVersion → v0.5.0'), findsOneWidget);
         expect(find.textContaining(_androidApkName), findsOneWidget);
         expect(find.textContaining(_windowsZipName), findsNothing);
 
@@ -406,13 +407,13 @@ void main() {
 
         await tester.tap(find.byKey(const ValueKey('settings_cat_about')));
         await tester.pumpAndSettle();
-        expect(find.text('v0.4.0'), findsOneWidget);
+        expect(find.text(_currentVersion), findsOneWidget);
         expect(find.text('v0.3'), findsNothing);
 
         await tester.tap(find.text('检查更新'));
         await tester.pumpAndSettle();
         expect(find.byType(AppUpdateSheet), findsOneWidget);
-        expect(find.text('v0.4.0 → v0.5.0'), findsOneWidget);
+        expect(find.text('$_currentVersion → v0.5.0'), findsOneWidget);
         expect(find.textContaining(_windowsZipName), findsOneWidget);
         expect(find.textContaining(_androidApkName), findsNothing);
 
