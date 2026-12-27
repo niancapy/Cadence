@@ -46,16 +46,14 @@
 - **做法**：在 `Stack` 的直接子节点上按抽屉类型设稳定的 `ValueKey`。`f382607` 的[邀请回归 P1-1](client/test/features/home/mihon_r3_review_regressions_test.dart)在等待时改表单，分别走解析成功和失败重试，核对面板 Element 身份与首次建房参数。
 - **计数**：Seen 1× (2026-12-23) | 状态：active
 
-### 在解析前检查原始输入，跨端用相同反例验证契约
-- **证据**：`933ac57` 的 Schema 放行了两端拒绝的图片路径。`d3b8d8b`、`3589c05` 复审又发现路径规范化会抹去非法片段，Go 1.23 能把非法主机 `[abcd]` 写入书签，过长的压缩地址会让 Dart 抛出范围异常。
-- **做法**：规范化前检查原始主机、端口、路径和 Unicode 空白，方括号内须是合法 IPv6。把边界值加入[共享样例](shared/protocol/media-examples.json)，用最低支持版和本机 Go、Dart、[Schema 测试](scripts/comic-schema.test.mjs) 对拍。`1049054` 的 [Go 回归](server/internal/hub/comic_test.go)还核对拒绝后无广播、重启后旧书签可用。
+### 用真实宿主验证插件请求、解析与转换器边界
 - **插件 HTTP**：`9ac117d` 的双参 POST 把正文里的 `query` 移入 URL，`4fb6de3` 又漏掉已编码的上游输入。请求、跳转、[仓库订阅](client/test/core/plugin/plugin_repository_v2_lazy_install_test.dart)与相对地址在 URI 解析前拒绝原始 `0x00–0x1F` 和 `0x7F`。[运行时测试](client/test/core/plugin/extension_spec_v2_runtime_test.dart)核对零发包及 `{query, page}` 完整入正文。仅含 `body` 和至少一个已知选项的对象才按旧式选项解包，同形正文显式传第三参 `{}`。
 - **转换器**：`9ac117d` 只验脚本会放行客户端拒绝的索引。用[CLI 反例](tools/keiyoushi-converter/test/converter.test.mjs)删除或破坏 `repo` 元数据，断言 `--verify-only` 非零退出，再用[商店联调](client/test/e2e_extension_v2_converter_wiring_test.dart)验证生成物能订阅、安装和执行。
 - **分页与解码**：`2580129` 的 Node 模拟宿主保留过期文档、接受缺填充的标准 Base64，掩盖了 Flutter QuickJS 的失败。两端按解析顺序只保留最近 8 份 HTML 文档，第 9 份使首份及其子节点查询失效。分页循环前读出首屏元数据和翻页参数，用[九页快照](tools/keiyoushi-converter/test/zh-templates.test.mjs)和[真实 QuickJS](client/test/e2e_converter_v11_quickjs_test.dart)核对首屏字段与全部章节。[标准 Base64](tools/keiyoushi-converter/test/converter.test.mjs)严格检查填充，允许省略填充的 Base64URL 在适配器内转换并补齐。
 - **宿主边界**：`f767e62` 的 `cadence.crypto` 复用现有依赖，严格解码 UTF-8。gzip 和原始 DEFLATE 按块累计输出，超过 4 MiB 立即中止。[边界测试](client/test/core/plugin/plugin_crypto_test.dart)覆盖非法编码、恰好上限和多 1 字节，[QuickJS 错误测试](client/test/core/plugin/extension_spec_v2_runtime_test.dart)断言仅返回方法名和异常类型。
 - **错误响应**：`101dfd1` 将非 UTF-8 错误页判为解码失败，插件读不到状态码。2xx 严格解码，其他响应替换坏字节并保留状态。[QuickJS 回归](client/test/core/plugin/extension_spec_v2_runtime_test.dart)核对 403、404、429、503 可按状态重试，11 类失败仅显示脱敏中文提示，成功后清除旧分类。
 - **语法边界**：`101dfd1` 压缩空白后把 `2 n+1` 当成合法选择器。[PluginHtml](client/test/core/plugin/plugin_html_test.dart)只为 Jsoup 未加引号的属性值补引号，保留 `nth-child` 和 `nth-last-child` 原始参数，严格解析整数、奇偶与 `An+B`。[快看快照](tools/keiyoushi-converter/test/zh-templates.test.mjs)覆盖返回前的数组赋值，[parseNuxtIife](tools/keiyoushi-converter/test/converter.test.mjs)仅解释受限赋值，拒绝越界和可执行语句，全程禁用 `eval`。
-- **计数**：URL 校验 Seen 2× (2026-12-22, 2026-12-23)，POST 与索引各 Seen 1× (2026-12-23)，分页与解码、宿主边界、错误响应与语法解析各 Seen 1× (2026-12-24) | 状态：active
+- **计数**：POST 与索引各 Seen 1× (2026-12-23)，分页与解码、宿主边界、错误响应与语法解析各 Seen 1× (2026-12-24) | 状态：active
 
 ### 真实画布要区分同代次重排与新目标定位
 - **证据**：`933ac57` 的连续小步滚动被吞、缩放后偏移漂移，窄屏还会提前标读。`d3b8d8b` 把图片补齐尺寸和二次缩放当作新目标，清掉了待发手势。
@@ -72,12 +70,13 @@
 - **做法**：弹窗和存储共用 `RoomPreferences.validateServerUrl`，保存成功后才更新页面。凭证和端点统一用 `AppConfig.normalizeServerBaseUrl`。[连接设置回归](client/test/features/home/mihon_review_regressions_test.dart)核对错误输入可修改、原配置保留，[接口测试](client/test/core/sync/space_api_client_test.dart)核对尾斜杠归一、子路径保留和不同前缀的凭证隔离。
 - **计数**：Seen 2× (2026-12-22, 2026-12-23) | 状态：active
 
-### 窄屏按实际可用高度排布，横屏编辑时底栏给软键盘让位
+### 表单按可用空间排布，横屏编辑时底栏给软键盘让位
 - **证据**：`29ea1e3` 中换行工具栏和三键栏遮挡操作，`fb2f185` 中父层消耗底部 `padding` 后导航标签被遮住。`29e19b0` 中横屏漫画悄悄话溢出 39 px，底栏挡住发送键。
 - **做法**：工具栏与提示顺排，弹窗补足安全区差额，底部导航用 `SafeArea(maintainBottomViewPadding: true)`。[导航回归](client/test/features/home/uiux_skeleton_v2_test.dart)覆盖 48 dp 三键栏和两种底部 padding。编辑时收起底栏，按 `09af611` 的[视频与漫画回归](client/test/features/rooms/rooms_and_split_settings_test.dart)在 844×390、键盘高 180 dp 时实点发送，收起后核对底栏恢复、画布实例保留。
 - **横屏切换器**：`92ae19d` 中软键盘遮住搜索框和结果。按 `viewInsets.bottom` 为键盘留位，剩余高度不足时缩减面板内容。[横屏回归](client/test/features/rooms/cross_media_switch_ui_test.dart)核对搜索框和首项都在键盘上方且可点击。
 - **隐藏 HUD**：漫画角落页码直接定位在全屏 `Stack` 中，底距须为 `viewPadding.bottom + 12dp`。`c315008` 的[页码回归](client/test/features/comic/comic_ui_test.dart)固定安全区 48dp，切换 `padding.bottom` 为 48/0。独立复审将两种取值分别用于 390×844 和 844×390，四组页码底边依次为 784、784、330、330dp。
-- **计数**：Seen 2× (2026-12-22, 2026-12-23) | 状态：active
+- **分组表单**：`55bddc9` 修复 `AppleGroupedSection` 的 `Clip.antiAlias` 裁切浮标、分割线穿字。组内禁用 Material `OutlineInputBorder` 浮动标签，组内外分别用静态顶标 `AppleGroupedTextField`、`AppleStandaloneTextField`，用[几何回归](client/test/features/theme/apple_hig_form_inputs_regression_test.dart)核对预填、聚焦和报错状态。
+- **计数**：窄屏布局 Seen 2× (2026-12-22, 2026-12-23)，分组表单 Seen 1× (2026-12-27) | 状态：active
 
 ### Windows 构建 Android 时先核对 JDK、Pub 缓存和工程所在盘符
 - **证据**：`cadence-wave3-ci-apk-retry.log` 报缺少 `JAVA_COMPILER`。`e9c25b8` 记录了 C 盘 Pub 缓存和 E 盘工程导致 Kotlin 增量编译报 `this and base files have different roots`。Wave 4 联调报告确认用完整 JDK 21 关闭增量编译后构建成功。
@@ -99,10 +98,11 @@
 - **做法**：多命令 recipe 开头显式启用 `set -e;` 并用 `&&` 串联依赖步骤，确保前序校验或命令替换失败立即中止。在[命名回归测试](scripts/release-naming.test.mjs)中实跑 `make server-build-linux VERSION=invalid-version` 与 `filename` 失败 stub，断言非零退出且不生成 `dist/`。
 - **计数**：Seen 1× (2026-12-25) | 状态：active
 
-### 跨平台解析 pubspec.yaml 版本号须逐行匹配顶层键并处理 CRLF、BOM、引号、注释与构建号
+### 发版前校验顶层版本号与 Android 签名身份
 - **证据**：`5e610c2` 的 `readPubspecVersion` 用 `/^\s*version:\s*([^\s#]+)/m` 解析，会误匹配缩进子键、`version:` 后跨行取值，且拒绝合法的引号写法（`6f5bec4` 修复）。
 - **做法**：先剥离 UTF-8 BOM 再按 `/\r?\n/` 逐行匹配顶层 `^version:[ \t]*`，兼容单双引号与行尾注释，拒绝未闭合引号或尾随垃圾字符，并拆分校验 `+` 后的 build metadata 再归一化 semver。在[命名回归测试](scripts/release-naming.test.mjs)中用 CRLF、BOM、引号、注释、缩进子键与非法 build metadata 覆盖正反例。
-- **计数**：Seen 1× (2026-12-25) | 状态：active
+- **正式签名**：`f6343c8` 修复 runner 随机 debug 证书导致的覆盖升级失败。持久化并备份正式密钥，[标签发布门禁](scripts/release-workflow-signing.test.mjs)在 `refs/tags/v*` 缺任一签名 Secret 时阻断，禁止回退 debug。配置 `ANDROID_EXPECTED_CERT_SHA256`，用 `apksigner` 验证成品证书指纹一致。
+- **计数**：版本解析 Seen 1× (2026-12-25)，签名 Seen 1× (2026-12-27) | 状态：active
 
 ### 撤权或关闭 NSFW 时立即收敛扩展详情侧栏与操作入口
 - **证据**：`c725b3c` 中删仓库、移除本地源或关闭 NSFW 后，`installedManifestFor` 仍回退返回旧清单，导致桌面 Master-Detail 侧栏与移动端 `ExtensionDetailsPage` 滞留可点击的安装与启停按钮（`a7f76d9` 修复）。
@@ -120,12 +120,23 @@
 - **批量更新**：`c725b3c` 取消批量更新仅打标退出循环，未取消底层 `updatePlugin` 网络请求，且已落盘项未及时同步至控制器内存，导致磁盘版本与 `PluginHubController` 状态撕裂并在二次更新时触发过期错误（`a7f76d9` 修复）。
 - **做法**：[扩展控制器](client/lib/features/plugins/plugin_hub_controller.dart)与[应用入口](client/lib/main.dart)通过 `onApplyUpdatesWithCancel` 向底层逐项透传 `_batchUpdateCancelToken`；网络挂起期取消直接中止传输，对已提交落盘的合法非撤权项立即同步回写内存态并跳过剩余队列。在[首轮复审回归](client/test/features/plugins/review_r1_fixes_regression_test.dart)覆盖下载前取消与首项落盘后取消接续再更新。
 - **默认仓库**：`0aff4db` 在首仓请求期间卸载组件，仍会向已释放的控制器提交下一仓。`19f4b28` 在每轮订阅前检查 `isCancelled: () => !mounted`。按 URL 一次性写入种子标记，已有仓直接登记，新仓订阅成功才登记，失败可重试。用户删除仓库时保留标记，用[冷启动回归](client/test/core/plugin/default_extension_repos_test.dart)验证删光两仓后重启仍为空。
-- **计数**：任务取消 Seen 2× (2026-12-25, 2026-12-27)，种子订阅 Seen 1× (2026-12-27) | 状态：active
+- **后台播种**：`d0e57a9` 将 `prefsProvider` 读取纳入同一异步 Future，统一处理失败，每次落盘前检查 `dispose()` 取消。[R1 回归](client/test/features/plugins/review_r1_v041_regressions_test.dart)覆盖挂起期间退出及偏好读取失败。
+- **损坏偏好**：`ecb200b` 修复无关坏记录阻断启停和删除后重播种。批读先取目标活跃插件 ID 交集，再与单读共用值类型校验。删除官方仓时修复非 `List<String>` 标记，检查 `setStringList` 返回值，写入失败须报告。
+- **计数**：任务取消 Seen 2× (2026-12-25, 2026-12-27)，种子订阅与启停各 Seen 1× (2026-12-27) | 状态：active
 
 ### 播放直链公网校验须拒绝畸形 authority，弹窗导入页实时订阅 showNsfw
 - **证据**：`5bd8da3` 与 `1a5cbec` 中，[回环桥接](client/lib/core/plugin/guoapp_host_bridge.dart)的 `validateStreamUrl` 仅依赖 `Uri.tryParse` 与 DNS 校验，放行了含 `%` 编码主机的畸形播放直链；[仓库管理面板](client/lib/features/plugins/widgets/extension_repos_sheet.dart)拉起[小果源导入弹窗](client/lib/features/plugins/widgets/guoapp_import_sheet.dart)时传入静态 `showNsfw` 快照，弹窗打开期间切换 NSFW 设置后拦截态不同步（`76539f0` 修复）。
 - **做法**：[网络守卫](client/lib/core/plugin/guoapp_network_guard.dart)的 `validatePublicStreamUrl` 与出站 HTTP 校验共用百分号编码、控制字符与畸形 authority 拒绝逻辑；弹窗类导入入口直接持有 `PluginHubController` 并以 `ListenableBuilder` 实时订阅 `showNsfw` 而非捕获布尔快照。在[小果首轮回归](client/test/core/plugin/guoapp_review_r1_regressions_test.dart)覆盖 `P1-1` 动态切换与 `P1-3` 畸形直链拦截。
 - **计数**：Seen 1× (2026-12-25) | 状态：active
+
+## 已固化的跨端回归（移出活跃清单）
+
+### 在解析前检查原始输入，跨端用相同反例验证契约
+- **证据**：`933ac57` 的 Schema 放行了两端拒绝的图片路径。`d3b8d8b`、`3589c05` 复审又发现路径规范化会抹去非法片段，Go 1.23 能把非法主机 `[abcd]` 写入书签，过长的压缩地址会让 Dart 抛出范围异常。
+- **做法**：规范化前检查原始主机、端口、路径和 Unicode 空白，方括号内须是合法 IPv6。把边界值加入[共享样例](shared/protocol/media-examples.json)，用最低支持版和本机 Go、Dart、[Schema 测试](scripts/comic-schema.test.mjs) 对拍。`1049054` 的 [Go 回归](server/internal/hub/comic_test.go)还核对拒绝后无广播、重启后旧书签可用。
+- **官方源降级**：Item 76 的 `d0e57a9`、`ecb200b` 修复面板提前规范化路径的问题。将原始输入传到服务，在 `Uri.parse` 前逐段拒绝 `.`、`..` 及其百分号编码变体。`raw.githubusercontent.com` 降级到 `cdn.jsdelivr.net` 只换传输地址，身份键沿用规范 `repoUrl`，下载后强校验 SHA-256。
+- **检查更新**：Windows 转换长度传 `-1` 会在内嵌 `U+0000` 处截断。显式传入长度，Dart、Android Kotlin、Windows C++ 逐项对齐控制字符、空白和 BOM（`U+FEFF`）拒绝表。[R2 回归](client/test/features/plugins/review_r2_v041_regressions_test.dart)覆盖订阅入口和三端外链，R3 复核 228 项判定一致。
+- **计数**：URL 校验 Seen 3× (2026-12-22, 2026-12-23, 2026-12-27) | 状态：已固化
 
 ## 已固化的 P0 回归（移出活跃清单）
 
