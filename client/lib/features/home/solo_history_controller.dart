@@ -103,14 +103,62 @@ class SoloHistoryController {
   static String _titleKey(SharedMediaDescriptor d) =>
       '${d.repoUrl}\u001f${d.pluginId}\u001f${d.mediaId}';
 
+  static String _episodeKey(SharedMediaDescriptor d) =>
+      '${d.repoUrl}\u001f${d.pluginId}\u001f${d.mediaId}\u001f${d.lineIndex}\u001f${d.epId}';
+
+  static bool _cacheDivergedFromConfirmed(
+    SharedPreferences prefs,
+    _HistoryStoreState state,
+  ) =>
+      state.lastConfirmedEncoded != null &&
+      prefs.getString(_recentListKey) != state.lastConfirmedEncoded;
+
+  /// Losslessly unions a potentially stale/rolled-back [diskEntries] snapshot
+  /// against this instance's [confirmedEntries] by logical episode key, keeping
+  /// the strictly newer timestamp per episode, monotonically ORing `isAdult`,
+  /// preserving entries missing from the stale snapshot, and stable-sorting
+  /// newest-first truncated to [_maxEntries].
+  static List<SoloHistoryEntry> _unionWithConfirmed(
+    List<SoloHistoryEntry> diskEntries,
+    List<SoloHistoryEntry> confirmedEntries,
+    Set<String> confirmedAdultTitleKeys,
+  ) {
+    final mergedByKey = <String, SoloHistoryEntry>{};
+    for (final c in confirmedEntries) {
+      mergedByKey[_episodeKey(c.descriptor)] = c;
+    }
+    for (final d in diskEntries) {
+      final key = _episodeKey(d.descriptor);
+      final existing = mergedByKey[key];
+      if (existing == null) {
+        mergedByKey[key] = d;
+      } else {
+        final chosen = d.updatedAtMs > existing.updatedAtMs ? d : existing;
+        final adult = (d.isAdult == true || existing.isAdult == true)
+            ? true
+            : chosen.isAdult;
+        mergedByKey[key] =
+            adult == chosen.isAdult ? chosen : chosen.copyWith(isAdult: adult);
+      }
+    }
+    final normalized = [
+      for (final e in mergedByKey.values)
+        confirmedAdultTitleKeys.contains(_titleKey(e.descriptor))
+            ? e.copyWith(isAdult: true)
+            : e,
+    ];
+    return _stableSortDescAndTruncate(normalized);
+  }
+
   /// Reconciles the current [SharedPreferences] list snapshot with any
-  /// unconfirmed pending/in-flight entries and monotonically confirmed adult
-  /// titles on this [prefs] instance so same-instance `prefs.reload()` or
-  /// concurrent callers never drop pending progress, sibling episodes, or
-  /// confirmed adult ratings.
+  /// confirmed, in-flight, or pending entries and monotonically confirmed adult
+  /// titles on this [prefs] instance so early or late-returning `prefs.reload()`
+  /// snapshots and concurrent callers never drop committed progress, sibling
+  /// episodes, or confirmed adult ratings.
   List<SoloHistoryEntry> _reconcileBaseEntries(SharedPreferences prefs) {
     RecentActivityStore.ensureClockFloorHydrated(prefs);
-    final diskEntries = _decodeStoredList(prefs.getString(_recentListKey));
+    final raw = prefs.getString(_recentListKey);
+    final diskEntries = _decodeStoredList(raw);
     final state = _stateByPrefs[prefs];
     if (state == null) return diskEntries;
 
@@ -124,11 +172,36 @@ class SoloHistoryController {
         state.confirmedAdultTitleKeys.add(_titleKey(e.descriptor));
       }
     }
+    for (final e in state.lastConfirmedEntries) {
+      if (e.isAdult == true) {
+        state.confirmedAdultTitleKeys.add(_titleKey(e.descriptor));
+      }
+    }
 
     final useInMemory = (state.isDirty || state.inFlightWriteIds.isNotEmpty) &&
         state.latestDesiredEntries.isNotEmpty;
-    final base = useInMemory ? state.latestDesiredEntries : diskEntries;
-    return base
+    if (useInMemory) {
+      return state.latestDesiredEntries
+          .map(
+            (e) =>
+                state.confirmedAdultTitleKeys.contains(_titleKey(e.descriptor))
+                    ? e.copyWith(isAdult: true)
+                    : e,
+          )
+          .take(_maxEntries)
+          .toList();
+    }
+
+    if (state.lastConfirmedEncoded != null &&
+        raw != state.lastConfirmedEncoded) {
+      return _unionWithConfirmed(
+        diskEntries,
+        state.lastConfirmedEntries,
+        state.confirmedAdultTitleKeys,
+      );
+    }
+
+    return diskEntries
         .map(
           (e) => state.confirmedAdultTitleKeys.contains(_titleKey(e.descriptor))
               ? e.copyWith(isAdult: true)
@@ -158,7 +231,9 @@ class SoloHistoryController {
       await activityStore.flushPendingPersist();
       if (!await _isBoundPrefsActive(prefs)) return const [];
       final reconciled = _reconcileBaseEntries(prefs);
-      if (state.hasFailedPendingWrite || state.needsOverlapRewrite) {
+      if (state.hasFailedPendingWrite ||
+          state.needsOverlapRewrite ||
+          _cacheDivergedFromConfirmed(prefs, state)) {
         return _dispatchWrite(prefs, reconciled);
       }
       return reconciled;
@@ -198,7 +273,9 @@ class SoloHistoryController {
     // snapshot over them; return/flush the current reconciled baseline instead.
     if (state.commitEpoch != startEpoch) {
       final fresh = _reconcileBaseEntries(prefs);
-      if (state.hasFailedPendingWrite || state.needsOverlapRewrite) {
+      if (state.hasFailedPendingWrite ||
+          state.needsOverlapRewrite ||
+          _cacheDivergedFromConfirmed(prefs, state)) {
         return _dispatchWrite(prefs, fresh);
       }
       return fresh;
@@ -221,7 +298,10 @@ class SoloHistoryController {
         existing.updatedAtMs != persistedTs ||
         existing.isAdult != resolvedAdult ||
         existingIdx != 0;
-    if (changed || state.hasFailedPendingWrite || state.needsOverlapRewrite) {
+    if (changed ||
+        state.hasFailedPendingWrite ||
+        state.needsOverlapRewrite ||
+        _cacheDivergedFromConfirmed(prefs, state)) {
       return _dispatchWrite(prefs, mergedList);
     }
 
@@ -316,10 +396,10 @@ class SoloHistoryController {
     // hydrated persisted clock floor once `prefs` is obtained.
     final hasPrevious =
         previousMedia != null && !previousMedia.sameEpisode(media);
-    final ActivityCallTicket? prevTicket =
-        hasPrevious ? RecentActivityStore.allocateCallTicket() : null;
-    final ActivityCallTicket currTicket =
-        RecentActivityStore.allocateCallTicket();
+    final tickets =
+        RecentActivityStore.reserveCallTickets(hasPrevious ? 2 : 1);
+    final ActivityCallTicket? prevTicket = hasPrevious ? tickets[0] : null;
+    final ActivityCallTicket currTicket = hasPrevious ? tickets[1] : tickets[0];
 
     final prefs = await SharedPreferences.getInstance();
     final int? prevOrderTs = prevTicket != null
@@ -377,7 +457,10 @@ class SoloHistoryController {
     mutated = mutated || currResult.mutated;
 
     final sorted = _stableSortDescAndTruncate(working);
-    if (!mutated && !state.hasFailedPendingWrite && !state.needsOverlapRewrite) {
+    if (!mutated &&
+        !state.hasFailedPendingWrite &&
+        !state.needsOverlapRewrite &&
+        !_cacheDivergedFromConfirmed(prefs, state)) {
       return sorted;
     }
     return _dispatchWrite(prefs, sorted);
@@ -466,6 +549,8 @@ class SoloHistoryController {
       state.inFlightWriteIds.remove(myWriteId);
       if (ok) {
         if (myWriteId == state.latestWriteId) {
+          state.lastConfirmedEncoded = payload;
+          state.lastConfirmedEntries = normalized;
           if (state.needsOverlapRewrite) {
             // An older write landed while this latest write was in flight:
             // keep dirty and issue a convergence confirmation write.
@@ -522,7 +607,11 @@ class SoloHistoryController {
       state.needsOverlapRewrite = true;
       return;
     }
-    if (!state.isDirty && !state.needsOverlapRewrite) return;
+    if (!state.isDirty &&
+        !state.needsOverlapRewrite &&
+        !_cacheDivergedFromConfirmed(boundPrefs, state)) {
+      return;
+    }
     await _dispatchWrite(
       boundPrefs,
       state.latestDesiredEntries,
@@ -539,6 +628,8 @@ class _HistoryStoreState {
   bool needsOverlapRewrite = false;
   final Set<int> inFlightWriteIds = <int>{};
   List<SoloHistoryEntry> latestDesiredEntries = const [];
+  String? lastConfirmedEncoded;
+  List<SoloHistoryEntry> lastConfirmedEntries = const [];
   final Set<String> confirmedAdultTitleKeys = <String>{};
 
   bool get hasFailedPendingWrite =>
