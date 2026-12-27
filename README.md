@@ -11,7 +11,7 @@ Cadence 是一款**本地优先（Local-First）**的跨端视频播放器与漫
 - [核心特性](#核心特性)
 - [客户端下载与安装](#客户端下载与安装)
   - [安装包与校验（GitHub Releases）](#安装包与校验github-releases)
-  - [快速上手（扩展订阅、导入影视源与连接房间服）](#快速上手扩展订阅导入影视源与连接房间服)
+  - [快速上手（订阅扩展与连接房间服）](#快速上手订阅扩展与连接房间服)
 - [服务端安装教程](#服务端安装教程)
   - [方式一：预编译二进制直装（推荐）](#方式一预编译二进制直装推荐)
   - [方式二：源码编译安装（Go 1.23+）](#方式二源码编译安装go-123)
@@ -39,18 +39,20 @@ Cadence 是一款**本地优先（Local-First）**的跨端视频播放器与漫
 | --- | --- |
 | **发现** | 本地优先发现页与书架，无需账号或中转服即可看剧、读漫画；支持按影视、漫画或收藏筛选，并从本机历史直接续播、续读。 |
 | **房间** | 创建、加入或重连已保存的情侣房和多人房；独看时可一键热升级邀请好友，房内点「切换内容」即可在影视与漫画间无缝互切。 |
-| **扩展** | Mihon 风格「图源 / 扩展」双工作区，支持置顶、最近使用、多语种筛选、桌面 Master-Detail 详情、批量检查更新与跨源全局搜索。 |
-| **设置** | 拆分为外观与显示、视频播放设置、漫画阅读设置、房间与连接、关于与数据五大分区，桌面双栏与移动子页自适应。 |
+| **扩展** | 在「扩展库」安装并启用扩展，在「内容源」浏览、置顶或跨源搜索影视与漫画。支持多语种筛选、桌面双栏详情与批量更新。 |
+| **设置** | 外观与显示、视频播放设置、漫画阅读设置、房间与连接、扩展与内容安全、关于与数据六个分区。手机按组进入子页，桌面端并排显示分类和详情。 |
 
 ### 关键能力亮点
 
+- **Apple HIG 界面**：发现、房间、扩展和设置统一采用分组列表与明暗主题，播放和阅读时通过半透明控制栏操作。Windows 和 macOS 使用无边框自定义标题栏，可拖动窗口、双击最大化或还原，进入全屏时自动隐藏。
+- **播放与退出**：退出播放页或关闭桌面窗口时停止播放。独看切集时保存上一集的实际进度，明确重选当前集时从头播放。
 - **情侣房 & 多人房跨媒体（影视 ↔ 漫画）同看共读**：
   - **情侣房（`DUO_PRIVATE`）**：绑定两台设备后永久锁房并自动销毁旧邀请码。双方均可播控、接管领读，在漫画分镜上发定位气泡，并支持戳一戳、比心、贴贴、催一下、笑哭与悄悄话互动（互动动效可在设置中按需关闭）。
   - **多人房（`PARTY_ROOM`）**：支持共同控场（`CO_CONTROL`）与房主控场（`HOST_ONLY`）两种模式。房主离线且主持人空缺时，在线成员按加入顺序自动接任；房主或当前主持人可随时移交主持权，房主重连后自动恢复主持权。
   - **离线保护与跨媒体续播**：两类房间全员离线时，服务端自动冻结并持久化当前视频进度（`ALL_OFFLINE`），重连后手动续播；房内可在视频与漫画之间自由切换，保留同一房间连接与成员状态。
 - **Mihon 风格扩展生态与多协议兼容**：
-  - **公开扩展仓（首启内置双官方仓）**：独立仓库 [`niancapy/cadence-extensions`](https://github.com/niancapy/cadence-extensions) 现已提供 **1,243 个漫画扩展 + 33 个实网验证视频扩展**，拆分为全量扩展仓（`index.v2.json`）与纯视频扩展仓（`video-index.v2.json`）两个官方 HTTPS 索引。客户端首次启动会自动后台订阅两仓（仅拉取轻量索引、零脚本下载；按 URL 一次性种子化，手动删除后重启绝不自动回弹），并统一展示语言徽标与 `18+`（NSFW）标记。成人内容默认隐藏，「显示 18+」开关仅在本次运行生效，关闭后立即隐藏相关扩展与收藏。
-  - **原生兼容 `Xanerix/guoapp` 影视源（`api: 1` / `api: 2`）**：零新增第三方依赖、无需改动服务端，支持 HTTPS `index.json`（`format: 1`）懒安装仓库、HTTPS `.zip` 模块包直导、桌面本机 `.zip` 路径导入以及粘贴 `manifest.json` + `main.js` 四入口直导。脚本运行于独立 QuickJS Worker Isolate，受回环随机口令 RPC、域名白名单与播放直链公网校验保护（详见 [Spec v2.2 第六节](docs/architecture/subsystems/extension-spec-v2.md)）。
+  - **首启自动订阅双官方仓**：来自 [`niancapy/cadence-extensions`](https://github.com/niancapy/cadence-extensions) 的全量扩展仓和纯视频扩展仓。客户端已移除内置测试源和本地扩展导入入口，新增内容源通过 HTTPS 仓库订阅。
+  - **内容分级**：成人内容默认隐藏。如需查看，请在 **「设置 → 扩展与内容安全」** 开启「显示 18+ 成人扩展（NSFW）」。该开关仅对本次会话生效。关闭后立即隐藏相关扩展、收藏和历史，并停止受限内容播放。
   - **内置零依赖转换器**：提供 [`tools/vod-converter`](tools/vod-converter/README.md)（将 TVBox 多仓中的 MacCMS、Type 4 与声明式 drpy2 点播源转换为 Spec v2.2 视频插件）与 [`tools/keiyoushi-converter`](tools/keiyoushi-converter/README.md)（v1.2 漫画源批量转换器，含 38 个中文站点模板）。
 - **零新增依赖的流畅播放、缓冲与预加载**：
   - **视频**：沿用 `media_kit_video` 原生全屏，借鉴 Kazumi 与 PiliPlus 的交互手势（长按 2×、三区双击、横滑预览定位、左右竖滑调亮度与音量、桌面滚轮调音量、锁屏、五档画幅）。支持三档内存缓冲策略（省流 / 均衡 / 流畅）、连续卡顿 5 秒原位重试、临近片尾提前解析下一集；共看借鉴 Syncplay，短暂卡顿时保留房间播放状态，恢复后微调倍速平滑追平。
@@ -63,7 +65,7 @@ Cadence 是一款**本地优先（Local-First）**的跨端视频播放器与漫
 
 ### 安装包与校验（GitHub Releases）
 
-前往项目的 [GitHub Releases](https://github.com/niancapy/Cadence/releases) 页面下载对应平台的安装包及同版本 `SHA256SUMS.txt`。所有发布产物严格采用五段命名规范 `<安装包名称>-<版本号>-<系统平台>-<架构>.<尾缀>`（例如 `v0.3.0`）：
+前往项目的 [GitHub Releases](https://github.com/niancapy/Cadence/releases) 页面下载对应平台的安装包及同版本 `SHA256SUMS.txt`。所有发布产物严格采用五段命名规范 `<安装包名称>-<版本号>-<系统平台>-<架构>.<尾缀>`（例如 `v0.4.0`）：
 
 | 平台 | 发布产物命名格式 | 安装说明 |
 | --- | --- | --- |
@@ -72,14 +74,14 @@ Cadence 是一款**本地优先（Local-First）**的跨端视频播放器与漫
 
 > **提示**：如未在仓库 Actions Secrets 配置正式签名证书，构建出的测试 APK 会使用 Gradle debug 签名，跨构建覆盖安装时可能需要先卸载旧版。
 
-**下载后校验 SHA-256（将 `v0.3.0` 替换为实际版本号）**：
+**下载后校验 SHA-256（将 `v0.4.0` 替换为实际版本号）**：
 
 - **Windows（PowerShell）**：
 
 ```powershell
 # 查看本地安装包哈希，与 SHA256SUMS.txt 中对应条目比对
-Get-FileHash .\cadence-v0.3.0-windows-x64.zip -Algorithm SHA256
-Select-String -Path .\SHA256SUMS.txt -Pattern "cadence-v0.3.0-windows-x64.zip"
+Get-FileHash .\cadence-v0.4.0-windows-x64.zip -Algorithm SHA256
+Select-String -Path .\SHA256SUMS.txt -Pattern "cadence-v0.4.0-windows-x64.zip"
 ```
 
 - **Linux / macOS**：
@@ -92,10 +94,10 @@ sha256sum -c --ignore-missing SHA256SUMS.txt
 shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 ```
 
-### 快速上手（扩展订阅、导入影视源与连接房间服）
+### 快速上手（订阅扩展与连接房间服）
 
 1. **官方内置扩展仓与自定义仓库订阅**
-   客户端首次启动会自动在后台订阅两个官方 HTTPS 扩展仓（按 URL 一次性种子化；若你在 **「扩展 → 仓库管理」** 中手动删除了任一官方仓，重启后绝不会自动加回）。如需在离线首启后手动添加、或重新订阅已删官方仓，可点击顶栏 **「仓库管理」** 或 **「添加仓库」** 粘贴以下地址：
+   首次启动时，客户端会在后台订阅以下两个官方 HTTPS 扩展仓。在 **「扩展 → 扩展仓库」** 中删除的仓库，重启后不会自动加回。如需重新订阅或添加其他仓库，请在 **「扩展」** 顶栏点击 **「+ 添加仓库」**，粘贴索引地址。
 
    ```text
    # 全量扩展仓（漫画 + 影视）
@@ -107,12 +109,8 @@ shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 
    订阅阶段仅拉取索引元数据（零脚本下载），实际安装插件时会自动校验脚本 SHA-256；仓库管理页会自动消歧两仓展示名与同域名路径，支持单仓/全仓刷新、批量更新与失败回滚，不同仓库的同 ID 插件可独立安装与启停。
 
-2. **导入 `guoapp` 影视源（可选）**
-   在 **「扩展 → 仓库管理 / 导入小果影视源」** 中，任选以下四种方式导入：
-   - 粘贴 HTTPS `index.json`（`format: 1`）仓库地址（按需懒安装 + 双文件 SHA-256 校验）；
-   - 粘贴 HTTPS `.zip` 模块包直链；
-   - 桌面端直接选择本机 `.zip` 文件路径；
-   - 直接粘贴 `manifest.json` 与 `main.js` 文本。
+2. **订阅 `guoapp` 影视源（可选）**
+   在 **「扩展 → 添加仓库」** 中粘贴小果 HTTPS `index.json`（`format: 1`）地址。客户端支持 `api: 1` 和 `api: 2`，按需安装时校验 `manifest.json` 与 `main.js` 的 SHA-256。脚本在独立 QuickJS Worker Isolate 中运行，详见 [Spec v2.2 第六节](docs/architecture/subsystems/extension-spec-v2.md)。
 
 3. **配置自定义房间服务端地址（共看 / 共读）**
    独看模式无需任何服务端。如需与伙伴同看共读，打开 **「设置 → 房间与连接 → 中转服务器地址」**，填入你自建的同步服务基址（例如 `https://cadence.example.com` 或子路径 `https://cadence.example.com/cadence`）并保存：
@@ -141,7 +139,7 @@ shasum -a 256 -c --ignore-missing SHA256SUMS.txt
 
 ```sh
 # 1. 指定版本与架构（ARM 服务器请将 ARCH 改为 arm64）
-VERSION=v0.3.0
+VERSION=v0.4.0
 ARCH=amd64
 PKG="cadence-server-${VERSION}-linux-${ARCH}.tar.gz"
 BASE_URL="https://github.com/niancapy/Cadence/releases/download/${VERSION}"
@@ -173,7 +171,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 
 ```powershell
 # 1. 指定版本并下载压缩包与校验清单
-$Version = "v0.3.0"
+$Version = "v0.4.0"
 $Pkg = "cadence-server-$Version-windows-amd64.zip"
 $BaseUrl = "https://github.com/niancapy/Cadence/releases/download/$Version"
 
@@ -226,7 +224,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o cadence-server ./cmd/cadenc
 make server-build-linux
 
 # 可选：显式指定归档版本号
-make server-build-linux VERSION=v0.3.0
+make server-build-linux VERSION=v0.4.0
 
 # 如需编译 Linux arm64 二进制，在 server/ 目录执行：
 cd server
@@ -319,7 +317,7 @@ services:
 | 环境变量 | 适用阶段 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `CADENCE_SERVER_URL` | 客户端编译 / GitHub Actions 变量 | `http://127.0.0.1:8080` | 通过 `--dart-define=CADENCE_SERVER_URL=...` 编入客户端默认中转服地址（用户仍可在客户端设置中随时修改）。 |
-| `VERSION` | `make server-build-linux` | 读取 `client/pubspec.yaml` | 显式覆写打包归档的版本号（如 `VERSION=v0.3.0`）。 |
+| `VERSION` | `make server-build-linux` | 读取 `client/pubspec.yaml` | 显式覆写打包归档的版本号（如 `VERSION=v0.4.0`）。 |
 | `CGO_ENABLED` / `GOOS` / `GOARCH` | Go 源码交叉编译 | 本机默认值 | 编译跨平台无依赖静态二进制时建议设 `CGO_ENABLED=0`。 |
 
 #### 3. HTTP / WebSocket 路由与运行时约束
@@ -663,7 +661,7 @@ sudo install -o cadence -g cadence -m 600 spaces.json /opt/cadence/data/spaces.j
 - **预编译二进制 + systemd 升级**（约 1–3 秒平滑重启，客户端自动重连并恢复房间进度）：
 
 ```sh
-VERSION=v0.3.1
+VERSION=v0.4.0
 ARCH=amd64
 PKG="cadence-server-${VERSION}-linux-${ARCH}.tar.gz"
 BASE_URL="https://github.com/niancapy/Cadence/releases/download/${VERSION}"
@@ -785,7 +783,7 @@ node scripts/rule-index.mjs for server/internal/hub/room.go
 
 在 GitHub Actions 的 [Release 工作流](.github/workflows/release.yml) 中选择 **Run workflow** 可进行手动预演（可选填 `version` 覆写版本号），下载工作流产物 `cadence-release` 并解压后，可用 `sha256sum -c SHA256SUMS.txt` 一次校验全部五个发布包。手动运行即使选中标签也仅产出工作流产物；**推送 `v*` 标签才会创建或更新 GitHub Release**，重跑该标签任务会覆盖同名附件。
 
-所有发布安装包与归档统一采用五段命名 `<安装包名称>-<版本号>-<系统平台>-<架构>.<尾缀>`，由 [release-naming.mjs](scripts/release-naming.mjs) 统一解析与校验。`<版本号>` 统一带 `v` 前缀（例如 `v0.3.0`）：推送 `v*` 标签或基于标签手动运行时取标签名；在分支上手动预演且未填 `version` 时，自动读取 [`client/pubspec.yaml`](client/pubspec.yaml) 的语义化版本号并加 `v` 前缀。
+所有发布安装包与归档统一采用五段命名 `<安装包名称>-<版本号>-<系统平台>-<架构>.<尾缀>`，由 [release-naming.mjs](scripts/release-naming.mjs) 统一解析与校验。`<版本号>` 统一带 `v` 前缀（例如 `v0.4.0`）：推送 `v*` 标签或基于标签手动运行时取标签名；在分支上手动预演且未填 `version` 时，自动读取 [`client/pubspec.yaml`](client/pubspec.yaml) 的语义化版本号并加 `v` 前缀。
 
 | 产物命名格式 | 本地构建入口 |
 | --- | --- |

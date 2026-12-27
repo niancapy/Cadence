@@ -129,6 +129,27 @@
 
 ## 已固化的 P0 回归（移出活跃清单）
 
+### 只在设置中授权显示 18+，把分级和续播坐标一起保存
+- **证据**：`842f688` 修复了进度和分级分两次写入时，冷启动读到新坐标和旧分级的问题。卸载扩展或退订仓库后，清单也可能已无法查询。
+- **做法**：移动端 Apple HIG 分组设置只在「扩展与内容安全」提供会话级 `showNsfw` 开关，冷启默认关闭。将布尔 `is_adult` 与坐标一次写入 `cadence_solo_last_media`，仅在旧记录缺少有效布尔值时读旧键。同片切集继承已知成人分级，关闭时拦截受限续播。用[单键回归](client/test/features/plugins/review_r5_apple_hig_regressions_test.dart)核对拒写和旧键残留。
+- **计数**：Seen 1× (2026-12-27) | 状态：已固化
+
+### 无边框窗口先判定窗控命中，再分配边缘缩放
+- **证据**：`f7d46c3`、`e8940e9` 中 Win32 的右上角缩放区会吞掉 Flutter 窗控点击，退出全屏还可能露出系统边框。
+- **做法**：用 `WM_NCCALCSIZE` 扩展客户区。[WM_NCHITTEST](client/windows/runner/win32_window.cpp) 在窗控内优先返回 `HTCLIENT`，只留右上角 2 dp 的缩放点。退出全屏时由 [WM_STYLECHANGED](client/windows/runner/flutter_window.cpp) 触发 `SWP_FRAMECHANGED`。关闭按钮和 Alt+F4 共用 `WM_CLOSE` 停播握手，收到回执或等满 600 ms 再关闭。[窗框测试](client/test/features/theme/desktop_window_frame_test.dart)核对全屏保留页面、并发关闭只停一次及超时退出。
+- **计数**：Seen 1× (2026-12-27) | 状态：已固化
+
+### 独看历史跟随实际开流，切集时才采样上一集
+- **证据**：`622c848`、`aa089e9` 修复解析失败挤掉旧历史、解析期间拖动后仍写入旧进度的问题。`48ed1dd` 修复显式重选后重试又跳回旧位置的问题。
+- **做法**：在旧流交出播放器时采样上一集真实坐标，允许向前或向后拖动。新流 `open()` 成功后由 `onSoloMediaOpened` 串行提交观看历史。显式选集和重选传 `allowAutoResume: false`，重试沿用原意图。用[切集回归](client/test/features/plugins/review_r11_apple_hig_regressions_test.dart)和[重试回归](client/test/features/plugins/review_r12_apple_hig_regressions_test.dart)核对起点与落盘进度。
+- **计数**：Seen 1× (2026-12-27) | 状态：已固化
+
+### 同一偏好实例的所有 Store 共享写入顺序与重载保护
+- **证据**：`905fa67` 修复跨媒体时钟倒挂。`93a0399`、`f996264` 表明整表重载返回后，等待 `isBoundPrefsActive` 的间隙已足以让其他 Store 读到旧缓存。
+- **做法**：视频和漫画活动的所有写入路径在首次等待前预留票据，按 `max(wallMs, persistedFloorMs) + seq` 排序，冷启从历史列表和活动记录恢复时钟下界。只在 [SharedPrefsSyncCoord](client/lib/core/player/local_history_store.dart) 内调用 `prefs.reload()`。辅助写入按令牌有序登记，失败只移除对应令牌，已提交的新值优先于仍在途的旧值。
+- **边界**：发现重载过期时，在异步身份核验前就增加 `activeStaleReloadRetries`，直到重查结束或移交延迟同步才在 `finally` 释放。用[交错调度回归](client/test/features/plugins/review_r26_apple_hig_regressions_test.dart)覆盖该间隙。非事务的 `SharedPreferencesStorePlatform` 缺少 CAS，最后一次 `getAll()` 挂起时外部原生清空可能无法观测，应用内清空须走协调器。
+- **计数**：Seen 1× (2026-12-27) | 状态：已固化
+
 ### 外部视频收藏要记住已知成人分级，写入失败后仍能重试
 - **收藏分级**：`96c6ce7`、`f77df1a` 修复外部及小果收藏在仓库改级后重新出现的问题。按仓库和插件交叉核验已装与目录清单，任一标为成人就将收藏的 `isAdult` 锁存为真。[旧收藏回归](client/test/features/plugins/review_r2_video_parity_regressions_test.dart)让两份清单先后转为常规，再冷启核对隔离。`e2b91f0` 在 `SharedPreferences` 返回 `false` 或抛错时保留脏标记，后续周期重试，只有当前版本写入成功才清除。
 - **提示与写队列**：`90d6263` 修复 `showSnackBar` 断言中断后续写入的问题。用 `GlobalKey<ScaffoldState>` 确认挂载，遇到 `0×0`、`10×10` 预热帧延迟提示。提示用 `try/catch` 隔离，串行队列用 `.catchError` 恢复并保留脏标记。[预热回归](client/test/features/plugins/review_r4_video_parity_regressions_test.dart)交叉覆盖两种尺寸和两类写失败，重启核对落盘结果。
