@@ -4,6 +4,7 @@
 #include <shellapi.h>
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -49,24 +50,32 @@ bool IsUnsafeWideChar(wchar_t wc) {
 }
 
 bool OpenHttpsUrl(const std::string& url) {
-  if (url.compare(0, 8, "https://") != 0 || HasPercentEncodedControl(url)) {
+  if (url.size() <= 8 ||
+      url.size() > static_cast<size_t>((std::numeric_limits<int>::max)()) ||
+      url.compare(0, 8, "https://") != 0 ||
+      url.find('\0') != std::string::npos ||
+      HasPercentEncodedControl(url)) {
     return false;
   }
-  const auto authority = url.substr(8, url.find_first_of("/?#", 8) - 8);
+  const size_t authority_end = url.find_first_of("/?#", 8);
+  const auto authority = authority_end == std::string::npos
+                             ? url.substr(8)
+                             : url.substr(8, authority_end - 8);
   if (authority.empty() || authority.front() == ':' ||
       authority.find('@') != std::string::npos ||
       authority.find('%') != std::string::npos) {
     return false;
   }
+  const int raw_len = static_cast<int>(url.size());
   const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
-                                       url.c_str(), -1, nullptr, 0);
-  if (size <= 1) return false;
-  std::wstring wide(size, L'\0');
-  if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url.c_str(), -1,
-                           wide.data(), size)) {
+                                       url.data(), raw_len, nullptr, 0);
+  if (size <= 0) return false;
+  std::wstring wide(static_cast<size_t>(size), L'\0');
+  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url.data(), raw_len,
+                          wide.data(), size) != size) {
     return false;
   }
-  if (std::any_of(wide.begin(), wide.begin() + (size - 1), IsUnsafeWideChar)) {
+  if (std::any_of(wide.begin(), wide.end(), IsUnsafeWideChar)) {
     return false;
   }
   const auto opened = ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr,

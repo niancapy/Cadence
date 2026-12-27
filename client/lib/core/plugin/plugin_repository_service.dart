@@ -723,6 +723,7 @@ class PluginRepositoryService extends ChangeNotifier {
   /// Only an explicit subscription can authorize a repository for LOAD_MEDIA.
   Future<List<PluginManifest>> subscribe(
     String repoUrl, {
+    String? rawSource,
     CancelToken? cancelToken,
     bool Function()? isCancelled,
   }) async {
@@ -749,7 +750,7 @@ class PluginRepositoryService extends ChangeNotifier {
     try {
       final index = await _fetch(
         repo,
-        rawSource: repoUrl,
+        rawSource: rawSource ?? repoUrl,
         cancelToken: linked,
       );
       if (isAborted()) throw StateError('Plugin call cancelled');
@@ -919,13 +920,37 @@ class PluginRepositoryService extends ChangeNotifier {
         );
       });
 
+  /// Decodes and validates a persisted `plugin.enabled:<id>` record.
+  ///
+  /// Both single-plugin reads ([_enablement]) and batch reads
+  /// ([readAllEnablements]) share this parser so corrupted active records
+  /// (truncated JSON or any JSON type other than `bool` / `Map<String, bool>`)
+  /// consistently throw [FormatException].
+  static Map<String, bool> _decodeEnablementRecord(String id, String raw) {
+    final value = jsonDecode(raw);
+    if (value is bool) return {'*': value};
+    if (value is Map) {
+      final result = <String, bool>{};
+      for (final entry in value.entries) {
+        if (entry.key is! String || entry.value is! bool) {
+          throw FormatException(
+            'Invalid enablement record for "$id": expected Map<String, bool>',
+          );
+        }
+        result[entry.key as String] = entry.value as bool;
+      }
+      return result;
+    }
+    throw FormatException(
+      'Invalid enablement record for "$id": expected bool or Map<String, bool>',
+    );
+  }
+
   // Legacy booleans remain the default for every repository without an override.
   Future<Map<String, bool>> _enablement(String id) async {
     final raw = await _storage.getString('$_enablementPrefix$id');
     if (raw == null) return {};
-    final value = jsonDecode(raw);
-    if (value is bool) return {'*': value};
-    return Map<String, bool>.from(value as Map);
+    return _decodeEnablementRecord(id, raw);
   }
 
   /// Batch-reads persisted `plugin.enabled:` overrides in a single key scan,
@@ -949,12 +974,7 @@ class PluginRepositoryService extends ChangeNotifier {
       if (pluginIds != null && !pluginIds.contains(id)) continue;
       final raw = await _storage.getString(key);
       if (raw == null) continue;
-      final value = jsonDecode(raw);
-      if (value is bool) {
-        result[id] = {'*': value};
-      } else if (value is Map) {
-        result[id] = Map<String, bool>.from(value);
-      }
+      result[id] = _decodeEnablementRecord(id, raw);
     }
     return result;
   }

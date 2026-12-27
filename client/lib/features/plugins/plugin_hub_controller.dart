@@ -1942,6 +1942,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     try {
       final manifests = await repositoryService.subscribe(
         normalizedUrl,
+        rawSource: rawUrl.trim(),
         cancelToken: linkedToken,
         isCancelled: isAborted,
       );
@@ -2036,19 +2037,29 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     }
   }
 
-  Future<void> _recordOfficialRepoSeeded(String canonicalUrl) async {
+  Future<void> _recordOfficialRepoSeeded(
+    String canonicalUrl, {
+    bool throwOnFailure = false,
+  }) async {
     try {
       final prefs = await _prefsProvider();
-      final existing = <String>{
-        ...?prefs.getStringList(DefaultExtensionRepos.seededUrlsStorageKey),
-        canonicalUrl,
-      };
-      await prefs.setStringList(
-        DefaultExtensionRepos.seededUrlsStorageKey,
-        existing.toList(growable: false),
-      );
-    } on Object {
-      // Non-fatal: subscription/removal state itself is already persisted.
+      final existing = DefaultExtensionRepos.readSeededUrls(prefs)
+        ..add(canonicalUrl);
+      final saved =
+          await DefaultExtensionRepos.writeSeededUrls(prefs, existing);
+      if (!saved && throwOnFailure) {
+        throw const PluginHubException(
+          '已退订，但保存官方扩展仓删除记录失败，请检查存储空间或权限后重试',
+        );
+      }
+    } on PluginHubException {
+      if (throwOnFailure) rethrow;
+    } on Object catch (error) {
+      if (throwOnFailure) {
+        throw PluginHubException(
+          '已退订，但保存官方扩展仓删除记录失败：${formatPluginError(error)}',
+        );
+      }
     }
   }
 
@@ -2090,10 +2101,18 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     } on FormatException {
       // Preserve raw URL if non-HTTP.
     }
+    Object? seedMarkerError;
     if (DefaultExtensionRepos.urls.contains(canonicalRemoved)) {
       // Persist explicit user deletion intent so a manually added & deleted
       // official repo will not be resurrected on the next cold start.
-      await _recordOfficialRepoSeeded(canonicalRemoved);
+      try {
+        await _recordOfficialRepoSeeded(
+          canonicalRemoved,
+          throwOnFailure: true,
+        );
+      } on Object catch (e) {
+        seedMarkerError = e;
+      }
     }
     if (canonicalRemoved == DefaultExtensionRepos.fullCatalogUrl) {
       _lastSeedBypassedMarker = false;
@@ -2105,6 +2124,12 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     unawaited(_persistRepoMetadata());
     _bumpCatalogRevision();
     _safeNotifyListeners();
+    if (seedMarkerError != null) {
+      if (seedMarkerError is PluginHubException) throw seedMarkerError;
+      throw PluginHubException(
+        '已退订，但保存官方扩展仓删除记录失败：${formatPluginError(seedMarkerError)}',
+      );
+    }
     if (cleanupError != null) {
       throw PluginHubException(
           '已退订，脚本缓存清理失败，请检查存储权限：${formatPluginError(cleanupError)}');

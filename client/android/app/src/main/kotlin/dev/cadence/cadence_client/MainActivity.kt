@@ -25,6 +25,20 @@ class MainActivity : FlutterActivity() {
         RegexOption.IGNORE_CASE,
     )
 
+    private fun isUnicodeWhitespace(code: Int): Boolean =
+        code == 0x0020 ||
+            code in 0x0009..0x000D ||
+            code == 0x0085 ||
+            code == 0x00A0 ||
+            code == 0x1680 ||
+            code in 0x2000..0x200A ||
+            code == 0x2028 ||
+            code == 0x2029 ||
+            code == 0x202F ||
+            code == 0x205F ||
+            code == 0x3000 ||
+            code == 0xFEFF
+
     private fun isUnsafeUrlChar(ch: Char): Boolean {
         val code = ch.code
         return code in 0x00..0x1F ||
@@ -32,8 +46,7 @@ class MainActivity : FlutterActivity() {
             code in 0x80..0x9F ||
             ch == '"' ||
             ch == '\\' ||
-            ch.isWhitespace() ||
-            Character.isSpaceChar(ch)
+            isUnicodeWhitespace(code)
     }
 
     private fun openUrl(url: String?): Boolean {

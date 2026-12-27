@@ -373,6 +373,39 @@ class DefaultExtensionRepos {
     return '${targetUri.host}$path$query';
   }
 
+  /// Safely reads the persisted set of canonical seeded official repository
+  /// URLs from [prefs]. Any corrupted non-list value (e.g. a stray String)
+  /// or non-string element is treated as empty so callers can overwrite it
+  /// cleanly with a valid `List<String>`.
+  static Set<String> readSeededUrls(SharedPreferences prefs) {
+    final result = <String>{};
+    final raw = prefs.get(seededUrlsStorageKey);
+    if (raw is! List) return result;
+    for (final item in raw) {
+      if (item is! String) continue;
+      final canonical = _canonicalUrl(item);
+      if (canonical.isNotEmpty) {
+        result.add(canonical);
+      }
+    }
+    return result;
+  }
+
+  /// Writes [seededUrls] into [seededUrlsStorageKey] as a sorted valid
+  /// `List<String>`, overwriting any corrupted non-list value, and returns
+  /// the underlying `SharedPreferences.setStringList` boolean outcome.
+  static Future<bool> writeSeededUrls(
+    SharedPreferences prefs,
+    Iterable<String> seededUrls,
+  ) {
+    final normalized = <String>{
+      for (final raw in seededUrls)
+        if (_canonicalUrl(raw).isNotEmpty) _canonicalUrl(raw),
+    }.toList(growable: false)
+      ..sort();
+    return prefs.setStringList(seededUrlsStorageKey, normalized);
+  }
+
   static String _canonicalUrl(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
@@ -486,7 +519,7 @@ class DefaultExtensionRepoSeeder {
     };
 
     final prefs = await prefsProvider();
-    final seeded = _readSeededUrls(prefs);
+    final seeded = DefaultExtensionRepos.readSeededUrls(prefs);
 
     final subscribed = <String>[];
     final skippedAlreadySeeded = <String>[];
@@ -523,29 +556,12 @@ class DefaultExtensionRepoSeeder {
     );
   }
 
-  Set<String> _readSeededUrls(SharedPreferences prefs) {
-    final result = <String>{};
-    final raw = prefs.get(DefaultExtensionRepos.seededUrlsStorageKey);
-    if (raw is! List) return result;
-    for (final item in raw) {
-      if (item is! String) continue;
-      final canonical = DefaultExtensionRepos._canonicalUrl(item);
-      if (canonical.isNotEmpty) {
-        result.add(canonical);
-      }
-    }
-    return result;
-  }
-
   Future<void> _persistSeededUrls(
     SharedPreferences prefs,
     Set<String> seeded,
   ) async {
     try {
-      await prefs.setStringList(
-        DefaultExtensionRepos.seededUrlsStorageKey,
-        seeded.toList(growable: false),
-      );
+      await DefaultExtensionRepos.writeSeededUrls(prefs, seeded);
     } on Object {
       // Non-fatal: subscribeRepository has already persisted the repo itself,
       // and the next launch will adopt it and retry persisting the marker.
