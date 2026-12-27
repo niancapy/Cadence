@@ -9,6 +9,9 @@ build/
 server/bin/
 server/data/
 .env
+client/android/key.properties
+*.jks
+*.keystore
 
 /ai-project-bootstrap-kit.zip
 /ai-project-bootstrap-kit/
