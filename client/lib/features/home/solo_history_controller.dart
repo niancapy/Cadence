@@ -87,6 +87,7 @@ class SoloHistoryController {
   });
 
   static _HistoryStoreState _stateFor(SharedPreferences prefs) {
+    SharedPrefsSyncCoord.registerReconciler(reconcileFromSyncedPrefs);
     var state = _stateByPrefs[prefs];
     if (state == null) {
       state = _HistoryStoreState();
@@ -95,49 +96,51 @@ class SoloHistoryController {
     return state;
   }
 
-  static Future<bool> _isBoundPrefsActive(SharedPreferences boundPrefs) async {
-    final activePrefs = await SharedPreferences.getInstance();
-    return identical(activePrefs, boundPrefs);
-  }
-
   static String _titleKey(SharedMediaDescriptor d) =>
       '${d.repoUrl}\u001f${d.pluginId}\u001f${d.mediaId}';
 
-  static bool _needsCleanCacheReload(SharedPreferences prefs) {
+  static bool needsBackendSync(SharedPreferences prefs) {
     final state = _stateByPrefs[prefs];
-    if (state == null ||
-        state.isDirty ||
-        state.inFlightWriteIds.isNotEmpty ||
-        !state.hasConfirmed) {
-      return false;
+    if (state != null &&
+        (state.hadNonNullOnBackend ||
+            state.hasConfirmed ||
+            state.isDirty ||
+            state.needsOverlapRewrite)) {
+      return true;
     }
-    return prefs.getString(_recentListKey) != state.lastConfirmedEncoded;
+    return prefs.getString(_recentListKey) != null;
   }
 
-  /// Queries the real platform backend via `prefs.reload()` when a clean
-  /// [prefs] instance's memory cache diverged from our last confirmed commit
-  /// (either due to a late-returning stale `prefs.reload()` OR an explicit
-  /// `prefs.clear()` / `prefs.remove()` / `persistEntries([])`).
-  Future<bool> _reloadCleanCache(SharedPreferences prefs) async {
+  static void reconcileFromSyncedPrefs(SharedPreferences prefs) {
     final state = _stateByPrefs[prefs];
-    if (state == null) return true;
-    if (!await _isBoundPrefsActive(prefs)) return false;
-    await prefs.reload();
-    final refreshed = prefs.getString(_recentListKey);
-    if (refreshed == null || refreshed.isEmpty) {
-      state.hasConfirmed = false;
-      state.lastConfirmedEncoded = null;
-      state.latestDesiredEntries = const [];
-      state.confirmedAdultTitleKeys.clear();
-    } else {
-      state.hasConfirmed = true;
-      state.lastConfirmedEncoded = refreshed;
-      if (refreshed == '[]') {
+    final raw = prefs.getString(_recentListKey);
+    if (raw == null || raw.isEmpty) {
+      if (state != null && state.hadNonNullOnBackend) {
+        // Key previously existed on real backend and is now absent: proves an
+        // explicit external `prefs.clear()` or `prefs.remove()`. Evict all
+        // confirmed, dirty, and adult state with 0 writes.
+        state.hasConfirmed = false;
+        state.lastConfirmedEncoded = null;
+        state.hadNonNullOnBackend = false;
+        state.isDirty = false;
+        state.needsOverlapRewrite = false;
         state.latestDesiredEntries = const [];
         state.confirmedAdultTitleKeys.clear();
       }
+      // If `!hadNonNullOnBackend && isDirty`, the backend was initially empty
+      // and the first write failed (R10 P1-1): preserve dirty state to retry.
+      return;
     }
-    return true;
+    final target = state ?? _stateFor(prefs);
+    target.hadNonNullOnBackend = true;
+    if (!target.isDirty && target.inFlightWriteIds.isEmpty) {
+      target.hasConfirmed = true;
+      target.lastConfirmedEncoded = raw;
+      if (raw == '[]') {
+        target.latestDesiredEntries = const [];
+        target.confirmedAdultTitleKeys.clear();
+      }
+    }
   }
 
   /// Reconciles the current [SharedPreferences] list snapshot with any
@@ -148,6 +151,16 @@ class SoloHistoryController {
     RecentActivityStore.ensureClockFloorHydrated(prefs);
     final raw = prefs.getString(_recentListKey);
     final diskEntries = _decodeStoredList(raw);
+    if (raw != null && raw.isNotEmpty) {
+      final target = _stateFor(prefs);
+      target.hadNonNullOnBackend = true;
+      if (!target.hasConfirmed &&
+          !target.isDirty &&
+          target.inFlightWriteIds.isEmpty) {
+        target.hasConfirmed = true;
+        target.lastConfirmedEncoded = raw;
+      }
+    }
     final state = _stateByPrefs[prefs];
     if (state == null) return diskEntries;
 
@@ -181,24 +194,45 @@ class SoloHistoryController {
   /// at index 0 while preserving its real persisted watch timestamp across
   /// reloads and cold restarts.
   Future<List<SoloHistoryEntry>> loadEntries() async {
+    final prefs = await SharedPreferences.getInstance();
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
     final ({SharedMediaDescriptor media, bool isAdult})? latestRecord;
     if (historyStore.runtimeType == LocalHistoryStore) {
-      latestRecord = await LocalHistoryStore.loadRecord();
+      if (needsBackendSync(prefs) ||
+          LocalHistoryStore.needsBackendSync(prefs) ||
+          RecentActivityStore.needsBackendSync(prefs) ||
+          coord.anyStoreCommitEpoch > 0) {
+        final outcome = await coord.syncWithBackend(prefs);
+        if (outcome == BackendSyncOutcome.detached) return const [];
+      }
+      latestRecord = LocalHistoryStore.decodeRecordSync(prefs);
     } else {
       final loaded = await historyStore.load();
       latestRecord = loaded == null ? null : (media: loaded, isAdult: false);
+      if (!await SharedPrefsSyncCoord.isBoundPrefsActive(prefs)) {
+        return const [];
+      }
+      if (needsBackendSync(prefs) ||
+          RecentActivityStore.needsBackendSync(prefs) ||
+          coord.anyStoreCommitEpoch > 0) {
+        final outcome = await coord.syncWithBackend(prefs);
+        if (outcome == BackendSyncOutcome.detached) return const [];
+      }
     }
-    final prefs = await SharedPreferences.getInstance();
-    if (_needsCleanCacheReload(prefs) && !await _reloadCleanCache(prefs)) {
-      return const [];
-    }
+
     final state = _stateFor(prefs);
-    final startEpoch = state.commitEpoch;
+    final startListEpoch = state.commitEpoch;
+    final startLastMediaEpoch = LocalHistoryStore.commitEpochFor(prefs);
     final stored = _reconcileBaseEntries(prefs);
 
     if (latestRecord == null) {
-      await activityStore.flushPendingPersist();
-      if (!await _isBoundPrefsActive(prefs)) return const [];
+      await activityStore.flushPendingPersist(
+        expectedPrefs: prefs,
+        skipInitialSync: true,
+      );
+      if (!await SharedPrefsSyncCoord.isBoundPrefsActive(prefs)) {
+        return const [];
+      }
       final reconciled = _reconcileBaseEntries(prefs);
       if (state.hasFailedPendingWrite || state.needsOverlapRewrite) {
         return _dispatchWrite(prefs, reconciled);
@@ -231,14 +265,17 @@ class SoloHistoryController {
       fallbackTimestampMs: existing != null && existing.updatedAtMs > 0
           ? existing.updatedAtMs
           : 0,
+      expectedPrefs: prefs,
+      skipInitialSync: true,
     );
 
-    if (!await _isBoundPrefsActive(prefs)) return const [];
+    if (!await SharedPrefsSyncCoord.isBoundPrefsActive(prefs)) return const [];
 
     // If newer writes committed on this same SharedPreferences instance while
     // we awaited `activityStore.syncSingle`, do NOT write our stale pre-await
     // snapshot over them; return/flush the current reconciled baseline instead.
-    if (state.commitEpoch != startEpoch) {
+    if (state.commitEpoch != startListEpoch ||
+        LocalHistoryStore.commitEpochFor(prefs) != startLastMediaEpoch) {
       final fresh = _reconcileBaseEntries(prefs);
       if (state.hasFailedPendingWrite || state.needsOverlapRewrite) {
         return _dispatchWrite(prefs, fresh);
@@ -364,8 +401,12 @@ class SoloHistoryController {
     final ActivityCallTicket currTicket = hasPrevious ? tickets[1] : tickets[0];
 
     final prefs = await SharedPreferences.getInstance();
-    if (_needsCleanCacheReload(prefs) && !await _reloadCleanCache(prefs)) {
-      return const [];
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    if (needsBackendSync(prefs) ||
+        RecentActivityStore.needsBackendSync(prefs) ||
+        coord.anyStoreCommitEpoch > 0) {
+      final outcome = await coord.syncWithBackend(prefs);
+      if (outcome == BackendSyncOutcome.detached) return const [];
     }
     final int? prevOrderTs = prevTicket != null
         ? RecentActivityStore.resolveCallTicketTs(prefs, prevTicket)
@@ -373,24 +414,29 @@ class SoloHistoryController {
     final int currOrderTs =
         RecentActivityStore.resolveCallTicketTs(prefs, currTicket);
 
-    if (hasPrevious && prevOrderTs != null) {
-      await activityStore.record(
-        RecentActivityStore.videoKey(previousMedia),
-        RecentActivityStore.videoSignature(previousMedia),
-        explicitTs: prevOrderTs,
-        expectedPrefs: prefs,
-      );
-    }
-    await activityStore.record(
-      RecentActivityStore.videoKey(media),
-      RecentActivityStore.videoSignature(media),
-      explicitTs: currOrderTs,
-      expectedPrefs: prefs,
-    );
+    await activityStore.recordExplicitBatchOnSyncedPrefs(prefs, [
+      if (hasPrevious && prevOrderTs != null)
+        (
+          key: RecentActivityStore.videoKey(previousMedia),
+          signature: RecentActivityStore.videoSignature(previousMedia),
+          ts: prevOrderTs,
+        ),
+      (
+        key: RecentActivityStore.videoKey(media),
+        signature: RecentActivityStore.videoSignature(media),
+        ts: currOrderTs,
+      ),
+    ]);
 
-    if (!await _isBoundPrefsActive(prefs)) return const [];
-    if (_needsCleanCacheReload(prefs) && !await _reloadCleanCache(prefs)) {
-      return const [];
+    if (!await SharedPrefsSyncCoord.isBoundPrefsActive(prefs)) return const [];
+    final postState = _stateByPrefs[prefs];
+    if (postState != null &&
+        !postState.isDirty &&
+        postState.inFlightWriteIds.isEmpty &&
+        postState.hasConfirmed &&
+        prefs.getString(_recentListKey) != postState.lastConfirmedEncoded) {
+      final outcome = await coord.syncWithBackend(prefs);
+      if (outcome == BackendSyncOutcome.detached) return const [];
     }
 
     // Zero-await synchronous critical section: read authoritative entries,
@@ -433,8 +479,10 @@ class SoloHistoryController {
 
   Future<void> persistEntries(List<SoloHistoryEntry> entries) async {
     final prefs = await SharedPreferences.getInstance();
-    if (_needsCleanCacheReload(prefs) && !await _reloadCleanCache(prefs)) {
-      return;
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    if (needsBackendSync(prefs) || coord.anyStoreCommitEpoch > 0) {
+      final outcome = await coord.syncWithBackend(prefs);
+      if (outcome == BackendSyncOutcome.detached) return;
     }
     RecentActivityStore.ensureClockFloorHydrated(prefs);
     await _dispatchWrite(prefs, entries.take(_maxEntries).toList());
@@ -515,54 +563,62 @@ class SoloHistoryController {
     state.needsOverlapRewrite = false;
     state.inFlightWriteIds.add(myWriteId);
 
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    coord.beginWrite();
     final payload = jsonEncode(normalized.map((e) => e.toJson()).toList());
+    var committed = false;
+    var ok = false;
     try {
-      final ok = await prefs.setString(_recentListKey, payload);
-      state.inFlightWriteIds.remove(myWriteId);
-      if (ok) {
-        if (myWriteId == state.latestWriteId) {
-          state.hasConfirmed = true;
-          state.lastConfirmedEncoded = payload;
-          if (state.needsOverlapRewrite) {
-            // An older write landed while this latest write was in flight:
-            // keep dirty and issue a convergence confirmation write.
-            await _convergeIfNeeded(prefs);
-          } else if (prefs.getString(_recentListKey) != payload) {
-            // An in-flight `prefs.reload()` rolled back this instance's memory
-            // cache while the write was pending: resync cache with the
-            // committed snapshot (bounded to avoid infinite loops).
-            if (cacheHealAttempts < _maxCacheHealAttempts) {
-              state.needsOverlapRewrite = true;
-              await _convergeIfNeeded(
-                prefs,
-                cacheHealAttempts: cacheHealAttempts + 1,
-              );
-            }
-          } else {
-            state.isDirty = false;
-          }
-        } else if (myWriteId < state.latestWriteId) {
-          if (state.inFlightWriteIds.contains(state.latestWriteId)) {
-            // Latest write is still in flight; require it to confirm when done.
-            state.needsOverlapRewrite = true;
-          } else if (!state.isDirty) {
-            // Latest write already succeeded before this stale write landed:
-            // immediately self-heal the backend to latestDesiredEntries.
-            state.needsOverlapRewrite = true;
-            await _convergeIfNeeded(prefs);
-          }
-          // Otherwise latest write failed and state.isDirty is already true:
-          // leave it dirty for the next refresh retry without clearing it.
-        }
-      } else {
-        debugPrint(
-          'Cadence: failed to persist $_recentListKey (returned false)',
-        );
-      }
+      ok = await prefs.setString(_recentListKey, payload);
+      committed = ok;
     } on Object catch (error) {
-      state.inFlightWriteIds.remove(myWriteId);
       debugPrint(
         'Cadence: failed to persist $_recentListKey (${error.runtimeType})',
+      );
+    } finally {
+      state.inFlightWriteIds.remove(myWriteId);
+      coord.endWrite(committed: committed);
+    }
+    if (ok) {
+      if (myWriteId == state.latestWriteId) {
+        state.hasConfirmed = true;
+        state.lastConfirmedEncoded = payload;
+        state.hadNonNullOnBackend = true;
+        if (state.needsOverlapRewrite) {
+          // An older write landed while this latest write was in flight:
+          // keep dirty and issue a convergence confirmation write.
+          await _convergeIfNeeded(prefs);
+        } else if (prefs.getString(_recentListKey) != payload) {
+          // An in-flight `prefs.reload()` rolled back this instance's memory
+          // cache while the write was pending: resync cache with the
+          // committed snapshot (bounded to avoid infinite loops).
+          if (cacheHealAttempts < _maxCacheHealAttempts) {
+            state.needsOverlapRewrite = true;
+            await _convergeIfNeeded(
+              prefs,
+              cacheHealAttempts: cacheHealAttempts + 1,
+            );
+          }
+        } else {
+          state.isDirty = false;
+        }
+      } else if (myWriteId < state.latestWriteId) {
+        state.hadNonNullOnBackend = true;
+        if (state.inFlightWriteIds.contains(state.latestWriteId)) {
+          // Latest write is still in flight; require it to confirm when done.
+          state.needsOverlapRewrite = true;
+        } else if (!state.isDirty) {
+          // Latest write already succeeded before this stale write landed:
+          // immediately self-heal the backend to latestDesiredEntries.
+          state.needsOverlapRewrite = true;
+          await _convergeIfNeeded(prefs);
+        }
+        // Otherwise latest write failed and state.isDirty is already true:
+        // leave it dirty for the next refresh retry without clearing it.
+      }
+    } else {
+      debugPrint(
+        'Cadence: failed to persist $_recentListKey (returned false)',
       );
     }
     return normalized;
@@ -572,7 +628,7 @@ class SoloHistoryController {
     SharedPreferences boundPrefs, {
     int cacheHealAttempts = 0,
   }) async {
-    if (!await _isBoundPrefsActive(boundPrefs)) return;
+    if (!await SharedPrefsSyncCoord.isBoundPrefsActive(boundPrefs)) return;
     final state = _stateByPrefs[boundPrefs];
     if (state == null) return;
     if (state.inFlightWriteIds.contains(state.latestWriteId)) {
@@ -595,6 +651,7 @@ class _HistoryStoreState {
   bool isDirty = false;
   bool needsOverlapRewrite = false;
   bool hasConfirmed = false;
+  bool hadNonNullOnBackend = false;
   String? lastConfirmedEncoded;
   final Set<int> inFlightWriteIds = <int>{};
   List<SoloHistoryEntry> latestDesiredEntries = const [];

@@ -5,6 +5,117 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../protocol/ws_models.dart';
 
+/// Outcome of a linearizable `prefs.reload()` check against the platform backend.
+enum BackendSyncOutcome {
+  /// `prefs` is still the active singleton, no store write was in flight or
+  /// committed across the `prefs.reload()` round-trip, and `_preferenceCache`
+  /// is linearized with the real platform backend across all three keys.
+  synced,
+
+  /// `prefs` is still the active singleton, but a store write is currently in
+  /// flight (`activeInFlightWrites > 0`) or kept mutating across max attempts.
+  /// Callers MUST NOT treat `_preferenceCache` as a clean backend snapshot
+  /// (do not overwrite `lastConfirmedEncoded` or declare an external clear).
+  deferredToInFlight,
+
+  /// `SharedPreferences.getInstance()` was replaced (e.g. `resetStatic()`).
+  /// Callers MUST abort immediately with 0 writes to the new platform backend.
+  detached,
+}
+
+/// Lightweight per-`SharedPreferences` coordinator shared across
+/// [LocalHistoryStore], `SoloHistoryController`, and `RecentActivityStore`.
+///
+/// Guarantees:
+/// 1. Any write across all three keys brackets its `setString` with
+///    [beginWrite] / [endWrite], tracking [activeInFlightWrites] and advancing
+///    [anyStoreCommitEpoch].
+/// 2. [syncWithBackend] refuses to issue `prefs.reload()` while any write is in
+///    flight, verifies singleton identity BEFORE and AFTER every
+///    `await prefs.reload()`, and retries if [anyStoreCommitEpoch] changed
+///    during the suspended `reload()` so a stale snapshot can never roll back
+///    `_preferenceCache` or overwrite newer commits across any of the three
+///    keys.
+/// 3. Once linearized, invokes all registered store reconcilers in unison so
+///    external `prefs.clear()` / `prefs.remove()` and newer commits are
+///    observed atomically across all three stores.
+class SharedPrefsSyncCoord {
+  static const int maxReloadAttempts = 6;
+  static final Expando<SharedPrefsSyncCoord> _byPrefs =
+      Expando<SharedPrefsSyncCoord>('cadence_shared_prefs_sync_coord');
+  static final List<void Function(SharedPreferences)> _reconcilers =
+      <void Function(SharedPreferences)>[];
+
+  SharedPrefsSyncCoord._();
+
+  int anyStoreCommitEpoch = 0;
+  int activeInFlightWrites = 0;
+
+  static SharedPrefsSyncCoord forPrefs(SharedPreferences prefs) {
+    var coord = _byPrefs[prefs];
+    if (coord == null) {
+      coord = SharedPrefsSyncCoord._();
+      _byPrefs[prefs] = coord;
+    }
+    return coord;
+  }
+
+  static void registerReconciler(void Function(SharedPreferences) reconciler) {
+    if (!_reconcilers.contains(reconciler)) {
+      _reconcilers.add(reconciler);
+    }
+  }
+
+  static Future<bool> isBoundPrefsActive(SharedPreferences boundPrefs) async {
+    final activePrefs = await SharedPreferences.getInstance();
+    return identical(activePrefs, boundPrefs);
+  }
+
+  void beginWrite() {
+    activeInFlightWrites++;
+    anyStoreCommitEpoch++;
+  }
+
+  void endWrite({required bool committed}) {
+    if (committed) {
+      anyStoreCommitEpoch++;
+    }
+    if (activeInFlightWrites > 0) {
+      activeInFlightWrites--;
+    }
+  }
+
+  Future<BackendSyncOutcome> syncWithBackend(SharedPreferences prefs) async {
+    if (activeInFlightWrites > 0) {
+      return await isBoundPrefsActive(prefs)
+          ? BackendSyncOutcome.deferredToInFlight
+          : BackendSyncOutcome.detached;
+    }
+    for (var attempt = 0; attempt < maxReloadAttempts; attempt++) {
+      if (activeInFlightWrites > 0) {
+        return BackendSyncOutcome.deferredToInFlight;
+      }
+      final epochBefore = anyStoreCommitEpoch;
+      await prefs.reload();
+      if (!await isBoundPrefsActive(prefs)) {
+        return BackendSyncOutcome.detached;
+      }
+      if (activeInFlightWrites > 0) {
+        return BackendSyncOutcome.deferredToInFlight;
+      }
+      if (anyStoreCommitEpoch == epochBefore) {
+        for (final reconcile in _reconcilers) {
+          reconcile(prefs);
+        }
+        return BackendSyncOutcome.synced;
+      }
+    }
+    return await isBoundPrefsActive(prefs)
+        ? BackendSyncOutcome.deferredToInFlight
+        : BackendSyncOutcome.detached;
+  }
+}
+
 class LocalHistoryStore {
   const LocalHistoryStore();
 
@@ -15,6 +126,7 @@ class LocalHistoryStore {
       Expando<_LastMediaState>('cadence_solo_last_media_state');
 
   static _LastMediaState _stateFor(SharedPreferences prefs) {
+    SharedPrefsSyncCoord.registerReconciler(reconcileFromSyncedPrefs);
     var state = _stateByPrefs[prefs];
     if (state == null) {
       state = _LastMediaState();
@@ -23,45 +135,49 @@ class LocalHistoryStore {
     return state;
   }
 
+  static int commitEpochFor(SharedPreferences prefs) =>
+      _stateByPrefs[prefs]?.commitEpoch ?? 0;
+
+  static bool needsBackendSync(SharedPreferences prefs) {
+    final state = _stateByPrefs[prefs];
+    if (state != null && (state.hadNonNullOnBackend || state.hasConfirmed)) {
+      return true;
+    }
+    return prefs.getString(_key) != null;
+  }
+
+  static void reconcileFromSyncedPrefs(SharedPreferences prefs) {
+    final state = _stateByPrefs[prefs];
+    final raw = prefs.getString(_key);
+    if (raw == null || raw.isEmpty) {
+      if (state != null) {
+        state.hasConfirmed = false;
+        state.lastConfirmedEncoded = null;
+        state.hadNonNullOnBackend = false;
+      }
+    } else {
+      final target = state ?? _stateFor(prefs);
+      target.hasConfirmed = true;
+      target.lastConfirmedEncoded = raw;
+      target.hadNonNullOnBackend = true;
+    }
+  }
+
   Future<SharedMediaDescriptor?> load() async => (await loadRecord())?.media;
 
-  /// Atomically reads both the latest media descriptor and its co-located
-  /// `is_adult` rating from the single `cadence_solo_last_media` JSON record.
-  ///
-  /// When a late-returning `prefs.reload()` snapshot or external clear causes
-  /// the in-memory cache to diverge from this instance's last confirmed write,
-  /// verifies against the real platform backend via `prefs.reload()` (after
-  /// singleton identity check) before decoding so stale cached values can
-  /// never overwrite newer confirmed progress while explicit clears stay empty.
-  ///
-  /// Backward compatibility:
-  /// - New records always embed `"is_adult": true | false` inside the JSON
-  ///   payload, so a stale legacy `cadence_solo_last_media_adult` key can
-  ///   never contaminate a newer non-adult record.
-  /// - Legacy records lacking `"is_adult"` fall back to the legacy boolean
-  ///   key if present.
-  static Future<({SharedMediaDescriptor media, bool isAdult})?>
-      loadRecord() async {
-    final prefs = await SharedPreferences.getInstance();
-    final state = _stateByPrefs[prefs];
-    var raw = prefs.getString(_key);
-    if (state != null &&
-        state.hasConfirmed &&
-        raw != state.lastConfirmedEncoded) {
-      final active = await SharedPreferences.getInstance();
-      if (identical(active, prefs)) {
-        await prefs.reload();
-        raw = prefs.getString(_key);
-        if (raw == null || raw.isEmpty) {
-          state.hasConfirmed = false;
-          state.lastConfirmedEncoded = null;
-        } else {
-          state.hasConfirmed = true;
-          state.lastConfirmedEncoded = raw;
-        }
-      }
-    }
+  /// Synchronously decodes the single-key record from an already-synced
+  /// [prefs] instance and marks `hadNonNullOnBackend` when present.
+  static ({SharedMediaDescriptor media, bool isAdult})? decodeRecordSync(
+    SharedPreferences prefs,
+  ) {
+    final raw = prefs.getString(_key);
     if (raw == null || raw.isEmpty) return null;
+    final state = _stateFor(prefs);
+    state.hadNonNullOnBackend = true;
+    if (!state.hasConfirmed) {
+      state.hasConfirmed = true;
+      state.lastConfirmedEncoded = raw;
+    }
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) {
@@ -82,43 +198,84 @@ class LocalHistoryStore {
     return null;
   }
 
+  /// Atomically reads both the latest media descriptor and its co-located
+  /// `is_adult` rating from the single `cadence_solo_last_media` JSON record.
+  ///
+  /// Uses [SharedPrefsSyncCoord.syncWithBackend] whenever this instance has
+  /// prior state or cross-store commits so late-returning `prefs.reload()`
+  /// snapshots cannot overwrite newer confirmed progress while explicit
+  /// `prefs.clear()` / `prefs.remove()` stay empty and platform swaps abort.
+  ///
+  /// Backward compatibility:
+  /// - New records always embed `"is_adult": true | false` inside the JSON
+  ///   payload, so a stale legacy `cadence_solo_last_media_adult` key can
+  ///   never contaminate a newer non-adult record.
+  /// - Legacy records lacking `"is_adult"` fall back to the legacy boolean
+  ///   key if present.
+  static Future<({SharedMediaDescriptor media, bool isAdult})?>
+      loadRecord() async {
+    final prefs = await SharedPreferences.getInstance();
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    if (needsBackendSync(prefs) || coord.anyStoreCommitEpoch > 0) {
+      final outcome = await coord.syncWithBackend(prefs);
+      if (outcome == BackendSyncOutcome.detached) return null;
+    }
+    return decodeRecordSync(prefs);
+  }
+
   /// Atomically writes [media] and its co-located `is_adult` boolean in ONE
   /// single `SharedPreferences.setString` operation on `cadence_solo_last_media`.
   ///
   /// Never writes or removes a second preference key, eliminating split-write
-  /// failures and cross-title contamination by construction.
+  /// failures and cross-title contamination by construction. Aborts with 0
+  /// writes if the [SharedPreferences] singleton is replaced while syncing.
   static Future<void> saveWithAdult(
     SharedMediaDescriptor media, {
     required bool isAdult,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final existing = await loadRecord();
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    if (needsBackendSync(prefs) ||
+        coord.anyStoreCommitEpoch > 0 ||
+        prefs.getString(_recentListKey) != null) {
+      final outcome = await coord.syncWithBackend(prefs);
+      if (outcome == BackendSyncOutcome.detached) return;
+    }
+    // Zero-await synchronous decode & monotonic adult check before writing.
+    final existing = decodeRecordSync(prefs);
     final sameTitleAdult = existing != null &&
         existing.media.sameTitle(media) &&
         existing.isAdult;
     final resolvedAdult = isAdult ||
         sameTitleAdult ||
-        await isMarkedAdultInRecentHistory(media);
+        _isMarkedAdultInRecentHistorySync(prefs, media);
     final payload = <String, dynamic>{
       ...media.toJson(),
       'is_adult': resolvedAdult,
     };
     final encoded = jsonEncode(payload);
-    if (!await prefs.setString(_key, encoded)) {
-      throw StateError('Failed to save local progress');
-    }
+
     final state = _stateFor(prefs);
-    state.hasConfirmed = true;
-    state.lastConfirmedEncoded = encoded;
+    coord.beginWrite();
+    var committed = false;
+    try {
+      if (!await prefs.setString(_key, encoded)) {
+        throw StateError('Failed to save local progress');
+      }
+      committed = true;
+      state.commitEpoch++;
+      state.hasConfirmed = true;
+      state.lastConfirmedEncoded = encoded;
+      state.hadNonNullOnBackend = true;
+    } finally {
+      coord.endWrite(committed: committed);
+    }
   }
 
-  /// Returns true when any persisted entry in `cadence_solo_recent_history_v1`
-  /// for the same logical title (`repoUrl`, `pluginId`, `mediaId`) is marked
-  /// `is_adult: true`.
-  static Future<bool> isMarkedAdultInRecentHistory(
+  static bool _isMarkedAdultInRecentHistorySync(
+    SharedPreferences prefs,
     SharedMediaDescriptor media,
-  ) async {
-    final prefs = await SharedPreferences.getInstance();
+  ) {
     final raw = prefs.getString(_recentListKey);
     if (raw == null || raw.isEmpty) return false;
     try {
@@ -143,11 +300,23 @@ class LocalHistoryStore {
     return false;
   }
 
+  /// Returns true when any persisted entry in `cadence_solo_recent_history_v1`
+  /// for the same logical title (`repoUrl`, `pluginId`, `mediaId`) is marked
+  /// `is_adult: true`.
+  static Future<bool> isMarkedAdultInRecentHistory(
+    SharedMediaDescriptor media,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    return _isMarkedAdultInRecentHistorySync(prefs, media);
+  }
+
   Future<void> save(SharedMediaDescriptor media) =>
       saveWithAdult(media, isAdult: false);
 }
 
 class _LastMediaState {
+  int commitEpoch = 0;
   bool hasConfirmed = false;
+  bool hadNonNullOnBackend = false;
   String? lastConfirmedEncoded;
 }
