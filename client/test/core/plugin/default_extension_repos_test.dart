@@ -235,7 +235,7 @@ void main() {
       );
       expect(
         DefaultExtensionRepos.urls,
-        [_fullUrl, _videoUrl],
+        [_fullUrl],
       );
       expect(
         DefaultExtensionRepos.seededUrlsStorageKey,
@@ -243,8 +243,55 @@ void main() {
       );
     });
 
+    test('transportCandidatesFor rewrites only official raw repo paths cleanly',
+        () {
+      final fullCandidates = DefaultExtensionRepos.transportCandidatesFor(
+        Uri.parse(_fullUrl),
+      );
+      expect(fullCandidates, [
+        Uri.parse(_fullUrl),
+        Uri.parse(
+          'https://cdn.jsdelivr.net/gh/niancapy/cadence-extensions@main/index.v2.json',
+        ),
+      ]);
+
+      final scriptUri = Uri.parse(
+        'https://raw.githubusercontent.com/niancapy/cadence-extensions/main/plugins/kei.zh.demo.js',
+      );
+      expect(DefaultExtensionRepos.transportCandidatesFor(scriptUri), [
+        scriptUri,
+        Uri.parse(
+          'https://cdn.jsdelivr.net/gh/niancapy/cadence-extensions@main/plugins/kei.zh.demo.js',
+        ),
+      ]);
+
+      // Reject non-official repos, non-HTTPS, custom ports, userinfo, query,
+      // fragment, and any path traversal encodings.
+      for (final raw in const [
+        'https://thirdparty.example/index.v2.json',
+        'https://raw.githubusercontent.com/someone/other-repo/main/index.v2.json',
+        'https://raw.githubusercontent.com/niancapy/cadence-extensions/dev/index.v2.json',
+        'http://raw.githubusercontent.com/niancapy/cadence-extensions/main/index.v2.json',
+        'https://raw.githubusercontent.com:8443/niancapy/cadence-extensions/main/index.v2.json',
+        'https://user:pass@raw.githubusercontent.com/niancapy/cadence-extensions/main/index.v2.json',
+        'https://raw.githubusercontent.com/niancapy/cadence-extensions/main/index.v2.json?token=1',
+        'https://raw.githubusercontent.com/niancapy/cadence-extensions/main/index.v2.json#frag',
+        'https://raw.githubusercontent.com/niancapy/cadence-extensions/main/../other/index.v2.json',
+        'https://raw.githubusercontent.com/niancapy/cadence-extensions/main/%2e%2e/other/index.v2.json',
+        'https://raw.githubusercontent.com/niancapy/cadence-extensions/main/plugins%2f..%2fsecret.js',
+        'https://raw.githubusercontent.com/niancapy/cadence-extensions/main/',
+      ]) {
+        final uri = Uri.parse(raw);
+        expect(
+          DefaultExtensionRepos.transportCandidatesFor(uri),
+          [uri],
+          reason: 'Must not rewrite: $raw',
+        );
+      }
+    });
+
     test(
-        'disambiguates official pair with identical repo.name and is idempotent',
+        'always uses canonical Chinese official names and short chip labels without Keiyoushi mislabeling',
         () {
       const fullMeta = RepoMetadata(
         repoUrl: _fullUrl,
@@ -258,31 +305,49 @@ void main() {
       );
       const all = [fullMeta, videoMeta];
 
-      final fullName = DefaultExtensionRepos.resolveDisplayName(fullMeta, all);
-      final videoName =
+      // Paired coexistence
+      final fullPaired = DefaultExtensionRepos.resolveDisplayName(fullMeta, all);
+      final videoPaired =
           DefaultExtensionRepos.resolveDisplayName(videoMeta, all);
+      expect(fullPaired, 'Cadence 官方扩展仓（全量）');
+      expect(videoPaired, 'Cadence 官方影视仓（纯视频）');
+      expect(fullPaired, isNot(videoPaired));
+      expect(videoPaired, isNot(contains('Keiyoushi')));
 
-      expect(fullName, '$_sharedRepoName（全量）');
-      expect(videoName, '$_sharedRepoName（纯视频）');
-      expect(fullName, isNot(videoName));
+      // Single repo mode: video-only must NEVER be mislabeled Keiyoushi
+      expect(
+        DefaultExtensionRepos.resolveDisplayName(fullMeta, [fullMeta]),
+        'Cadence 官方扩展仓',
+      );
+      expect(
+        DefaultExtensionRepos.resolveDisplayName(videoMeta, [videoMeta]),
+        'Cadence 官方影视仓（纯视频）',
+      );
+
+      // Short chip labels
+      expect(DefaultExtensionRepos.shortChipLabel(fullMeta, all), '官方扩展仓');
+      expect(DefaultExtensionRepos.shortChipLabel(videoMeta, all), '官方影视仓');
+      expect(
+        DefaultExtensionRepos.shortChipLabel(videoMeta, [videoMeta]),
+        '官方影视仓',
+      );
 
       // Idempotency: resolving already-disambiguated metadata produces identical names.
       final resolvedAll = [
-        fullMeta.copyWith(name: fullName),
-        videoMeta.copyWith(name: videoName),
+        fullMeta.copyWith(name: fullPaired),
+        videoMeta.copyWith(name: videoPaired),
       ];
       expect(
         DefaultExtensionRepos.resolveDisplayName(resolvedAll[0], resolvedAll),
-        fullName,
+        fullPaired,
       );
       expect(
         DefaultExtensionRepos.resolveDisplayName(resolvedAll[1], resolvedAll),
-        videoName,
+        videoPaired,
       );
     });
 
-    test('uses clear Chinese fallback names when official repo.name is empty',
-        () {
+    test('uses clear Chinese names when official repo.name is empty', () {
       const fullMeta = RepoMetadata(repoUrl: _fullUrl, schemaVersion: 2);
       const videoMeta = RepoMetadata(repoUrl: _videoUrl, schemaVersion: 2);
       const all = [fullMeta, videoMeta];
@@ -297,7 +362,7 @@ void main() {
       );
       expect(
         DefaultExtensionRepos.resolveDisplayName(fullMeta, [fullMeta]),
-        'Cadence 官方扩展仓（全量）',
+        'Cadence 官方扩展仓',
       );
       expect(
         DefaultExtensionRepos.resolveDisplayName(videoMeta, [videoMeta]),
@@ -412,6 +477,7 @@ void main() {
         existingRepoUrls: const [],
         isStorageCorrupted: false,
         isCancelled: () => disposed,
+        defaultUrls: const [_fullUrl, _videoUrl],
         subscribeRepository: (url) async {
           requests.add(url);
           disposed = true;
@@ -425,7 +491,7 @@ void main() {
     });
 
     test(
-        'first launch seeds both official HTTPS repos with exactly 2 index GETs, 0 script downloads, and NSFW hidden by default',
+        'first launch seeds official full-catalog HTTPS repo with exactly 1 index GET, 0 script downloads, and NSFW hidden by default',
         () async {
       final requestedUrls = <String>[];
       final dio = _createMockOfficialDio(requestedUrls: requestedUrls);
@@ -453,23 +519,19 @@ void main() {
 
       expect(report.skippedBecauseCorrupted, isFalse);
       expect(report.hasFailures, isFalse);
-      expect(report.subscribedUrls, [_fullUrl, _videoUrl]);
+      expect(report.subscribedUrls, [_fullUrl]);
       expect(report.skippedAlreadySeededUrls, isEmpty);
       expect(report.adoptedExistingUrls, isEmpty);
 
-      // Strictly 2 index GETs, 0 script downloads, 0 QuickJS executions.
-      expect(requestedUrls, [_fullUrl, _videoUrl]);
-      expect(hub.repositories.map((r) => r.repoUrl).toSet(), {
-        _fullUrl,
-        _videoUrl,
-      });
+      // Strictly 1 index GET, 0 script downloads, 0 QuickJS executions.
+      expect(requestedUrls, [_fullUrl]);
+      expect(hub.repositories.map((r) => r.repoUrl), [_fullUrl]);
 
       // NSFW is strictly hidden by default and excluded from visible counts:
       // full repo: 2 safe comics + 33 safe videos = 35 visible (2 NSFW hidden)
-      // video repo: 33 safe videos = 33 visible (1 NSFW hidden)
       expect(hub.showNsfw, isFalse);
       expect(hub.metadataForRepo(_fullUrl).pluginCount, 35);
-      expect(hub.metadataForRepo(_videoUrl).pluginCount, 33);
+      expect(hub.metadataForRepo(_fullUrl).displayName, 'Cadence 官方扩展仓');
       expect(
         hub.catalogPlugins.where(hub.isVisible).any((p) => p.nsfw),
         isFalse,
@@ -478,21 +540,19 @@ void main() {
       // Enabling NSFW exposes hidden entries; disabling hides them again immediately.
       hub.showNsfw = true;
       expect(hub.metadataForRepo(_fullUrl).pluginCount, 37);
-      expect(hub.metadataForRepo(_videoUrl).pluginCount, 34);
       hub.showNsfw = false;
       expect(hub.metadataForRepo(_fullUrl).pluginCount, 35);
-      expect(hub.metadataForRepo(_videoUrl).pluginCount, 33);
 
-      // Seeded markers persisted per URL.
+      // Seeded marker persisted for fullCatalogUrl.
       final prefs = await SharedPreferences.getInstance();
       expect(
         prefs.getStringList(DefaultExtensionRepos.seededUrlsStorageKey),
-        unorderedEquals([_fullUrl, _videoUrl]),
+        [_fullUrl],
       );
     });
 
     test(
-        'respects manual deletion across cold restarts (deleting one or both official repos never bounces back)',
+        'respects manual deletion across cold restarts (deleting official repo never bounces back)',
         () async {
       final requestedUrls = <String>[];
       final storage = MemoryStorage();
@@ -513,13 +573,13 @@ void main() {
         isStorageCorrupted: hub1.hasCorruptedReposStorage,
         subscribeRepository: hub1.subscribeRepository,
       );
-      expect(hub1.repositories, hasLength(2));
-
-      // User deletes the video-only repo.
-      await hub1.removeRepository(_videoUrl);
       expect(hub1.repositories.map((r) => r.repoUrl), [_fullUrl]);
 
-      // Simulate cold restart #1 (fresh service + fresh hub, persisted storage & prefs).
+      // User deletes the official full catalog repo.
+      await hub1.removeRepository(_fullUrl);
+      expect(hub1.repositories, isEmpty);
+
+      // Simulate cold restart -> repo never bounces back, 0 network requests.
       requestedUrls.clear();
       final dio2 = _createMockOfficialDio(requestedUrls: requestedUrls);
       final repoService2 = PluginRepositoryService(dio: dio2, storage: storage);
@@ -531,7 +591,7 @@ void main() {
       });
 
       await hub2.loadSavedRepositories();
-      final restart1 = await seeder.seedIfNeeded(
+      final restart = await seeder.seedIfNeeded(
         prefsProvider: SharedPreferences.getInstance,
         existingRepoUrls: hub2.repositories.map((r) => r.repoUrl),
         isStorageCorrupted: hub2.hasCorruptedReposStorage,
@@ -539,40 +599,13 @@ void main() {
       );
 
       expect(requestedUrls, isEmpty);
-      expect(restart1.subscribedUrls, isEmpty);
-      expect(restart1.skippedAlreadySeededUrls, [_fullUrl, _videoUrl]);
-      expect(hub2.repositories.map((r) => r.repoUrl), [_fullUrl]);
-
-      // User deletes the remaining full catalog repo too (all built-in repos deleted).
-      await hub2.removeRepository(_fullUrl);
+      expect(restart.subscribedUrls, isEmpty);
+      expect(restart.skippedAlreadySeededUrls, [_fullUrl]);
       expect(hub2.repositories, isEmpty);
-
-      // Simulate cold restart #2 -> neither repo returns, 0 network requests.
-      final dio3 = _createMockOfficialDio(requestedUrls: requestedUrls);
-      final repoService3 = PluginRepositoryService(dio: dio3, storage: storage);
-      final hub3 = _createWiredHub(repoService: repoService3);
-      addTearDown(() {
-        hub3.dispose();
-        repoService3.dispose();
-        dio3.close(force: true);
-      });
-
-      await hub3.loadSavedRepositories();
-      final restart2 = await seeder.seedIfNeeded(
-        prefsProvider: SharedPreferences.getInstance,
-        existingRepoUrls: hub3.repositories.map((r) => r.repoUrl),
-        isStorageCorrupted: hub3.hasCorruptedReposStorage,
-        subscribeRepository: hub3.subscribeRepository,
-      );
-
-      expect(requestedUrls, isEmpty);
-      expect(restart2.subscribedUrls, isEmpty);
-      expect(restart2.skippedAlreadySeededUrls, [_fullUrl, _videoUrl]);
-      expect(hub3.repositories, isEmpty);
     });
 
     test(
-        'existing user upgrade backfills missing video repo losslessly without disturbing installed, disabled, or pinned plugins',
+        'legacy video-only user automatically backfills missing fullCatalogUrl losslessly without disturbing existing plugins',
         () async {
       final requestedUrls = <String>[];
       final storage = MemoryStorage();
@@ -589,15 +622,18 @@ void main() {
         dio.close(force: true);
       });
 
-      // Pre-upgrade state: user manually subscribed fullCatalogUrl before v0.3.1,
-      // installed & pinned vod.src.00, installed & disabled vod.src.01,
-      // and has no seededUrlsStorageKey marker yet.
+      // Pre-upgrade state: legacy v0.4.0 user only has videoOnlyUrl subscribed
+      // (e.g. fullCatalogUrl timed out on China 5G) with installed/pinned/disabled
+      // plugins, and seededUrlsStorageKey only contains videoOnlyUrl.
+      SharedPreferences.setMockInitialValues({
+        DefaultExtensionRepos.seededUrlsStorageKey: [_videoUrl],
+      });
       await hub.loadSavedRepositories();
-      await hub.subscribeRepository(_fullUrl);
+      await hub.subscribeRepository(_videoUrl);
       final v00 = hub.catalogPlugins
-          .firstWhere((p) => p.repoUrl == _fullUrl && p.id == 'vod.src.00');
+          .firstWhere((p) => p.repoUrl == _videoUrl && p.id == 'vod.src.00');
       final v01 = hub.catalogPlugins
-          .firstWhere((p) => p.repoUrl == _fullUrl && p.id == 'vod.src.01');
+          .firstWhere((p) => p.repoUrl == _videoUrl && p.id == 'vod.src.01');
       await hub.installPlugin(v00);
       await hub.togglePluginPin(v00);
       await hub.installPlugin(v01);
@@ -605,57 +641,50 @@ void main() {
       expect(hub.isPluginPinned(v00), isTrue);
       expect(hub.isPluginEnabled(v01), isFalse);
 
-      // Upgrade launch: seedIfNeeded adopts fullUrl without re-fetching it and backfills videoUrl.
+      // Upgrade launch: runDefaultRepoSeeding automatically backfills fullCatalogUrl.
       requestedUrls.clear();
-      const seeder = DefaultExtensionRepoSeeder();
-      final report = await seeder.seedIfNeeded(
-        prefsProvider: SharedPreferences.getInstance,
-        existingRepoUrls: hub.repositories.map((r) => r.repoUrl),
-        isStorageCorrupted: hub.hasCorruptedReposStorage,
-        subscribeRepository: hub.subscribeRepository,
-      );
+      final report = await hub.runDefaultRepoSeeding();
 
-      expect(report.adoptedExistingUrls, [_fullUrl]);
-      expect(report.subscribedUrls, [_videoUrl]);
+      expect(report.subscribedUrls, [_fullUrl]);
       expect(report.hasFailures, isFalse);
-      // Only 1 index GET for the missing video-only repo!
-      expect(requestedUrls, [_videoUrl]);
+      expect(hub.defaultRepoSeedState, DefaultRepoSeedState.ready);
+      expect(requestedUrls, [_fullUrl]);
 
-      // All pre-existing user state is 100% preserved.
+      // All pre-existing user state is 100% preserved while comic sources return.
       expect(hub.repositories.map((r) => r.repoUrl).toSet(), {
         _fullUrl,
         _videoUrl,
       });
+      expect(
+        hub.catalogPlugins
+            .where((p) => p.repoUrl == _fullUrl && p.type == 'comic' && !p.nsfw),
+        hasLength(2),
+      );
       expect(hub.isPluginInstalled(v00), isTrue);
       expect(hub.isPluginPinned(v00), isTrue);
       expect(hub.isPluginInstalled(v01), isTrue);
       expect(hub.isPluginEnabled(v01), isFalse);
 
-      // Removing the adopted fullUrl later will NOT bounce back on next launch.
+      // Removing fullCatalogUrl afterwards will NOT bounce back on next launch.
       await hub.removeRepository(_fullUrl);
       requestedUrls.clear();
-      final afterDelete = await seeder.seedIfNeeded(
-        prefsProvider: SharedPreferences.getInstance,
-        existingRepoUrls: hub.repositories.map((r) => r.repoUrl),
-        isStorageCorrupted: hub.hasCorruptedReposStorage,
-        subscribeRepository: hub.subscribeRepository,
-      );
+      final afterDelete = await hub.runDefaultRepoSeeding();
       expect(requestedUrls, isEmpty);
       expect(afterDelete.subscribedUrls, isEmpty);
       expect(hub.repositories.map((r) => r.repoUrl), [_videoUrl]);
     });
 
     test(
-        'self-heals after offline or partial-failure first launch and never marks failed URLs seeded',
+        'self-heals after offline first launch and never marks failed URLs seeded',
         () async {
       final requestedUrls = <String>[];
       final storage = MemoryStorage();
       const seeder = DefaultExtensionRepoSeeder();
 
-      // Launch 1: completely offline -> both fail, neither marked seeded.
+      // Launch 1: completely offline -> primary fails and mirror fails, nothing marked seeded.
       final offlineDio = _createMockOfficialDio(
         requestedUrls: requestedUrls,
-        failingUrls: {_fullUrl, _videoUrl},
+        failingUrls: {_fullUrl},
       );
       final service1 = PluginRepositoryService(dio: offlineDio, storage: storage);
       final hub1 = _createWiredHub(repoService: service1);
@@ -673,7 +702,7 @@ void main() {
       );
       expect(r1.hasFailures, isTrue);
       expect(r1.subscribedUrls, isEmpty);
-      expect(r1.failedUrls.keys.toSet(), {_fullUrl, _videoUrl});
+      expect(r1.failedUrls.keys.toSet(), {_fullUrl});
       final prefsAfterOffline = await SharedPreferences.getInstance();
       expect(
         prefsAfterOffline
@@ -681,18 +710,15 @@ void main() {
         isNull,
       );
 
-      // Launch 2: partial network (full succeeds, video-only still offline).
+      // Launch 2: online -> auto-backfills fullCatalogUrl.
       requestedUrls.clear();
-      final partialDio = _createMockOfficialDio(
-        requestedUrls: requestedUrls,
-        failingUrls: {_videoUrl},
-      );
-      final service2 = PluginRepositoryService(dio: partialDio, storage: storage);
+      final onlineDio = _createMockOfficialDio(requestedUrls: requestedUrls);
+      final service2 = PluginRepositoryService(dio: onlineDio, storage: storage);
       final hub2 = _createWiredHub(repoService: service2);
       addTearDown(() {
         hub2.dispose();
         service2.dispose();
-        partialDio.close(force: true);
+        onlineDio.close(force: true);
       });
       await hub2.loadSavedRepositories();
       final r2 = await seeder.seedIfNeeded(
@@ -701,39 +727,10 @@ void main() {
         isStorageCorrupted: hub2.hasCorruptedReposStorage,
         subscribeRepository: hub2.subscribeRepository,
       );
+      expect(r2.hasFailures, isFalse);
       expect(r2.subscribedUrls, [_fullUrl]);
-      expect(r2.failedUrls.keys, [_videoUrl]);
-      expect(
-        prefsAfterOffline
-            .getStringList(DefaultExtensionRepos.seededUrlsStorageKey),
-        [_fullUrl],
-      );
-
-      // Launch 3: online -> skips already seeded fullUrl and auto-backfills videoUrl.
-      requestedUrls.clear();
-      final onlineDio = _createMockOfficialDio(requestedUrls: requestedUrls);
-      final service3 = PluginRepositoryService(dio: onlineDio, storage: storage);
-      final hub3 = _createWiredHub(repoService: service3);
-      addTearDown(() {
-        hub3.dispose();
-        service3.dispose();
-        onlineDio.close(force: true);
-      });
-      await hub3.loadSavedRepositories();
-      final r3 = await seeder.seedIfNeeded(
-        prefsProvider: SharedPreferences.getInstance,
-        existingRepoUrls: hub3.repositories.map((r) => r.repoUrl),
-        isStorageCorrupted: hub3.hasCorruptedReposStorage,
-        subscribeRepository: hub3.subscribeRepository,
-      );
-      expect(r3.hasFailures, isFalse);
-      expect(r3.skippedAlreadySeededUrls, [_fullUrl]);
-      expect(r3.subscribedUrls, [_videoUrl]);
-      expect(requestedUrls, [_videoUrl]);
-      expect(hub3.repositories.map((r) => r.repoUrl).toSet(), {
-        _fullUrl,
-        _videoUrl,
-      });
+      expect(requestedUrls, [_fullUrl]);
+      expect(hub2.repositories.map((r) => r.repoUrl), [_fullUrl]);
     });
 
     test(
@@ -832,6 +829,7 @@ void main() {
         existingRepoUrls: hub.repositories.map((r) => r.repoUrl),
         isStorageCorrupted: hub.hasCorruptedReposStorage,
         subscribeRepository: hub.subscribeRepository,
+        defaultUrls: const [_fullUrl, _videoUrl],
       );
 
       final fullVideos = hub.catalogPlugins
@@ -890,6 +888,7 @@ void main() {
           existingRepoUrls: hub.repositories.map((r) => r.repoUrl),
           isStorageCorrupted: hub.hasCorruptedReposStorage,
           subscribeRepository: hub.subscribeRepository,
+          defaultUrls: const [_fullUrl, _videoUrl],
         );
       });
 
@@ -925,7 +924,7 @@ void main() {
                 find.byKey(const ValueKey('extension_repo_title_$_videoUrl')),
               )
               .data,
-          '$_sharedRepoName（纯视频）',
+          'Cadence 官方影视仓（纯视频）',
         );
         expect(
           tester
@@ -949,7 +948,7 @@ void main() {
                 find.byKey(const ValueKey('extension_repo_title_$_fullUrl')),
               )
               .data,
-          '$_sharedRepoName（全量）',
+          'Cadence 官方扩展仓（全量）',
         );
         expect(
           tester
@@ -962,23 +961,23 @@ void main() {
       }
       addTearDown(() => tester.binding.setSurfaceSize(null));
 
-      // Single refresh feedback uses disambiguated display name.
+      // Single refresh feedback uses canonical Chinese display name.
       await tester.tap(
         find.byKey(const ValueKey('extension_repo_refresh_$_videoUrl')),
       );
       await tester.pumpAndSettle();
       expect(
-        find.textContaining('已刷新「$_sharedRepoName（纯视频）」（33 个可见扩展）'),
+        find.textContaining('已刷新「Cadence 官方影视仓（纯视频）」（33 个可见扩展）'),
         findsOneWidget,
       );
 
-      // Delete confirmation dialog uses disambiguated display name and prevents bounce-back.
+      // Delete confirmation dialog uses canonical Chinese display name and prevents bounce-back.
       await tester.tap(
         find.byKey(const ValueKey('extension_repo_delete_$_videoUrl')),
       );
       await tester.pumpAndSettle();
       expect(
-        find.textContaining('确认删除「$_sharedRepoName（纯视频）」'),
+        find.textContaining('确认删除「Cadence 官方影视仓（纯视频）」'),
         findsOneWidget,
       );
       await tester.tap(
@@ -996,6 +995,7 @@ void main() {
           existingRepoUrls: hub.repositories.map((r) => r.repoUrl),
           isStorageCorrupted: hub.hasCorruptedReposStorage,
           subscribeRepository: hub.subscribeRepository,
+          defaultUrls: const [_fullUrl, _videoUrl],
         ),
       );
       expect(postDeleteReport!.subscribedUrls, isEmpty);

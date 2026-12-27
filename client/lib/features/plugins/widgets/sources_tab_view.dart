@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../core/plugin/default_extension_repos.dart';
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/plugin/source_preferences.dart';
 import '../../../theme/apple_hig_widgets.dart';
@@ -671,16 +672,44 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                   ),
                   child: KeyedSubtree(
                     key: const ValueKey('sources_empty_no_enabled'),
-                    child: AppleEmptyState(
-                      icon: Icons.explore_outlined,
-                      title: '暂无已启用的内容源',
-                      description:
-                          '前往「扩展库」安装或启用影视与漫画扩展后，即可在此快速浏览热门与最新内容。',
-                      primaryAction: FilledButton(
-                        key: const ValueKey('sources_go_extensions_btn'),
-                        onPressed: widget.onOpenExtensionsTab,
-                        child: const Text('前往扩展库'),
-                      ),
+                    child: Builder(
+                      builder: (context) {
+                        final hasNoInstalled = hub.installedPlugins
+                            .where(hub.isVisible)
+                            .isEmpty;
+                        final officialRepo = hub.repositories
+                            .where((r) =>
+                                r.repoUrl ==
+                                DefaultExtensionRepos.fullCatalogUrl)
+                            .firstOrNull;
+                        final officialComics = officialRepo == null
+                            ? 0
+                            : officialRepo.plugins
+                                .where(
+                                    (p) => hub.isVisible(p) && p.type == 'comic')
+                                .length;
+                        final officialVideos = officialRepo == null
+                            ? 0
+                            : officialRepo.plugins
+                                .where(
+                                    (p) => hub.isVisible(p) && p.type == 'video')
+                                .length;
+                        final officialReadyDescription = (hasNoInstalled &&
+                                officialRepo != null &&
+                                (officialComics + officialVideos) > 0)
+                            ? '官方扩展仓已就绪（含 $officialComics 个漫画源、$officialVideos 个影视源），前往扩展库一键按需安装'
+                            : '前往「扩展库」安装或启用影视与漫画扩展后，即可在此快速浏览热门与最新内容。';
+                        return AppleEmptyState(
+                          icon: Icons.explore_outlined,
+                          title: '暂无已启用的内容源',
+                          description: officialReadyDescription,
+                          primaryAction: FilledButton(
+                            key: const ValueKey('sources_go_extensions_btn'),
+                            onPressed: widget.onOpenExtensionsTab,
+                            child: const Text('前往扩展库'),
+                          ),
+                        );
+                      },
                     ),
                   ),
                 ),

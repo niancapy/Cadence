@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../../../core/plugin/default_extension_repos.dart';
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/plugin/source_preferences.dart';
 import '../../../theme/apple_hig_widgets.dart';
@@ -455,12 +456,15 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
   ExtensionMediaFilter _mediaFilter = ExtensionMediaFilter.all;
   ExtensionNsfwFilter _nsfwFilter = ExtensionNsfwFilter.all;
   String? _selectedRepoUrl;
+  bool _dismissedSeedFailureBanner = false;
+  DefaultRepoSeedState _lastSeedState = DefaultRepoSeedState.idle;
 
   @override
   void initState() {
     super.initState();
     _lastRawQuery = widget.filterController.text;
     _debouncedQuery = widget.filterController.text;
+    _lastSeedState = widget.pluginHub.defaultRepoSeedState;
     widget.pluginHub.addListener(_onHubChanged);
     widget.filterController.addListener(_onFilterControllerChanged);
   }
@@ -472,6 +476,8 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
       oldWidget.pluginHub.removeListener(_onHubChanged);
       _cache = ExtensionsCatalogCache();
       _nsfwFilter = ExtensionNsfwFilter.all;
+      _dismissedSeedFailureBanner = false;
+      _lastSeedState = widget.pluginHub.defaultRepoSeedState;
       widget.pluginHub.addListener(_onHubChanged);
     }
     if (oldWidget.filterController != widget.filterController) {
@@ -498,7 +504,28 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
             .any((r) => r.repoUrl == _selectedRepoUrl)) {
       _selectedRepoUrl = null;
     }
+    final nextSeedState = widget.pluginHub.defaultRepoSeedState;
+    if (nextSeedState != _lastSeedState) {
+      if (nextSeedState.isSeeding || nextSeedState.isFailed) {
+        _dismissedSeedFailureBanner = false;
+      }
+      _lastSeedState = nextSeedState;
+    }
     setState(() {});
+  }
+
+  Future<void> _retryOfficialSeeding() async {
+    if (widget.pluginHub.defaultRepoSeedState.isSeeding ||
+        widget.pluginHub.hasCorruptedReposStorage) {
+      return;
+    }
+    final report = await widget.pluginHub.retryDefaultRepoSeeding();
+    if (!mounted) return;
+    if (!report.hasFailures && widget.pluginHub.isOfficialRepoSubscribed) {
+      final meta = widget.pluginHub
+          .metadataForRepo(DefaultExtensionRepos.fullCatalogUrl);
+      _emitFeedback('已加载「${meta.displayName}」（${meta.pluginCount} 个可见扩展）');
+    }
   }
 
   void _onFilterControllerChanged() {
@@ -701,6 +728,9 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
     final isCompactHeight = constraints.maxHeight < 460;
     final extraBottom = cadenceExtraBottomClearance(context);
     final repos = hub.repositories;
+    final seedState = hub.defaultRepoSeedState;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
 
     final countLabel = snapshot.matchedCount == snapshot.totalVisibleCount
         ? '共 ${snapshot.totalVisibleCount} 个'
@@ -743,6 +773,114 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
             ),
           ),
         ),
+        if (seedState.isSeeding)
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              widget.sidePad,
+              8,
+              widget.sidePad,
+              0,
+            ),
+            sliver: SliverToBoxAdapter(
+              child: Container(
+                key: const ValueKey('extensions_seed_loading_banner'),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: colorScheme.primaryContainer.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '正在加载官方扩展仓目录（漫画与影视源按需安装）…',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onPrimaryContainer,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        else if (seedState.isFailed && !_dismissedSeedFailureBanner)
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              widget.sidePad,
+              8,
+              widget.sidePad,
+              0,
+            ),
+            sliver: SliverToBoxAdapter(
+              child: Container(
+                key: const ValueKey('extensions_seed_failed_banner'),
+                padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+                decoration: BoxDecoration(
+                  color: colorScheme.secondaryContainer.withValues(alpha: 0.72),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.cloud_off_rounded,
+                      size: 18,
+                      color: colorScheme.onSecondaryContainer,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        seedState.errorMessage ??
+                            '官方扩展仓暂时无法连接，请检查网络后点击重试',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSecondaryContainer,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    TextButton(
+                      key: const ValueKey('extensions_seed_retry_btn'),
+                      onPressed: () => unawaited(_retryOfficialSeeding()),
+                      style: TextButton.styleFrom(
+                        minimumSize: const Size(0, 34),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: const Text('立即重试'),
+                    ),
+                    IconButton(
+                      key: const ValueKey('extensions_seed_dismiss_btn'),
+                      tooltip: '关闭提示',
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: () =>
+                          setState(() => _dismissedSeedFailureBanner = true),
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 16,
+                        color: colorScheme.onSecondaryContainer,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         SliverPadding(
           padding: EdgeInsets.fromLTRB(
             widget.sidePad,
@@ -1185,6 +1323,9 @@ class _ExtensionsStickyFilterBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final allRepoMetas = [
+      for (final repo in repos) metadataForRepo(repo.repoUrl),
+    ];
 
     return Padding(
       padding: EdgeInsets.fromLTRB(sidePad, 8, sidePad, 6),
@@ -1205,70 +1346,107 @@ class _ExtensionsStickyFilterBar extends StatelessWidget {
             child: Row(
               children: [
                 Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (final media in ExtensionMediaFilter.values) ...[
-                          ChoiceChip(
-                            key: ValueKey('store_media_filter_${media.name}'),
-                            selected: mediaFilter == media,
-                            showCheckmark: false,
-                            visualDensity: VisualDensity.compact,
-                            materialTapTargetSize:
-                                MaterialTapTargetSize.shrinkWrap,
-                            label: Text(media.label),
-                            onSelected: (_) => onMediaFilterChanged(media),
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                        ExtensionLanguageSummaryChip(
-                          enabledLanguageKeys: enabledLanguageKeys,
-                          isAllLanguagesEnabled: isAllLanguagesEnabled,
-                          onPressed: onOpenLanguageFilter,
-                        ),
-                        const SizedBox(width: 6),
-                        for (final repo in repos) ...[
-                          FilterChip(
-                            key: ValueKey('store_repo_filter_${repo.repoUrl}'),
-                            selected: selectedRepoUrl == repo.repoUrl,
-                            showCheckmark: false,
-                            visualDensity: VisualDensity.compact,
-                            materialTapTargetSize:
-                                MaterialTapTargetSize.shrinkWrap,
-                            avatar: const Icon(
-                              Icons.bookmarks_outlined,
-                              size: 14,
-                            ),
-                            label: Text(
-                              '${metadataForRepo(repo.repoUrl).displayName} (${metadataForRepo(repo.repoUrl).pluginCount})',
-                              style: CadenceTypography.tabular(
-                                theme.textTheme.labelMedium ??
-                                    const TextStyle(),
-                              ),
-                            ),
-                            onSelected: (_) => onSelectRepo(repo.repoUrl),
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                        if (showNsfw)
-                          for (final filter in ExtensionNsfwFilter.values) ...[
+                  child: ShaderMask(
+                    key: const ValueKey('store_filter_chips_fade'),
+                    shaderCallback: (bounds) => const LinearGradient(
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                      colors: [
+                        Colors.white,
+                        Colors.white,
+                        Colors.transparent,
+                      ],
+                      stops: [0.0, 0.88, 1.0],
+                    ).createShader(bounds),
+                    blendMode: BlendMode.dstIn,
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.only(right: 14),
+                      child: Row(
+                        children: [
+                          for (final media in ExtensionMediaFilter.values) ...[
                             ChoiceChip(
-                              key: ValueKey('store_nsfw_filter_${filter.name}'),
-                              selected: nsfwFilter == filter,
+                              key: ValueKey('store_media_filter_${media.name}'),
+                              selected: mediaFilter == media,
                               showCheckmark: false,
-                              padding: EdgeInsets.zero,
-                              labelPadding:
-                                  const EdgeInsets.symmetric(horizontal: 6),
                               visualDensity: VisualDensity.compact,
                               materialTapTargetSize:
                                   MaterialTapTargetSize.shrinkWrap,
-                              label: Text(filter.label),
-                              onSelected: (_) => onNsfwFilterChanged(filter),
+                              label: Text(media.label),
+                              onSelected: (_) => onMediaFilterChanged(media),
                             ),
                             const SizedBox(width: 6),
                           ],
-                      ],
+                          ExtensionLanguageSummaryChip(
+                            enabledLanguageKeys: enabledLanguageKeys,
+                            isAllLanguagesEnabled: isAllLanguagesEnabled,
+                            onPressed: onOpenLanguageFilter,
+                          ),
+                          const SizedBox(width: 6),
+                          for (final repo in repos) ...[
+                            Builder(
+                              builder: (context) {
+                                final meta = metadataForRepo(repo.repoUrl);
+                                final shortName =
+                                    DefaultExtensionRepos.shortChipLabel(
+                                  meta,
+                                  allRepoMetas,
+                                );
+                                return ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(maxWidth: 180),
+                                  child: FilterChip(
+                                    key: ValueKey(
+                                      'store_repo_filter_${repo.repoUrl}',
+                                    ),
+                                    selected: selectedRepoUrl == repo.repoUrl,
+                                    showCheckmark: false,
+                                    visualDensity: VisualDensity.compact,
+                                    materialTapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    avatar: const Icon(
+                                      Icons.bookmarks_outlined,
+                                      size: 14,
+                                    ),
+                                    label: Text(
+                                      '$shortName (${meta.pluginCount})',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      softWrap: false,
+                                      style: CadenceTypography.tabular(
+                                        theme.textTheme.labelMedium ??
+                                            const TextStyle(),
+                                      ),
+                                    ),
+                                    onSelected: (_) =>
+                                        onSelectRepo(repo.repoUrl),
+                                  ),
+                                );
+                              },
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          if (showNsfw)
+                            for (final filter
+                                in ExtensionNsfwFilter.values) ...[
+                              ChoiceChip(
+                                key: ValueKey(
+                                    'store_nsfw_filter_${filter.name}'),
+                                selected: nsfwFilter == filter,
+                                showCheckmark: false,
+                                padding: EdgeInsets.zero,
+                                labelPadding:
+                                    const EdgeInsets.symmetric(horizontal: 6),
+                                visualDensity: VisualDensity.compact,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                                label: Text(filter.label),
+                                onSelected: (_) => onNsfwFilterChanged(filter),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                        ],
+                      ),
                     ),
                   ),
                 ),

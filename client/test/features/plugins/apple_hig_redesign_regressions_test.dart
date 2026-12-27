@@ -459,11 +459,18 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Verify Item 67 dual official repos seeded with 0 scripts installed
+        // Verify official full-catalog repo seeded with 0 scripts installed
         final home = tester.widget<HomeHubPage>(find.byType(HomeHubPage));
         expect(
           home.pluginHub!.repositories.map((r) => r.repoUrl),
           unorderedEquals(DefaultExtensionRepos.urls),
+        );
+        expect(home.pluginHub!.repositories, hasLength(1));
+        expect(
+          home.pluginHub!
+              .metadataForRepo(DefaultExtensionRepos.fullCatalogUrl)
+              .displayName,
+          'Cadence 官方扩展仓',
         );
         expect(home.pluginHub!.installedPlugins, isEmpty);
         expect(home.pluginHub!.showNsfw, isFalse);

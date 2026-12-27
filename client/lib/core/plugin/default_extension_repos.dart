@@ -17,20 +17,102 @@ class DefaultExtensionRepos {
       'https://raw.githubusercontent.com/niancapy/cadence-extensions/main/video-index.v2.json';
 
   /// Ordered list of official built-in HTTPS subscription URLs.
-  static const List<String> urls = <String>[fullCatalogUrl, videoOnlyUrl];
+  ///
+  /// The full catalog already includes all official comics and videos, avoiding
+  /// duplicate video sources on fresh installs while [videoOnlyUrl] remains
+  /// supported for existing users.
+  static const List<String> urls = <String>[fullCatalogUrl];
 
   /// Per-URL one-shot seeding marker stored in [SharedPreferences].
   /// Once a URL is recorded here, deleting that repository will never cause it
   /// to be re-added on subsequent cold restarts.
   static const String seededUrlsStorageKey = 'cadence_seeded_default_repos_v1';
 
-  static const String _fullCatalogFallbackName = 'Cadence 官方扩展仓（全量）';
-  static const String _videoOnlyFallbackName = 'Cadence 官方影视仓（纯视频）';
+  static const String _officialRawHost = 'raw.githubusercontent.com';
+  static const String _officialRawPrefix = '/niancapy/cadence-extensions/main/';
+  static const String _officialMirrorBase =
+      'https://cdn.jsdelivr.net/gh/niancapy/cadence-extensions@main/';
 
-  /// Resolves a clear, human-readable repository display name that
-  /// disambiguates the two official repositories (which share the same `repo`
-  /// metadata object when generated via `--merge-into`) as well as any
-  /// arbitrary repositories with colliding display names.
+  static const String _fullCatalogSingleName = 'Cadence 官方扩展仓';
+  static const String _fullCatalogPairedName = 'Cadence 官方扩展仓（全量）';
+  static const String _videoOnlyCanonicalName = 'Cadence 官方影视仓（纯视频）';
+  static const String _fullCatalogChipLabel = '官方扩展仓';
+  static const String _videoOnlyChipLabel = '官方影视仓';
+
+  /// Returns ordered HTTPS transport candidates for [canonicalUri].
+  ///
+  /// Strictly rewrites ONLY official Cadence extension repository URLs under
+  /// `https://raw.githubusercontent.com/niancapy/cadence-extensions/main/<subpath>`
+  /// (HTTPS only, default port, no userinfo/query/fragment, no path traversal)
+  /// to append the official jsDelivr CDN mirror as a transparent fallback.
+  /// Any third-party repository URL is returned verbatim as `[canonicalUri]`.
+  static List<Uri> transportCandidatesFor(Uri canonicalUri) {
+    final single = List<Uri>.unmodifiable(<Uri>[canonicalUri]);
+    if (canonicalUri.scheme != 'https' ||
+        canonicalUri.host.toLowerCase() != _officialRawHost ||
+        (canonicalUri.hasPort && canonicalUri.port != 443) ||
+        canonicalUri.userInfo.isNotEmpty ||
+        canonicalUri.hasQuery ||
+        canonicalUri.hasFragment) {
+      return single;
+    }
+
+    final rawString = canonicalUri.toString();
+    if (RegExp(r'[\x00-\x1f\x7f\\]').hasMatch(rawString) ||
+        rawString.contains('..') ||
+        RegExp(r'%2e|%2f|%5c', caseSensitive: false).hasMatch(rawString)) {
+      return single;
+    }
+
+    final path = canonicalUri.path;
+    if (!path.startsWith(_officialRawPrefix)) {
+      return single;
+    }
+    final subpath = path.substring(_officialRawPrefix.length);
+    if (subpath.isEmpty ||
+        subpath.startsWith('/') ||
+        subpath.endsWith('/')) {
+      return single;
+    }
+
+    for (final segment in subpath.split('/')) {
+      if (segment.isEmpty || segment == '.' || segment == '..') {
+        return single;
+      }
+      final String decoded;
+      try {
+        decoded = Uri.decodeComponent(segment);
+      } on ArgumentError {
+        return single;
+      }
+      if (decoded.isEmpty ||
+          decoded == '.' ||
+          decoded == '..' ||
+          decoded.contains('/') ||
+          decoded.contains(r'\') ||
+          RegExp(r'[\x00-\x1f\x7f]').hasMatch(decoded)) {
+        return single;
+      }
+    }
+
+    final mirror = Uri.tryParse('$_officialMirrorBase$subpath');
+    if (mirror == null ||
+        mirror.scheme != 'https' ||
+        mirror.host != 'cdn.jsdelivr.net' ||
+        mirror.userInfo.isNotEmpty ||
+        mirror.hasQuery ||
+        mirror.hasFragment ||
+        mirror.path != '/gh/niancapy/cadence-extensions@main/$subpath') {
+      return single;
+    }
+
+    return List<Uri>.unmodifiable(<Uri>[canonicalUri, mirror]);
+  }
+
+  /// Resolves a clear, human-readable repository display name that always
+  /// applies canonical Chinese naming to official repositories (eliminating
+  /// misleading `Cadence Keiyoushi Converted Repo` labels on the video-only
+  /// index) and disambiguates any arbitrary repositories with colliding names.
   ///
   /// Idempotent: passing already-disambiguated metadata back in produces the
   /// same display name.
@@ -47,37 +129,20 @@ class DefaultExtensionRepos {
     }
     byUrl[targetKey] = metadata;
 
-    // Stage 1: Resolve official fallback names and disambiguate the official
-    // full-catalog / video-only pair when both share the same raw repo name.
+    // Stage 1: Canonical official names (independent of upstream repo.name)
+    // and base display names for third-party repositories.
     final stage1Names = <String, String>{};
-    final fullMeta = byUrl[fullCatalogUrl];
-    final videoMeta = byUrl[videoOnlyUrl];
-    final officialRawNamesCollide = fullMeta != null &&
-        videoMeta != null &&
-        fullMeta.name.trim().isNotEmpty &&
-        fullMeta.name.trim().toLowerCase() ==
-            videoMeta.name.trim().toLowerCase();
+    final hasBothOfficial =
+        byUrl.containsKey(fullCatalogUrl) && byUrl.containsKey(videoOnlyUrl);
 
     for (final entry in byUrl.entries) {
       final key = entry.key;
       final repo = entry.value;
-      final trimmed = repo.name.trim();
       if (key == fullCatalogUrl) {
-        if (trimmed.isEmpty) {
-          stage1Names[key] = _fullCatalogFallbackName;
-        } else if (officialRawNamesCollide && !trimmed.contains('全量')) {
-          stage1Names[key] = '$trimmed（全量）';
-        } else {
-          stage1Names[key] = trimmed;
-        }
+        stage1Names[key] =
+            hasBothOfficial ? _fullCatalogPairedName : _fullCatalogSingleName;
       } else if (key == videoOnlyUrl) {
-        if (trimmed.isEmpty) {
-          stage1Names[key] = _videoOnlyFallbackName;
-        } else if (officialRawNamesCollide && !trimmed.contains('纯视频')) {
-          stage1Names[key] = '$trimmed（纯视频）';
-        } else {
-          stage1Names[key] = trimmed;
-        }
+        stage1Names[key] = _videoOnlyCanonicalName;
       } else {
         stage1Names[key] = repo.displayName;
       }
@@ -99,6 +164,17 @@ class DefaultExtensionRepos {
       return baseName;
     }
     return '$baseName（$suffix）';
+  }
+
+  /// Returns a compact label suitable for horizontal filter chips.
+  static String shortChipLabel(
+    RepoMetadata metadata, [
+    Iterable<RepoMetadata> allRepositories = const [],
+  ]) {
+    final key = _canonicalUrl(metadata.repoUrl);
+    if (key == fullCatalogUrl) return _fullCatalogChipLabel;
+    if (key == videoOnlyUrl) return _videoOnlyChipLabel;
+    return resolveDisplayName(metadata, allRepositories);
   }
 
   /// Formats the repository subtitle shown in the Repositories Manager.
