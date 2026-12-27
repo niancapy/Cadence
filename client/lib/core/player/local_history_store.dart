@@ -46,6 +46,7 @@ class AuxStoreInFlightTracker<T> {
   bool _needsOverlapConvergence = false;
 
   bool get hasInFlight => _entries.isNotEmpty;
+  int get latestCommittedToken => _latestCommittedToken;
 
   /// `true` ONLY when an in-flight write is strictly newer than the latest
   /// committed write (`_entries.last.token > _latestCommittedToken`).
@@ -147,6 +148,7 @@ class SharedPrefsSyncCoord {
   bool needsPostWriteCacheSync = false;
   bool cacheDriftedByExhaustedReload = false;
   int activeStaleReloadRetries = 0;
+  int activeFailureRecoveries = 0;
 
   bool hasConfirmedComic = false;
   bool comicHadNonNull = false;
@@ -266,7 +268,7 @@ class SharedPrefsSyncCoord {
     if (historyInFlightWrites > 0) {
       historyInFlightWrites--;
     }
-    if (committed && activeInFlightWrites == 0 && needsPostWriteCacheSync) {
+    if (activeInFlightWrites == 0 && needsPostWriteCacheSync) {
       needsPostWriteCacheSync = false;
       return true;
     }
@@ -287,16 +289,53 @@ class SharedPrefsSyncCoord {
     if (otherStoreInFlightWrites > 0) {
       otherStoreInFlightWrites--;
     }
-    if (committed && activeInFlightWrites == 0 && needsPostWriteCacheSync) {
+    if (activeInFlightWrites == 0 && needsPostWriteCacheSync) {
       needsPostWriteCacheSync = false;
       return true;
     }
     return false;
   }
 
+  /// Safely drains a deferred post-write cache sync once all in-flight writes
+  /// finish (including when the final write fails), notifying post-sync
+  /// listeners without masking the caller's own exception.
+  Future<void> drainPostWriteCacheSync(SharedPreferences prefs) async {
+    try {
+      if (!await isBoundPrefsActive(prefs)) return;
+      await syncWithBackend(prefs);
+    } on Object {
+      // Never mask the caller's original write error.
+    }
+  }
+
+  /// Probes the real platform backend for `cadence_comic_library` when an
+  /// unconfirmed in-flight comic write exists (`comicInFlight.hasNewerInFlight`),
+  /// distinguishing a write already committed on platform with a delayed
+  /// receipt (R20 P0-1) from a write paused before platform execution that may
+  /// still be rejected (R23 P0-1).
+  Future<({bool detached, String? raw})> probeComicBackendRaw(
+    SharedPreferences prefs,
+  ) async {
+    final committedBefore = comicInFlight.latestCommittedToken;
+    await prefs.reload();
+    if (!await isBoundPrefsActive(prefs)) {
+      return (detached: true, raw: null);
+    }
+    if (activeInFlightWrites > 0) {
+      needsPostWriteCacheSync = true;
+    }
+    if (comicInFlight.latestCommittedToken != committedBefore &&
+        hasConfirmedComic) {
+      return (detached: false, raw: lastConfirmedComicRaw);
+    }
+    return (detached: false, raw: prefs.getString(_comicLibraryKey));
+  }
+
   /// Coordinated failure recovery replacing bare `prefs.reload()` in
   /// `LocalComicStore` / `VideoPreferencesStore` / `RoomPreferencesStore` /
   /// `SoloHistoryController.clearHistory` `finally` blocks:
+  /// - Tracks [activeFailureRecoveries] so concurrent readers never consume a
+  ///   dirty pre-recovery cache before the reload finishes.
   /// - If another key has an in-flight write (`activeInFlightWrites > 0`),
   ///   reloads to restore the failed key's cache and marks
   ///   [needsPostWriteCacheSync] so the last in-flight write heals the full
@@ -304,20 +343,27 @@ class SharedPrefsSyncCoord {
   /// - Otherwise runs linearizable [syncWithBackend], automatically retrying if
   ///   another key commits during the suspended `reload()`.
   Future<void> reloadAfterKeyFailure(SharedPreferences prefs) async {
-    if (activeInFlightWrites > 0) {
-      final epochBefore = anyStoreCommitEpoch;
-      await prefs.reload();
-      if (!await isBoundPrefsActive(prefs)) return;
+    activeFailureRecoveries++;
+    try {
       if (activeInFlightWrites > 0) {
-        needsPostWriteCacheSync = true;
+        final epochBefore = anyStoreCommitEpoch;
+        await prefs.reload();
+        if (!await isBoundPrefsActive(prefs)) return;
+        if (activeInFlightWrites > 0) {
+          needsPostWriteCacheSync = true;
+          return;
+        }
+        if (anyStoreCommitEpoch != epochBefore) {
+          await syncWithBackend(prefs);
+        }
         return;
       }
-      if (anyStoreCommitEpoch != epochBefore) {
-        await syncWithBackend(prefs);
+      await syncWithBackend(prefs);
+    } finally {
+      if (activeFailureRecoveries > 0) {
+        activeFailureRecoveries--;
       }
-      return;
     }
-    await syncWithBackend(prefs);
   }
 
   bool _hasAmbiguousNullHistoryCache(SharedPreferences prefs) {
@@ -720,9 +766,13 @@ class LocalHistoryStore {
         state.inFlightEncoded = null;
       }
       needsCacheHeal = coord.endHistoryWrite(committed: committed);
+      if (!committed && needsCacheHeal) {
+        await coord.drainPostWriteCacheSync(prefs);
+        needsCacheHeal = false;
+      }
     }
     if (needsCacheHeal) {
-      await coord.syncWithBackend(prefs);
+      await coord.drainPostWriteCacheSync(prefs);
     }
   }
 

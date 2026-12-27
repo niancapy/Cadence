@@ -185,6 +185,10 @@ class SoloHistoryController {
           !detached &&
           await SharedPrefsSyncCoord.isBoundPrefsActive(prefs)) {
         await coord.reloadAfterKeyFailure(prefs);
+        needsCacheHeal = false;
+      } else if (needsCacheHeal && !detached) {
+        await coord.drainPostWriteCacheSync(prefs);
+        needsCacheHeal = false;
       }
     }
     if (anyFailed) {
@@ -811,6 +815,9 @@ class SoloHistoryController {
       debugPrint(
         'Cadence: failed to persist $_recentListKey (returned false)',
       );
+      if (needsCacheHeal) {
+        await coord.drainPostWriteCacheSync(prefs);
+      }
     }
     return normalized;
   }

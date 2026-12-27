@@ -92,10 +92,16 @@ class LocalComicStore {
       _decodeBaseline(
     SharedPreferences prefs, {
     bool preferAuthoritative = false,
+    bool useOverrideRaw = false,
+    String? overrideRaw,
   }) {
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
     final String? raw;
-    if (coord.comicInFlight.hasNewerInFlight) {
+    if (useOverrideRaw) {
+      raw = overrideRaw;
+    } else if (coord.activeFailureRecoveries > 0 && coord.hasConfirmedComic) {
+      raw = coord.lastConfirmedComicRaw;
+    } else if (coord.comicInFlight.hasNewerInFlight) {
       raw = coord.comicInFlight.latestInFlight;
     } else if ((preferAuthoritative || coord.comicInFlight.hasInFlight) &&
         coord.hasConfirmedComic) {
@@ -103,7 +109,10 @@ class LocalComicStore {
     } else {
       raw = prefs.getString(_key);
     }
-    if (!preferAuthoritative && !coord.comicInFlight.hasInFlight) {
+    if (!useOverrideRaw &&
+        !preferAuthoritative &&
+        coord.activeFailureRecoveries == 0 &&
+        !coord.comicInFlight.hasInFlight) {
       if (raw != null && raw.isNotEmpty) {
         coord.hasConfirmedComic = true;
         coord.comicHadNonNull = true;
@@ -233,16 +242,30 @@ class LocalComicStore {
       }
       final needsCacheSync =
           coord.cacheDriftedByExhaustedReload || coord.needsPostWriteCacheSync;
-      var preferAuthoritative =
-          needsCacheSync || coord.activeStaleReloadRetries > 0;
-      if (needsCacheSync &&
+      var preferAuthoritative = needsCacheSync ||
+          coord.activeStaleReloadRetries > 0 ||
+          coord.activeFailureRecoveries > 0;
+      String? probedRaw;
+      var hasProbedRaw = false;
+      if (coord.comicInFlight.hasNewerInFlight &&
+          coord.activeFailureRecoveries == 0) {
+        final probed = await coord.probeComicBackendRaw(prefs);
+        if (probed.detached) return;
+        probedRaw = probed.raw;
+        hasProbedRaw = true;
+      } else if (needsCacheSync &&
           coord.activeInFlightWrites == 0 &&
-          coord.activeStaleReloadRetries == 0) {
+          coord.activeStaleReloadRetries == 0 &&
+          coord.activeFailureRecoveries == 0) {
         final outcome = await coord.syncWithBackend(prefs);
         preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
       }
-      final baseline =
-          _decodeBaseline(prefs, preferAuthoritative: preferAuthoritative);
+      final baseline = _decodeBaseline(
+        prefs,
+        preferAuthoritative: preferAuthoritative,
+        useOverrideRaw: hasProbedRaw,
+        overrideRaw: probedRaw,
+      );
       if (media == null && settings == null) {
         _entries = baseline.entries;
         _settings = baseline.settings;

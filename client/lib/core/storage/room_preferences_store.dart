@@ -108,7 +108,8 @@ class RoomPreferencesStore {
       coord,
       preferAuthoritative: coord.cacheDriftedByExhaustedReload ||
           coord.needsPostWriteCacheSync ||
-          coord.activeStaleReloadRetries > 0,
+          coord.activeStaleReloadRetries > 0 ||
+          coord.activeFailureRecoveries > 0,
     );
     return RoomPreferences(
       serverBaseUrl: raw.server ?? AppConfig.defaultServerUrl,
@@ -122,11 +123,13 @@ class RoomPreferencesStore {
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
     final needsCacheSync =
         coord.cacheDriftedByExhaustedReload || coord.needsPostWriteCacheSync;
-    var preferAuthoritative =
-        needsCacheSync || coord.activeStaleReloadRetries > 0;
+    var preferAuthoritative = needsCacheSync ||
+        coord.activeStaleReloadRetries > 0 ||
+        coord.activeFailureRecoveries > 0;
     if (needsCacheSync &&
         coord.activeInFlightWrites == 0 &&
-        coord.activeStaleReloadRetries == 0) {
+        coord.activeStaleReloadRetries == 0 &&
+        coord.activeFailureRecoveries == 0) {
       final outcome = await coord.syncWithBackend(prefs);
       preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
     }
@@ -154,11 +157,13 @@ class RoomPreferencesStore {
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
     final needsCacheSync =
         coord.cacheDriftedByExhaustedReload || coord.needsPostWriteCacheSync;
-    var preferAuthoritative =
-        needsCacheSync || coord.activeStaleReloadRetries > 0;
+    var preferAuthoritative = needsCacheSync ||
+        coord.activeStaleReloadRetries > 0 ||
+        coord.activeFailureRecoveries > 0;
     if (needsCacheSync &&
         coord.activeInFlightWrites == 0 &&
-        coord.activeStaleReloadRetries == 0) {
+        coord.activeStaleReloadRetries == 0 &&
+        coord.activeFailureRecoveries == 0) {
       final outcome = await coord.syncWithBackend(prefs);
       preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
     }

@@ -427,6 +427,9 @@ class RecentActivityStore {
       }
     } else {
       debugPrint('Cadence: failed to persist $_prefsKey (returned false)');
+      if (needsCacheHeal) {
+        await coord.drainPostWriteCacheSync(prefs);
+      }
     }
   }
 
