@@ -187,10 +187,42 @@ class RecentActivityStore {
     }
   }
 
-  /// Reconciles the current [SharedPreferences] snapshot with any confirmed,
-  /// in-flight, or pending writes tracked on this [prefs] instance so early or
-  /// late-returning `prefs.reload()` snapshots and out-of-order writes can
-  /// never erase or revert newer activity.
+  static bool _needsCleanCacheReload(SharedPreferences prefs) {
+    final state = _stateByPrefs[prefs];
+    if (state == null ||
+        state.isDirty ||
+        state.inFlightWriteIds.isNotEmpty ||
+        !state.hasConfirmed) {
+      return false;
+    }
+    return prefs.getString(_prefsKey) != state.lastConfirmedEncoded;
+  }
+
+  /// Queries the real platform backend via `prefs.reload()` when a clean
+  /// [prefs] instance's memory cache diverged from our last confirmed commit
+  /// (either due to a late-returning stale `prefs.reload()` OR an explicit
+  /// `prefs.clear()` / `prefs.remove()`).
+  Future<bool> _reloadCleanCache(SharedPreferences prefs) async {
+    final state = _stateByPrefs[prefs];
+    if (state == null) return true;
+    if (!await _isBoundPrefsActive(prefs)) return false;
+    await prefs.reload();
+    final refreshed = prefs.getString(_prefsKey);
+    if (refreshed == null || refreshed.isEmpty) {
+      state.hasConfirmed = false;
+      state.lastConfirmedEncoded = null;
+      state.latestDesiredMap = <String, _ActivityRecord>{};
+      state.dirtyOverrides.clear();
+    } else {
+      state.hasConfirmed = true;
+      state.lastConfirmedEncoded = refreshed;
+      state.latestDesiredMap = _decodeAll(refreshed);
+    }
+    return true;
+  }
+
+  /// Reconciles the current [SharedPreferences] snapshot with any dirty or
+  /// in-flight writes tracked on this [prefs] instance.
   Map<String, _ActivityRecord> _reconcileMap(SharedPreferences prefs) {
     ensureClockFloorHydrated(prefs);
     final raw = prefs.getString(_prefsKey);
@@ -198,15 +230,6 @@ class RecentActivityStore {
     final state = _stateByPrefs[prefs];
     if (state == null) return map;
 
-    if (state.lastConfirmedEncoded != null &&
-        raw != state.lastConfirmedEncoded) {
-      for (final entry in state.lastConfirmedMap.entries) {
-        final existing = map[entry.key];
-        if (existing == null || entry.value.ts >= existing.ts) {
-          map[entry.key] = entry.value;
-        }
-      }
-    }
     if (state.isDirty || state.inFlightWriteIds.isNotEmpty) {
       for (final entry in state.dirtyOverrides.entries) {
         final existing = map[entry.key];
@@ -214,8 +237,6 @@ class RecentActivityStore {
           map[entry.key] = entry.value;
         }
       }
-    }
-    if (state.latestWriteId > 0) {
       for (final entry in state.latestDesiredMap.entries) {
         final existing = map[entry.key];
         if (existing == null || entry.value.ts > existing.ts) {
@@ -225,13 +246,6 @@ class RecentActivityStore {
     }
     return map;
   }
-
-  static bool _cacheDivergedFromConfirmed(
-    SharedPreferences prefs,
-    _ActivityStoreState state,
-  ) =>
-      state.lastConfirmedEncoded != null &&
-      prefs.getString(_prefsKey) != state.lastConfirmedEncoded;
 
   /// Zero-await synchronous state registration followed by a single platform
   /// write, overlap-convergence protocol, and in-flight `reload()` cache-drift
@@ -244,12 +258,14 @@ class RecentActivityStore {
   }) async {
     final state = _stateFor(prefs);
     final mergedMap = <String, _ActivityRecord>{...map};
-    // Ensure newer entries already recorded on this prefs instance cannot be
-    // downgraded by an older caller.
-    for (final entry in state.latestDesiredMap.entries) {
-      final incoming = mergedMap[entry.key];
-      if (incoming == null || entry.value.ts > incoming.ts) {
-        mergedMap[entry.key] = entry.value;
+    // When concurrent/dirty writes exist, ensure newer entries recorded on
+    // this prefs instance cannot be downgraded by an older caller.
+    if (state.isDirty || state.inFlightWriteIds.isNotEmpty) {
+      for (final entry in state.latestDesiredMap.entries) {
+        final incoming = mergedMap[entry.key];
+        if (incoming == null || entry.value.ts > incoming.ts) {
+          mergedMap[entry.key] = entry.value;
+        }
       }
     }
     for (final entry in mutatedOverrides.entries) {
@@ -282,8 +298,8 @@ class RecentActivityStore {
       state.inFlightWriteIds.remove(myWriteId);
       if (ok) {
         if (myWriteId == state.latestWriteId) {
+          state.hasConfirmed = true;
           state.lastConfirmedEncoded = encoded;
-          state.lastConfirmedMap = Map<String, _ActivityRecord>.from(mergedMap);
           if (state.needsOverlapRewrite) {
             // An older write committed while this latest write was in flight:
             // keep dirty and issue a convergence confirmation write.
@@ -338,28 +354,26 @@ class RecentActivityStore {
       state.needsOverlapRewrite = true;
       return;
     }
-    if (!state.isDirty &&
-        !state.needsOverlapRewrite &&
-        !_cacheDivergedFromConfirmed(boundPrefs, state)) {
-      return;
-    }
+    if (!state.isDirty && !state.needsOverlapRewrite) return;
     await _dispatchWrite(
       boundPrefs,
-      _reconcileMap(boundPrefs),
+      Map<String, _ActivityRecord>.from(state.latestDesiredMap),
       cacheHealAttempts: cacheHealAttempts,
     );
   }
 
-  /// Retries persisting any previously failed activity map write or heals a
-  /// stale cache rollback so the storage cache and backend stay reconciled.
+  /// Retries persisting any previously failed activity map write and verifies
+  /// clean cache consistency against the real backend without resurrecting
+  /// explicitly cleared data.
   Future<void> flushPendingPersist() async {
     final prefs = await SharedPreferences.getInstance();
+    if (_needsCleanCacheReload(prefs) && !await _reloadCleanCache(prefs)) {
+      return;
+    }
     ensureClockFloorHydrated(prefs);
     final state = _stateByPrefs[prefs];
     if (state == null ||
-        (!state.hasFailedPendingWrite &&
-            !state.needsOverlapRewrite &&
-            !_cacheDivergedFromConfirmed(prefs, state))) {
+        (!state.hasFailedPendingWrite && !state.needsOverlapRewrite)) {
       return;
     }
     if (state.inFlightWriteIds.contains(state.latestWriteId)) {
@@ -390,15 +404,16 @@ class RecentActivityStore {
     if (expectedPrefs != null && !identical(prefs, expectedPrefs)) {
       return explicitTs ?? 0;
     }
+    if (_needsCleanCacheReload(prefs) && !await _reloadCleanCache(prefs)) {
+      return explicitTs ?? 0;
+    }
     final state = _stateByPrefs[prefs];
     final map = _reconcileMap(prefs);
     final existing = map[key];
     if (explicitTs != null) {
       if (existing != null && existing.ts > explicitTs) {
         if (state != null &&
-            (state.hasFailedPendingWrite ||
-                state.needsOverlapRewrite ||
-                _cacheDivergedFromConfirmed(prefs, state))) {
+            (state.hasFailedPendingWrite || state.needsOverlapRewrite)) {
           await _convergeIfNeeded(prefs);
         }
         return existing.ts;
@@ -422,7 +437,7 @@ class RecentActivityStore {
   /// Synchronizes a single item loaded from storage:
   /// - If [key] is already recorded with the same [signature], preserves its
   ///   exact persisted timestamp (idempotent across reloads & cold restarts),
-  ///   and still flushes if a previous persist failed or cache drifted.
+  ///   and still flushes if a previous persist failed.
   /// - If [key] is newly seen or [signature] changed, records a fresh monotonic
   ///   timestamp (or preserves legacy [fallbackTimestampMs] when provided and
   ///   [key] had no prior entry) and persists it.
@@ -433,14 +448,15 @@ class RecentActivityStore {
   }) async {
     final ticket = allocateCallTicket();
     final prefs = await SharedPreferences.getInstance();
+    if (_needsCleanCacheReload(prefs) && !await _reloadCleanCache(prefs)) {
+      return 0;
+    }
     final state = _stateByPrefs[prefs];
     final map = _reconcileMap(prefs);
     final existing = map[key];
     if (existing != null && existing.sig == signature && existing.ts > 0) {
       if (state != null &&
-          (state.hasFailedPendingWrite ||
-              state.needsOverlapRewrite ||
-              _cacheDivergedFromConfirmed(prefs, state))) {
+          (state.hasFailedPendingWrite || state.needsOverlapRewrite)) {
         await _convergeIfNeeded(prefs);
       }
       return existing.ts;
@@ -467,6 +483,9 @@ class RecentActivityStore {
     }
     final tickets = reserveCallTickets(mostRecentFirst.length);
     final prefs = await SharedPreferences.getInstance();
+    if (_needsCleanCacheReload(prefs) && !await _reloadCleanCache(prefs)) {
+      return const {};
+    }
     final state = _stateByPrefs[prefs];
     final map = _reconcileMap(prefs);
     final mutated = <String, _ActivityRecord>{};
@@ -486,9 +505,7 @@ class RecentActivityStore {
     }
     if (mutated.isNotEmpty ||
         (state != null &&
-            (state.hasFailedPendingWrite ||
-                state.needsOverlapRewrite ||
-                _cacheDivergedFromConfirmed(prefs, state)))) {
+            (state.hasFailedPendingWrite || state.needsOverlapRewrite))) {
       await _dispatchWrite(prefs, map, mutatedOverrides: mutated);
     }
     return {
@@ -507,10 +524,10 @@ class _ActivityStoreState {
   int latestWriteId = 0;
   bool isDirty = false;
   bool needsOverlapRewrite = false;
+  bool hasConfirmed = false;
+  String? lastConfirmedEncoded;
   final Set<int> inFlightWriteIds = <int>{};
   Map<String, _ActivityRecord> latestDesiredMap = <String, _ActivityRecord>{};
-  String? lastConfirmedEncoded;
-  Map<String, _ActivityRecord> lastConfirmedMap = <String, _ActivityRecord>{};
   final Map<String, _ActivityRecord> dirtyOverrides =
       <String, _ActivityRecord>{};
 

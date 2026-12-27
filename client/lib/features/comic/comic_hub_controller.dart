@@ -309,7 +309,6 @@ class ComicHubController extends ChangeNotifier {
           viewportRatio: viewportRatio,
           readCount: nextReadIds.length,
         ),
-        minTimestampMs: ts,
       ),
     );
   }
@@ -327,19 +326,25 @@ class ComicHubController extends ChangeNotifier {
   static bool _sameStringSet(Set<String> a, Set<String> b) =>
       a.length == b.length && a.containsAll(b);
 
+  final Map<String, int> _recencySyncRev = <String, int>{};
+
   void _syncPersistedRecency(
     ComicShelfEntry target,
     Future<int> timestampFuture,
   ) {
+    final bookKey = target.bookKey;
+    final rev = (_recencySyncRev[bookKey] ?? 0) + 1;
+    _recencySyncRev[bookKey] = rev;
     unawaited(
       timestampFuture.then((persistedTs) {
         if (_disposed || persistedTs <= 0) return;
+        if (_recencySyncRev[bookKey] != rev) return;
         if (persistedTs > _lastRecencyMs) {
           _lastRecencyMs = persistedTs;
         }
         final latest = findBook(target);
         if (latest == null) return;
-        if (latest.lastReadAtMs < persistedTs) {
+        if (latest.lastReadAtMs != persistedTs) {
           _upsertComic(latest.copyWith(lastReadAtMs: persistedTs));
         }
       }),
@@ -396,7 +401,7 @@ class ComicHubController extends ChangeNotifier {
     if (shouldBumpActivity) {
       _syncPersistedRecency(
         updated,
-        const RecentActivityStore().record(key, sig, minTimestampMs: ts),
+        const RecentActivityStore().record(key, sig),
       );
     } else if (existing == null || existing.lastReadAtMs <= 0) {
       _syncPersistedRecency(

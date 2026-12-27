@@ -11,11 +11,28 @@ class LocalHistoryStore {
   static const _key = 'cadence_solo_last_media';
   static const _legacyAdultKey = 'cadence_solo_last_media_adult';
   static const _recentListKey = 'cadence_solo_recent_history_v1';
+  static final Expando<_LastMediaState> _stateByPrefs =
+      Expando<_LastMediaState>('cadence_solo_last_media_state');
+
+  static _LastMediaState _stateFor(SharedPreferences prefs) {
+    var state = _stateByPrefs[prefs];
+    if (state == null) {
+      state = _LastMediaState();
+      _stateByPrefs[prefs] = state;
+    }
+    return state;
+  }
 
   Future<SharedMediaDescriptor?> load() async => (await loadRecord())?.media;
 
   /// Atomically reads both the latest media descriptor and its co-located
   /// `is_adult` rating from the single `cadence_solo_last_media` JSON record.
+  ///
+  /// When a late-returning `prefs.reload()` snapshot or external clear causes
+  /// the in-memory cache to diverge from this instance's last confirmed write,
+  /// verifies against the real platform backend via `prefs.reload()` (after
+  /// singleton identity check) before decoding so stale cached values can
+  /// never overwrite newer confirmed progress while explicit clears stay empty.
   ///
   /// Backward compatibility:
   /// - New records always embed `"is_adult": true | false` inside the JSON
@@ -26,7 +43,24 @@ class LocalHistoryStore {
   static Future<({SharedMediaDescriptor media, bool isAdult})?>
       loadRecord() async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(_key);
+    final state = _stateByPrefs[prefs];
+    var raw = prefs.getString(_key);
+    if (state != null &&
+        state.hasConfirmed &&
+        raw != state.lastConfirmedEncoded) {
+      final active = await SharedPreferences.getInstance();
+      if (identical(active, prefs)) {
+        await prefs.reload();
+        raw = prefs.getString(_key);
+        if (raw == null || raw.isEmpty) {
+          state.hasConfirmed = false;
+          state.lastConfirmedEncoded = null;
+        } else {
+          state.hasConfirmed = true;
+          state.lastConfirmedEncoded = raw;
+        }
+      }
+    }
     if (raw == null || raw.isEmpty) return null;
     try {
       final decoded = jsonDecode(raw);
@@ -69,9 +103,13 @@ class LocalHistoryStore {
       ...media.toJson(),
       'is_adult': resolvedAdult,
     };
-    if (!await prefs.setString(_key, jsonEncode(payload))) {
+    final encoded = jsonEncode(payload);
+    if (!await prefs.setString(_key, encoded)) {
       throw StateError('Failed to save local progress');
     }
+    final state = _stateFor(prefs);
+    state.hasConfirmed = true;
+    state.lastConfirmedEncoded = encoded;
   }
 
   /// Returns true when any persisted entry in `cadence_solo_recent_history_v1`
@@ -107,4 +145,9 @@ class LocalHistoryStore {
 
   Future<void> save(SharedMediaDescriptor media) =>
       saveWithAdult(media, isAdult: false);
+}
+
+class _LastMediaState {
+  bool hasConfirmed = false;
+  String? lastConfirmedEncoded;
 }
