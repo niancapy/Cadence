@@ -330,6 +330,10 @@ class SharedPrefsSyncCoord {
         final epochBefore = anyStoreCommitEpoch;
         final committedBefore = comicInFlight.latestCommittedToken;
         await prefs.reload();
+        if (!countedStaleRetry && anyStoreCommitEpoch != epochBefore) {
+          countedStaleRetry = true;
+          activeStaleReloadRetries++;
+        }
         if (!await isBoundPrefsActive(prefs)) {
           return (detached: true, raw: null);
         }
@@ -348,10 +352,6 @@ class SharedPrefsSyncCoord {
           _reconcileHistoryStoresFromSyncedPrefs(prefs);
           _notifyPostSyncListeners();
           return (detached: false, raw: prefs.getString(_comicLibraryKey));
-        }
-        if (!countedStaleRetry) {
-          countedStaleRetry = true;
-          activeStaleReloadRetries++;
         }
       }
       cacheDriftedByExhaustedReload = true;
@@ -395,14 +395,25 @@ class SharedPrefsSyncCoord {
     try {
       if (activeInFlightWrites > 0) {
         final epochBefore = anyStoreCommitEpoch;
-        await prefs.reload();
-        if (!await isBoundPrefsActive(prefs)) return;
-        if (activeInFlightWrites > 0) {
-          needsPostWriteCacheSync = true;
-          return;
-        }
-        if (anyStoreCommitEpoch != epochBefore) {
-          await syncWithBackend(prefs);
+        var countedStaleRetry = false;
+        try {
+          await prefs.reload();
+          if (anyStoreCommitEpoch != epochBefore) {
+            countedStaleRetry = true;
+            activeStaleReloadRetries++;
+          }
+          if (!await isBoundPrefsActive(prefs)) return;
+          if (activeInFlightWrites > 0) {
+            needsPostWriteCacheSync = true;
+            return;
+          }
+          if (anyStoreCommitEpoch != epochBefore) {
+            await syncWithBackend(prefs);
+          }
+        } finally {
+          if (countedStaleRetry && activeStaleReloadRetries > 0) {
+            activeStaleReloadRetries--;
+          }
         }
         return;
       }
@@ -493,45 +504,58 @@ class SharedPrefsSyncCoord {
   Future<BackendSyncOutcome> _verifyAmbiguousHistoryAgainstBackend(
     SharedPreferences prefs,
   ) async {
-    for (var attempt = 0; attempt < maxReloadAttempts; attempt++) {
-      if (historyInFlightWrites > 0) {
-        return BackendSyncOutcome.deferredToInFlight;
-      }
-      final historyEpochBefore = historyCommitEpoch;
-      final otherEpochBefore = otherStoreCommitEpoch;
-      await prefs.reload();
-      if (!await isBoundPrefsActive(prefs)) {
-        return BackendSyncOutcome.detached;
-      }
-      if (otherStoreInFlightWrites > 0) {
-        needsPostWriteCacheSync = true;
-      }
-      if (historyInFlightWrites > 0) {
-        needsPostWriteCacheSync = true;
-        return BackendSyncOutcome.deferredToInFlight;
-      }
-      if (otherStoreInFlightWrites == 0 &&
-          otherStoreCommitEpoch != otherEpochBefore) {
-        // An auxiliary store committed during our reload; retry once more now
-        // that all writes drained so `_preferenceCache` reflects its commit.
-        needsPostWriteCacheSync = true;
-        continue;
-      }
-      if (historyCommitEpoch == historyEpochBefore) {
-        _reconcileHistoryStoresFromSyncedPrefs(prefs);
-        if (otherStoreInFlightWrites == 0) {
-          cacheDriftedByExhaustedReload = false;
-          needsPostWriteCacheSync = false;
-          _reconcileAuxiliaryFromSyncedPrefs(prefs);
-          _notifyPostSyncListeners();
+    var countedStaleRetry = false;
+    try {
+      for (var attempt = 0; attempt < maxReloadAttempts; attempt++) {
+        if (historyInFlightWrites > 0) {
+          return BackendSyncOutcome.deferredToInFlight;
         }
-        return BackendSyncOutcome.synced;
+        final historyEpochBefore = historyCommitEpoch;
+        final otherEpochBefore = otherStoreCommitEpoch;
+        await prefs.reload();
+        if (!countedStaleRetry &&
+            (historyCommitEpoch != historyEpochBefore ||
+                otherStoreCommitEpoch != otherEpochBefore)) {
+          countedStaleRetry = true;
+          activeStaleReloadRetries++;
+        }
+        if (!await isBoundPrefsActive(prefs)) {
+          return BackendSyncOutcome.detached;
+        }
+        if (otherStoreInFlightWrites > 0) {
+          needsPostWriteCacheSync = true;
+        }
+        if (historyInFlightWrites > 0) {
+          needsPostWriteCacheSync = true;
+          return BackendSyncOutcome.deferredToInFlight;
+        }
+        if (otherStoreInFlightWrites == 0 &&
+            otherStoreCommitEpoch != otherEpochBefore) {
+          // An auxiliary store committed during our reload; retry once more now
+          // that all writes drained so `_preferenceCache` reflects its commit.
+          needsPostWriteCacheSync = true;
+          continue;
+        }
+        if (historyCommitEpoch == historyEpochBefore) {
+          _reconcileHistoryStoresFromSyncedPrefs(prefs);
+          if (otherStoreInFlightWrites == 0) {
+            cacheDriftedByExhaustedReload = false;
+            needsPostWriteCacheSync = false;
+            _reconcileAuxiliaryFromSyncedPrefs(prefs);
+            _notifyPostSyncListeners();
+          }
+          return BackendSyncOutcome.synced;
+        }
+      }
+      cacheDriftedByExhaustedReload = true;
+      return await isBoundPrefsActive(prefs)
+          ? BackendSyncOutcome.deferredToInFlight
+          : BackendSyncOutcome.detached;
+    } finally {
+      if (countedStaleRetry && activeStaleReloadRetries > 0) {
+        activeStaleReloadRetries--;
       }
     }
-    cacheDriftedByExhaustedReload = true;
-    return await isBoundPrefsActive(prefs)
-        ? BackendSyncOutcome.deferredToInFlight
-        : BackendSyncOutcome.detached;
   }
 
   Future<BackendSyncOutcome> syncWithBackend(SharedPreferences prefs) async {
@@ -564,6 +588,10 @@ class SharedPrefsSyncCoord {
         }
         final epochBefore = anyStoreCommitEpoch;
         await prefs.reload();
+        if (!countedStaleRetry && anyStoreCommitEpoch != epochBefore) {
+          countedStaleRetry = true;
+          activeStaleReloadRetries++;
+        }
         if (!await isBoundPrefsActive(prefs)) {
           return BackendSyncOutcome.detached;
         }
@@ -581,10 +609,6 @@ class SharedPrefsSyncCoord {
           _reconcileHistoryStoresFromSyncedPrefs(prefs);
           _notifyPostSyncListeners();
           return BackendSyncOutcome.synced;
-        }
-        if (!countedStaleRetry) {
-          countedStaleRetry = true;
-          activeStaleReloadRetries++;
         }
       }
       cacheDriftedByExhaustedReload = true;
