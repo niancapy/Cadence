@@ -59,7 +59,6 @@ class LocalComicStore {
       _entries.values.toList().reversed.where((e) => e.started);
   ComicEntry? operator [](ComicBookKey book) => _entries[book];
 
-  bool _loaded = false;
   Future<void> _tail = Future.value();
 
   Future<void> load() => _commit();
@@ -89,7 +88,8 @@ class LocalComicStore {
   Future<void> saveProgress(ComicMedia media, {bool reachedEnd = false}) =>
       _commit(media: media, progress: true, read: reachedEnd);
 
-  void _restore(
+  ({Map<ComicBookKey, ComicEntry> entries, ComicPreferences settings})
+      _decodeBaseline(
     SharedPreferences prefs, {
     bool preferAuthoritative = false,
   }) {
@@ -115,10 +115,12 @@ class LocalComicStore {
     }
     try {
       if (raw == null) {
-        _entries = const {};
-        _settings = ComicPreferences(
-            showCornerPageBadge: prefs.getBool(_legacyBadge) ?? true);
-        return;
+        return (
+          entries: const <ComicBookKey, ComicEntry>{},
+          settings: ComicPreferences(
+            showCornerPageBadge: prefs.getBool(_legacyBadge) ?? true,
+          ),
+        );
       }
       final data = jsonDecode(raw) as Map<String, dynamic>;
       final entries = (data['books'] as List)
@@ -141,8 +143,7 @@ class LocalComicStore {
             ? data['prefetch_next_chapter'] as bool
             : true,
       );
-      _entries = books;
-      _settings = settings;
+      return (entries: books, settings: settings);
     } on TypeError {
       throw const FormatException('漫画书架数据损坏');
     } on ArgumentError {
@@ -150,6 +151,16 @@ class LocalComicStore {
     } on FormatException {
       throw const FormatException('漫画书架数据损坏');
     }
+  }
+
+  void _restore(
+    SharedPreferences prefs, {
+    bool preferAuthoritative = false,
+  }) {
+    final baseline =
+        _decodeBaseline(prefs, preferAuthoritative: preferAuthoritative);
+    _entries = baseline.entries;
+    _settings = baseline.settings;
   }
 
   Future<void> _commit(
@@ -179,6 +190,7 @@ class LocalComicStore {
         final token = coord.comicInFlight.begin(null);
         coord.beginOtherStoreWrite();
         var resetOk = false;
+        var isLatestCommit = false;
         var needsCacheHeal = false;
         var needsOverlapHeal = false;
         try {
@@ -188,7 +200,8 @@ class LocalComicStore {
           }
           if (!await prefs.remove(_key)) throw StateError('漫画书架重置失败');
           resetOk = true;
-          if (coord.comicInFlight.markCommitted(token)) {
+          isLatestCommit = coord.comicInFlight.markCommitted(token);
+          if (isLatestCommit) {
             coord.hasConfirmedComic = true;
             coord.comicHadNonNull = false;
             coord.lastConfirmedComicRaw = null;
@@ -206,23 +219,35 @@ class LocalComicStore {
             await SharedPrefsSyncCoord.isBoundPrefsActive(prefs)) {
           await coord.syncWithBackend(prefs);
         }
-        _entries = const {};
-        _settings = const ComicPreferences();
-        _loaded = true;
+        if (isLatestCommit && !needsOverlapHeal) {
+          _entries = const {};
+          _settings = const ComicPreferences();
+        } else {
+          _restore(
+            prefs,
+            preferAuthoritative: coord.cacheDriftedByExhaustedReload ||
+                coord.needsPostWriteCacheSync,
+          );
+        }
         return;
       }
-      if (!_loaded) {
-        var preferAuthoritative =
-            coord.cacheDriftedByExhaustedReload || coord.needsPostWriteCacheSync;
-        if (preferAuthoritative && coord.activeInFlightWrites == 0) {
-          final outcome = await coord.syncWithBackend(prefs);
-          preferAuthoritative =
-              outcome == BackendSyncOutcome.deferredToInFlight;
-        }
-        _restore(prefs, preferAuthoritative: preferAuthoritative);
-        _loaded = true;
+      final needsCacheSync =
+          coord.cacheDriftedByExhaustedReload || coord.needsPostWriteCacheSync;
+      var preferAuthoritative =
+          needsCacheSync || coord.activeStaleReloadRetries > 0;
+      if (needsCacheSync &&
+          coord.activeInFlightWrites == 0 &&
+          coord.activeStaleReloadRetries == 0) {
+        final outcome = await coord.syncWithBackend(prefs);
+        preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
       }
-      if (media == null && settings == null) return;
+      final baseline =
+          _decodeBaseline(prefs, preferAuthoritative: preferAuthoritative);
+      if (media == null && settings == null) {
+        _entries = baseline.entries;
+        _settings = baseline.settings;
+        return;
+      }
       if (!coord.hasConfirmedComic) {
         final preRaw = prefs.getString(_key);
         coord.hasConfirmedComic = true;
@@ -231,7 +256,7 @@ class LocalComicStore {
           coord.comicHadNonNull = true;
         }
       }
-      final books = {..._entries};
+      final books = {...baseline.entries};
       if (media != null) {
         final old = books[media.book] ?? ComicEntry(media);
         final updated = ComicEntry(progress || !old.started ? media : old.media,
@@ -245,7 +270,7 @@ class LocalComicStore {
         if (progress) books.remove(media.book);
         books[media.book] = updated;
       }
-      final next = settings ?? _settings;
+      final next = settings ?? baseline.settings;
       final data = jsonEncode({
         'books': books.values.map((e) => e.toJson()).toList(),
         'layout': next.layout.name,
@@ -260,12 +285,14 @@ class LocalComicStore {
       final token = coord.comicInFlight.begin(data);
       coord.beginOtherStoreWrite();
       var saved = false;
+      var isLatestCommit = false;
       var needsCacheHeal = false;
       var needsOverlapHeal = false;
       try {
         saved = await prefs.setString(_key, data);
         if (!saved) throw StateError('漫画书架保存失败，请重试');
-        if (coord.comicInFlight.markCommitted(token)) {
+        isLatestCommit = coord.comicInFlight.markCommitted(token);
+        if (isLatestCommit) {
           coord.hasConfirmedComic = true;
           coord.comicHadNonNull = true;
           coord.lastConfirmedComicRaw = data;
@@ -283,8 +310,16 @@ class LocalComicStore {
           await SharedPrefsSyncCoord.isBoundPrefsActive(prefs)) {
         await coord.syncWithBackend(prefs);
       }
-      _entries = books;
-      _settings = next;
+      if (isLatestCommit && !needsOverlapHeal) {
+        _entries = books;
+        _settings = next;
+      } else {
+        _restore(
+          prefs,
+          preferAuthoritative: coord.cacheDriftedByExhaustedReload ||
+              coord.needsPostWriteCacheSync,
+        );
+      }
     } finally {
       done.complete();
     }

@@ -60,12 +60,54 @@ class VideoPreferencesStore {
   final SharedPreferences? preferences;
   const VideoPreferencesStore({this.preferences});
 
+  VideoPreferences _decodeRaw(String? raw) {
+    if (raw == null) return const VideoPreferences();
+    try {
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      return VideoPreferences(
+        defaultSpeed: (data['default_speed'] as num?)?.toDouble() ?? 1.0,
+        autoPlayNextEpisode: data['auto_play_next_episode'] as bool? ?? true,
+        rememberSoloProgress: data['remember_solo_progress'] as bool? ?? true,
+        seekStepSeconds: data['seek_step_seconds'] as int? ?? 10,
+        autoHideHud: data['auto_hide_hud'] as bool? ?? true,
+        bufferProfile:
+            VideoBufferProfile.fromStorageValue(data['buffer_profile']),
+        preloadNextEpisode: data['preload_next_episode'] as bool? ?? true,
+      ).._validate();
+    } on TypeError {
+      throw const FormatException('视频偏好数据损坏');
+    }
+  }
+
+  /// Synchronously decodes the current effective [VideoPreferences] from
+  /// [prefs] and its [SharedPrefsSyncCoord] without issuing any platform I/O.
+  VideoPreferences readSyncedFromPrefs(SharedPreferences prefs) {
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    final preferAuthoritative = coord.cacheDriftedByExhaustedReload ||
+        coord.needsPostWriteCacheSync ||
+        coord.activeStaleReloadRetries > 0;
+    final String? raw;
+    if (coord.videoPrefsInFlight.hasNewerInFlight) {
+      raw = coord.videoPrefsInFlight.latestInFlight;
+    } else if ((preferAuthoritative || coord.videoPrefsInFlight.hasInFlight) &&
+        coord.hasConfirmedVideoPrefs) {
+      raw = coord.lastConfirmedVideoPrefsRaw;
+    } else {
+      raw = prefs.getString(_key);
+    }
+    return _decodeRaw(raw);
+  }
+
   Future<VideoPreferences> load() async {
     final prefs = preferences ?? await SharedPreferences.getInstance();
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
-    var preferAuthoritative =
+    final needsCacheSync =
         coord.cacheDriftedByExhaustedReload || coord.needsPostWriteCacheSync;
-    if (preferAuthoritative && coord.activeInFlightWrites == 0) {
+    var preferAuthoritative =
+        needsCacheSync || coord.activeStaleReloadRetries > 0;
+    if (needsCacheSync &&
+        coord.activeInFlightWrites == 0 &&
+        coord.activeStaleReloadRetries == 0) {
       final outcome = await coord.syncWithBackend(prefs);
       preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
     }
@@ -88,22 +130,7 @@ class VideoPreferencesStore {
         coord.lastConfirmedVideoPrefsRaw = null;
       }
     }
-    if (raw == null) return const VideoPreferences();
-    try {
-      final data = jsonDecode(raw) as Map<String, dynamic>;
-      return VideoPreferences(
-        defaultSpeed: (data['default_speed'] as num?)?.toDouble() ?? 1.0,
-        autoPlayNextEpisode: data['auto_play_next_episode'] as bool? ?? true,
-        rememberSoloProgress: data['remember_solo_progress'] as bool? ?? true,
-        seekStepSeconds: data['seek_step_seconds'] as int? ?? 10,
-        autoHideHud: data['auto_hide_hud'] as bool? ?? true,
-        bufferProfile:
-            VideoBufferProfile.fromStorageValue(data['buffer_profile']),
-        preloadNextEpisode: data['preload_next_episode'] as bool? ?? true,
-      ).._validate();
-    } on TypeError {
-      throw const FormatException('视频偏好数据损坏');
-    }
+    return _decodeRaw(raw);
   }
 
   Future<void> save(VideoPreferences value) async {

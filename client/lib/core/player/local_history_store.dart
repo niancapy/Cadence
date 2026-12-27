@@ -146,6 +146,7 @@ class SharedPrefsSyncCoord {
   bool recentActivityHadNonNull = false;
   bool needsPostWriteCacheSync = false;
   bool cacheDriftedByExhaustedReload = false;
+  int activeStaleReloadRetries = 0;
 
   bool hasConfirmedComic = false;
   bool comicHadNonNull = false;
@@ -167,6 +168,25 @@ class SharedPrefsSyncCoord {
       ({String server, String nickname, bool effects})> roomPrefsInFlight =
       AuxStoreInFlightTracker<
           ({String server, String nickname, bool effects})>();
+
+  final List<void Function()> _postSyncListeners = <void Function()>[];
+
+  void addPostSyncListener(void Function() listener) {
+    if (!_postSyncListeners.contains(listener)) {
+      _postSyncListeners.add(listener);
+    }
+  }
+
+  void removePostSyncListener(void Function() listener) {
+    _postSyncListeners.remove(listener);
+  }
+
+  void _notifyPostSyncListeners() {
+    if (_postSyncListeners.isEmpty) return;
+    for (final listener in List<void Function()>.of(_postSyncListeners)) {
+      listener();
+    }
+  }
 
   static SharedPrefsSyncCoord forPrefs(SharedPreferences prefs) {
     var coord = _byPrefs[prefs];
@@ -403,6 +423,7 @@ class SharedPrefsSyncCoord {
           cacheDriftedByExhaustedReload = false;
           needsPostWriteCacheSync = false;
           _reconcileAuxiliaryFromSyncedPrefs(prefs);
+          _notifyPostSyncListeners();
         }
         return BackendSyncOutcome.synced;
       }
@@ -429,40 +450,52 @@ class SharedPrefsSyncCoord {
       }
       return BackendSyncOutcome.deferredToInFlight;
     }
-    for (var attempt = 0; attempt < maxReloadAttempts; attempt++) {
-      if (historyInFlightWrites > 0) {
-        return BackendSyncOutcome.deferredToInFlight;
-      }
-      if (otherStoreInFlightWrites > 0) {
-        if (_hasAmbiguousNullHistoryCache(prefs)) {
-          return _verifyAmbiguousHistoryAgainstBackend(prefs);
+    var countedStaleRetry = false;
+    try {
+      for (var attempt = 0; attempt < maxReloadAttempts; attempt++) {
+        if (historyInFlightWrites > 0) {
+          return BackendSyncOutcome.deferredToInFlight;
         }
-        return BackendSyncOutcome.deferredToInFlight;
+        if (otherStoreInFlightWrites > 0) {
+          if (_hasAmbiguousNullHistoryCache(prefs)) {
+            return await _verifyAmbiguousHistoryAgainstBackend(prefs);
+          }
+          return BackendSyncOutcome.deferredToInFlight;
+        }
+        final epochBefore = anyStoreCommitEpoch;
+        await prefs.reload();
+        if (!await isBoundPrefsActive(prefs)) {
+          return BackendSyncOutcome.detached;
+        }
+        if (activeInFlightWrites > 0) {
+          // `prefs.reload()` rolled back `_preferenceCache` while another write
+          // was already in flight; schedule a post-write cache sync once all
+          // active writes drain.
+          needsPostWriteCacheSync = true;
+          return BackendSyncOutcome.deferredToInFlight;
+        }
+        if (anyStoreCommitEpoch == epochBefore) {
+          cacheDriftedByExhaustedReload = false;
+          needsPostWriteCacheSync = false;
+          _reconcileAuxiliaryFromSyncedPrefs(prefs);
+          _reconcileHistoryStoresFromSyncedPrefs(prefs);
+          _notifyPostSyncListeners();
+          return BackendSyncOutcome.synced;
+        }
+        if (!countedStaleRetry) {
+          countedStaleRetry = true;
+          activeStaleReloadRetries++;
+        }
       }
-      final epochBefore = anyStoreCommitEpoch;
-      await prefs.reload();
-      if (!await isBoundPrefsActive(prefs)) {
-        return BackendSyncOutcome.detached;
-      }
-      if (activeInFlightWrites > 0) {
-        // `prefs.reload()` rolled back `_preferenceCache` while another write
-        // was already in flight; schedule a post-write cache sync once all
-        // active writes drain.
-        needsPostWriteCacheSync = true;
-        return BackendSyncOutcome.deferredToInFlight;
-      }
-      if (anyStoreCommitEpoch == epochBefore) {
-        cacheDriftedByExhaustedReload = false;
-        needsPostWriteCacheSync = false;
-        _reconcileAuxiliaryFromSyncedPrefs(prefs);
-        _reconcileHistoryStoresFromSyncedPrefs(prefs);
-        return BackendSyncOutcome.synced;
+      cacheDriftedByExhaustedReload = true;
+      return await isBoundPrefsActive(prefs)
+          ? BackendSyncOutcome.deferredToInFlight
+          : BackendSyncOutcome.detached;
+    } finally {
+      if (countedStaleRetry && activeStaleReloadRetries > 0) {
+        activeStaleReloadRetries--;
       }
     }
-    cacheDriftedByExhaustedReload = true;
-    return await isBoundPrefsActive(prefs)
-        ? BackendSyncOutcome.deferredToInFlight
-        : BackendSyncOutcome.detached;
   }
 }
 

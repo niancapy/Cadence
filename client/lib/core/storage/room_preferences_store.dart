@@ -99,12 +99,34 @@ class RoomPreferencesStore {
     );
   }
 
+  /// Synchronously decodes the current effective [RoomPreferences] from
+  /// [prefs] and its [SharedPrefsSyncCoord] without issuing any platform I/O.
+  RoomPreferences readSyncedFromPrefs(SharedPreferences prefs) {
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    final raw = _readEffectiveRaw(
+      prefs,
+      coord,
+      preferAuthoritative: coord.cacheDriftedByExhaustedReload ||
+          coord.needsPostWriteCacheSync ||
+          coord.activeStaleReloadRetries > 0,
+    );
+    return RoomPreferences(
+      serverBaseUrl: raw.server ?? AppConfig.defaultServerUrl,
+      nickname: raw.nickname ?? '念念',
+      duoIntimateEffectsEnabled: raw.effects ?? true,
+    )._normalized();
+  }
+
   Future<RoomPreferences> load() async {
     final prefs = preferences ?? await SharedPreferences.getInstance();
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
-    var preferAuthoritative =
+    final needsCacheSync =
         coord.cacheDriftedByExhaustedReload || coord.needsPostWriteCacheSync;
-    if (preferAuthoritative && coord.activeInFlightWrites == 0) {
+    var preferAuthoritative =
+        needsCacheSync || coord.activeStaleReloadRetries > 0;
+    if (needsCacheSync &&
+        coord.activeInFlightWrites == 0 &&
+        coord.activeStaleReloadRetries == 0) {
       final outcome = await coord.syncWithBackend(prefs);
       preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
     }
@@ -130,9 +152,13 @@ class RoomPreferencesStore {
     final value = next._normalized();
     final prefs = preferences ?? await SharedPreferences.getInstance();
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
-    var preferAuthoritative =
+    final needsCacheSync =
         coord.cacheDriftedByExhaustedReload || coord.needsPostWriteCacheSync;
-    if (preferAuthoritative && coord.activeInFlightWrites == 0) {
+    var preferAuthoritative =
+        needsCacheSync || coord.activeStaleReloadRetries > 0;
+    if (needsCacheSync &&
+        coord.activeInFlightWrites == 0 &&
+        coord.activeStaleReloadRetries == 0) {
       final outcome = await coord.syncWithBackend(prefs);
       preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
     }
