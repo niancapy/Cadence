@@ -43,10 +43,14 @@ class SharedPrefsSyncCoord {
   static const int maxReloadAttempts = 6;
   static const String _recentListKey = 'cadence_solo_recent_history_v1';
   static const String _recentActivityKey = 'cadence_recent_activity_v1';
+  static const String _comicLibraryKey = 'cadence_comic_library';
+  static const String _videoPrefsKey = 'cadence_video_preferences_v1';
   static final Expando<SharedPrefsSyncCoord> _byPrefs =
       Expando<SharedPrefsSyncCoord>('cadence_shared_prefs_sync_coord');
   static final List<void Function(SharedPreferences, bool)> _reconcilers =
       <void Function(SharedPreferences, bool)>[];
+  static final List<void Function(SharedPreferences, bool)>
+      _deferredClearReconcilers = <void Function(SharedPreferences, bool)>[];
   static bool Function(SharedPreferences, SharedMediaDescriptor)?
       _pendingAdultTitleChecker;
 
@@ -57,6 +61,15 @@ class SharedPrefsSyncCoord {
   bool recentListHadNonNull = false;
   bool recentActivityHadNonNull = false;
   bool needsPostWriteCacheSync = false;
+  bool cacheDriftedByExhaustedReload = false;
+
+  bool hasConfirmedComic = false;
+  bool comicHadNonNull = false;
+  String? lastConfirmedComicRaw;
+
+  bool hasConfirmedVideoPrefs = false;
+  bool videoPrefsHadNonNull = false;
+  String? lastConfirmedVideoPrefsRaw;
 
   static SharedPrefsSyncCoord forPrefs(SharedPreferences prefs) {
     var coord = _byPrefs[prefs];
@@ -72,6 +85,14 @@ class SharedPrefsSyncCoord {
   ) {
     if (!_reconcilers.contains(reconciler)) {
       _reconcilers.add(reconciler);
+    }
+  }
+
+  static void registerDeferredClearReconciler(
+    void Function(SharedPreferences, bool pairedHistoryCleared) reconciler,
+  ) {
+    if (!_deferredClearReconcilers.contains(reconciler)) {
+      _deferredClearReconcilers.add(reconciler);
     }
   }
 
@@ -98,9 +119,8 @@ class SharedPrefsSyncCoord {
   }
 
   /// Completes a write bracket. Returns `true` ONLY when a concurrent
-  /// `prefs.reload()` rolled back `_preferenceCache` while this write was in
-  /// flight and the last in-flight write just committed, signaling the caller
-  /// to run `await syncWithBackend(prefs)` to restore `_preferenceCache`.
+  /// `prefs.reload()` or deferred failure recovery left `_preferenceCache`
+  /// needing a post-write refresh and the last in-flight write just committed.
   bool endWrite({required bool committed}) {
     if (committed) {
       anyStoreCommitEpoch++;
@@ -115,11 +135,84 @@ class SharedPrefsSyncCoord {
     return false;
   }
 
+  /// Coordinated failure recovery replacing bare `prefs.reload()` in
+  /// `LocalComicStore` / `VideoPreferencesStore` `finally` blocks:
+  /// - If another key has an in-flight write (`activeInFlightWrites > 0`),
+  ///   defers full-cache reload until that write drains (`needsPostWriteCacheSync`)
+  ///   so the in-flight key's cache is never rolled back while failed reads
+  ///   immediately observe the failed key's pre-write authoritative snapshot.
+  /// - Otherwise runs linearizable [syncWithBackend], automatically retrying if
+  ///   another key commits during the suspended `reload()`.
+  Future<void> reloadAfterKeyFailure(SharedPreferences prefs) async {
+    if (activeInFlightWrites > 0) {
+      final epochBefore = anyStoreCommitEpoch;
+      await prefs.reload();
+      if (!await isBoundPrefsActive(prefs)) return;
+      if (activeInFlightWrites > 0) {
+        needsPostWriteCacheSync = true;
+        return;
+      }
+      if (anyStoreCommitEpoch != epochBefore) {
+        await syncWithBackend(prefs);
+      }
+      return;
+    }
+    await syncWithBackend(prefs);
+  }
+
+  /// Reconciles explicit external deletions (`prefs.clear()` / `prefs.remove()`)
+  /// observable in `prefs._preferenceCache` when [syncWithBackend] deferred to
+  /// an unrelated key's in-flight write (and NOT because our own internal
+  /// `reload()` rolled back `_preferenceCache` or exhausted retries).
+  void _reconcileExternalClearWhileDeferred(SharedPreferences prefs) {
+    if (needsPostWriteCacheSync || cacheDriftedByExhaustedReload) {
+      return;
+    }
+    final listRaw = prefs.getString(_recentListKey);
+    final actRaw = prefs.getString(_recentActivityKey);
+    final pairedHistoryCleared = (listRaw == null || listRaw.isEmpty) &&
+        (actRaw == null || actRaw.isEmpty) &&
+        (recentListHadNonNull || recentActivityHadNonNull);
+    for (final reconcile in _deferredClearReconcilers) {
+      reconcile(prefs, pairedHistoryCleared);
+    }
+  }
+
+  void _reconcileAuxiliaryFromSyncedPrefs(SharedPreferences prefs) {
+    final comicRaw = prefs.getString(_comicLibraryKey);
+    if (comicRaw == null || comicRaw.isEmpty) {
+      if (comicHadNonNull) {
+        hasConfirmedComic = false;
+        comicHadNonNull = false;
+        lastConfirmedComicRaw = null;
+      }
+    } else {
+      hasConfirmedComic = true;
+      comicHadNonNull = true;
+      lastConfirmedComicRaw = comicRaw;
+    }
+
+    final vPrefsRaw = prefs.getString(_videoPrefsKey);
+    if (vPrefsRaw == null || vPrefsRaw.isEmpty) {
+      if (videoPrefsHadNonNull) {
+        hasConfirmedVideoPrefs = false;
+        videoPrefsHadNonNull = false;
+        lastConfirmedVideoPrefsRaw = null;
+      }
+    } else {
+      hasConfirmedVideoPrefs = true;
+      videoPrefsHadNonNull = true;
+      lastConfirmedVideoPrefsRaw = vPrefsRaw;
+    }
+  }
+
   Future<BackendSyncOutcome> syncWithBackend(SharedPreferences prefs) async {
     if (activeInFlightWrites > 0) {
-      return await isBoundPrefsActive(prefs)
-          ? BackendSyncOutcome.deferredToInFlight
-          : BackendSyncOutcome.detached;
+      if (!await isBoundPrefsActive(prefs)) {
+        return BackendSyncOutcome.detached;
+      }
+      _reconcileExternalClearWhileDeferred(prefs);
+      return BackendSyncOutcome.deferredToInFlight;
     }
     for (var attempt = 0; attempt < maxReloadAttempts; attempt++) {
       if (activeInFlightWrites > 0) {
@@ -138,6 +231,9 @@ class SharedPrefsSyncCoord {
         return BackendSyncOutcome.deferredToInFlight;
       }
       if (anyStoreCommitEpoch == epochBefore) {
+        cacheDriftedByExhaustedReload = false;
+        needsPostWriteCacheSync = false;
+        _reconcileAuxiliaryFromSyncedPrefs(prefs);
         final listRaw = prefs.getString(_recentListKey);
         final actRaw = prefs.getString(_recentActivityKey);
         final pairedHistoryCleared = (listRaw == null || listRaw.isEmpty) &&
@@ -149,6 +245,7 @@ class SharedPrefsSyncCoord {
         return BackendSyncOutcome.synced;
       }
     }
+    cacheDriftedByExhaustedReload = true;
     return await isBoundPrefsActive(prefs)
         ? BackendSyncOutcome.deferredToInFlight
         : BackendSyncOutcome.detached;
@@ -166,12 +263,27 @@ class LocalHistoryStore {
 
   static _LastMediaState _stateFor(SharedPreferences prefs) {
     SharedPrefsSyncCoord.registerReconciler(reconcileFromSyncedPrefs);
+    SharedPrefsSyncCoord.registerDeferredClearReconciler(
+      reconcileExternalClearIfDeferred,
+    );
     var state = _stateByPrefs[prefs];
     if (state == null) {
       state = _LastMediaState();
       _stateByPrefs[prefs] = state;
     }
     return state;
+  }
+
+  static void clearInMemoryStateFor(SharedPreferences prefs) {
+    final state = _stateByPrefs[prefs];
+    if (state == null) return;
+    state.commitEpoch++;
+    state.hasConfirmed = false;
+    state.lastConfirmedEncoded = null;
+    state.hadNonNullOnBackend = false;
+    if (state.inFlightCount == 0) {
+      state.inFlightEncoded = null;
+    }
   }
 
   static int commitEpochFor(SharedPreferences prefs) =>
@@ -183,12 +295,6 @@ class LocalHistoryStore {
       return true;
     }
     return prefs.getString(_key) != null;
-  }
-
-  static bool needsDivergenceSync(SharedPreferences prefs) {
-    final state = _stateByPrefs[prefs];
-    if (state == null || !state.hasConfirmed) return false;
-    return prefs.getString(_key) != state.lastConfirmedEncoded;
   }
 
   static void reconcileFromSyncedPrefs(
@@ -211,13 +317,30 @@ class LocalHistoryStore {
     }
   }
 
+  static void reconcileExternalClearIfDeferred(
+    SharedPreferences prefs,
+    bool pairedHistoryCleared,
+  ) {
+    final state = _stateByPrefs[prefs];
+    if (state == null || state.inFlightCount > 0 || !state.hadNonNullOnBackend) {
+      return;
+    }
+    final raw = prefs.getString(_key);
+    if (raw == null || raw.isEmpty) {
+      state.hasConfirmed = false;
+      state.lastConfirmedEncoded = null;
+      state.hadNonNullOnBackend = false;
+    }
+  }
+
   Future<SharedMediaDescriptor?> load() async => (await loadRecord())?.media;
 
   /// Synchronously decodes the single-key record from [prefs].
   ///
   /// When [preferAuthoritative] is `true` (e.g. `syncWithBackend` deferred to
   /// an in-flight write on another key or hit its retry cap), decodes from this
-  /// instance's last confirmed in-memory payload instead of stale cache data.
+  /// instance's in-flight or last confirmed in-memory payload instead of stale
+  /// cache data.
   static ({SharedMediaDescriptor media, bool isAdult})? decodeRecordSync(
     SharedPreferences prefs, {
     bool preferAuthoritative = false,
@@ -268,10 +391,12 @@ class LocalHistoryStore {
   /// Atomically reads both the latest media descriptor and its co-located
   /// `is_adult` rating from the single `cadence_solo_last_media` JSON record.
   ///
-  /// Only invokes [SharedPrefsSyncCoord.syncWithBackend] when this key's
-  /// in-memory cache diverged from its last confirmed write; falls back to
-  /// authoritative in-memory state when `syncWithBackend` defers to another
-  /// key's in-flight write.
+  /// Uses [SharedPrefsSyncCoord.syncWithBackend] whenever this instance has
+  /// prior state or cross-store commits so late-returning `prefs.reload()`
+  /// snapshots (including snapshots byte-equal to `lastConfirmedEncoded` after
+  /// external `clear()` / `remove()`) never resurrect deleted progress, while
+  /// falling back to authoritative in-memory state when another key is in
+  /// flight.
   ///
   /// Backward compatibility:
   /// - New records always embed `"is_adult": true | false` inside the JSON
@@ -284,7 +409,7 @@ class LocalHistoryStore {
     final prefs = await SharedPreferences.getInstance();
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
     var preferAuthoritative = false;
-    if (needsDivergenceSync(prefs)) {
+    if (needsBackendSync(prefs) || coord.anyStoreCommitEpoch > 0) {
       final outcome = await coord.syncWithBackend(prefs);
       if (outcome == BackendSyncOutcome.detached) return null;
       preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
@@ -305,7 +430,9 @@ class LocalHistoryStore {
     final prefs = await SharedPreferences.getInstance();
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
     var preferAuthoritative = false;
-    if (needsDivergenceSync(prefs)) {
+    if (needsBackendSync(prefs) ||
+        coord.anyStoreCommitEpoch > 0 ||
+        prefs.getString(_recentListKey) != null) {
       final outcome = await coord.syncWithBackend(prefs);
       if (outcome == BackendSyncOutcome.detached) return;
       preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;

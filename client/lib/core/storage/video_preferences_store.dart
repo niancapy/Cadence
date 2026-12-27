@@ -62,7 +62,26 @@ class VideoPreferencesStore {
 
   Future<VideoPreferences> load() async {
     final prefs = preferences ?? await SharedPreferences.getInstance();
-    final raw = prefs.getString(_key);
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    var preferAuthoritative =
+        coord.cacheDriftedByExhaustedReload || coord.needsPostWriteCacheSync;
+    if (preferAuthoritative && coord.activeInFlightWrites == 0) {
+      final outcome = await coord.syncWithBackend(prefs);
+      preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
+    }
+    final raw = (preferAuthoritative && coord.hasConfirmedVideoPrefs)
+        ? coord.lastConfirmedVideoPrefsRaw
+        : prefs.getString(_key);
+    if (!preferAuthoritative) {
+      if (raw != null && raw.isNotEmpty) {
+        coord.hasConfirmedVideoPrefs = true;
+        coord.videoPrefsHadNonNull = true;
+        coord.lastConfirmedVideoPrefsRaw = raw;
+      } else if (!coord.hasConfirmedVideoPrefs) {
+        coord.hasConfirmedVideoPrefs = true;
+        coord.lastConfirmedVideoPrefsRaw = null;
+      }
+    }
     if (raw == null) return const VideoPreferences();
     try {
       final data = jsonDecode(raw) as Map<String, dynamic>;
@@ -84,6 +103,15 @@ class VideoPreferencesStore {
   Future<void> save(VideoPreferences value) async {
     value._validate();
     final prefs = preferences ?? await SharedPreferences.getInstance();
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    if (!coord.hasConfirmedVideoPrefs) {
+      final preRaw = prefs.getString(_key);
+      coord.hasConfirmedVideoPrefs = true;
+      coord.lastConfirmedVideoPrefsRaw = preRaw;
+      if (preRaw != null && preRaw.isNotEmpty) {
+        coord.videoPrefsHadNonNull = true;
+      }
+    }
     final data = jsonEncode({
       'default_speed': value.defaultSpeed,
       'auto_play_next_episode': value.autoPlayNextEpisode,
@@ -93,16 +121,18 @@ class VideoPreferencesStore {
       'buffer_profile': value.bufferProfile.storageValue,
       'preload_next_episode': value.preloadNextEpisode,
     });
-    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
     coord.beginWrite();
     var saved = false;
     var needsCacheHeal = false;
     try {
       saved = await prefs.setString(_key, data);
       if (!saved) throw StateError('视频偏好保存失败');
+      coord.hasConfirmedVideoPrefs = true;
+      coord.videoPrefsHadNonNull = true;
+      coord.lastConfirmedVideoPrefsRaw = data;
     } finally {
       needsCacheHeal = coord.endWrite(committed: saved);
-      if (!saved) await prefs.reload();
+      if (!saved) await coord.reloadAfterKeyFailure(prefs);
     }
     if (needsCacheHeal) {
       await coord.syncWithBackend(prefs);

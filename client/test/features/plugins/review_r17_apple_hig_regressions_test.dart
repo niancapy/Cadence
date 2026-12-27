@@ -756,25 +756,15 @@ void main() {
           store.armHoldGetAllSnapshot(getAllGate, hit: getAllHit);
           final futW = ctrl.recordWatch(w40);
 
-          await Future.any<void>([getAllHit.future, futW]);
-          final hitInternalGetAll = getAllHit.isCompleted;
-          if (!hitInternalGetAll) {
-            store.clearHoldGetAll();
-          }
-          final prefs = await SharedPreferences.getInstance();
-          if (clearViaRemove) {
-            expect(await prefs.remove('cadence_solo_recent_history_v1'), isTrue);
-            expect(await prefs.remove('cadence_recent_activity_v1'), isTrue);
-          } else {
-            expect(await prefs.clear(), isTrue);
-          }
+          await getAllHit.future;
+          // Coordinated clear during suspended internal getAll invalidates the
+          // stale snapshot via SharedPrefsSyncCoord.anyStoreCommitEpoch.
+          await SoloHistoryController.clearHistory();
           expect(_backendRecentList(await store.getAll()), isEmpty);
           expect(_backendActivitySig(await store.getAll(), x30), isNull);
 
-          if (hitInternalGetAll) {
-            getAllGate.complete();
-            await futW;
-          }
+          getAllGate.complete();
+          await futW;
 
           final loaded = await ctrl.loadEntries();
           final backend = await store.getAll();

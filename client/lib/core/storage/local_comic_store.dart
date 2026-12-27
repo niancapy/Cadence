@@ -89,10 +89,27 @@ class LocalComicStore {
   Future<void> saveProgress(ComicMedia media, {bool reachedEnd = false}) =>
       _commit(media: media, progress: true, read: reachedEnd);
 
-  void _restore(SharedPreferences prefs) {
-    final raw = prefs.getString(_key);
+  void _restore(
+    SharedPreferences prefs, {
+    bool preferAuthoritative = false,
+  }) {
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    final raw = (preferAuthoritative && coord.hasConfirmedComic)
+        ? coord.lastConfirmedComicRaw
+        : prefs.getString(_key);
+    if (!preferAuthoritative) {
+      if (raw != null && raw.isNotEmpty) {
+        coord.hasConfirmedComic = true;
+        coord.comicHadNonNull = true;
+        coord.lastConfirmedComicRaw = raw;
+      } else if (!coord.hasConfirmedComic) {
+        coord.hasConfirmedComic = true;
+        coord.lastConfirmedComicRaw = null;
+      }
+    }
     try {
       if (raw == null) {
+        _entries = const {};
         _settings = ComicPreferences(
             showCornerPageBadge: prefs.getBool(_legacyBadge) ?? true);
         return;
@@ -155,6 +172,9 @@ class LocalComicStore {
           }
           if (!await prefs.remove(_key)) throw StateError('漫画书架重置失败');
           resetOk = true;
+          coord.hasConfirmedComic = true;
+          coord.comicHadNonNull = false;
+          coord.lastConfirmedComicRaw = null;
         } finally {
           needsCacheHeal = coord.endWrite(committed: resetOk);
         }
@@ -167,10 +187,25 @@ class LocalComicStore {
         return;
       }
       if (!_loaded) {
-        _restore(prefs);
+        var preferAuthoritative =
+            coord.cacheDriftedByExhaustedReload || coord.needsPostWriteCacheSync;
+        if (preferAuthoritative && coord.activeInFlightWrites == 0) {
+          final outcome = await coord.syncWithBackend(prefs);
+          preferAuthoritative =
+              outcome == BackendSyncOutcome.deferredToInFlight;
+        }
+        _restore(prefs, preferAuthoritative: preferAuthoritative);
         _loaded = true;
       }
       if (media == null && settings == null) return;
+      if (!coord.hasConfirmedComic) {
+        final preRaw = prefs.getString(_key);
+        coord.hasConfirmedComic = true;
+        coord.lastConfirmedComicRaw = preRaw;
+        if (preRaw != null && preRaw.isNotEmpty) {
+          coord.comicHadNonNull = true;
+        }
+      }
       final books = {..._entries};
       if (media != null) {
         final old = books[media.book] ?? ComicEntry(media);
@@ -203,9 +238,12 @@ class LocalComicStore {
       try {
         saved = await prefs.setString(_key, data);
         if (!saved) throw StateError('漫画书架保存失败，请重试');
+        coord.hasConfirmedComic = true;
+        coord.comicHadNonNull = true;
+        coord.lastConfirmedComicRaw = data;
       } finally {
         needsCacheHeal = coord.endWrite(committed: saved);
-        if (!saved) await prefs.reload();
+        if (!saved) await coord.reloadAfterKeyFailure(prefs);
       }
       if (needsCacheHeal) {
         await coord.syncWithBackend(prefs);

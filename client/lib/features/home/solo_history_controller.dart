@@ -88,6 +88,9 @@ class SoloHistoryController {
 
   static _HistoryStoreState _stateFor(SharedPreferences prefs) {
     SharedPrefsSyncCoord.registerReconciler(reconcileFromSyncedPrefs);
+    SharedPrefsSyncCoord.registerDeferredClearReconciler(
+      reconcileExternalClearIfDeferred,
+    );
     SharedPrefsSyncCoord.registerPendingAdultTitleChecker(hasLiveAdultTitle);
     var state = _stateByPrefs[prefs];
     if (state == null) {
@@ -95,6 +98,50 @@ class SoloHistoryController {
       _stateByPrefs[prefs] = state;
     }
     return state;
+  }
+
+  static void _clearInMemoryStateFor(SharedPreferences prefs) {
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    coord.recentListHadNonNull = false;
+    final state = _stateByPrefs[prefs];
+    if (state == null) return;
+    state.commitEpoch++;
+    state.hasConfirmed = false;
+    state.lastConfirmedEncoded = null;
+    state.hadNonNullOnBackend = false;
+    state.isDirty = false;
+    state.needsOverlapRewrite = false;
+    state.latestDesiredEntries = const [];
+    state.confirmedAdultTitleKeys.clear();
+  }
+
+  /// Coordinated clear of solo history (`cadence_solo_last_media`,
+  /// `cadence_solo_recent_history_v1`, `cadence_recent_activity_v1`).
+  ///
+  /// Brackets removal with [SharedPrefsSyncCoord.beginWrite] / `endWrite` so
+  /// any concurrent in-flight `prefs.reload()` / `syncWithBackend()` detects
+  /// the commit-epoch bump, discards pre-clear snapshots, and never resurrects
+  /// deleted history.
+  static Future<void> clearHistory({SharedPreferences? preferences}) async {
+    final prefs = preferences ?? await SharedPreferences.getInstance();
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    coord.beginWrite();
+    var cleared = false;
+    var needsCacheHeal = false;
+    try {
+      await prefs.remove('cadence_solo_last_media');
+      await prefs.remove(_recentListKey);
+      await prefs.remove('cadence_recent_activity_v1');
+      cleared = true;
+      LocalHistoryStore.clearInMemoryStateFor(prefs);
+      _clearInMemoryStateFor(prefs);
+      RecentActivityStore.clearInMemoryStateFor(prefs);
+    } finally {
+      needsCacheHeal = coord.endWrite(committed: cleared);
+    }
+    if (needsCacheHeal) {
+      await coord.syncWithBackend(prefs);
+    }
   }
 
   static String _titleKey(SharedMediaDescriptor d) =>
@@ -128,16 +175,6 @@ class SoloHistoryController {
       return true;
     }
     return prefs.getString(_recentListKey) != null;
-  }
-
-  static bool needsDivergenceOrDirtySync(SharedPreferences prefs) {
-    final state = _stateByPrefs[prefs];
-    if (state == null) return false;
-    if (state.isDirty || state.needsOverlapRewrite) return true;
-    if (state.hasConfirmed) {
-      return prefs.getString(_recentListKey) != state.lastConfirmedEncoded;
-    }
-    return false;
   }
 
   static void reconcileFromSyncedPrefs(
@@ -178,6 +215,19 @@ class SoloHistoryController {
         target.latestDesiredEntries = const [];
         target.confirmedAdultTitleKeys.clear();
       }
+    }
+  }
+
+  static void reconcileExternalClearIfDeferred(
+    SharedPreferences prefs,
+    bool pairedHistoryCleared,
+  ) {
+    final state = _stateByPrefs[prefs];
+    if (state == null || state.inFlightWriteIds.isNotEmpty) return;
+    final raw = prefs.getString(_recentListKey);
+    if ((raw == null || raw.isEmpty) &&
+        (state.hadNonNullOnBackend || pairedHistoryCleared)) {
+      _clearInMemoryStateFor(prefs);
     }
   }
 
@@ -473,8 +523,9 @@ class SoloHistoryController {
     final prefs = await SharedPreferences.getInstance();
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
     var preferAuthoritative = false;
-    if (needsDivergenceOrDirtySync(prefs) ||
-        RecentActivityStore.needsDivergenceOrDirtySync(prefs)) {
+    if (needsBackendSync(prefs) ||
+        RecentActivityStore.needsBackendSync(prefs) ||
+        coord.anyStoreCommitEpoch > 0) {
       final outcome = await coord.syncWithBackend(prefs);
       if (outcome == BackendSyncOutcome.detached) return const [];
       preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
@@ -559,7 +610,7 @@ class SoloHistoryController {
   Future<void> persistEntries(List<SoloHistoryEntry> entries) async {
     final prefs = await SharedPreferences.getInstance();
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
-    if (needsDivergenceOrDirtySync(prefs)) {
+    if (needsBackendSync(prefs) || coord.anyStoreCommitEpoch > 0) {
       final outcome = await coord.syncWithBackend(prefs);
       if (outcome == BackendSyncOutcome.detached) return;
     }

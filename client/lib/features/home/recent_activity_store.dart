@@ -135,12 +135,29 @@ class RecentActivityStore {
 
   static _ActivityStoreState _stateFor(SharedPreferences prefs) {
     SharedPrefsSyncCoord.registerReconciler(reconcileFromSyncedPrefs);
+    SharedPrefsSyncCoord.registerDeferredClearReconciler(
+      reconcileExternalClearIfDeferred,
+    );
     var state = _stateByPrefs[prefs];
     if (state == null) {
       state = _ActivityStoreState();
       _stateByPrefs[prefs] = state;
     }
     return state;
+  }
+
+  static void clearInMemoryStateFor(SharedPreferences prefs) {
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    coord.recentActivityHadNonNull = false;
+    final state = _stateByPrefs[prefs];
+    if (state == null) return;
+    state.hasConfirmed = false;
+    state.lastConfirmedEncoded = null;
+    state.hadNonNullOnBackend = false;
+    state.isDirty = false;
+    state.needsOverlapRewrite = false;
+    state.latestDesiredMap = <String, _ActivityRecord>{};
+    state.dirtyOverrides.clear();
   }
 
   static bool needsBackendSync(SharedPreferences prefs) {
@@ -153,16 +170,6 @@ class RecentActivityStore {
       return true;
     }
     return prefs.getString(_prefsKey) != null;
-  }
-
-  static bool needsDivergenceOrDirtySync(SharedPreferences prefs) {
-    final state = _stateByPrefs[prefs];
-    if (state == null) return false;
-    if (state.isDirty || state.needsOverlapRewrite) return true;
-    if (state.hasConfirmed) {
-      return prefs.getString(_prefsKey) != state.lastConfirmedEncoded;
-    }
-    return false;
   }
 
   static void reconcileFromSyncedPrefs(
@@ -197,6 +204,19 @@ class RecentActivityStore {
       target.hasConfirmed = true;
       target.lastConfirmedEncoded = raw;
       target.latestDesiredMap = _decodeAllStatic(raw);
+    }
+  }
+
+  static void reconcileExternalClearIfDeferred(
+    SharedPreferences prefs,
+    bool pairedHistoryCleared,
+  ) {
+    final state = _stateByPrefs[prefs];
+    if (state == null || state.inFlightWriteIds.isNotEmpty) return;
+    final raw = prefs.getString(_prefsKey);
+    if ((raw == null || raw.isEmpty) &&
+        (state.hadNonNullOnBackend || pairedHistoryCleared)) {
+      clearInMemoryStateFor(prefs);
     }
   }
 
@@ -508,7 +528,8 @@ class RecentActivityStore {
     }
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
     var preferAuthoritative = false;
-    if (!skipInitialSync && needsDivergenceOrDirtySync(prefs)) {
+    if (!skipInitialSync &&
+        (needsBackendSync(prefs) || coord.anyStoreCommitEpoch > 0)) {
       final outcome = await coord.syncWithBackend(prefs);
       if (outcome == BackendSyncOutcome.detached) {
         return explicitTs ?? 0;
@@ -571,7 +592,8 @@ class RecentActivityStore {
     }
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
     var useAuth = preferAuthoritative;
-    if (!skipInitialSync && needsDivergenceOrDirtySync(prefs)) {
+    if (!skipInitialSync &&
+        (needsBackendSync(prefs) || coord.anyStoreCommitEpoch > 0)) {
       final outcome = await coord.syncWithBackend(prefs);
       if (outcome == BackendSyncOutcome.detached) return 0;
       useAuth = outcome == BackendSyncOutcome.deferredToInFlight;
@@ -610,7 +632,7 @@ class RecentActivityStore {
     final prefs = await SharedPreferences.getInstance();
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
     var preferAuthoritative = false;
-    if (needsDivergenceOrDirtySync(prefs)) {
+    if (needsBackendSync(prefs) || coord.anyStoreCommitEpoch > 0) {
       final outcome = await coord.syncWithBackend(prefs);
       if (outcome == BackendSyncOutcome.detached) return const {};
       preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
