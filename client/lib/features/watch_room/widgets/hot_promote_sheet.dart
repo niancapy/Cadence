@@ -146,21 +146,18 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    TextField(
-                      key: const ValueKey('hot_promote_name_input'),
+                    AppleStandaloneTextField(
+                      fieldKey: const ValueKey('hot_promote_name_input'),
                       controller: _roomNameCtrl,
+                      label: '房间名（可选）',
+                      hintText: '留空使用默认房间名',
                       maxLength: 40,
+                      isDense: true,
                       onChanged: (_) {
                         if (_validationError != null) {
                           setState(() => _validationError = null);
                         }
                       },
-                      decoration: const InputDecoration(
-                        labelText: '房间名（可选）',
-                        hintText: '留空使用默认房间名',
-                        isDense: true,
-                        counterText: '',
-                      ),
                     ),
                     const SizedBox(height: 14),
                     if (widget.mediaLoading) ...[
@@ -257,21 +254,18 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                       extraContent: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          TextField(
-                            key: const ValueKey('hot_promote_desc_input'),
+                          AppleStandaloneTextField(
+                            fieldKey: const ValueKey('hot_promote_desc_input'),
                             controller: _roomDescCtrl,
+                            label: '房间描述（可选）',
+                            hintText: '一句话简介',
                             maxLength: 160,
+                            isDense: true,
                             onChanged: (_) {
                               if (_validationError != null) {
                                 setState(() => _validationError = null);
                               }
                             },
-                            decoration: const InputDecoration(
-                              labelText: '房间描述（可选）',
-                              hintText: '一句话简介',
-                              isDense: true,
-                              counterText: '',
-                            ),
                           ),
                           const SizedBox(height: 10),
                           AppleSlidingSegmentedControl<int>(
@@ -360,21 +354,20 @@ class _HotPromotePanelState extends State<HotPromotePanel> {
                       label: Text(_showServerFields ? '收起服务器配置' : '修改服务器或昵称'),
                     ),
                     if (_showServerFields) ...[
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: _serverCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '同步服务器地址',
-                          isDense: true,
-                        ),
-                      ),
                       const SizedBox(height: 10),
-                      TextField(
+                      AppleStandaloneTextField(
+                        controller: _serverCtrl,
+                        label: '同步服务器地址',
+                        hintText: '同步服务器地址',
+                        keyboardType: TextInputType.url,
+                        isDense: true,
+                      ),
+                      const SizedBox(height: 12),
+                      AppleStandaloneTextField(
                         controller: _nicknameCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '显示昵称',
-                          isDense: true,
-                        ),
+                        label: '显示昵称',
+                        hintText: '显示昵称',
+                        isDense: true,
                       ),
                     ],
                   ],

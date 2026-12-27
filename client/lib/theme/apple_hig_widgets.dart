@@ -1,5 +1,7 @@
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/services.dart' show TextInputFormatter;
+
 // Flutter 3.47+ deprecated `package:flutter/cupertino.dart` in favor of
 // `package:cupertino_ui/cupertino_ui.dart`, which requires adding an external
 // package in `pubspec.yaml`. Reuse only built-in Cupertino controls without
@@ -905,6 +907,420 @@ class AppleGroupedSliverTile extends StatelessWidget {
           if (_showBottomDivider) AppleHairlineDivider(indent: dividerIndent),
         ],
       ),
+    );
+  }
+}
+
+/// 10. Apple HIG Inset Grouped form text field designed specifically for
+/// [AppleGroupedSection]. Renders a static top caption (12.5px w500) that
+/// transitions from `onSurfaceVariant` to `primary` on focus (or `error` on
+/// validation failure), never floats across card corners or hairline dividers,
+/// and enforces `InputBorder.none` + `filled: false` on the inner [TextField].
+class AppleGroupedTextField extends StatefulWidget {
+  final Key? fieldKey;
+  final TextEditingController controller;
+  final FocusNode? focusNode;
+  final String label;
+  final String? hintText;
+  final String? helperText;
+  final String? errorText;
+  final bool enabled;
+  final bool autofocus;
+  final int? maxLength;
+  final int? minLines;
+  final int? maxLines;
+  final int? helperMaxLines;
+  final int? errorMaxLines;
+  final String? counterText;
+  final TextInputType? keyboardType;
+  final TextCapitalization textCapitalization;
+  final List<TextInputFormatter>? inputFormatters;
+  final TextStyle? style;
+  final ValueChanged<String>? onChanged;
+  final ValueChanged<String>? onSubmitted;
+
+  const AppleGroupedTextField({
+    super.key,
+    required this.controller,
+    required this.label,
+    this.fieldKey,
+    this.focusNode,
+    this.hintText,
+    this.helperText,
+    this.errorText,
+    this.enabled = true,
+    this.autofocus = false,
+    this.maxLength,
+    this.minLines,
+    this.maxLines = 1,
+    this.helperMaxLines,
+    this.errorMaxLines,
+    this.counterText,
+    this.keyboardType,
+    this.textCapitalization = TextCapitalization.none,
+    this.inputFormatters,
+    this.style,
+    this.onChanged,
+    this.onSubmitted,
+  });
+
+  @override
+  State<AppleGroupedTextField> createState() => _AppleGroupedTextFieldState();
+}
+
+class _AppleGroupedTextFieldState extends State<AppleGroupedTextField> {
+  FocusNode? _ownedFocusNode;
+  bool _hasFocus = false;
+
+  FocusNode get _effectiveFocusNode => widget.focusNode ?? _ownedFocusNode!;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.focusNode == null) {
+      _ownedFocusNode = FocusNode();
+    }
+    _hasFocus = _effectiveFocusNode.hasFocus;
+    _effectiveFocusNode.addListener(_handleFocusChange);
+  }
+
+  @override
+  void didUpdateWidget(covariant AppleGroupedTextField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      (oldWidget.focusNode ?? _ownedFocusNode)
+          ?.removeListener(_handleFocusChange);
+      if (oldWidget.focusNode == null && widget.focusNode != null) {
+        _ownedFocusNode?.dispose();
+        _ownedFocusNode = null;
+      } else if (oldWidget.focusNode != null && widget.focusNode == null) {
+        _ownedFocusNode = FocusNode();
+      }
+      _hasFocus = _effectiveFocusNode.hasFocus;
+      _effectiveFocusNode.addListener(_handleFocusChange);
+    }
+  }
+
+  @override
+  void dispose() {
+    _effectiveFocusNode.removeListener(_handleFocusChange);
+    _ownedFocusNode?.dispose();
+    super.dispose();
+  }
+
+  void _handleFocusChange() {
+    final focused = _effectiveFocusNode.hasFocus;
+    if (focused != _hasFocus && mounted) {
+      setState(() => _hasFocus = focused);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final hasError = widget.errorText != null && widget.errorText!.isNotEmpty;
+    final hasHelper =
+        widget.helperText != null && widget.helperText!.isNotEmpty;
+    final labelColor = hasError
+        ? cs.error
+        : (_hasFocus ? cs.primary : cs.onSurfaceVariant);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: widget.enabled ? _effectiveFocusNode.requestFocus : null,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              widget.label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                color: labelColor,
+                height: 1.28,
+              ),
+            ),
+            const SizedBox(height: 4),
+            TextField(
+              key: widget.fieldKey,
+              controller: widget.controller,
+              focusNode: _effectiveFocusNode,
+              enabled: widget.enabled,
+              autofocus: widget.autofocus,
+              maxLength: widget.maxLength,
+              minLines: widget.minLines,
+              maxLines: widget.maxLines,
+              keyboardType: widget.keyboardType,
+              textCapitalization: widget.textCapitalization,
+              inputFormatters: widget.inputFormatters,
+              onChanged: widget.onChanged,
+              onSubmitted: widget.onSubmitted,
+              style: widget.style ??
+                  theme.textTheme.bodyLarge?.copyWith(
+                    fontSize: 15.5,
+                    color: cs.onSurface,
+                    height: 1.32,
+                  ),
+              decoration: InputDecoration(
+                filled: false,
+                isDense: true,
+                floatingLabelBehavior: FloatingLabelBehavior.never,
+                contentPadding: const EdgeInsets.symmetric(vertical: 2),
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                errorBorder: InputBorder.none,
+                focusedErrorBorder: InputBorder.none,
+                disabledBorder: InputBorder.none,
+                hintText: widget.hintText,
+                hintStyle: theme.textTheme.bodyMedium?.copyWith(
+                  fontSize: 15,
+                  color: cs.onSurfaceVariant.withValues(alpha: 0.72),
+                ),
+                counterText:
+                    widget.counterText ?? (widget.maxLength != null ? '' : null),
+              ),
+            ),
+            if (hasError) ...[
+              const SizedBox(height: 4),
+              Text(
+                widget.errorText!,
+                maxLines: widget.errorMaxLines,
+                overflow:
+                    widget.errorMaxLines != null ? TextOverflow.ellipsis : null,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontSize: 12.5,
+                  color: cs.error,
+                  height: 1.32,
+                ),
+              ),
+            ] else if (hasHelper) ...[
+              const SizedBox(height: 4),
+              Text(
+                widget.helperText!,
+                maxLines: widget.helperMaxLines,
+                overflow: widget.helperMaxLines != null
+                    ? TextOverflow.ellipsis
+                    : null,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontSize: 12.5,
+                  color: cs.onSurfaceVariant,
+                  height: 1.32,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 11. Standalone Apple HIG form input for dialogs, drawers, and multi-line
+/// code fields outside [AppleGroupedSection]. Places a crisp static label above
+/// the rounded filled input and disables Material floating labels so labels
+/// never straddle the top edge of borderless filled fields.
+class AppleStandaloneTextField extends StatefulWidget {
+  final Key? fieldKey;
+  final TextEditingController controller;
+  final FocusNode? focusNode;
+  final String label;
+  final String? hintText;
+  final String? helperText;
+  final String? errorText;
+  final bool enabled;
+  final bool autofocus;
+  final bool isDense;
+  final int? maxLength;
+  final int? minLines;
+  final int? maxLines;
+  final int? helperMaxLines;
+  final int? errorMaxLines;
+  final String? counterText;
+  final TextInputType? keyboardType;
+  final TextCapitalization textCapitalization;
+  final List<TextInputFormatter>? inputFormatters;
+  final TextStyle? style;
+  final ValueChanged<String>? onChanged;
+  final ValueChanged<String>? onSubmitted;
+
+  const AppleStandaloneTextField({
+    super.key,
+    required this.controller,
+    required this.label,
+    this.fieldKey,
+    this.focusNode,
+    this.hintText,
+    this.helperText,
+    this.errorText,
+    this.enabled = true,
+    this.autofocus = false,
+    this.isDense = false,
+    this.maxLength,
+    this.minLines,
+    this.maxLines = 1,
+    this.helperMaxLines,
+    this.errorMaxLines,
+    this.counterText,
+    this.keyboardType,
+    this.textCapitalization = TextCapitalization.none,
+    this.inputFormatters,
+    this.style,
+    this.onChanged,
+    this.onSubmitted,
+  });
+
+  @override
+  State<AppleStandaloneTextField> createState() =>
+      _AppleStandaloneTextFieldState();
+}
+
+class _AppleStandaloneTextFieldState extends State<AppleStandaloneTextField> {
+  FocusNode? _ownedFocusNode;
+  bool _hasFocus = false;
+
+  FocusNode get _effectiveFocusNode => widget.focusNode ?? _ownedFocusNode!;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.focusNode == null) {
+      _ownedFocusNode = FocusNode();
+    }
+    _hasFocus = _effectiveFocusNode.hasFocus;
+    _effectiveFocusNode.addListener(_handleFocusChange);
+  }
+
+  @override
+  void didUpdateWidget(covariant AppleStandaloneTextField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      (oldWidget.focusNode ?? _ownedFocusNode)
+          ?.removeListener(_handleFocusChange);
+      if (oldWidget.focusNode == null && widget.focusNode != null) {
+        _ownedFocusNode?.dispose();
+        _ownedFocusNode = null;
+      } else if (oldWidget.focusNode != null && widget.focusNode == null) {
+        _ownedFocusNode = FocusNode();
+      }
+      _hasFocus = _effectiveFocusNode.hasFocus;
+      _effectiveFocusNode.addListener(_handleFocusChange);
+    }
+  }
+
+  @override
+  void dispose() {
+    _effectiveFocusNode.removeListener(_handleFocusChange);
+    _ownedFocusNode?.dispose();
+    super.dispose();
+  }
+
+  void _handleFocusChange() {
+    final focused = _effectiveFocusNode.hasFocus;
+    if (focused != _hasFocus && mounted) {
+      setState(() => _hasFocus = focused);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final tokens = context.cadence;
+    final hasError = widget.errorText != null && widget.errorText!.isNotEmpty;
+    final labelColor = hasError
+        ? cs.error
+        : (_hasFocus ? cs.primary : cs.onSurfaceVariant);
+    final radius = BorderRadius.circular(tokens.radiusControl);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.enabled ? _effectiveFocusNode.requestFocus : null,
+          child: Padding(
+            padding: const EdgeInsets.only(left: 2, bottom: 6),
+            child: Text(
+              widget.label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                color: labelColor,
+                height: 1.28,
+              ),
+            ),
+          ),
+        ),
+        TextField(
+          key: widget.fieldKey,
+          controller: widget.controller,
+          focusNode: _effectiveFocusNode,
+          enabled: widget.enabled,
+          autofocus: widget.autofocus,
+          maxLength: widget.maxLength,
+          minLines: widget.minLines,
+          maxLines: widget.maxLines,
+          keyboardType: widget.keyboardType,
+          textCapitalization: widget.textCapitalization,
+          inputFormatters: widget.inputFormatters,
+          onChanged: widget.onChanged,
+          onSubmitted: widget.onSubmitted,
+          style: widget.style,
+          decoration: InputDecoration(
+            filled: true,
+            fillColor: cs.surfaceContainer,
+            isDense: widget.isDense,
+            floatingLabelBehavior: FloatingLabelBehavior.never,
+            contentPadding: widget.isDense
+                ? const EdgeInsets.symmetric(horizontal: 12, vertical: 10)
+                : const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            border: OutlineInputBorder(
+              borderRadius: radius,
+              borderSide: BorderSide.none,
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: radius,
+              borderSide: BorderSide.none,
+            ),
+            disabledBorder: OutlineInputBorder(
+              borderRadius: radius,
+              borderSide: BorderSide.none,
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: radius,
+              borderSide: BorderSide(color: cs.primary, width: 1.5),
+            ),
+            errorBorder: OutlineInputBorder(
+              borderRadius: radius,
+              borderSide: BorderSide(color: cs.error),
+            ),
+            focusedErrorBorder: OutlineInputBorder(
+              borderRadius: radius,
+              borderSide: BorderSide(color: cs.error, width: 1.5),
+            ),
+            hintText: widget.hintText,
+            hintStyle: theme.textTheme.bodyMedium?.copyWith(
+              color: cs.onSurfaceVariant.withValues(alpha: 0.72),
+            ),
+            helperText: widget.helperText,
+            helperMaxLines: widget.helperMaxLines,
+            errorText: widget.errorText,
+            errorMaxLines: widget.errorMaxLines,
+            counterText:
+                widget.counterText ?? (widget.maxLength != null ? '' : null),
+          ),
+        ),
+      ],
     );
   }
 }

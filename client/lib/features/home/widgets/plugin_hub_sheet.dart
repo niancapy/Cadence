@@ -1200,16 +1200,15 @@ class _AddSubscriptionDialogState extends State<_AddSubscriptionDialog> {
           ),
           const SizedBox(height: 14),
         ],
-        TextField(
-          key: const ValueKey('plugin_repo_url_input'),
+        AppleStandaloneTextField(
+          fieldKey: const ValueKey('plugin_repo_url_input'),
           controller: _urlCtrl,
+          label: '仓库地址',
+          hintText: 'https://example.com/plugins/index.v2.json',
+          helperText: '支持 Cadence Spec v1/v2 与小果 (guoapp) HTTPS 索引',
           autofocus: true,
+          keyboardType: TextInputType.url,
           onSubmitted: (_) => _subscribing ? null : _submit(),
-          decoration: const InputDecoration(
-            labelText: '仓库地址',
-            hintText: 'https://example.com/plugins/index.v2.json',
-            helperText: '支持 Cadence Spec v1/v2 与小果 (guoapp) HTTPS 索引',
-          ),
         ),
         if (_error != null) ...[
           const SizedBox(height: 12),

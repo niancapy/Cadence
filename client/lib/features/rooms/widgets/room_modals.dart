@@ -139,48 +139,37 @@ class _CreateRoomDialogState extends State<CreateRoomDialog> {
           footer:
               isParty ? '邀请码可重复使用。房主可以管理房间和移交主持人。' : '仅限两人。配对后自动锁房，邀请码随即失效。',
           children: [
-            TextField(
-              key: const ValueKey('create_room_name_input'),
+            AppleGroupedTextField(
+              fieldKey: const ValueKey('create_room_name_input'),
               controller: _nameCtrl,
+              label: '房间名（可选）',
+              hintText: isParty ? '留空使用默认多人房名' : '留空使用默认情侣房名',
               maxLength: 40,
               onChanged: (_) {
                 if (_validationError != null) {
                   setState(() => _validationError = null);
                 }
               },
-              decoration: InputDecoration(
-                filled: false,
-                labelText: '房间名（可选）',
-                hintText: isParty ? '留空使用默认多人房名' : '留空使用默认情侣房名',
-                counterText: '',
-              ),
             ),
             if (isParty)
-              TextField(
-                key: const ValueKey('create_room_desc_input'),
+              AppleGroupedTextField(
+                fieldKey: const ValueKey('create_room_desc_input'),
                 controller: _descCtrl,
+                label: '房间描述（可选）',
+                hintText: '写一句简介或看片/追漫主题',
                 maxLength: 160,
                 onChanged: (_) {
                   if (_validationError != null) {
                     setState(() => _validationError = null);
                   }
                 },
-                decoration: const InputDecoration(
-                  filled: false,
-                  labelText: '房间描述（可选）',
-                  hintText: '写一句简介或看片/追漫主题',
-                  counterText: '',
-                ),
               ),
-            TextField(
-              key: const ValueKey('create_room_nickname_input'),
+            AppleGroupedTextField(
+              fieldKey: const ValueKey('create_room_nickname_input'),
               controller: _nicknameCtrl,
+              label: '你的昵称',
+              hintText: '输入显示昵称',
               onSubmitted: (_) => _submit(),
-              decoration: const InputDecoration(
-                filled: false,
-                labelText: '你的昵称',
-                hintText: '输入显示昵称',
-              ),
             ),
           ],
         ),
@@ -300,9 +289,11 @@ class _JoinRoomDialogState extends State<JoinRoomDialog> {
       children: [
         AppleGroupedSection(
           children: [
-            TextField(
-              key: const ValueKey('join_room_code_input'),
+            AppleGroupedTextField(
+              fieldKey: const ValueKey('join_room_code_input'),
               controller: _codeCtrl,
+              label: '6 位邀请码 / 房间码',
+              hintText: '482 910',
               autofocus: true,
               onChanged: (_) => setState(() {}),
               onSubmitted: (_) => _submit(),
@@ -316,21 +307,13 @@ class _JoinRoomDialogState extends State<JoinRoomDialog> {
                   letterSpacing: 2.2,
                 ),
               ),
-              decoration: const InputDecoration(
-                filled: false,
-                labelText: '6 位邀请码 / 房间码',
-                hintText: '482 910',
-              ),
             ),
-            TextField(
-              key: const ValueKey('join_room_nickname_input'),
+            AppleGroupedTextField(
+              fieldKey: const ValueKey('join_room_nickname_input'),
               controller: _nicknameCtrl,
+              label: '你的昵称',
+              hintText: '输入显示昵称',
               onSubmitted: (_) => _submit(),
-              decoration: const InputDecoration(
-                filled: false,
-                labelText: '你的昵称',
-                hintText: '输入显示昵称',
-              ),
             ),
           ],
         ),

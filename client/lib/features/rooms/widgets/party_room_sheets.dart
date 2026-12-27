@@ -422,25 +422,23 @@ class _PartyRoomManagementPanelState extends State<PartyRoomManagementPanel> {
       children: [
         AppleGroupedSection(
           children: [
-            TextField(
-              key: const ValueKey('party_settings_name_input'),
+            AppleGroupedTextField(
+              fieldKey: const ValueKey('party_settings_name_input'),
               controller: _nameCtrl,
+              label: '房间名',
+              hintText: '输入 1–40 字房间名称',
               maxLength: 40,
               onChanged: (_) {
                 if (_validationError != null) {
                   setState(() => _validationError = null);
                 }
               },
-              decoration: const InputDecoration(
-                filled: false,
-                labelText: '房间名',
-                hintText: '输入 1–40 字房间名称',
-                counterText: '',
-              ),
             ),
-            TextField(
-              key: const ValueKey('party_settings_desc_input'),
+            AppleGroupedTextField(
+              fieldKey: const ValueKey('party_settings_desc_input'),
               controller: _descCtrl,
+              label: '房间描述（可选）',
+              hintText: '简介或主题说明，留空可清除描述',
               maxLength: 160,
               maxLines: 2,
               onChanged: (_) {
@@ -448,12 +446,6 @@ class _PartyRoomManagementPanelState extends State<PartyRoomManagementPanel> {
                   setState(() => _validationError = null);
                 }
               },
-              decoration: const InputDecoration(
-                filled: false,
-                labelText: '房间描述（可选）',
-                hintText: '简介或主题说明，留空可清除描述',
-                counterText: '',
-              ),
             ),
           ],
         ),

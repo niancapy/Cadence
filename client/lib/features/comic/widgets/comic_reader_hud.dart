@@ -1919,28 +1919,22 @@ class _ComicPromoteFormState extends State<_ComicPromoteForm> {
           ),
         ),
         const SizedBox(height: 12),
-        TextField(
-          key: const ValueKey('comic_promote_name_input'),
+        AppleStandaloneTextField(
+          fieldKey: const ValueKey('comic_promote_name_input'),
           controller: _nameCtrl,
+          label: '房间名（可选）',
+          hintText: '情侣房留空优先邀请最近共读的房间',
           maxLength: 40,
-          decoration: const InputDecoration(
-            labelText: '房间名（可选）',
-            hintText: '情侣房留空优先邀请最近共读的房间',
-            isDense: true,
-            counterText: '',
-          ),
+          isDense: true,
         ),
-        const SizedBox(height: 10),
-        TextField(
-          key: const ValueKey('comic_promote_desc_input'),
+        const SizedBox(height: 12),
+        AppleStandaloneTextField(
+          fieldKey: const ValueKey('comic_promote_desc_input'),
           controller: _descCtrl,
+          label: '多人房描述（可选）',
+          hintText: '一句话简介',
           maxLength: 160,
-          decoration: const InputDecoration(
-            labelText: '多人房描述（可选）',
-            hintText: '一句话简介',
-            isDense: true,
-            counterText: '',
-          ),
+          isDense: true,
         ),
         const SizedBox(height: 12),
         AppleSlidingSegmentedControl<String>(
@@ -2146,26 +2140,22 @@ class _ComicPartyManageEmbeddedState extends State<_ComicPartyManageEmbedded> {
             style: theme.textTheme.titleSmall,
           ),
           const SizedBox(height: 10),
-          TextField(
-            key: const ValueKey('party_settings_name_input'),
+          AppleStandaloneTextField(
+            fieldKey: const ValueKey('party_settings_name_input'),
             controller: _nameCtrl,
+            label: '房间名',
+            hintText: '输入 1–40 字房间名称',
             maxLength: 40,
-            decoration: const InputDecoration(
-              labelText: '房间名',
-              isDense: true,
-              counterText: '',
-            ),
+            isDense: true,
           ),
-          const SizedBox(height: 10),
-          TextField(
-            key: const ValueKey('party_settings_desc_input'),
+          const SizedBox(height: 12),
+          AppleStandaloneTextField(
+            fieldKey: const ValueKey('party_settings_desc_input'),
             controller: _descCtrl,
+            label: '房间描述（可选）',
+            hintText: '简介或主题说明，留空可清除描述',
             maxLength: 160,
-            decoration: const InputDecoration(
-              labelText: '房间描述（可选）',
-              isDense: true,
-              counterText: '',
-            ),
+            isDense: true,
           ),
           const SizedBox(height: 10),
           AppleSlidingSegmentedControl<String>(

@@ -168,33 +168,28 @@ class _SyncConnectionDialogState extends State<SyncConnectionDialog> {
           AppleGroupedSection(
             margin: const EdgeInsets.symmetric(vertical: 16),
             children: [
-              TextField(
-                key: const ValueKey('sync_server_url_input'),
+              AppleGroupedTextField(
+                fieldKey: const ValueKey('sync_server_url_input'),
                 controller: _serverCtrl,
+                label: '同步服务器地址',
+                hintText: 'http://127.0.0.1:8080',
+                errorText: _serverError,
                 enabled: !_saving,
+                keyboardType: TextInputType.url,
                 onChanged: (_) {
                   if (_serverError != null) {
                     setState(() => _serverError = null);
                   }
                 },
                 onSubmitted: (_) => _submit(),
-                decoration: InputDecoration(
-                  filled: false,
-                  labelText: '同步服务器地址',
-                  hintText: 'http://127.0.0.1:8080',
-                  errorText: _serverError,
-                ),
               ),
-              TextField(
-                key: const ValueKey('sync_nickname_input'),
+              AppleGroupedTextField(
+                fieldKey: const ValueKey('sync_nickname_input'),
                 controller: _nicknameCtrl,
+                label: '默认昵称',
+                hintText: '输入显示昵称',
                 enabled: !_saving,
                 onSubmitted: (_) => _submit(),
-                decoration: const InputDecoration(
-                  filled: false,
-                  labelText: '默认昵称',
-                  hintText: '输入显示昵称',
-                ),
               ),
             ],
           ),

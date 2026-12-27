@@ -8,6 +8,7 @@ import 'package:dio/dio.dart';
 import '../../../core/plugin/guoapp_models.dart';
 import '../../../core/plugin/js_plugin_runtime.dart' show PluginCallError;
 import '../../../core/plugin/plugin_models.dart';
+import '../../../theme/apple_hig_widgets.dart';
 import '../../../theme/cadence_theme.dart';
 import '../../../theme/material_compat.dart';
 import '../../home/widgets/space_cards.dart';
@@ -1043,30 +1044,33 @@ class _GuoappImportPanelState extends State<GuoappImportPanel> {
 
     switch (_mode) {
       case GuoappImportMode.zipUrl:
-        return TextField(
-          key: const ValueKey('guoapp_zip_url_input'),
+        return AppleStandaloneTextField(
+          fieldKey: const ValueKey('guoapp_zip_url_input'),
           controller: _zipUrlCtrl,
+          label: '模块包 HTTPS 链接',
+          hintText: 'https://example.com/modules/demo.zip',
+          helperText: '仅支持 HTTPS 压缩包链接，导入前将自动解压并校验安全声明',
+          helperMaxLines: 2,
+          errorText: _zipUrlFieldError,
+          errorMaxLines: 2,
           enabled: !_busy,
           keyboardType: TextInputType.url,
           onChanged: _onZipUrlChanged,
           onSubmitted: (_) => unawaited(_handlePreparePreview()),
-          decoration: InputDecoration(
-            labelText: '模块包 HTTPS 链接',
-            hintText: 'https://example.com/modules/demo.zip',
-            helperText: '仅支持 HTTPS 压缩包链接，导入前将自动解压并校验安全声明',
-            helperMaxLines: 2,
-            errorText: _zipUrlFieldError,
-            errorMaxLines: 2,
-          ),
         );
       case GuoappImportMode.pasteSource:
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            TextField(
-              key: const ValueKey('guoapp_manifest_input'),
+            AppleStandaloneTextField(
+              fieldKey: const ValueKey('guoapp_manifest_input'),
               controller: _manifestCtrl,
+              label: 'manifest.json',
+              hintText:
+                  '{"id":"demo","name":"示例影视源","version":"1.0.0","runtime":"js","api":1,"adult":false,"hosts":["api.example.com"]}',
+              errorText: _manifestFieldError,
+              errorMaxLines: 2,
               enabled: !_busy,
               minLines: 3,
               maxLines: 6,
@@ -1075,19 +1079,15 @@ class _GuoappImportPanelState extends State<GuoappImportPanel> {
                 color: cs.onSurface,
                 fontFamily: 'monospace',
               ),
-              decoration: InputDecoration(
-                labelText: 'manifest.json',
-                hintText:
-                    '{"id":"demo","name":"示例影视源","version":"1.0.0","runtime":"js","api":1,"adult":false,"hosts":["api.example.com"]}',
-                alignLabelWithHint: true,
-                errorText: _manifestFieldError,
-                errorMaxLines: 2,
-              ),
             ),
             const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey('guoapp_main_js_input'),
+            AppleStandaloneTextField(
+              fieldKey: const ValueKey('guoapp_main_js_input'),
               controller: _mainJsCtrl,
+              label: 'main.js',
+              hintText: '粘贴小果影视源模块的 main.js 脚本代码…',
+              errorText: _mainJsFieldError,
+              errorMaxLines: 2,
               enabled: !_busy,
               minLines: 4,
               maxLines: 7,
@@ -1096,31 +1096,22 @@ class _GuoappImportPanelState extends State<GuoappImportPanel> {
                 color: cs.onSurface,
                 fontFamily: 'monospace',
               ),
-              decoration: InputDecoration(
-                labelText: 'main.js',
-                hintText: '粘贴小果影视源模块的 main.js 脚本代码…',
-                alignLabelWithHint: true,
-                errorText: _mainJsFieldError,
-                errorMaxLines: 2,
-              ),
             ),
           ],
         );
       case GuoappImportMode.localZipPath:
-        return TextField(
-          key: const ValueKey('guoapp_local_path_input'),
+        return AppleStandaloneTextField(
+          fieldKey: const ValueKey('guoapp_local_path_input'),
           controller: _localPathCtrl,
+          label: '本机 .zip 文件路径',
+          hintText: r'例如：D:\downloads\demo-module.zip 或 /path/to/module.zip',
+          helperText: '支持直接粘贴文件管理器复制的完整路径（自动去除首尾引号）',
+          helperMaxLines: 2,
+          errorText: _localPathFieldError,
+          errorMaxLines: 2,
           enabled: !_busy,
           onChanged: _onLocalPathChanged,
           onSubmitted: (_) => unawaited(_handlePreparePreview()),
-          decoration: InputDecoration(
-            labelText: '本机 .zip 文件路径',
-            hintText: r'例如：D:\downloads\demo-module.zip 或 /path/to/module.zip',
-            helperText: '支持直接粘贴文件管理器复制的完整路径（自动去除首尾引号）',
-            helperMaxLines: 2,
-            errorText: _localPathFieldError,
-            errorMaxLines: 2,
-          ),
         );
     }
   }
