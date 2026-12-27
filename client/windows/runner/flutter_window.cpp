@@ -1,7 +1,9 @@
 #include "flutter_window.h"
 
 #include <flutter/standard_method_codec.h>
+#include <shellapi.h>
 
+#include <algorithm>
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -11,6 +13,31 @@ using flutter::EncodableMap;
 using flutter::EncodableValue;
 constexpr UINT_PTR kCloseTimer = 0xCA01;
 constexpr UINT kRestoreFrame = WM_APP + 0xCA;
+
+bool OpenHttpsUrl(const std::string& url) {
+  if (url.compare(0, 8, "https://") != 0 ||
+      std::any_of(url.begin(), url.end(), [](unsigned char ch) {
+        return ch <= 0x20 || ch == 0x7f || ch == '\\' || ch == '"';
+      })) {
+    return false;
+  }
+  const auto authority = url.substr(8, url.find_first_of("/?#", 8) - 8);
+  if (authority.empty() || authority.front() == ':' ||
+      authority.find('@') != std::string::npos) {
+    return false;
+  }
+  const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                       url.c_str(), -1, nullptr, 0);
+  if (!size) return false;
+  std::wstring wide(size, L'\0');
+  if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url.c_str(), -1,
+                           wide.data(), size)) {
+    return false;
+  }
+  const auto opened = ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr,
+                                    nullptr, SW_SHOWNORMAL);
+  return reinterpret_cast<INT_PTR>(opened) > 32;
+}
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -35,6 +62,17 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   RegisterWindowChrome();
+  flutter::MethodChannel<EncodableValue> external_url(
+      flutter_controller_->engine()->messenger(), "cadence/external_url",
+      &flutter::StandardMethodCodec::GetInstance());
+  external_url.SetMethodCallHandler([](const auto& call, auto result) {
+    if (call.method_name() != "openUrl") {
+      result->NotImplemented();
+      return;
+    }
+    const auto url = std::get_if<std::string>(call.arguments());
+    result->Success(EncodableValue(url && OpenHttpsUrl(*url)));
+  });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {

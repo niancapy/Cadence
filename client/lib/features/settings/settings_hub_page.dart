@@ -1,12 +1,17 @@
 import 'dart:async';
 
 import '../../core/comic/comic_models.dart';
+import '../../core/config/app_config.dart';
 import '../../core/config/room_preferences.dart';
+import '../../core/platform/external_url_launcher.dart';
 import '../../core/player/video_preferences.dart';
+import '../../core/update/app_update_service.dart';
 import '../../theme/apple_hig_widgets.dart';
 import '../../theme/cadence_theme.dart';
 import '../../theme/material_compat.dart';
 import '../comic/comic_ui_models.dart';
+import '../home/widgets/space_cards.dart' show showCadenceFormModal;
+import 'widgets/app_update_sheet.dart';
 
 enum SettingsCategory {
   appearance,
@@ -82,6 +87,8 @@ class SettingsHubPage extends StatefulWidget {
   final ValueChanged<bool>? onShowNsfwChanged;
   final Widget? mobileThemeToggle;
   final Listenable? externalRefreshListenable;
+  final AppUpdateService? appUpdateService;
+  final ExternalUrlLauncher externalUrlLauncher;
 
   const SettingsHubPage({
     super.key,
@@ -108,6 +115,8 @@ class SettingsHubPage extends StatefulWidget {
     this.onShowNsfwChanged,
     this.mobileThemeToggle,
     this.externalRefreshListenable,
+    this.appUpdateService,
+    this.externalUrlLauncher = const ExternalUrlLauncher(),
   });
 
   @override
@@ -184,7 +193,7 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
       case SettingsCategory.contentSafety:
         return _effectiveShowNsfw ? '会话级内容限制已放宽' : '已启用内容安全保护';
       case SettingsCategory.aboutData:
-        return 'Cadence v0.3 · ${widget.savedRoomsCount} 个房间';
+        return 'Cadence ${AppConfig.displayVersion} · ${widget.savedRoomsCount} 个房间';
     }
   }
 
@@ -1005,7 +1014,11 @@ class _SettingsHubPageState extends State<SettingsHubPage> {
               iconBackground: colorScheme.primary,
               title: 'Cadence',
               subtitle: '跨端同步影音与漫画播放器',
-              trailingText: 'v0.3',
+              trailingText: AppConfig.displayVersion,
+            ),
+            _CheckUpdateRow(
+              service: widget.appUpdateService,
+              launcher: widget.externalUrlLauncher,
             ),
             AppleGroupedRow(
               icon: Icons.perm_device_info_rounded,
@@ -1214,6 +1227,63 @@ class _DesktopCategoryTile extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _CheckUpdateRow extends StatefulWidget {
+  final AppUpdateService? service;
+  final ExternalUrlLauncher launcher;
+
+  const _CheckUpdateRow({required this.service, required this.launcher});
+
+  @override
+  State<_CheckUpdateRow> createState() => _CheckUpdateRowState();
+}
+
+class _CheckUpdateRowState extends State<_CheckUpdateRow> {
+  static final _defaultService = AppUpdateService();
+  bool _checking = false;
+  bool _upToDate = false;
+
+  Future<void> _check() async {
+    if (_checking) return;
+    setState(() {
+      _checking = true;
+      _upToDate = false;
+    });
+    final result = await (widget.service ?? _defaultService).checkForUpdate();
+    if (!mounted) return;
+    setState(() {
+      _checking = false;
+      _upToDate = result.status == AppUpdateCheckStatus.upToDate;
+    });
+    if (_upToDate || ModalRoute.of(context)?.isCurrent != true) return;
+    final launcher = widget.launcher;
+    final retry = await showCadenceFormModal<bool>(
+      context: context,
+      builder: (_) => AppUpdateSheet(result: result, launcher: launcher),
+    );
+    if (mounted && retry == true) await _check();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AppleGroupedRow(
+      icon: Icons.system_update_alt_rounded,
+      iconBackground: Theme.of(context).colorScheme.primary,
+      title: '检查更新',
+      subtitle: _upToDate ? '当前已是最新版本 ${AppConfig.displayVersion}' : null,
+      trailing: _checking
+          ? const SizedBox.square(
+              dimension: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                semanticsLabel: '正在检查更新',
+              ),
+            )
+          : null,
+      onTap: _checking ? null : _check,
     );
   }
 }
