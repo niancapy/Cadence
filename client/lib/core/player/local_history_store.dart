@@ -25,6 +25,62 @@ enum BackendSyncOutcome {
   detached,
 }
 
+/// Ordered per-token in-flight tracker for an auxiliary `SharedPreferences`
+/// store (`LocalComicStore`, `VideoPreferencesStore`, `RoomPreferencesStore`).
+///
+/// Guarantees:
+/// 1. Each write gets a strictly increasing `token`; if a newer overlapping
+///    write fails (`committed == false`), removing its `token` immediately
+///    exposes the remaining valid in-flight write (or falls back to
+///    `lastConfirmed`) so a rejected value can never linger or pollute future
+///    saves.
+/// 2. If an older write (`token < _latestStartedToken`) completes after a
+///    newer same-key write, flags overlap convergence so once the store's
+///    in-flight list drains, `_preferenceCache` and `lastConfirmed` are
+///    re-synced with the real platform backend.
+class AuxStoreInFlightTracker<T> {
+  int _seq = 0;
+  int _latestStartedToken = 0;
+  int _latestCommittedToken = 0;
+  final List<({int token, T value})> _entries = <({int token, T value})>[];
+  bool _needsOverlapConvergence = false;
+
+  bool get hasInFlight => _entries.isNotEmpty;
+  T get latestInFlight => _entries.last.value;
+
+  int begin(T value) {
+    final token = ++_seq;
+    _latestStartedToken = token;
+    _entries.add((token: token, value: value));
+    return token;
+  }
+
+  /// Records that [token] committed successfully and returns `true` when no
+  /// strictly newer token has already committed (safe to update `lastConfirmed`
+  /// immediately).
+  bool markCommitted(int token) {
+    if (token >= _latestCommittedToken) {
+      _latestCommittedToken = token;
+      return true;
+    }
+    return false;
+  }
+
+  /// Removes [token] from the ordered in-flight list. Returns `true` when
+  /// same-key overlap convergence should run now that the list is empty.
+  bool end(int token, {required bool committed}) {
+    _entries.removeWhere((e) => e.token == token);
+    if (committed && token < _latestStartedToken) {
+      _needsOverlapConvergence = true;
+    }
+    if (_entries.isEmpty && _needsOverlapConvergence) {
+      _needsOverlapConvergence = false;
+      return true;
+    }
+    return false;
+  }
+}
+
 /// Lightweight per-`SharedPreferences` coordinator shared across
 /// [LocalHistoryStore], `SoloHistoryController`, `RecentActivityStore`,
 /// `LocalComicStore`, `VideoPreferencesStore`, and `RoomPreferencesStore`.
@@ -83,23 +139,23 @@ class SharedPrefsSyncCoord {
   bool hasConfirmedComic = false;
   bool comicHadNonNull = false;
   String? lastConfirmedComicRaw;
-  int inFlightComicWrites = 0;
-  String? inFlightComicRaw;
+  final AuxStoreInFlightTracker<String?> comicInFlight =
+      AuxStoreInFlightTracker<String?>();
 
   bool hasConfirmedVideoPrefs = false;
   bool videoPrefsHadNonNull = false;
   String? lastConfirmedVideoPrefsRaw;
-  int inFlightVideoPrefsWrites = 0;
-  String? inFlightVideoPrefsRaw;
+  final AuxStoreInFlightTracker<String> videoPrefsInFlight =
+      AuxStoreInFlightTracker<String>();
 
   bool hasConfirmedRoomPrefs = false;
   String? lastConfirmedRoomServer;
   String? lastConfirmedRoomNickname;
   bool? lastConfirmedRoomEffects;
-  int inFlightRoomPrefsWrites = 0;
-  String? inFlightRoomServer;
-  String? inFlightRoomNickname;
-  bool? inFlightRoomEffects;
+  final AuxStoreInFlightTracker<
+      ({String server, String nickname, bool effects})> roomPrefsInFlight =
+      AuxStoreInFlightTracker<
+          ({String server, String nickname, bool effects})>();
 
   static SharedPrefsSyncCoord forPrefs(SharedPreferences prefs) {
     var coord = _byPrefs[prefs];
@@ -260,7 +316,7 @@ class SharedPrefsSyncCoord {
   }
 
   void _reconcileAuxiliaryFromSyncedPrefs(SharedPreferences prefs) {
-    if (inFlightComicWrites == 0) {
+    if (!comicInFlight.hasInFlight) {
       final comicRaw = prefs.getString(_comicLibraryKey);
       if (comicRaw == null || comicRaw.isEmpty) {
         if (comicHadNonNull) {
@@ -275,7 +331,7 @@ class SharedPrefsSyncCoord {
       }
     }
 
-    if (inFlightVideoPrefsWrites == 0) {
+    if (!videoPrefsInFlight.hasInFlight) {
       final vPrefsRaw = prefs.getString(_videoPrefsKey);
       if (vPrefsRaw == null || vPrefsRaw.isEmpty) {
         if (videoPrefsHadNonNull) {
@@ -290,7 +346,7 @@ class SharedPrefsSyncCoord {
       }
     }
 
-    if (inFlightRoomPrefsWrites == 0) {
+    if (!roomPrefsInFlight.hasInFlight) {
       hasConfirmedRoomPrefs = true;
       lastConfirmedRoomServer = prefs.getString(_roomServerKey);
       lastConfirmedRoomNickname = prefs.getString(_roomNicknameKey);
@@ -664,14 +720,28 @@ class LocalHistoryStore {
     return false;
   }
 
-  /// Returns true when any persisted entry in `cadence_solo_recent_history_v1`
-  /// for the same logical title (`repoUrl`, `pluginId`, `mediaId`) is marked
-  /// `is_adult: true`.
+  /// Returns true when any persisted or pending/authoritative entry in
+  /// `cadence_solo_recent_history_v1` for the same logical title (`repoUrl`,
+  /// `pluginId`, `mediaId`) is marked `is_adult: true`.
   static Future<bool> isMarkedAdultInRecentHistory(
     SharedMediaDescriptor media,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    return _isMarkedAdultInRecentHistorySync(prefs, media);
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    var preferAuthoritative =
+        coord.needsPostWriteCacheSync || coord.cacheDriftedByExhaustedReload;
+    if (coord.anyStoreCommitEpoch > 0 ||
+        preferAuthoritative ||
+        prefs.getString(_recentListKey) != null) {
+      final outcome = await coord.syncWithBackend(prefs);
+      if (outcome == BackendSyncOutcome.detached) return false;
+      preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
+    }
+    return _isMarkedAdultInRecentHistorySync(
+      prefs,
+      media,
+      preferAuthoritative: preferAuthoritative,
+    );
   }
 
   Future<void> save(SharedMediaDescriptor media) =>

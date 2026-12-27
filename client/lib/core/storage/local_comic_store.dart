@@ -95,14 +95,14 @@ class LocalComicStore {
   }) {
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
     final String? raw;
-    if (coord.inFlightComicWrites > 0) {
-      raw = coord.inFlightComicRaw;
+    if (coord.comicInFlight.hasInFlight) {
+      raw = coord.comicInFlight.latestInFlight;
     } else if (preferAuthoritative && coord.hasConfirmedComic) {
       raw = coord.lastConfirmedComicRaw;
     } else {
       raw = prefs.getString(_key);
     }
-    if (!preferAuthoritative && coord.inFlightComicWrites == 0) {
+    if (!preferAuthoritative && !coord.comicInFlight.hasInFlight) {
       if (raw != null && raw.isNotEmpty) {
         coord.hasConfirmedComic = true;
         coord.comicHadNonNull = true;
@@ -167,11 +167,11 @@ class LocalComicStore {
       final prefs = preferences ?? await SharedPreferences.getInstance();
       final coord = SharedPrefsSyncCoord.forPrefs(prefs);
       if (reset) {
-        coord.inFlightComicWrites++;
-        coord.inFlightComicRaw = null;
+        final token = coord.comicInFlight.begin(null);
         coord.beginOtherStoreWrite();
         var resetOk = false;
         var needsCacheHeal = false;
+        var needsOverlapHeal = false;
         try {
           if (prefs.containsKey(_legacyBadge) &&
               !await prefs.remove(_legacyBadge)) {
@@ -179,19 +179,21 @@ class LocalComicStore {
           }
           if (!await prefs.remove(_key)) throw StateError('漫画书架重置失败');
           resetOk = true;
-          coord.hasConfirmedComic = true;
-          coord.comicHadNonNull = false;
-          coord.lastConfirmedComicRaw = null;
+          if (coord.comicInFlight.markCommitted(token)) {
+            coord.hasConfirmedComic = true;
+            coord.comicHadNonNull = false;
+            coord.lastConfirmedComicRaw = null;
+          }
         } finally {
-          if (coord.inFlightComicWrites > 0) {
-            coord.inFlightComicWrites--;
-          }
-          if (coord.inFlightComicWrites == 0) {
-            coord.inFlightComicRaw = null;
-          }
+          needsOverlapHeal = coord.comicInFlight.end(token, committed: resetOk);
           needsCacheHeal = coord.endOtherStoreWrite(committed: resetOk);
+          if (needsOverlapHeal && coord.activeInFlightWrites > 0) {
+            coord.needsPostWriteCacheSync = true;
+          }
         }
-        if (needsCacheHeal) {
+        if ((needsCacheHeal ||
+                (needsOverlapHeal && coord.activeInFlightWrites == 0)) &&
+            await SharedPrefsSyncCoord.isBoundPrefsActive(prefs)) {
           await coord.syncWithBackend(prefs);
         }
         _entries = const {};
@@ -245,28 +247,30 @@ class LocalComicStore {
         'prefetch_next_chapter': next.prefetchNextChapter,
       });
       // SharedPreferences updates its own cache before the platform write completes.
-      coord.inFlightComicWrites++;
-      coord.inFlightComicRaw = data;
+      final token = coord.comicInFlight.begin(data);
       coord.beginOtherStoreWrite();
       var saved = false;
       var needsCacheHeal = false;
+      var needsOverlapHeal = false;
       try {
         saved = await prefs.setString(_key, data);
         if (!saved) throw StateError('漫画书架保存失败，请重试');
-        coord.hasConfirmedComic = true;
-        coord.comicHadNonNull = true;
-        coord.lastConfirmedComicRaw = data;
+        if (coord.comicInFlight.markCommitted(token)) {
+          coord.hasConfirmedComic = true;
+          coord.comicHadNonNull = true;
+          coord.lastConfirmedComicRaw = data;
+        }
       } finally {
-        if (coord.inFlightComicWrites > 0) {
-          coord.inFlightComicWrites--;
-        }
-        if (coord.inFlightComicWrites == 0) {
-          coord.inFlightComicRaw = null;
-        }
+        needsOverlapHeal = coord.comicInFlight.end(token, committed: saved);
         needsCacheHeal = coord.endOtherStoreWrite(committed: saved);
+        if (needsOverlapHeal && coord.activeInFlightWrites > 0) {
+          coord.needsPostWriteCacheSync = true;
+        }
         if (!saved) await coord.reloadAfterKeyFailure(prefs);
       }
-      if (needsCacheHeal) {
+      if ((needsCacheHeal ||
+              (needsOverlapHeal && coord.activeInFlightWrites == 0)) &&
+          await SharedPrefsSyncCoord.isBoundPrefsActive(prefs)) {
         await coord.syncWithBackend(prefs);
       }
       _entries = books;

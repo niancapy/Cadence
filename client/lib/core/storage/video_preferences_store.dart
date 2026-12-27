@@ -70,14 +70,14 @@ class VideoPreferencesStore {
       preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
     }
     final String? raw;
-    if (coord.inFlightVideoPrefsWrites > 0) {
-      raw = coord.inFlightVideoPrefsRaw;
+    if (coord.videoPrefsInFlight.hasInFlight) {
+      raw = coord.videoPrefsInFlight.latestInFlight;
     } else if (preferAuthoritative && coord.hasConfirmedVideoPrefs) {
       raw = coord.lastConfirmedVideoPrefsRaw;
     } else {
       raw = prefs.getString(_key);
     }
-    if (!preferAuthoritative && coord.inFlightVideoPrefsWrites == 0) {
+    if (!preferAuthoritative && !coord.videoPrefsInFlight.hasInFlight) {
       if (raw != null && raw.isNotEmpty) {
         coord.hasConfirmedVideoPrefs = true;
         coord.videoPrefsHadNonNull = true;
@@ -126,28 +126,30 @@ class VideoPreferencesStore {
       'buffer_profile': value.bufferProfile.storageValue,
       'preload_next_episode': value.preloadNextEpisode,
     });
-    coord.inFlightVideoPrefsWrites++;
-    coord.inFlightVideoPrefsRaw = data;
+    final token = coord.videoPrefsInFlight.begin(data);
     coord.beginOtherStoreWrite();
     var saved = false;
     var needsCacheHeal = false;
+    var needsOverlapHeal = false;
     try {
       saved = await prefs.setString(_key, data);
       if (!saved) throw StateError('视频偏好保存失败');
-      coord.hasConfirmedVideoPrefs = true;
-      coord.videoPrefsHadNonNull = true;
-      coord.lastConfirmedVideoPrefsRaw = data;
+      if (coord.videoPrefsInFlight.markCommitted(token)) {
+        coord.hasConfirmedVideoPrefs = true;
+        coord.videoPrefsHadNonNull = true;
+        coord.lastConfirmedVideoPrefsRaw = data;
+      }
     } finally {
-      if (coord.inFlightVideoPrefsWrites > 0) {
-        coord.inFlightVideoPrefsWrites--;
-      }
-      if (coord.inFlightVideoPrefsWrites == 0) {
-        coord.inFlightVideoPrefsRaw = null;
-      }
+      needsOverlapHeal = coord.videoPrefsInFlight.end(token, committed: saved);
       needsCacheHeal = coord.endOtherStoreWrite(committed: saved);
+      if (needsOverlapHeal && coord.activeInFlightWrites > 0) {
+        coord.needsPostWriteCacheSync = true;
+      }
       if (!saved) await coord.reloadAfterKeyFailure(prefs);
     }
-    if (needsCacheHeal) {
+    if ((needsCacheHeal ||
+            (needsOverlapHeal && coord.activeInFlightWrites == 0)) &&
+        await SharedPrefsSyncCoord.isBoundPrefsActive(prefs)) {
       await coord.syncWithBackend(prefs);
     }
   }
