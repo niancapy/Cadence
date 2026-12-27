@@ -94,10 +94,15 @@ class LocalComicStore {
     bool preferAuthoritative = false,
   }) {
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
-    final raw = (preferAuthoritative && coord.hasConfirmedComic)
-        ? coord.lastConfirmedComicRaw
-        : prefs.getString(_key);
-    if (!preferAuthoritative) {
+    final String? raw;
+    if (coord.inFlightComicWrites > 0) {
+      raw = coord.inFlightComicRaw;
+    } else if (preferAuthoritative && coord.hasConfirmedComic) {
+      raw = coord.lastConfirmedComicRaw;
+    } else {
+      raw = prefs.getString(_key);
+    }
+    if (!preferAuthoritative && coord.inFlightComicWrites == 0) {
       if (raw != null && raw.isNotEmpty) {
         coord.hasConfirmedComic = true;
         coord.comicHadNonNull = true;
@@ -162,7 +167,9 @@ class LocalComicStore {
       final prefs = preferences ?? await SharedPreferences.getInstance();
       final coord = SharedPrefsSyncCoord.forPrefs(prefs);
       if (reset) {
-        coord.beginWrite();
+        coord.inFlightComicWrites++;
+        coord.inFlightComicRaw = null;
+        coord.beginOtherStoreWrite();
         var resetOk = false;
         var needsCacheHeal = false;
         try {
@@ -176,7 +183,13 @@ class LocalComicStore {
           coord.comicHadNonNull = false;
           coord.lastConfirmedComicRaw = null;
         } finally {
-          needsCacheHeal = coord.endWrite(committed: resetOk);
+          if (coord.inFlightComicWrites > 0) {
+            coord.inFlightComicWrites--;
+          }
+          if (coord.inFlightComicWrites == 0) {
+            coord.inFlightComicRaw = null;
+          }
+          needsCacheHeal = coord.endOtherStoreWrite(committed: resetOk);
         }
         if (needsCacheHeal) {
           await coord.syncWithBackend(prefs);
@@ -232,7 +245,9 @@ class LocalComicStore {
         'prefetch_next_chapter': next.prefetchNextChapter,
       });
       // SharedPreferences updates its own cache before the platform write completes.
-      coord.beginWrite();
+      coord.inFlightComicWrites++;
+      coord.inFlightComicRaw = data;
+      coord.beginOtherStoreWrite();
       var saved = false;
       var needsCacheHeal = false;
       try {
@@ -242,7 +257,13 @@ class LocalComicStore {
         coord.comicHadNonNull = true;
         coord.lastConfirmedComicRaw = data;
       } finally {
-        needsCacheHeal = coord.endWrite(committed: saved);
+        if (coord.inFlightComicWrites > 0) {
+          coord.inFlightComicWrites--;
+        }
+        if (coord.inFlightComicWrites == 0) {
+          coord.inFlightComicRaw = null;
+        }
+        needsCacheHeal = coord.endOtherStoreWrite(committed: saved);
         if (!saved) await coord.reloadAfterKeyFailure(prefs);
       }
       if (needsCacheHeal) {

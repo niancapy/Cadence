@@ -69,10 +69,15 @@ class VideoPreferencesStore {
       final outcome = await coord.syncWithBackend(prefs);
       preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
     }
-    final raw = (preferAuthoritative && coord.hasConfirmedVideoPrefs)
-        ? coord.lastConfirmedVideoPrefsRaw
-        : prefs.getString(_key);
-    if (!preferAuthoritative) {
+    final String? raw;
+    if (coord.inFlightVideoPrefsWrites > 0) {
+      raw = coord.inFlightVideoPrefsRaw;
+    } else if (preferAuthoritative && coord.hasConfirmedVideoPrefs) {
+      raw = coord.lastConfirmedVideoPrefsRaw;
+    } else {
+      raw = prefs.getString(_key);
+    }
+    if (!preferAuthoritative && coord.inFlightVideoPrefsWrites == 0) {
       if (raw != null && raw.isNotEmpty) {
         coord.hasConfirmedVideoPrefs = true;
         coord.videoPrefsHadNonNull = true;
@@ -121,7 +126,9 @@ class VideoPreferencesStore {
       'buffer_profile': value.bufferProfile.storageValue,
       'preload_next_episode': value.preloadNextEpisode,
     });
-    coord.beginWrite();
+    coord.inFlightVideoPrefsWrites++;
+    coord.inFlightVideoPrefsRaw = data;
+    coord.beginOtherStoreWrite();
     var saved = false;
     var needsCacheHeal = false;
     try {
@@ -131,7 +138,13 @@ class VideoPreferencesStore {
       coord.videoPrefsHadNonNull = true;
       coord.lastConfirmedVideoPrefsRaw = data;
     } finally {
-      needsCacheHeal = coord.endWrite(committed: saved);
+      if (coord.inFlightVideoPrefsWrites > 0) {
+        coord.inFlightVideoPrefsWrites--;
+      }
+      if (coord.inFlightVideoPrefsWrites == 0) {
+        coord.inFlightVideoPrefsRaw = null;
+      }
+      needsCacheHeal = coord.endOtherStoreWrite(committed: saved);
       if (!saved) await coord.reloadAfterKeyFailure(prefs);
     }
     if (needsCacheHeal) {

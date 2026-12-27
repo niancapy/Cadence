@@ -12,10 +12,12 @@ enum BackendSyncOutcome {
   /// is linearized with the real platform backend across all three keys.
   synced,
 
-  /// `prefs` is still the active singleton, but a store write is currently in
-  /// flight (`activeInFlightWrites > 0`) or kept mutating across max attempts.
-  /// Callers MUST NOT treat `_preferenceCache` as a clean backend snapshot
-  /// (do not overwrite `lastConfirmedEncoded` or declare an external clear).
+  /// `prefs` is still the active singleton, but a history store write is
+  /// currently in flight (`historyInFlightWrites > 0`), an unrelated auxiliary
+  /// store write is in flight with a non-ambiguous history cache, or writes
+  /// kept mutating across max attempts. Callers MUST NOT treat
+  /// `_preferenceCache` as a clean backend snapshot (do not overwrite
+  /// `lastConfirmedEncoded` or declare an external clear).
   deferredToInFlight,
 
   /// `SharedPreferences.getInstance()` was replaced (e.g. `resetStatic()`).
@@ -24,40 +26,55 @@ enum BackendSyncOutcome {
 }
 
 /// Lightweight per-`SharedPreferences` coordinator shared across
-/// [LocalHistoryStore], `SoloHistoryController`, and `RecentActivityStore`.
+/// [LocalHistoryStore], `SoloHistoryController`, `RecentActivityStore`,
+/// `LocalComicStore`, `VideoPreferencesStore`, and `RoomPreferencesStore`.
 ///
 /// Guarantees:
-/// 1. Any write across all three keys brackets its `setString` with
-///    [beginWrite] / [endWrite], tracking [activeInFlightWrites] and advancing
-///    [anyStoreCommitEpoch].
-/// 2. [syncWithBackend] refuses to issue `prefs.reload()` while any write is in
-///    flight, verifies singleton identity BEFORE and AFTER every
-///    `await prefs.reload()`, and retries if [anyStoreCommitEpoch] changed
-///    during the suspended `reload()` so a stale snapshot can never roll back
-///    `_preferenceCache` or overwrite newer commits across any of the three
-///    keys.
+/// 1. History writes bracket platform mutations with [beginHistoryWrite] /
+///    [endHistoryWrite], and auxiliary store writes (`LocalComicStore`,
+///    `VideoPreferencesStore`, `RoomPreferencesStore`) bracket with
+///    [beginOtherStoreWrite] / [endOtherStoreWrite], tracking separate in-flight
+///    counters and advancing [anyStoreCommitEpoch].
+/// 2. [syncWithBackend] refuses to issue `prefs.reload()` while any history
+///    write is in flight (`historyInFlightWrites > 0`). When only auxiliary
+///    store writes are in flight (`otherStoreInFlightWrites > 0`) and a history
+///    key exhibits an ambiguous null cache (`hadNonNullOnBackend == true &&
+///    cache == null`), it probes the real platform backend via linearizable
+///    `prefs.reload()` and marks [needsPostWriteCacheSync] so the finishing
+///    auxiliary store heals `_preferenceCache` after commit — distinguishing
+///    real external clears from stale empty reload snapshots without guessing.
 /// 3. Once linearized, invokes all registered store reconcilers in unison so
 ///    external `prefs.clear()` / `prefs.remove()` and newer commits are
-///    observed atomically across all three stores.
+///    observed atomically across all three history stores.
 class SharedPrefsSyncCoord {
   static const int maxReloadAttempts = 6;
   static const String _recentListKey = 'cadence_solo_recent_history_v1';
   static const String _recentActivityKey = 'cadence_recent_activity_v1';
   static const String _comicLibraryKey = 'cadence_comic_library';
   static const String _videoPrefsKey = 'cadence_video_preferences_v1';
+  static const String _roomServerKey = 'cadence_sync_server_url_v1';
+  static const String _roomNicknameKey = 'cadence_sync_nickname_v1';
+  static const String _roomEffectsKey = 'cadence_duo_intimate_effects_v1';
   static final Expando<SharedPrefsSyncCoord> _byPrefs =
       Expando<SharedPrefsSyncCoord>('cadence_shared_prefs_sync_coord');
   static final List<void Function(SharedPreferences, bool)> _reconcilers =
       <void Function(SharedPreferences, bool)>[];
-  static final List<void Function(SharedPreferences, bool)>
-      _deferredClearReconcilers = <void Function(SharedPreferences, bool)>[];
+  static final List<bool Function(SharedPreferences)>
+      _ambiguousNullHistoryCheckers = <bool Function(SharedPreferences)>[];
   static bool Function(SharedPreferences, SharedMediaDescriptor)?
       _pendingAdultTitleChecker;
+  static String? Function(SharedPreferences)? _recentListAuthoritativeRawReader;
 
   SharedPrefsSyncCoord._();
 
   int anyStoreCommitEpoch = 0;
-  int activeInFlightWrites = 0;
+  int historyCommitEpoch = 0;
+  int otherStoreCommitEpoch = 0;
+  int historyInFlightWrites = 0;
+  int otherStoreInFlightWrites = 0;
+  int get activeInFlightWrites =>
+      historyInFlightWrites + otherStoreInFlightWrites;
+
   bool recentListHadNonNull = false;
   bool recentActivityHadNonNull = false;
   bool needsPostWriteCacheSync = false;
@@ -66,10 +83,23 @@ class SharedPrefsSyncCoord {
   bool hasConfirmedComic = false;
   bool comicHadNonNull = false;
   String? lastConfirmedComicRaw;
+  int inFlightComicWrites = 0;
+  String? inFlightComicRaw;
 
   bool hasConfirmedVideoPrefs = false;
   bool videoPrefsHadNonNull = false;
   String? lastConfirmedVideoPrefsRaw;
+  int inFlightVideoPrefsWrites = 0;
+  String? inFlightVideoPrefsRaw;
+
+  bool hasConfirmedRoomPrefs = false;
+  String? lastConfirmedRoomServer;
+  String? lastConfirmedRoomNickname;
+  bool? lastConfirmedRoomEffects;
+  int inFlightRoomPrefsWrites = 0;
+  String? inFlightRoomServer;
+  String? inFlightRoomNickname;
+  bool? inFlightRoomEffects;
 
   static SharedPrefsSyncCoord forPrefs(SharedPreferences prefs) {
     var coord = _byPrefs[prefs];
@@ -88,11 +118,11 @@ class SharedPrefsSyncCoord {
     }
   }
 
-  static void registerDeferredClearReconciler(
-    void Function(SharedPreferences, bool pairedHistoryCleared) reconciler,
+  static void registerAmbiguousNullHistoryChecker(
+    bool Function(SharedPreferences) checker,
   ) {
-    if (!_deferredClearReconcilers.contains(reconciler)) {
-      _deferredClearReconcilers.add(reconciler);
+    if (!_ambiguousNullHistoryCheckers.contains(checker)) {
+      _ambiguousNullHistoryCheckers.add(checker);
     }
   }
 
@@ -102,31 +132,73 @@ class SharedPrefsSyncCoord {
     _pendingAdultTitleChecker = checker;
   }
 
+  static void registerRecentListAuthoritativeRawReader(
+    String? Function(SharedPreferences) reader,
+  ) {
+    _recentListAuthoritativeRawReader = reader;
+  }
+
   static bool hasPendingAdultTitle(
     SharedPreferences prefs,
     SharedMediaDescriptor media,
   ) =>
       _pendingAdultTitleChecker?.call(prefs, media) ?? false;
 
+  static ({bool hasAuthoritative, String? raw}) readAuthoritativeRecentListRaw(
+    SharedPreferences prefs,
+  ) {
+    final reader = _recentListAuthoritativeRawReader;
+    if (reader == null) return (hasAuthoritative: false, raw: null);
+    final result = reader(prefs);
+    // Sentinel '\u0000__UNCONFIRMED__' distinguishes unconfirmed from confirmed-null.
+    if (result == _unconfirmedSentinel) {
+      return (hasAuthoritative: false, raw: null);
+    }
+    return (hasAuthoritative: true, raw: result);
+  }
+
+  static const String _unconfirmedSentinel = '\u0000__UNCONFIRMED__';
+  static String get unconfirmedSentinel => _unconfirmedSentinel;
+
   static Future<bool> isBoundPrefsActive(SharedPreferences boundPrefs) async {
     final activePrefs = await SharedPreferences.getInstance();
     return identical(activePrefs, boundPrefs);
   }
 
-  void beginWrite() {
-    activeInFlightWrites++;
+  void beginHistoryWrite() {
+    historyInFlightWrites++;
+    historyCommitEpoch++;
     anyStoreCommitEpoch++;
   }
 
-  /// Completes a write bracket. Returns `true` ONLY when a concurrent
-  /// `prefs.reload()` or deferred failure recovery left `_preferenceCache`
-  /// needing a post-write refresh and the last in-flight write just committed.
-  bool endWrite({required bool committed}) {
+  bool endHistoryWrite({required bool committed}) {
     if (committed) {
+      historyCommitEpoch++;
       anyStoreCommitEpoch++;
     }
-    if (activeInFlightWrites > 0) {
-      activeInFlightWrites--;
+    if (historyInFlightWrites > 0) {
+      historyInFlightWrites--;
+    }
+    if (committed && activeInFlightWrites == 0 && needsPostWriteCacheSync) {
+      needsPostWriteCacheSync = false;
+      return true;
+    }
+    return false;
+  }
+
+  void beginOtherStoreWrite() {
+    otherStoreInFlightWrites++;
+    otherStoreCommitEpoch++;
+    anyStoreCommitEpoch++;
+  }
+
+  bool endOtherStoreWrite({required bool committed}) {
+    if (committed) {
+      otherStoreCommitEpoch++;
+      anyStoreCommitEpoch++;
+    }
+    if (otherStoreInFlightWrites > 0) {
+      otherStoreInFlightWrites--;
     }
     if (committed && activeInFlightWrites == 0 && needsPostWriteCacheSync) {
       needsPostWriteCacheSync = false;
@@ -136,11 +208,12 @@ class SharedPrefsSyncCoord {
   }
 
   /// Coordinated failure recovery replacing bare `prefs.reload()` in
-  /// `LocalComicStore` / `VideoPreferencesStore` `finally` blocks:
+  /// `LocalComicStore` / `VideoPreferencesStore` / `RoomPreferencesStore` /
+  /// `SoloHistoryController.clearHistory` `finally` blocks:
   /// - If another key has an in-flight write (`activeInFlightWrites > 0`),
-  ///   defers full-cache reload until that write drains (`needsPostWriteCacheSync`)
-  ///   so the in-flight key's cache is never rolled back while failed reads
-  ///   immediately observe the failed key's pre-write authoritative snapshot.
+  ///   reloads to restore the failed key's cache and marks
+  ///   [needsPostWriteCacheSync] so the last in-flight write heals the full
+  ///   cache upon completion.
   /// - Otherwise runs linearizable [syncWithBackend], automatically retrying if
   ///   another key commits during the suspended `reload()`.
   Future<void> reloadAfterKeyFailure(SharedPreferences prefs) async {
@@ -160,62 +233,143 @@ class SharedPrefsSyncCoord {
     await syncWithBackend(prefs);
   }
 
-  /// Reconciles explicit external deletions (`prefs.clear()` / `prefs.remove()`)
-  /// observable in `prefs._preferenceCache` when [syncWithBackend] deferred to
-  /// an unrelated key's in-flight write (and NOT because our own internal
-  /// `reload()` rolled back `_preferenceCache` or exhausted retries).
-  void _reconcileExternalClearWhileDeferred(SharedPreferences prefs) {
-    if (needsPostWriteCacheSync || cacheDriftedByExhaustedReload) {
-      return;
+  bool _hasAmbiguousNullHistoryCache(SharedPreferences prefs) {
+    for (final checker in _ambiguousNullHistoryCheckers) {
+      if (checker(prefs)) return true;
     }
+    final listRaw = prefs.getString(_recentListKey);
+    if ((listRaw == null || listRaw.isEmpty) && recentListHadNonNull) {
+      return true;
+    }
+    final actRaw = prefs.getString(_recentActivityKey);
+    if ((actRaw == null || actRaw.isEmpty) && recentActivityHadNonNull) {
+      return true;
+    }
+    return false;
+  }
+
+  void _reconcileHistoryStoresFromSyncedPrefs(SharedPreferences prefs) {
     final listRaw = prefs.getString(_recentListKey);
     final actRaw = prefs.getString(_recentActivityKey);
     final pairedHistoryCleared = (listRaw == null || listRaw.isEmpty) &&
         (actRaw == null || actRaw.isEmpty) &&
         (recentListHadNonNull || recentActivityHadNonNull);
-    for (final reconcile in _deferredClearReconcilers) {
+    for (final reconcile in _reconcilers) {
       reconcile(prefs, pairedHistoryCleared);
     }
   }
 
   void _reconcileAuxiliaryFromSyncedPrefs(SharedPreferences prefs) {
-    final comicRaw = prefs.getString(_comicLibraryKey);
-    if (comicRaw == null || comicRaw.isEmpty) {
-      if (comicHadNonNull) {
-        hasConfirmedComic = false;
-        comicHadNonNull = false;
-        lastConfirmedComicRaw = null;
+    if (inFlightComicWrites == 0) {
+      final comicRaw = prefs.getString(_comicLibraryKey);
+      if (comicRaw == null || comicRaw.isEmpty) {
+        if (comicHadNonNull) {
+          hasConfirmedComic = true;
+          comicHadNonNull = false;
+          lastConfirmedComicRaw = null;
+        }
+      } else {
+        hasConfirmedComic = true;
+        comicHadNonNull = true;
+        lastConfirmedComicRaw = comicRaw;
       }
-    } else {
-      hasConfirmedComic = true;
-      comicHadNonNull = true;
-      lastConfirmedComicRaw = comicRaw;
     }
 
-    final vPrefsRaw = prefs.getString(_videoPrefsKey);
-    if (vPrefsRaw == null || vPrefsRaw.isEmpty) {
-      if (videoPrefsHadNonNull) {
-        hasConfirmedVideoPrefs = false;
-        videoPrefsHadNonNull = false;
-        lastConfirmedVideoPrefsRaw = null;
+    if (inFlightVideoPrefsWrites == 0) {
+      final vPrefsRaw = prefs.getString(_videoPrefsKey);
+      if (vPrefsRaw == null || vPrefsRaw.isEmpty) {
+        if (videoPrefsHadNonNull) {
+          hasConfirmedVideoPrefs = true;
+          videoPrefsHadNonNull = false;
+          lastConfirmedVideoPrefsRaw = null;
+        }
+      } else {
+        hasConfirmedVideoPrefs = true;
+        videoPrefsHadNonNull = true;
+        lastConfirmedVideoPrefsRaw = vPrefsRaw;
       }
-    } else {
-      hasConfirmedVideoPrefs = true;
-      videoPrefsHadNonNull = true;
-      lastConfirmedVideoPrefsRaw = vPrefsRaw;
+    }
+
+    if (inFlightRoomPrefsWrites == 0) {
+      hasConfirmedRoomPrefs = true;
+      lastConfirmedRoomServer = prefs.getString(_roomServerKey);
+      lastConfirmedRoomNickname = prefs.getString(_roomNicknameKey);
+      lastConfirmedRoomEffects = prefs.getBool(_roomEffectsKey);
     }
   }
 
-  Future<BackendSyncOutcome> syncWithBackend(SharedPreferences prefs) async {
-    if (activeInFlightWrites > 0) {
+  /// Probes the real platform backend when no history write is in flight
+  /// (`historyInFlightWrites == 0`), an auxiliary store write is in flight,
+  /// and `_preferenceCache` shows an ambiguous null for a previously non-null
+  /// history key (which could be either a real external `prefs.clear()` or a
+  /// stale empty `prefs.reload()` snapshot).
+  Future<BackendSyncOutcome> _verifyAmbiguousHistoryAgainstBackend(
+    SharedPreferences prefs,
+  ) async {
+    for (var attempt = 0; attempt < maxReloadAttempts; attempt++) {
+      if (historyInFlightWrites > 0) {
+        return BackendSyncOutcome.deferredToInFlight;
+      }
+      final historyEpochBefore = historyCommitEpoch;
+      final otherEpochBefore = otherStoreCommitEpoch;
+      await prefs.reload();
       if (!await isBoundPrefsActive(prefs)) {
         return BackendSyncOutcome.detached;
       }
-      _reconcileExternalClearWhileDeferred(prefs);
+      if (otherStoreInFlightWrites > 0) {
+        needsPostWriteCacheSync = true;
+      }
+      if (historyInFlightWrites > 0) {
+        needsPostWriteCacheSync = true;
+        return BackendSyncOutcome.deferredToInFlight;
+      }
+      if (otherStoreInFlightWrites == 0 &&
+          otherStoreCommitEpoch != otherEpochBefore) {
+        // An auxiliary store committed during our reload; retry once more now
+        // that all writes drained so `_preferenceCache` reflects its commit.
+        needsPostWriteCacheSync = true;
+        continue;
+      }
+      if (historyCommitEpoch == historyEpochBefore) {
+        _reconcileHistoryStoresFromSyncedPrefs(prefs);
+        if (otherStoreInFlightWrites == 0) {
+          cacheDriftedByExhaustedReload = false;
+          needsPostWriteCacheSync = false;
+          _reconcileAuxiliaryFromSyncedPrefs(prefs);
+        }
+        return BackendSyncOutcome.synced;
+      }
+    }
+    cacheDriftedByExhaustedReload = true;
+    return await isBoundPrefsActive(prefs)
+        ? BackendSyncOutcome.deferredToInFlight
+        : BackendSyncOutcome.detached;
+  }
+
+  Future<BackendSyncOutcome> syncWithBackend(SharedPreferences prefs) async {
+    if (historyInFlightWrites > 0) {
+      if (!await isBoundPrefsActive(prefs)) {
+        return BackendSyncOutcome.detached;
+      }
+      return BackendSyncOutcome.deferredToInFlight;
+    }
+    if (otherStoreInFlightWrites > 0) {
+      if (!await isBoundPrefsActive(prefs)) {
+        return BackendSyncOutcome.detached;
+      }
+      if (_hasAmbiguousNullHistoryCache(prefs)) {
+        return _verifyAmbiguousHistoryAgainstBackend(prefs);
+      }
       return BackendSyncOutcome.deferredToInFlight;
     }
     for (var attempt = 0; attempt < maxReloadAttempts; attempt++) {
-      if (activeInFlightWrites > 0) {
+      if (historyInFlightWrites > 0) {
+        return BackendSyncOutcome.deferredToInFlight;
+      }
+      if (otherStoreInFlightWrites > 0) {
+        if (_hasAmbiguousNullHistoryCache(prefs)) {
+          return _verifyAmbiguousHistoryAgainstBackend(prefs);
+        }
         return BackendSyncOutcome.deferredToInFlight;
       }
       final epochBefore = anyStoreCommitEpoch;
@@ -234,14 +388,7 @@ class SharedPrefsSyncCoord {
         cacheDriftedByExhaustedReload = false;
         needsPostWriteCacheSync = false;
         _reconcileAuxiliaryFromSyncedPrefs(prefs);
-        final listRaw = prefs.getString(_recentListKey);
-        final actRaw = prefs.getString(_recentActivityKey);
-        final pairedHistoryCleared = (listRaw == null || listRaw.isEmpty) &&
-            (actRaw == null || actRaw.isEmpty) &&
-            (recentListHadNonNull || recentActivityHadNonNull);
-        for (final reconcile in _reconcilers) {
-          reconcile(prefs, pairedHistoryCleared);
-        }
+        _reconcileHistoryStoresFromSyncedPrefs(prefs);
         return BackendSyncOutcome.synced;
       }
     }
@@ -263,8 +410,8 @@ class LocalHistoryStore {
 
   static _LastMediaState _stateFor(SharedPreferences prefs) {
     SharedPrefsSyncCoord.registerReconciler(reconcileFromSyncedPrefs);
-    SharedPrefsSyncCoord.registerDeferredClearReconciler(
-      reconcileExternalClearIfDeferred,
+    SharedPrefsSyncCoord.registerAmbiguousNullHistoryChecker(
+      hasAmbiguousNullCache,
     );
     var state = _stateByPrefs[prefs];
     if (state == null) {
@@ -274,11 +421,14 @@ class LocalHistoryStore {
     return state;
   }
 
-  static void clearInMemoryStateFor(SharedPreferences prefs) {
-    final state = _stateByPrefs[prefs];
-    if (state == null) return;
+  /// Marks this key as confirmed-empty after a successful coordinated deletion
+  /// (`clearHistory`), so deferred authoritative reads never fall back to a
+  /// stale pre-clear `_preferenceCache` snapshot rolled back by a suspended
+  /// `prefs.reload()`.
+  static void markConfirmedEmptyFor(SharedPreferences prefs) {
+    final state = _stateFor(prefs);
     state.commitEpoch++;
-    state.hasConfirmed = false;
+    state.hasConfirmed = true;
     state.lastConfirmedEncoded = null;
     state.hadNonNullOnBackend = false;
     if (state.inFlightCount == 0) {
@@ -297,6 +447,15 @@ class LocalHistoryStore {
     return prefs.getString(_key) != null;
   }
 
+  static bool hasAmbiguousNullCache(SharedPreferences prefs) {
+    final state = _stateByPrefs[prefs];
+    if (state == null || state.inFlightCount > 0 || !state.hadNonNullOnBackend) {
+      return false;
+    }
+    final raw = prefs.getString(_key);
+    return raw == null || raw.isEmpty;
+  }
+
   static void reconcileFromSyncedPrefs(
     SharedPreferences prefs,
     bool pairedHistoryCleared,
@@ -305,7 +464,7 @@ class LocalHistoryStore {
     final raw = prefs.getString(_key);
     if (raw == null || raw.isEmpty) {
       if (state != null) {
-        state.hasConfirmed = false;
+        state.hasConfirmed = true;
         state.lastConfirmedEncoded = null;
         state.hadNonNullOnBackend = false;
       }
@@ -314,22 +473,6 @@ class LocalHistoryStore {
       target.hasConfirmed = true;
       target.lastConfirmedEncoded = raw;
       target.hadNonNullOnBackend = true;
-    }
-  }
-
-  static void reconcileExternalClearIfDeferred(
-    SharedPreferences prefs,
-    bool pairedHistoryCleared,
-  ) {
-    final state = _stateByPrefs[prefs];
-    if (state == null || state.inFlightCount > 0 || !state.hadNonNullOnBackend) {
-      return;
-    }
-    final raw = prefs.getString(_key);
-    if (raw == null || raw.isEmpty) {
-      state.hasConfirmed = false;
-      state.lastConfirmedEncoded = null;
-      state.hadNonNullOnBackend = false;
     }
   }
 
@@ -445,7 +588,11 @@ class LocalHistoryStore {
         existing.isAdult;
     final resolvedAdult = isAdult ||
         sameTitleAdult ||
-        _isMarkedAdultInRecentHistorySync(prefs, media);
+        _isMarkedAdultInRecentHistorySync(
+          prefs,
+          media,
+          preferAuthoritative: preferAuthoritative,
+        );
     final payload = <String, dynamic>{
       ...media.toJson(),
       'is_adult': resolvedAdult,
@@ -455,7 +602,7 @@ class LocalHistoryStore {
     final state = _stateFor(prefs);
     state.inFlightCount++;
     state.inFlightEncoded = encoded;
-    coord.beginWrite();
+    coord.beginHistoryWrite();
     var committed = false;
     var needsCacheHeal = false;
     try {
@@ -472,7 +619,7 @@ class LocalHistoryStore {
       if (state.inFlightCount == 0) {
         state.inFlightEncoded = null;
       }
-      needsCacheHeal = coord.endWrite(committed: committed);
+      needsCacheHeal = coord.endHistoryWrite(committed: committed);
     }
     if (needsCacheHeal) {
       await coord.syncWithBackend(prefs);
@@ -481,12 +628,19 @@ class LocalHistoryStore {
 
   static bool _isMarkedAdultInRecentHistorySync(
     SharedPreferences prefs,
-    SharedMediaDescriptor media,
-  ) {
+    SharedMediaDescriptor media, {
+    bool preferAuthoritative = false,
+  }) {
     if (SharedPrefsSyncCoord.hasPendingAdultTitle(prefs, media)) {
       return true;
     }
-    final raw = prefs.getString(_recentListKey);
+    final String? raw;
+    if (preferAuthoritative) {
+      final auth = SharedPrefsSyncCoord.readAuthoritativeRecentListRaw(prefs);
+      raw = auth.hasAuthoritative ? auth.raw : prefs.getString(_recentListKey);
+    } else {
+      raw = prefs.getString(_recentListKey);
+    }
     if (raw == null || raw.isEmpty) return false;
     try {
       final decoded = jsonDecode(raw);

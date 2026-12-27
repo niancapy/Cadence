@@ -135,8 +135,8 @@ class RecentActivityStore {
 
   static _ActivityStoreState _stateFor(SharedPreferences prefs) {
     SharedPrefsSyncCoord.registerReconciler(reconcileFromSyncedPrefs);
-    SharedPrefsSyncCoord.registerDeferredClearReconciler(
-      reconcileExternalClearIfDeferred,
+    SharedPrefsSyncCoord.registerAmbiguousNullHistoryChecker(
+      hasAmbiguousNullCache,
     );
     var state = _stateByPrefs[prefs];
     if (state == null) {
@@ -146,12 +146,15 @@ class RecentActivityStore {
     return state;
   }
 
-  static void clearInMemoryStateFor(SharedPreferences prefs) {
+  /// Marks this key as confirmed-empty after a successful coordinated deletion
+  /// (`clearHistory`), so deferred authoritative reads never fall back to a
+  /// stale pre-clear `_preferenceCache` snapshot rolled back by a suspended
+  /// `prefs.reload()`.
+  static void markConfirmedEmptyFor(SharedPreferences prefs) {
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
     coord.recentActivityHadNonNull = false;
-    final state = _stateByPrefs[prefs];
-    if (state == null) return;
-    state.hasConfirmed = false;
+    final state = _stateFor(prefs);
+    state.hasConfirmed = true;
     state.lastConfirmedEncoded = null;
     state.hadNonNullOnBackend = false;
     state.isDirty = false;
@@ -172,6 +175,17 @@ class RecentActivityStore {
     return prefs.getString(_prefsKey) != null;
   }
 
+  static bool hasAmbiguousNullCache(SharedPreferences prefs) {
+    final state = _stateByPrefs[prefs];
+    if (state == null || state.inFlightWriteIds.isNotEmpty) return false;
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    if (!state.hadNonNullOnBackend && !coord.recentActivityHadNonNull) {
+      return false;
+    }
+    final raw = prefs.getString(_prefsKey);
+    return raw == null || raw.isEmpty;
+  }
+
   static void reconcileFromSyncedPrefs(
     SharedPreferences prefs,
     bool pairedHistoryCleared,
@@ -185,8 +199,8 @@ class RecentActivityStore {
         // Key (or its paired history key) previously existed on real backend
         // and both are now absent: proves an explicit external `prefs.clear()`
         // or per-key `prefs.remove()`. Evict all confirmed and dirty state
-        // with 0 writes.
-        state.hasConfirmed = false;
+        // with 0 writes and record confirmed-empty state.
+        state.hasConfirmed = true;
         state.lastConfirmedEncoded = null;
         state.hadNonNullOnBackend = false;
         state.isDirty = false;
@@ -194,6 +208,11 @@ class RecentActivityStore {
         state.latestDesiredMap = <String, _ActivityRecord>{};
         state.dirtyOverrides.clear();
         coord.recentActivityHadNonNull = false;
+      } else if (state != null &&
+          !state.isDirty &&
+          state.inFlightWriteIds.isEmpty) {
+        state.hasConfirmed = true;
+        state.lastConfirmedEncoded = null;
       }
       return;
     }
@@ -204,19 +223,6 @@ class RecentActivityStore {
       target.hasConfirmed = true;
       target.lastConfirmedEncoded = raw;
       target.latestDesiredMap = _decodeAllStatic(raw);
-    }
-  }
-
-  static void reconcileExternalClearIfDeferred(
-    SharedPreferences prefs,
-    bool pairedHistoryCleared,
-  ) {
-    final state = _stateByPrefs[prefs];
-    if (state == null || state.inFlightWriteIds.isNotEmpty) return;
-    final raw = prefs.getString(_prefsKey);
-    if ((raw == null || raw.isEmpty) &&
-        (state.hadNonNullOnBackend || pairedHistoryCleared)) {
-      clearInMemoryStateFor(prefs);
     }
   }
 
@@ -356,7 +362,7 @@ class RecentActivityStore {
     state.inFlightWriteIds.add(myWriteId);
 
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
-    coord.beginWrite();
+    coord.beginHistoryWrite();
     final payload = {
       for (final e in mergedMap.entries)
         e.key: {'ts': e.value.ts, 'sig': e.value.sig},
@@ -374,7 +380,7 @@ class RecentActivityStore {
       );
     } finally {
       state.inFlightWriteIds.remove(myWriteId);
-      needsCacheHeal = coord.endWrite(committed: committed);
+      needsCacheHeal = coord.endHistoryWrite(committed: committed);
     }
     if (ok) {
       if (myWriteId == state.latestWriteId) {

@@ -88,10 +88,13 @@ class SoloHistoryController {
 
   static _HistoryStoreState _stateFor(SharedPreferences prefs) {
     SharedPrefsSyncCoord.registerReconciler(reconcileFromSyncedPrefs);
-    SharedPrefsSyncCoord.registerDeferredClearReconciler(
-      reconcileExternalClearIfDeferred,
+    SharedPrefsSyncCoord.registerAmbiguousNullHistoryChecker(
+      hasAmbiguousNullCache,
     );
     SharedPrefsSyncCoord.registerPendingAdultTitleChecker(hasLiveAdultTitle);
+    SharedPrefsSyncCoord.registerRecentListAuthoritativeRawReader(
+      _readAuthoritativeRawFor,
+    );
     var state = _stateByPrefs[prefs];
     if (state == null) {
       state = _HistoryStoreState();
@@ -100,13 +103,20 @@ class SoloHistoryController {
     return state;
   }
 
-  static void _clearInMemoryStateFor(SharedPreferences prefs) {
+  static String? _readAuthoritativeRawFor(SharedPreferences prefs) {
+    final state = _stateByPrefs[prefs];
+    if (state == null || !state.hasConfirmed) {
+      return SharedPrefsSyncCoord.unconfirmedSentinel;
+    }
+    return state.lastConfirmedEncoded;
+  }
+
+  static void _markConfirmedEmptyFor(SharedPreferences prefs) {
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
     coord.recentListHadNonNull = false;
-    final state = _stateByPrefs[prefs];
-    if (state == null) return;
+    final state = _stateFor(prefs);
     state.commitEpoch++;
-    state.hasConfirmed = false;
+    state.hasConfirmed = true;
     state.lastConfirmedEncoded = null;
     state.hadNonNullOnBackend = false;
     state.isDirty = false;
@@ -118,28 +128,70 @@ class SoloHistoryController {
   /// Coordinated clear of solo history (`cadence_solo_last_media`,
   /// `cadence_solo_recent_history_v1`, `cadence_recent_activity_v1`).
   ///
-  /// Brackets removal with [SharedPrefsSyncCoord.beginWrite] / `endWrite` so
-  /// any concurrent in-flight `prefs.reload()` / `syncWithBackend()` detects
-  /// the commit-epoch bump, discards pre-clear snapshots, and never resurrects
-  /// deleted history.
+  /// - Verifies [SharedPrefsSyncCoord.isBoundPrefsActive] before every
+  ///   `prefs.remove` so a platform swap + `resetStatic()` mid-clear immediately
+  ///   aborts with 0 deletions on the new backend.
+  /// - Marks each successfully removed key as confirmed-empty (`hasConfirmed =
+  ///   true`, `lastConfirmedEncoded = null`) so a suspended older `getAll()`
+  ///   resuming during an auxiliary store write can never resurrect deleted
+  ///   history.
+  /// - If any `prefs.remove` returns `false`, preserves unremoved keys' memory
+  ///   state, heals `_preferenceCache` via `reloadAfterKeyFailure`, and throws
+  ///   [StateError].
   static Future<void> clearHistory({SharedPreferences? preferences}) async {
     final prefs = preferences ?? await SharedPreferences.getInstance();
+    if (!await SharedPrefsSyncCoord.isBoundPrefsActive(prefs)) return;
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
-    coord.beginWrite();
-    var cleared = false;
+    coord.beginHistoryWrite();
+    var anyCommitted = false;
+    var anyFailed = false;
+    var detached = false;
     var needsCacheHeal = false;
     try {
-      await prefs.remove('cadence_solo_last_media');
-      await prefs.remove(_recentListKey);
-      await prefs.remove('cadence_recent_activity_v1');
-      cleared = true;
-      LocalHistoryStore.clearInMemoryStateFor(prefs);
-      _clearInMemoryStateFor(prefs);
-      RecentActivityStore.clearInMemoryStateFor(prefs);
+      final okLast = await prefs.remove('cadence_solo_last_media');
+      if (okLast) {
+        anyCommitted = true;
+        LocalHistoryStore.markConfirmedEmptyFor(prefs);
+      } else {
+        anyFailed = true;
+      }
+
+      if (!await SharedPrefsSyncCoord.isBoundPrefsActive(prefs)) {
+        detached = true;
+        return;
+      }
+      final okList = await prefs.remove(_recentListKey);
+      if (okList) {
+        anyCommitted = true;
+        _markConfirmedEmptyFor(prefs);
+      } else {
+        anyFailed = true;
+      }
+
+      if (!await SharedPrefsSyncCoord.isBoundPrefsActive(prefs)) {
+        detached = true;
+        return;
+      }
+      final okAct = await prefs.remove('cadence_recent_activity_v1');
+      if (okAct) {
+        anyCommitted = true;
+        RecentActivityStore.markConfirmedEmptyFor(prefs);
+      } else {
+        anyFailed = true;
+      }
     } finally {
-      needsCacheHeal = coord.endWrite(committed: cleared);
+      needsCacheHeal = coord.endHistoryWrite(committed: anyCommitted);
+      if (anyFailed &&
+          !detached &&
+          await SharedPrefsSyncCoord.isBoundPrefsActive(prefs)) {
+        await coord.reloadAfterKeyFailure(prefs);
+      }
     }
-    if (needsCacheHeal) {
+    if (anyFailed) {
+      throw StateError('Failed to clear local playback history');
+    }
+    if (needsCacheHeal &&
+        await SharedPrefsSyncCoord.isBoundPrefsActive(prefs)) {
       await coord.syncWithBackend(prefs);
     }
   }
@@ -177,6 +229,17 @@ class SoloHistoryController {
     return prefs.getString(_recentListKey) != null;
   }
 
+  static bool hasAmbiguousNullCache(SharedPreferences prefs) {
+    final state = _stateByPrefs[prefs];
+    if (state == null || state.inFlightWriteIds.isNotEmpty) return false;
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    if (!state.hadNonNullOnBackend && !coord.recentListHadNonNull) {
+      return false;
+    }
+    final raw = prefs.getString(_recentListKey);
+    return raw == null || raw.isEmpty;
+  }
+
   static void reconcileFromSyncedPrefs(
     SharedPreferences prefs,
     bool pairedHistoryCleared,
@@ -190,8 +253,8 @@ class SoloHistoryController {
         // Key (or its paired activity key) previously existed on real backend
         // and both are now absent: proves an explicit external `prefs.clear()`
         // or per-key `prefs.remove()`. Evict all confirmed, dirty, and adult
-        // state with 0 writes.
-        state.hasConfirmed = false;
+        // state with 0 writes and record confirmed-empty state.
+        state.hasConfirmed = true;
         state.lastConfirmedEncoded = null;
         state.hadNonNullOnBackend = false;
         state.isDirty = false;
@@ -199,6 +262,11 @@ class SoloHistoryController {
         state.latestDesiredEntries = const [];
         state.confirmedAdultTitleKeys.clear();
         coord.recentListHadNonNull = false;
+      } else if (state != null &&
+          !state.isDirty &&
+          state.inFlightWriteIds.isEmpty) {
+        state.hasConfirmed = true;
+        state.lastConfirmedEncoded = null;
       }
       // If `!hadNonNullOnBackend && !pairedHistoryCleared && isDirty`, the
       // backend was initially empty and the first write failed (R10 P1-1):
@@ -215,19 +283,6 @@ class SoloHistoryController {
         target.latestDesiredEntries = const [];
         target.confirmedAdultTitleKeys.clear();
       }
-    }
-  }
-
-  static void reconcileExternalClearIfDeferred(
-    SharedPreferences prefs,
-    bool pairedHistoryCleared,
-  ) {
-    final state = _stateByPrefs[prefs];
-    if (state == null || state.inFlightWriteIds.isNotEmpty) return;
-    final raw = prefs.getString(_recentListKey);
-    if ((raw == null || raw.isEmpty) &&
-        (state.hadNonNullOnBackend || pairedHistoryCleared)) {
-      _clearInMemoryStateFor(prefs);
     }
   }
 
@@ -694,7 +749,7 @@ class SoloHistoryController {
     state.inFlightWriteIds.add(myWriteId);
 
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
-    coord.beginWrite();
+    coord.beginHistoryWrite();
     final payload = jsonEncode(normalized.map((e) => e.toJson()).toList());
     var committed = false;
     var ok = false;
@@ -708,7 +763,7 @@ class SoloHistoryController {
       );
     } finally {
       state.inFlightWriteIds.remove(myWriteId);
-      needsCacheHeal = coord.endWrite(committed: committed);
+      needsCacheHeal = coord.endHistoryWrite(committed: committed);
     }
     if (ok) {
       if (myWriteId == state.latestWriteId) {

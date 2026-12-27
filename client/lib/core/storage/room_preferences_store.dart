@@ -1,6 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/app_config.dart';
+import '../player/local_history_store.dart';
 
 class RoomPreferences {
   final String serverBaseUrl;
@@ -72,31 +73,94 @@ class RoomPreferencesStore {
 
   Future<RoomPreferences> load() async {
     final prefs = preferences ?? await SharedPreferences.getInstance();
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    var preferAuthoritative =
+        coord.cacheDriftedByExhaustedReload || coord.needsPostWriteCacheSync;
+    if (preferAuthoritative && coord.activeInFlightWrites == 0) {
+      final outcome = await coord.syncWithBackend(prefs);
+      preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
+    }
+    final String? serverRaw;
+    final String? nicknameRaw;
+    final bool? effectsRaw;
+    if (coord.inFlightRoomPrefsWrites > 0) {
+      serverRaw = coord.inFlightRoomServer;
+      nicknameRaw = coord.inFlightRoomNickname;
+      effectsRaw = coord.inFlightRoomEffects;
+    } else if (preferAuthoritative && coord.hasConfirmedRoomPrefs) {
+      serverRaw = coord.lastConfirmedRoomServer;
+      nicknameRaw = coord.lastConfirmedRoomNickname;
+      effectsRaw = coord.lastConfirmedRoomEffects;
+    } else {
+      serverRaw = prefs.getString(_server);
+      nicknameRaw = prefs.getString(_nickname);
+      effectsRaw = prefs.getBool(_effects);
+      if (!preferAuthoritative) {
+        coord.hasConfirmedRoomPrefs = true;
+        coord.lastConfirmedRoomServer = serverRaw;
+        coord.lastConfirmedRoomNickname = nicknameRaw;
+        coord.lastConfirmedRoomEffects = effectsRaw;
+      }
+    }
     return RoomPreferences(
-      serverBaseUrl: prefs.getString(_server) ?? AppConfig.defaultServerUrl,
-      nickname: prefs.getString(_nickname) ?? '念念',
-      duoIntimateEffectsEnabled: prefs.getBool(_effects) ?? true,
+      serverBaseUrl: serverRaw ?? AppConfig.defaultServerUrl,
+      nickname: nicknameRaw ?? '念念',
+      duoIntimateEffectsEnabled: effectsRaw ?? true,
     )._normalized();
   }
 
   Future<RoomPreferences> save(RoomPreferences next) async {
     final value = next._normalized();
     final prefs = preferences ?? await SharedPreferences.getInstance();
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    if (!coord.hasConfirmedRoomPrefs) {
+      coord.hasConfirmedRoomPrefs = true;
+      coord.lastConfirmedRoomServer = prefs.getString(_server);
+      coord.lastConfirmedRoomNickname = prefs.getString(_nickname);
+      coord.lastConfirmedRoomEffects = prefs.getBool(_effects);
+    }
+    final writeServer = prefs.getString(_server) != value.serverBaseUrl;
+    final writeNickname = prefs.getString(_nickname) != value.nickname;
+    final writeEffects =
+        prefs.getBool(_effects) != value.duoIntimateEffectsEnabled;
+    if (!writeServer && !writeNickname && !writeEffects) {
+      return value;
+    }
+    coord.inFlightRoomPrefsWrites++;
+    coord.inFlightRoomServer = value.serverBaseUrl;
+    coord.inFlightRoomNickname = value.nickname;
+    coord.inFlightRoomEffects = value.duoIntimateEffectsEnabled;
+    coord.beginOtherStoreWrite();
     var saved = false;
+    var needsCacheHeal = false;
     try {
       final writes = await Future.wait([
-        if (prefs.getString(_server) != value.serverBaseUrl)
-          prefs.setString(_server, value.serverBaseUrl),
-        if (prefs.getString(_nickname) != value.nickname)
-          prefs.setString(_nickname, value.nickname),
-        if (prefs.getBool(_effects) != value.duoIntimateEffectsEnabled)
+        if (writeServer) prefs.setString(_server, value.serverBaseUrl),
+        if (writeNickname) prefs.setString(_nickname, value.nickname),
+        if (writeEffects)
           prefs.setBool(_effects, value.duoIntimateEffectsEnabled),
       ]);
       saved = !writes.contains(false);
       if (!saved) throw StateError('房间偏好保存失败');
-      return value;
+      coord.hasConfirmedRoomPrefs = true;
+      coord.lastConfirmedRoomServer = value.serverBaseUrl;
+      coord.lastConfirmedRoomNickname = value.nickname;
+      coord.lastConfirmedRoomEffects = value.duoIntimateEffectsEnabled;
     } finally {
-      if (!saved) await prefs.reload();
+      if (coord.inFlightRoomPrefsWrites > 0) {
+        coord.inFlightRoomPrefsWrites--;
+      }
+      if (coord.inFlightRoomPrefsWrites == 0) {
+        coord.inFlightRoomServer = null;
+        coord.inFlightRoomNickname = null;
+        coord.inFlightRoomEffects = null;
+      }
+      needsCacheHeal = coord.endOtherStoreWrite(committed: saved);
+      if (!saved) await coord.reloadAfterKeyFailure(prefs);
     }
+    if (needsCacheHeal) {
+      await coord.syncWithBackend(prefs);
+    }
+    return value;
   }
 }
