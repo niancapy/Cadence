@@ -200,11 +200,12 @@ void main() {
       expect(hub.repositories.map((r) => r.repoUrl), unorderedEquals(urls));
       expect(hub.installedPlugins, isEmpty);
       expect(hub.showNsfw, isFalse);
-      expect(hub.allPlugins.where(hub.isVisible).map((p) => p.id),
-          ['vod.safe', 'vod.safe']);
-      expect(urls.map((url) => hub.metadataForRepo(url).displayName),
-          ['Cadence（全量）', 'Cadence（纯视频）']);
-      expect(urls.map((url) => hub.metadataForRepo(url).pluginCount), [1, 1]);
+      expect(hub.allPlugins.where(hub.isVisible).map((p) => p.id), ['vod.safe']);
+      expect(
+        urls.map((url) => hub.metadataForRepo(url).displayName),
+        ['Cadence 官方扩展仓'],
+      );
+      expect(urls.map((url) => hub.metadataForRepo(url).pluginCount), [1]);
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getStringList(DefaultExtensionRepos.seededUrlsStorageKey),
           unorderedEquals(urls));
@@ -214,9 +215,7 @@ void main() {
       requests.clear();
       final restarted = (await launch()).pluginHub!;
       expect(requests, isEmpty);
-      final remaining = urls.singleWhere((url) => url != removed);
-      expect(restarted.repositories.single.repoUrl, remaining);
-      expect(restarted.metadataForRepo(remaining).displayName, 'Cadence');
+      expect(restarted.repositories, isEmpty);
       expect(restarted.showNsfw, isFalse);
       expect(restarted.installedPlugins, isEmpty);
     });

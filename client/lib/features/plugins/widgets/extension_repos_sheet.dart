@@ -93,6 +93,7 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
   final TextEditingController _urlCtrl = TextEditingController();
   bool _subscribing = false;
   bool _refreshingAll = false;
+  bool _restoringOfficial = false;
   final Set<String> _deletingUrls = <String>{};
   String? _bannerMessage;
   bool _bannerIsError = false;
@@ -231,6 +232,46 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
     await Clipboard.setData(ClipboardData(text: repoUrl));
     if (mounted) {
       _report('已复制仓库地址');
+    }
+  }
+
+  Future<void> _retryOfficialSeeding() async {
+    if (widget.pluginHub.defaultRepoSeedState.isSeeding ||
+        widget.pluginHub.hasCorruptedReposStorage) {
+      return;
+    }
+    final report = await widget.pluginHub.retryDefaultRepoSeeding();
+    if (!mounted) return;
+    if (!report.hasFailures && widget.pluginHub.isOfficialRepoSubscribed) {
+      final meta = widget.pluginHub
+          .metadataForRepo(DefaultExtensionRepos.fullCatalogUrl);
+      _report('已加载「${meta.displayName}」（${meta.pluginCount} 个可见扩展）');
+    }
+  }
+
+  Future<void> _restoreOfficialRepo() async {
+    if (_restoringOfficial ||
+        widget.pluginHub.defaultRepoSeedState.isSeeding ||
+        widget.pluginHub.hasCorruptedReposStorage) {
+      return;
+    }
+    setState(() {
+      _restoringOfficial = true;
+      _bannerMessage = null;
+    });
+    try {
+      final manifests = await widget.pluginHub.restoreOfficialRepository();
+      if (!mounted) return;
+      final visibleCount = manifests.where(widget.pluginHub.isVisible).length;
+      _report('已恢复官方扩展仓，索引到 $visibleCount 个可见扩展（按需安装）');
+    } on PluginHubException catch (e) {
+      if (mounted) _report(e.message, isError: true);
+    } catch (e) {
+      if (mounted) {
+        _report(PluginHubController.formatPluginError(e), isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _restoringOfficial = false);
     }
   }
 
@@ -448,6 +489,140 @@ class _ExtensionReposPanelState extends State<ExtensionReposPanel> {
                     ),
                   ],
                 ),
+                if (hub.defaultRepoSeedState.isSeeding) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    key: const ValueKey('extension_repos_seed_loading_banner'),
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cs.primaryContainer.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: cs.primary,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            '正在加载官方扩展仓目录…',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: cs.onPrimaryContainer,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else if (hub.defaultRepoSeedState.isFailed) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    key: const ValueKey('extension_repos_seed_failed_banner'),
+                    width: double.infinity,
+                    padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+                    decoration: BoxDecoration(
+                      color: cs.secondaryContainer.withValues(alpha: 0.72),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.cloud_off_rounded,
+                          size: 18,
+                          color: cs.onSecondaryContainer,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            hub.defaultRepoSeedState.errorMessage ??
+                                '官方扩展仓暂时无法连接，请检查网络后点击重试',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: cs.onSecondaryContainer,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        TextButton(
+                          key: const ValueKey('extension_repos_seed_retry_btn'),
+                          onPressed: hub.hasCorruptedReposStorage
+                              ? null
+                              : () => unawaited(_retryOfficialSeeding()),
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(0, 34),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          child: const Text('立即重试'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (!hub.isOfficialRepoSubscribed &&
+                    !hub.hasCorruptedReposStorage) ...[
+                  const SizedBox(height: 14),
+                  AppleGroupedSection(
+                    header: '官方扩展仓',
+                    children: [
+                      Padding(
+                        key: const ValueKey(
+                          'extension_repos_restore_official_card',
+                        ),
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              'Cadence 官方扩展仓',
+                              style: theme.textTheme.titleSmall,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '包含全部官方漫画与影视扩展目录，按需一键安装，零自动脚本下载',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            FilledButton.tonalIcon(
+                              key: const ValueKey(
+                                'extension_repos_restore_official_btn',
+                              ),
+                              onPressed: (_restoringOfficial ||
+                                      hub.defaultRepoSeedState.isSeeding)
+                                  ? null
+                                  : () => unawaited(_restoreOfficialRepo()),
+                              icon: (_restoringOfficial ||
+                                      hub.defaultRepoSeedState.isSeeding)
+                                  ? const SizedBox(
+                                      width: 15,
+                                      height: 15,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.restore_rounded,
+                                      size: 17,
+                                    ),
+                              label: const Text('一键恢复官方扩展仓'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 if (_bannerMessage != null) ...[
                   const SizedBox(height: 12),
                   Container(

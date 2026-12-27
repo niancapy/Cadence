@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../comic/comic_models.dart' as comic;
 import '../protocol/ws_models.dart';
+import 'default_extension_repos.dart';
 import 'guoapp_host_bridge.dart';
 import 'guoapp_models.dart';
 import 'guoapp_network_guard.dart';
@@ -103,6 +104,7 @@ class PluginRepositoryService extends ChangeNotifier {
 
   static const _indexPrefix = 'plugin.index:';
   static const _localPrefix = 'plugin.local:';
+  static const _enablementPrefix = 'plugin.enabled:';
   static const int maxConcurrentSearches = 4;
   static Completer<void>? _pendingChange;
   static int _nextGeneration = 0;
@@ -198,7 +200,7 @@ class PluginRepositoryService extends ChangeNotifier {
   })  : _dio = dio ??
             Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 10),
-              receiveTimeout: const Duration(seconds: 15),
+              receiveTimeout: const Duration(seconds: 25),
             )),
         _ownsDio = dio == null,
         _storage = storage ?? SharedPreferencesAsync(),
@@ -206,22 +208,77 @@ class PluginRepositoryService extends ChangeNotifier {
         _allowGuoappLoopbackForTest = allowGuoappLoopbackForTest,
         _guoappCallTimeout = guoappCallTimeout;
 
+  static bool _shouldFallbackToMirror(Object error, CancelToken? cancelToken) {
+    if (cancelToken?.isCancelled == true) return false;
+    if (error is TimeoutException) return true;
+    if (error is DioException) {
+      if (CancelToken.isCancel(error)) return false;
+      switch (error.type) {
+        case DioExceptionType.connectionTimeout:
+        case DioExceptionType.sendTimeout:
+        case DioExceptionType.receiveTimeout:
+        case DioExceptionType.connectionError:
+          return true;
+        case DioExceptionType.badResponse:
+          final code = error.response?.statusCode;
+          return code != null && code >= 500 && code < 600;
+        case DioExceptionType.unknown:
+          return error.response == null;
+        case DioExceptionType.badCertificate:
+        case DioExceptionType.cancel:
+        default:
+          return false;
+      }
+    }
+    return false;
+  }
+
   Future<String> _fetch(Uri url, {CancelToken? cancelToken}) async {
     if (cancelToken?.isCancelled == true) {
       throw StateError('Plugin call cancelled');
     }
-    final response = await _dio
-        .getUri<String>(url,
-            cancelToken: cancelToken,
-            options: Options(
-              responseType: ResponseType.plain,
-              followRedirects: false,
-            ))
-        .timeout(const Duration(seconds: 30));
-    if (response.statusCode != 200 || response.data == null) {
-      throw StateError('Plugin repository HTTP ${response.statusCode}');
+    final candidates = DefaultExtensionRepos.transportCandidatesFor(url);
+    Object? lastError;
+    StackTrace? lastStack;
+    for (var i = 0; i < candidates.length; i++) {
+      if (cancelToken?.isCancelled == true) {
+        throw StateError('Plugin call cancelled');
+      }
+      final candidate = candidates[i];
+      final hasNext = i + 1 < candidates.length;
+      try {
+        final response = await _dio
+            .getUri<String>(candidate,
+                cancelToken: cancelToken,
+                options: Options(
+                  responseType: ResponseType.plain,
+                  followRedirects: false,
+                ))
+            .timeout(const Duration(seconds: 30));
+        final code = response.statusCode;
+        if (code == 200 && response.data != null) {
+          return response.data!;
+        }
+        final statusError = StateError('Plugin repository HTTP $code');
+        if (hasNext && code != null && code >= 500 && code < 600) {
+          lastError = statusError;
+          lastStack = StackTrace.current;
+          continue;
+        }
+        throw statusError;
+      } on Object catch (error, stack) {
+        if (hasNext && _shouldFallbackToMirror(error, cancelToken)) {
+          lastError = error;
+          lastStack = stack;
+          continue;
+        }
+        rethrow;
+      }
     }
-    return response.data!;
+    Error.throwWithStackTrace(
+      lastError ?? StateError('Plugin repository fetch failed'),
+      lastStack ?? StackTrace.current,
+    );
   }
 
   Future<Uint8List> _downloadBytes(
@@ -364,19 +421,54 @@ class PluginRepositoryService extends ChangeNotifier {
     if (entry.manifest.schemaVersion == 1) {
       return _fetch(entry.script, cancelToken: cancelToken);
     }
-    final response = await _dio
-        .getUri<dynamic>(entry.script,
-            cancelToken: cancelToken,
-            options: Options(
-              responseType: ResponseType.bytes,
-              followRedirects: false,
-            ))
-        .timeout(const Duration(seconds: 30));
-    final data = response.data;
-    if (response.statusCode != 200 || data == null) {
-      throw StateError('Plugin repository HTTP ${response.statusCode}');
+    final candidates =
+        DefaultExtensionRepos.transportCandidatesFor(entry.script);
+    List<int>? bytes;
+    Object? lastError;
+    StackTrace? lastStack;
+    for (var i = 0; i < candidates.length; i++) {
+      if (cancelToken?.isCancelled == true) {
+        throw StateError('Plugin call cancelled');
+      }
+      final candidate = candidates[i];
+      final hasNext = i + 1 < candidates.length;
+      try {
+        final response = await _dio
+            .getUri<dynamic>(candidate,
+                cancelToken: cancelToken,
+                options: Options(
+                  responseType: ResponseType.bytes,
+                  followRedirects: false,
+                ))
+            .timeout(const Duration(seconds: 30));
+        final code = response.statusCode;
+        final data = response.data;
+        if (code == 200 && data != null) {
+          bytes = data is String ? utf8.encode(data) : data as List<int>;
+          break;
+        }
+        final statusError = StateError('Plugin repository HTTP $code');
+        if (hasNext && code != null && code >= 500 && code < 600) {
+          lastError = statusError;
+          lastStack = StackTrace.current;
+          continue;
+        }
+        throw statusError;
+      } on Object catch (error, stack) {
+        if (hasNext && _shouldFallbackToMirror(error, cancelToken)) {
+          lastError = error;
+          lastStack = stack;
+          continue;
+        }
+        rethrow;
+      }
     }
-    final bytes = data is String ? utf8.encode(data) : data as List<int>;
+    if (bytes == null) {
+      Error.throwWithStackTrace(
+        lastError ?? StateError('Plugin script download failed'),
+        lastStack ?? StackTrace.current,
+      );
+    }
     if (sha256.convert(bytes).toString() != entry.manifest.sha256) {
       throw const FormatException('Plugin SHA-256 mismatch');
     }
@@ -388,6 +480,18 @@ class PluginRepositoryService extends ChangeNotifier {
             bytes[2] == 0xbf
         ? '\ufeff$code'
         : code;
+  }
+
+  @visibleForTesting
+  Future<String> downloadPluginScriptForTest({
+    required String repoUrl,
+    required String pluginId,
+    CancelToken? cancelToken,
+  }) async {
+    final repo = pluginHttpUri(repoUrl);
+    final index = await _subscribedIndex(repo);
+    final entry = _subscribedPlugin(repo, index, pluginId, explicit: true);
+    return _download(entry, cancelToken: cancelToken);
   }
 
   GuoappIndexEntry _guoappEntryFromStored(Map<String, dynamic> map) {
@@ -766,18 +870,39 @@ class PluginRepositoryService extends ChangeNotifier {
 
   // Legacy booleans remain the default for every repository without an override.
   Future<Map<String, bool>> _enablement(String id) async {
-    final raw = await _storage.getString('plugin.enabled:$id');
+    final raw = await _storage.getString('$_enablementPrefix$id');
     if (raw == null) return {};
     final value = jsonDecode(raw);
     if (value is bool) return {'*': value};
     return Map<String, bool>.from(value as Map);
   }
 
+  /// Batch-reads all persisted `plugin.enabled:` overrides in a single key
+  /// scan, performing zero `getString` reads when no overrides exist.
+  Future<Map<String, Map<String, bool>>> readAllEnablements() async {
+    final keys = await _storage.getKeys();
+    final result = <String, Map<String, bool>>{};
+    for (final key in keys) {
+      if (!key.startsWith(_enablementPrefix)) continue;
+      final id = key.substring(_enablementPrefix.length);
+      if (id.isEmpty) continue;
+      final raw = await _storage.getString(key);
+      if (raw == null) continue;
+      final value = jsonDecode(raw);
+      if (value is bool) {
+        result[id] = {'*': value};
+      } else if (value is Map) {
+        result[id] = Map<String, bool>.from(value);
+      }
+    }
+    return result;
+  }
+
   Future<void> _writeEnablement(String id, bool enabled, String? repo) async {
     final value = repo == null
         ? enabled.toString()
         : jsonEncode({...await _enablement(id), repo: enabled});
-    await _storage.setString('plugin.enabled:$id', value);
+    await _storage.setString('$_enablementPrefix$id', value);
     _changed(repo, id);
     _enablementChanges.add((repoUrl: repo, id: id, enabled: enabled));
   }

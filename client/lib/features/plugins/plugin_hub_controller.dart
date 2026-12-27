@@ -247,6 +247,50 @@ class MediaResolveState {
       };
 }
 
+/// Lifecycle status of built-in official extension repository seeding.
+enum DefaultRepoSeedStatus {
+  idle,
+  seeding,
+  ready,
+  failed,
+}
+
+/// Observable state exposed to the Extensions UI so official repository
+/// seeding never fails silently and offers in-session retry/restore actions.
+@immutable
+class DefaultRepoSeedState {
+  final DefaultRepoSeedStatus status;
+  final String? errorMessage;
+
+  const DefaultRepoSeedState({
+    this.status = DefaultRepoSeedStatus.idle,
+    this.errorMessage,
+  });
+
+  static const idle = DefaultRepoSeedState();
+  static const seeding = DefaultRepoSeedState(
+    status: DefaultRepoSeedStatus.seeding,
+  );
+  static const ready = DefaultRepoSeedState(
+    status: DefaultRepoSeedStatus.ready,
+  );
+
+  bool get isIdle => status == DefaultRepoSeedStatus.idle;
+  bool get isSeeding => status == DefaultRepoSeedStatus.seeding;
+  bool get isReady => status == DefaultRepoSeedStatus.ready;
+  bool get isFailed => status == DefaultRepoSeedStatus.failed;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DefaultRepoSeedState &&
+          other.status == status &&
+          other.errorMessage == errorMessage;
+
+  @override
+  int get hashCode => Object.hash(status, errorMessage);
+}
+
 /// User-facing validation, persistence, or network error raised by plugin hub
 /// operations.
 class PluginHubException implements Exception {
@@ -394,6 +438,9 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   String? _localPluginsStorageError;
   bool _reposStorageCorrupted = false;
   String? _reposStorageError;
+  DefaultRepoSeedState _defaultRepoSeedState = DefaultRepoSeedState.idle;
+  Future<DefaultRepoSeedReport>? _defaultRepoSeedInFlight;
+  bool _disposed = false;
 
   PluginHubController({
     PluginRepositoryService? repositoryService,
@@ -795,6 +842,11 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   String? get localPluginsStorageError => _localPluginsStorageError;
 
   bool get hasCorruptedReposStorage => _reposStorageCorrupted;
+
+  DefaultRepoSeedState get defaultRepoSeedState => _defaultRepoSeedState;
+
+  bool get isOfficialRepoSubscribed => _repositories
+      .any((r) => r.repoUrl == DefaultExtensionRepos.fullCatalogUrl);
 
   bool isSubscribing(String repoUrl) => _subscribing.contains(repoUrl);
 
@@ -1342,20 +1394,62 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   }
 
   Future<void> _syncEnablement(Iterable<PluginManifest> plugins) async {
-    if (_repositoryService == null) return;
-    for (final plugin in plugins) {
+    final service = _repositoryService;
+    if (service == null) return;
+    final targets = <PluginManifest>[
+      for (final plugin in plugins)
+        if (_toggleFor(plugin) != null) plugin,
+    ];
+    if (targets.isEmpty) return;
+
+    final beforeByKey = <String, int>{
+      for (final plugin in targets)
+        _toggleKey(plugin):
+            service.registrationGeneration(plugin.repoUrl, plugin.id),
+    };
+    final allEnablements = await service.readAllEnablements();
+
+    for (final plugin in targets) {
       final toggle = _toggleFor(plugin);
       if (toggle == null) continue;
       final key = _toggleKey(plugin);
+      final settings = allEnablements[plugin.id];
+      final repoKey = plugin.repoUrl.isEmpty ||
+              plugin.repoUrl == PluginManifest.localRepoUrl
+          ? plugin.repoUrl
+          : pluginHttpUri(plugin.repoUrl).toString();
+      final recorded =
+          settings == null ? null : (settings[repoKey] ?? settings['*']);
+
       // Migrate a pre-bridge UI disable only when core has no recorded choice.
-      if (!isLocalPlugin(plugin) && _disabledPlugins.contains(key)) {
-        final recorded = await repositoryService.hasEnablementSetting(plugin.id,
-            repoUrl: plugin.repoUrl);
-        if (!recorded && _disabledPlugins.contains(key)) {
+      if (!isLocalPlugin(plugin) &&
+          _disabledPlugins.contains(key) &&
+          recorded == null) {
+        final hasSetting = await service.hasEnablementSetting(
+          plugin.id,
+          repoUrl: plugin.repoUrl,
+        );
+        if (!hasSetting && _disabledPlugins.contains(key)) {
           await toggle(plugin, false);
         }
+        await _readEnablement(plugin);
+        continue;
       }
-      await _readEnablement(plugin);
+
+      if (isLocalPlugin(plugin) &&
+          _disabledPlugins.contains(key) &&
+          recorded == null) {
+        await _readEnablement(plugin);
+        continue;
+      }
+
+      if (service.registrationGeneration(plugin.repoUrl, plugin.id) !=
+          beforeByKey[key]) {
+        await _readEnablement(plugin);
+        continue;
+      }
+
+      _setEnabled(key, recorded ?? true);
     }
   }
 
@@ -1866,6 +1960,9 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
         );
         await _persistRepoMetadata();
       }
+      if (normalizedUrl == DefaultExtensionRepos.fullCatalogUrl) {
+        _defaultRepoSeedState = DefaultRepoSeedState.ready;
+      }
       return manifests;
     } catch (e) {
       // Revoking a refresh would also delete the existing script cache.
@@ -1928,6 +2025,10 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       await _catalogWriteFailed(e);
     }
 
+    if (repoUrl == DefaultExtensionRepos.fullCatalogUrl &&
+        _defaultRepoSeedState.isReady) {
+      _defaultRepoSeedState = DefaultRepoSeedState.idle;
+    }
     unawaited(_sourcePreferences.removeByRepo(repoUrl));
     unawaited(_persistRepoMetadata());
     _bumpCatalogRevision();
@@ -1935,6 +2036,144 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     if (cleanupError != null) {
       throw PluginHubException(
           '已退订，脚本缓存清理失败，请检查存储权限：${formatPluginError(cleanupError)}');
+    }
+  }
+
+  static String _formatSeedError(Object error) {
+    final raw = formatPluginError(error);
+    if (error is TimeoutException ||
+        raw.contains('超时') ||
+        raw.contains('网络请求失败')) {
+      return '官方扩展仓暂时无法连接，请检查网络后点击重试';
+    }
+    if (raw.contains('HTTP ')) {
+      return '官方扩展仓拉取失败，请稍后点击重试';
+    }
+    if (raw.contains('SHA-256') ||
+        raw.contains('HTTPS') ||
+        raw.contains('校验')) {
+      return raw;
+    }
+    return '官方扩展仓初始化失败，请检查网络后点击重试';
+  }
+
+  /// Runs one-shot official repository seeding while updating
+  /// [defaultRepoSeedState] so UI can render progress and in-session retry.
+  ///
+  /// Legacy users who only have [DefaultExtensionRepos.videoOnlyUrl] subscribed
+  /// (and never manually deleted [DefaultExtensionRepos.fullCatalogUrl]) are
+  /// automatically backfilled with [DefaultExtensionRepos.fullCatalogUrl] so
+  /// all official comic and video sources are restored losslessly.
+  Future<DefaultRepoSeedReport> runDefaultRepoSeeding({
+    bool Function()? isCancelled,
+    List<String> defaultUrls = DefaultExtensionRepos.urls,
+  }) {
+    final inFlight = _defaultRepoSeedInFlight;
+    if (inFlight != null) return inFlight;
+
+    final future = _runDefaultRepoSeedingInternal(
+      isCancelled: isCancelled,
+      defaultUrls: defaultUrls,
+    );
+    _defaultRepoSeedInFlight = future;
+    future.whenComplete(() {
+      if (identical(_defaultRepoSeedInFlight, future)) {
+        _defaultRepoSeedInFlight = null;
+      }
+    });
+    return future;
+  }
+
+  Future<DefaultRepoSeedReport> _runDefaultRepoSeedingInternal({
+    bool Function()? isCancelled,
+    required List<String> defaultUrls,
+  }) async {
+    if (_disposed || isCancelled?.call() == true) {
+      return const DefaultRepoSeedReport();
+    }
+    if (_reposStorageCorrupted) {
+      _defaultRepoSeedState = DefaultRepoSeedState.idle;
+      return const DefaultRepoSeedReport(skippedBecauseCorrupted: true);
+    }
+
+    _defaultRepoSeedState = DefaultRepoSeedState.seeding;
+    notifyListeners();
+
+    final report = await const DefaultExtensionRepoSeeder().seedIfNeeded(
+      prefsProvider: _prefsProvider,
+      existingRepoUrls: _repositories.map((r) => r.repoUrl),
+      isStorageCorrupted: _reposStorageCorrupted,
+      subscribeRepository: subscribeRepository,
+      isCancelled: () => _disposed || isCancelled?.call() == true,
+      defaultUrls: defaultUrls,
+    );
+
+    if (_disposed) return report;
+
+    if (report.skippedBecauseCorrupted) {
+      _defaultRepoSeedState = DefaultRepoSeedState.idle;
+    } else if (report.hasFailures) {
+      final firstError = report.failedUrls.values.first;
+      _defaultRepoSeedState = DefaultRepoSeedState(
+        status: DefaultRepoSeedStatus.failed,
+        errorMessage: _formatSeedError(firstError),
+      );
+    } else if (report.subscribedUrls.isNotEmpty ||
+        report.adoptedExistingUrls.isNotEmpty ||
+        isOfficialRepoSubscribed) {
+      _defaultRepoSeedState = DefaultRepoSeedState.ready;
+    } else {
+      _defaultRepoSeedState = DefaultRepoSeedState.idle;
+    }
+    notifyListeners();
+    return report;
+  }
+
+  /// Retries official repository seeding in the current session after an
+  /// earlier offline/network failure.
+  Future<DefaultRepoSeedReport> retryDefaultRepoSeeding({
+    bool Function()? isCancelled,
+  }) =>
+      runDefaultRepoSeeding(isCancelled: isCancelled);
+
+  /// Explicitly restores the official full-catalog repository even when the
+  /// user previously deleted it (bypassing the one-shot seeded marker while
+  /// keeping the marker recorded afterwards so future deletions stay respected).
+  Future<List<PluginManifest>> restoreOfficialRepository() async {
+    _requireHealthyRepos();
+    const url = DefaultExtensionRepos.fullCatalogUrl;
+    _defaultRepoSeedState = DefaultRepoSeedState.seeding;
+    notifyListeners();
+    try {
+      final manifests = await subscribeRepository(url);
+      try {
+        final prefs = await _prefsProvider();
+        final existing = <String>{
+          ...?prefs.getStringList(DefaultExtensionRepos.seededUrlsStorageKey),
+          url,
+        };
+        await prefs.setStringList(
+          DefaultExtensionRepos.seededUrlsStorageKey,
+          existing.toList(growable: false),
+        );
+      } on Object {
+        // Non-fatal: subscription itself is persisted.
+      }
+      if (!_disposed) {
+        _defaultRepoSeedState = DefaultRepoSeedState.ready;
+        notifyListeners();
+      }
+      return manifests;
+    } catch (error) {
+      if (!_disposed) {
+        _defaultRepoSeedState = DefaultRepoSeedState(
+          status: DefaultRepoSeedStatus.failed,
+          errorMessage: _formatSeedError(error),
+        );
+        notifyListeners();
+      }
+      if (error is PluginHubException) rethrow;
+      throw PluginHubException(formatPluginError(error));
     }
   }
 
@@ -2409,7 +2648,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
           Dio(
             BaseOptions(
               connectTimeout: const Duration(seconds: 10),
-              receiveTimeout: const Duration(seconds: 15),
+              receiveTimeout: const Duration(seconds: 25),
             ),
           );
 
@@ -2474,22 +2713,66 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     if (repo.scheme != 'https' || repo.hasFragment) {
       throw const FormatException('Expected HTTPS repository index');
     }
-    final response = await client.getUri<String>(
-      repo,
-      options: Options(
-        responseType: ResponseType.plain,
-        followRedirects: false,
-      ),
-    );
-    if (response.statusCode != 200 || response.data == null) {
-      throw StateError('Plugin repository HTTP ${response.statusCode}');
+    final candidates = DefaultExtensionRepos.transportCandidatesFor(repo);
+    String? rawBody;
+    Object? lastError;
+    StackTrace? lastStack;
+    for (var i = 0; i < candidates.length; i++) {
+      final candidate = candidates[i];
+      final hasNext = i + 1 < candidates.length;
+      try {
+        final response = await client.getUri<String>(
+          candidate,
+          options: Options(
+            responseType: ResponseType.plain,
+            followRedirects: false,
+          ),
+        );
+        final code = response.statusCode;
+        if (code == 200 && response.data != null) {
+          rawBody = response.data!;
+          break;
+        }
+        final err = StateError('Plugin repository HTTP $code');
+        if (hasNext && code != null && code >= 500 && code < 600) {
+          lastError = err;
+          lastStack = StackTrace.current;
+          continue;
+        }
+        throw err;
+      } on Object catch (error, stack) {
+        final retriable = error is TimeoutException ||
+            (error is DioException &&
+                !CancelToken.isCancel(error) &&
+                (error.type == DioExceptionType.connectionTimeout ||
+                    error.type == DioExceptionType.sendTimeout ||
+                    error.type == DioExceptionType.receiveTimeout ||
+                    error.type == DioExceptionType.connectionError ||
+                    (error.type == DioExceptionType.unknown &&
+                        error.response == null) ||
+                    (error.type == DioExceptionType.badResponse &&
+                        (error.response?.statusCode ?? 0) >= 500 &&
+                        (error.response?.statusCode ?? 0) < 600)));
+        if (hasNext && retriable) {
+          lastError = error;
+          lastStack = stack;
+          continue;
+        }
+        rethrow;
+      }
     }
-    final data = jsonDecode(response.data!);
+    if (rawBody == null) {
+      Error.throwWithStackTrace(
+        lastError ?? StateError('Plugin repository fetch failed'),
+        lastStack ?? StackTrace.current,
+      );
+    }
+    final data = jsonDecode(rawBody);
     if (data is Map<String, dynamic> && GuoappIndexParser.isGuoappIndex(data)) {
       if (!repo.path.endsWith('.json') || repo.hasQuery) {
         throw const FormatException('Invalid extension repository');
       }
-      final entries = GuoappIndexParser.parse(response.data!);
+      final entries = GuoappIndexParser.parse(rawBody);
       return [
         for (final entry in entries)
           entry.toPluginManifest(repoUrl: repo.toString()),
@@ -3386,6 +3669,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
 
   @override
   void dispose() {
+    _disposed = true;
     _batchUpdateCancelled = true;
     final batchToken = _batchUpdateCancelToken;
     if (batchToken != null && !batchToken.isCancelled) {
