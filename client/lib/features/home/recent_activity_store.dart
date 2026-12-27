@@ -6,32 +6,118 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/comic/comic_models.dart';
 import '../../core/protocol/ws_models.dart';
 
+/// Synchronous call-order ticket captured BEFORE any `await` so overlapping
+/// callers preserve exact invocation order while deferring final timestamp
+/// resolution until the target [SharedPreferences] instance hydrates its
+/// persisted clock floor.
+typedef ActivityCallTicket = ({int wallMs, int seq});
+
 /// Shared feature-layer monotonic millisecond activity clock persisted in
 /// [SharedPreferences] so video and comic recency timestamps remain directly
-/// comparable across cold restarts, plugin catalog reloads, and interleaved
-/// watch/read sessions.
+/// comparable across cold restarts, plugin catalog reloads, clock rollbacks,
+/// and interleaved watch/read sessions.
 class RecentActivityStore {
   static const String _prefsKey = 'cadence_recent_activity_v1';
+  static const String _soloRecentListKey = 'cadence_solo_recent_history_v1';
+  static const int _maxCacheHealAttempts = 3;
+
   static final Expando<_ActivityStoreState> _stateByPrefs =
       Expando<_ActivityStoreState>('cadence_recent_activity_state');
-  static int _clockCursorMs = 0;
+  static final Expando<_PrefsClockState> _clockByPrefs =
+      Expando<_PrefsClockState>('cadence_prefs_clock_floor');
+
+  static int _globalCallSeq = 0;
+  static int _lastCallWallMs = 0;
 
   const RecentActivityStore();
 
-  /// Synchronously allocates a strictly monotonic millisecond timestamp before
-  /// any `await` so concurrent or overlapping callers preserve their exact
-  /// invocation order even when earlier awaits suspend out of order.
-  static int allocateMonotonicTs({int floor = 0}) {
+  /// Synchronously allocates a strictly monotonic call ticket BEFORE any
+  /// `await` so concurrent or overlapping callers preserve their exact
+  /// invocation order even when earlier awaits suspend out of order or the
+  /// device clock steps backward.
+  static ActivityCallTicket allocateCallTicket() {
     final now = DateTime.now().millisecondsSinceEpoch;
-    var next = now;
-    if (floor >= next) next = floor + 1;
-    if (_clockCursorMs >= next) next = _clockCursorMs + 1;
-    _clockCursorMs = next;
-    return next;
+    if (now > _lastCallWallMs) _lastCallWallMs = now;
+    final seq = ++_globalCallSeq;
+    return (wallMs: _lastCallWallMs, seq: seq);
   }
 
-  static void _observeTs(int ts) {
-    if (ts > _clockCursorMs) _clockCursorMs = ts;
+  /// Synchronously hydrates the persisted clock floor for [prefs] by scanning
+  /// both `cadence_recent_activity_v1` and `cadence_solo_recent_history_v1`
+  /// before the first write ticket is resolved on this [prefs] instance.
+  static int ensureClockFloorHydrated(SharedPreferences prefs) {
+    var clock = _clockByPrefs[prefs];
+    if (clock == null) {
+      clock = _PrefsClockState();
+      _clockByPrefs[prefs] = clock;
+    }
+    if (!clock.hasIssuedTicket) {
+      final scanned = _scanPersistedMaxTs(prefs);
+      if (scanned > clock.persistedFloorMs) {
+        clock.persistedFloorMs = scanned;
+      }
+    }
+    return clock.persistedFloorMs;
+  }
+
+  /// Resolves a pre-captured [ticket] against [prefs]'s hydrated persisted
+  /// clock floor. Once the first ticket is resolved on [prefs], the instance's
+  /// `persistedFloorMs` stays immutable so `resolve(A) < resolve(B)` holds
+  /// unconditionally for every pair of calls `A` entered before `B`, while
+  /// guaranteeing every new call strictly exceeds all pre-existing persisted
+  /// timestamps even under device clock rollbacks.
+  static int resolveCallTicketTs(
+    SharedPreferences prefs,
+    ActivityCallTicket ticket, {
+    int floor = 0,
+  }) {
+    final persistedFloor = ensureClockFloorHydrated(prefs);
+    _clockByPrefs[prefs]!.hasIssuedTicket = true;
+    var base = ticket.wallMs;
+    if (persistedFloor > base) base = persistedFloor;
+    if (floor > base) base = floor;
+    return base + ticket.seq;
+  }
+
+  static int _scanPersistedMaxTs(SharedPreferences prefs) {
+    var maxTs = 0;
+    final actRaw = prefs.getString(_prefsKey);
+    if (actRaw != null && actRaw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(actRaw);
+        if (decoded is Map) {
+          for (final val in decoded.values) {
+            if (val is Map) {
+              final ts = (val['ts'] as num?)?.toInt() ?? 0;
+              if (ts > maxTs) maxTs = ts;
+            }
+          }
+        }
+      } on FormatException {
+        // Ignore malformed activity payload safely.
+      } on TypeError {
+        // Ignore malformed activity payload safely.
+      }
+    }
+    final listRaw = prefs.getString(_soloRecentListKey);
+    if (listRaw != null && listRaw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(listRaw);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map) {
+              final ts = (item['updated_at_ms'] as num?)?.toInt() ?? 0;
+              if (ts > maxTs) maxTs = ts;
+            }
+          }
+        }
+      } on FormatException {
+        // Ignore malformed history list payload safely.
+      } on TypeError {
+        // Ignore malformed history list payload safely.
+      }
+    }
+    return maxTs;
   }
 
   static _ActivityStoreState _stateFor(SharedPreferences prefs) {
@@ -78,7 +164,6 @@ class RecentActivityStore {
         final ts = (val['ts'] as num?)?.toInt() ?? 0;
         final sig = val['sig'] as String? ?? '';
         if (ts > 0) {
-          _observeTs(ts);
           out[key] = _ActivityRecord(ts: ts, sig: sig);
         }
       }
@@ -94,6 +179,7 @@ class RecentActivityStore {
   /// or newer writes tracked on this [prefs] instance so same-instance
   /// `prefs.reload()` or out-of-order writes can never revert newer activity.
   Map<String, _ActivityRecord> _reconcileMap(SharedPreferences prefs) {
+    ensureClockFloorHydrated(prefs);
     final map = _decodeAll(prefs.getString(_prefsKey));
     final state = _stateByPrefs[prefs];
     if (state == null) return map;
@@ -117,11 +203,13 @@ class RecentActivityStore {
   }
 
   /// Zero-await synchronous state registration followed by a single platform
-  /// write and overlap-convergence protocol.
+  /// write, overlap-convergence protocol, and in-flight `reload()` cache-drift
+  /// self-healing.
   Future<void> _dispatchWrite(
     SharedPreferences prefs,
     Map<String, _ActivityRecord> map, {
     Map<String, _ActivityRecord> mutatedOverrides = const {},
+    int cacheHealAttempts = 0,
   }) async {
     final state = _stateFor(prefs);
     final mergedMap = <String, _ActivityRecord>{...map};
@@ -167,6 +255,17 @@ class RecentActivityStore {
             // An older write committed while this latest write was in flight:
             // keep dirty and issue a convergence confirmation write.
             await _convergeIfNeeded(prefs);
+          } else if (prefs.getString(_prefsKey) != encoded) {
+            // An in-flight `prefs.reload()` rolled back this instance's memory
+            // cache while the write was pending: resync cache with the
+            // committed snapshot (bounded to avoid infinite loops).
+            if (cacheHealAttempts < _maxCacheHealAttempts) {
+              state.needsOverlapRewrite = true;
+              await _convergeIfNeeded(
+                prefs,
+                cacheHealAttempts: cacheHealAttempts + 1,
+              );
+            }
           } else {
             state.isDirty = false;
             state.dirtyOverrides.clear();
@@ -195,7 +294,10 @@ class RecentActivityStore {
     }
   }
 
-  Future<void> _convergeIfNeeded(SharedPreferences boundPrefs) async {
+  Future<void> _convergeIfNeeded(
+    SharedPreferences boundPrefs, {
+    int cacheHealAttempts = 0,
+  }) async {
     if (!await _isBoundPrefsActive(boundPrefs)) return;
     final state = _stateByPrefs[boundPrefs];
     if (state == null) return;
@@ -207,6 +309,7 @@ class RecentActivityStore {
     await _dispatchWrite(
       boundPrefs,
       Map<String, _ActivityRecord>.from(state.latestDesiredMap),
+      cacheHealAttempts: cacheHealAttempts,
     );
   }
 
@@ -214,6 +317,7 @@ class RecentActivityStore {
   /// storage backend reconciles with unconfirmed updates even after reload().
   Future<void> flushPendingPersist() async {
     final prefs = await SharedPreferences.getInstance();
+    ensureClockFloorHydrated(prefs);
     final state = _stateByPrefs[prefs];
     if (state == null ||
         (!state.hasFailedPendingWrite && !state.needsOverlapRewrite)) {
@@ -232,14 +336,16 @@ class RecentActivityStore {
   }
 
   static int _nextMonotonicTs(
-    Map<String, _ActivityRecord> map, {
+    SharedPreferences prefs,
+    Map<String, _ActivityRecord> map,
+    ActivityCallTicket ticket, {
     int floor = 0,
   }) {
     var maxTs = floor;
     for (final rec in map.values) {
       if (rec.ts > maxTs) maxTs = rec.ts;
     }
-    return allocateMonotonicTs(floor: maxTs);
+    return resolveCallTicketTs(prefs, ticket, floor: maxTs);
   }
 
   /// Explicitly records a brand-new watch/read interaction at the current
@@ -253,6 +359,7 @@ class RecentActivityStore {
     int? explicitTs,
     SharedPreferences? expectedPrefs,
   }) async {
+    final ticket = explicitTs == null ? allocateCallTicket() : null;
     final prefs = await SharedPreferences.getInstance();
     if (expectedPrefs != null && !identical(prefs, expectedPrefs)) {
       return explicitTs ?? 0;
@@ -261,7 +368,6 @@ class RecentActivityStore {
     final map = _reconcileMap(prefs);
     final existing = map[key];
     if (explicitTs != null) {
-      _observeTs(explicitTs);
       if (existing != null && existing.ts > explicitTs) {
         if (state != null &&
             (state.hasFailedPendingWrite || state.needsOverlapRewrite)) {
@@ -274,7 +380,12 @@ class RecentActivityStore {
       await _dispatchWrite(prefs, map, mutatedOverrides: {key: updated});
       return explicitTs;
     }
-    final ts = _nextMonotonicTs(map, floor: minTimestampMs ?? 0);
+    final ts = _nextMonotonicTs(
+      prefs,
+      map,
+      ticket!,
+      floor: minTimestampMs ?? 0,
+    );
     final updated = _ActivityRecord(ts: ts, sig: signature);
     map[key] = updated;
     await _dispatchWrite(prefs, map, mutatedOverrides: {key: updated});
@@ -293,6 +404,7 @@ class RecentActivityStore {
     String signature, {
     int fallbackTimestampMs = 0,
   }) async {
+    final ticket = allocateCallTicket();
     final prefs = await SharedPreferences.getInstance();
     final state = _stateByPrefs[prefs];
     final map = _reconcileMap(prefs);
@@ -306,8 +418,7 @@ class RecentActivityStore {
     }
     final ts = (existing == null && fallbackTimestampMs > 0)
         ? fallbackTimestampMs
-        : _nextMonotonicTs(map);
-    _observeTs(ts);
+        : _nextMonotonicTs(prefs, map, ticket);
     final updated = _ActivityRecord(ts: ts, sig: signature);
     map[key] = updated;
     await _dispatchWrite(prefs, map, mutatedOverrides: {key: updated});
@@ -336,7 +447,7 @@ class RecentActivityStore {
           existing.ts > 0) {
         continue;
       }
-      final ts = _nextMonotonicTs(map);
+      final ts = _nextMonotonicTs(prefs, map, allocateCallTicket());
       final updated = _ActivityRecord(ts: ts, sig: item.signature);
       map[item.key] = updated;
       mutated[item.key] = updated;
@@ -350,6 +461,11 @@ class RecentActivityStore {
       for (final item in mostRecentFirst) item.key: map[item.key]?.ts ?? 0,
     };
   }
+}
+
+class _PrefsClockState {
+  int persistedFloorMs = 0;
+  bool hasIssuedTicket = false;
 }
 
 class _ActivityStoreState {

@@ -74,6 +74,7 @@ class SoloHistoryEntry {
 class SoloHistoryController {
   static const String _recentListKey = 'cadence_solo_recent_history_v1';
   static const int _maxEntries = 10;
+  static const int _maxCacheHealAttempts = 3;
   static final Expando<_HistoryStoreState> _stateByPrefs =
       Expando<_HistoryStoreState>('cadence_solo_recent_history_state');
 
@@ -108,6 +109,7 @@ class SoloHistoryController {
   /// concurrent callers never drop pending progress, sibling episodes, or
   /// confirmed adult ratings.
   List<SoloHistoryEntry> _reconcileBaseEntries(SharedPreferences prefs) {
+    RecentActivityStore.ensureClockFloorHydrated(prefs);
     final diskEntries = _decodeStoredList(prefs.getString(_recentListKey));
     final state = _stateByPrefs[prefs];
     if (state == null) return diskEntries;
@@ -308,16 +310,23 @@ class SoloHistoryController {
     SharedMediaDescriptor? previousMedia,
     bool? previousIsAdult,
   }) async {
-    // Freeze monotonic call-order timestamps synchronously BEFORE any `await`
-    // so an older call suspended on `previousMedia` activity persistence can
-    // never acquire a newer timestamp than subsequent calls.
+    // Synchronously capture monotonic call-order tickets BEFORE any `await` so
+    // an older call suspended on `previousMedia` activity persistence can never
+    // overtake subsequent calls, while resolving both timestamps against the
+    // hydrated persisted clock floor once `prefs` is obtained.
     final hasPrevious =
         previousMedia != null && !previousMedia.sameEpisode(media);
-    final int? prevOrderTs =
-        hasPrevious ? RecentActivityStore.allocateMonotonicTs() : null;
-    final int currOrderTs = RecentActivityStore.allocateMonotonicTs();
+    final ActivityCallTicket? prevTicket =
+        hasPrevious ? RecentActivityStore.allocateCallTicket() : null;
+    final ActivityCallTicket currTicket =
+        RecentActivityStore.allocateCallTicket();
 
     final prefs = await SharedPreferences.getInstance();
+    final int? prevOrderTs = prevTicket != null
+        ? RecentActivityStore.resolveCallTicketTs(prefs, prevTicket)
+        : null;
+    final int currOrderTs =
+        RecentActivityStore.resolveCallTicketTs(prefs, currTicket);
 
     if (hasPrevious && prevOrderTs != null) {
       await activityStore.record(
@@ -376,6 +385,7 @@ class SoloHistoryController {
 
   Future<void> persistEntries(List<SoloHistoryEntry> entries) async {
     final prefs = await SharedPreferences.getInstance();
+    RecentActivityStore.ensureClockFloorHydrated(prefs);
     await _dispatchWrite(prefs, entries.take(_maxEntries).toList());
   }
 
@@ -405,11 +415,13 @@ class SoloHistoryController {
   }
 
   /// Zero-await synchronous state registration followed by a single platform
-  /// write and overlap-convergence protocol.
+  /// write, overlap-convergence protocol, and in-flight `reload()` cache-drift
+  /// self-healing.
   Future<List<SoloHistoryEntry>> _dispatchWrite(
     SharedPreferences prefs,
-    List<SoloHistoryEntry> entries,
-  ) async {
+    List<SoloHistoryEntry> entries, {
+    int cacheHealAttempts = 0,
+  }) async {
     final state = _stateFor(prefs);
     for (final e in state.latestDesiredEntries) {
       if (e.isAdult == true) {
@@ -458,6 +470,17 @@ class SoloHistoryController {
             // An older write landed while this latest write was in flight:
             // keep dirty and issue a convergence confirmation write.
             await _convergeIfNeeded(prefs);
+          } else if (prefs.getString(_recentListKey) != payload) {
+            // An in-flight `prefs.reload()` rolled back this instance's memory
+            // cache while the write was pending: resync cache with the
+            // committed snapshot (bounded to avoid infinite loops).
+            if (cacheHealAttempts < _maxCacheHealAttempts) {
+              state.needsOverlapRewrite = true;
+              await _convergeIfNeeded(
+                prefs,
+                cacheHealAttempts: cacheHealAttempts + 1,
+              );
+            }
           } else {
             state.isDirty = false;
           }
@@ -488,7 +511,10 @@ class SoloHistoryController {
     return normalized;
   }
 
-  Future<void> _convergeIfNeeded(SharedPreferences boundPrefs) async {
+  Future<void> _convergeIfNeeded(
+    SharedPreferences boundPrefs, {
+    int cacheHealAttempts = 0,
+  }) async {
     if (!await _isBoundPrefsActive(boundPrefs)) return;
     final state = _stateByPrefs[boundPrefs];
     if (state == null) return;
@@ -497,7 +523,11 @@ class SoloHistoryController {
       return;
     }
     if (!state.isDirty && !state.needsOverlapRewrite) return;
-    await _dispatchWrite(boundPrefs, state.latestDesiredEntries);
+    await _dispatchWrite(
+      boundPrefs,
+      state.latestDesiredEntries,
+      cacheHealAttempts: cacheHealAttempts,
+    );
   }
 }
 
