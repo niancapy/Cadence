@@ -1,4 +1,15 @@
 class AppConfig {
+  static const String appVersion = String.fromEnvironment(
+    'CADENCE_APP_VERSION',
+    defaultValue: '0.4.0',
+  );
+  static String get displayVersion =>
+      appVersion.startsWith('v') ? appVersion : 'v$appVersion';
+  static const String githubReleasesLatestApiUrl =
+      'https://api.github.com/repos/niancapy/Cadence/releases/latest';
+  static const String githubReleasesPageUrl =
+      'https://github.com/niancapy/Cadence/releases/latest';
+
   /// Optional compile-time relay server URL.
   /// Note: Solo mode works completely offline even if this server is unreachable!
   static const String defaultServerUrl = String.fromEnvironment(
