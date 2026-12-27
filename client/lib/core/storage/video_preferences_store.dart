@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../player/local_history_store.dart';
 import '../player/video_buffer_config.dart';
 export '../player/video_buffer_config.dart' show VideoBufferProfile;
 
@@ -92,12 +93,19 @@ class VideoPreferencesStore {
       'buffer_profile': value.bufferProfile.storageValue,
       'preload_next_episode': value.preloadNextEpisode,
     });
+    final coord = SharedPrefsSyncCoord.forPrefs(prefs);
+    coord.beginWrite();
     var saved = false;
+    var needsCacheHeal = false;
     try {
       saved = await prefs.setString(_key, data);
       if (!saved) throw StateError('视频偏好保存失败');
     } finally {
+      needsCacheHeal = coord.endWrite(committed: saved);
       if (!saved) await prefs.reload();
+    }
+    if (needsCacheHeal) {
+      await coord.syncWithBackend(prefs);
     }
   }
 }

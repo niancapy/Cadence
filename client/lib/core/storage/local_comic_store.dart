@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../comic/comic_models.dart';
+import '../player/local_history_store.dart';
 
 class ComicEntry {
   final ComicMedia media;
@@ -142,12 +143,24 @@ class LocalComicStore {
     try {
       await previous;
       final prefs = preferences ?? await SharedPreferences.getInstance();
+      final coord = SharedPrefsSyncCoord.forPrefs(prefs);
       if (reset) {
-        if (prefs.containsKey(_legacyBadge) &&
-            !await prefs.remove(_legacyBadge)) {
-          throw StateError('漫画角标偏好重置失败');
+        coord.beginWrite();
+        var resetOk = false;
+        var needsCacheHeal = false;
+        try {
+          if (prefs.containsKey(_legacyBadge) &&
+              !await prefs.remove(_legacyBadge)) {
+            throw StateError('漫画角标偏好重置失败');
+          }
+          if (!await prefs.remove(_key)) throw StateError('漫画书架重置失败');
+          resetOk = true;
+        } finally {
+          needsCacheHeal = coord.endWrite(committed: resetOk);
         }
-        if (!await prefs.remove(_key)) throw StateError('漫画书架重置失败');
+        if (needsCacheHeal) {
+          await coord.syncWithBackend(prefs);
+        }
         _entries = const {};
         _settings = const ComicPreferences();
         _loaded = true;
@@ -184,12 +197,18 @@ class LocalComicStore {
         'prefetch_next_chapter': next.prefetchNextChapter,
       });
       // SharedPreferences updates its own cache before the platform write completes.
+      coord.beginWrite();
       var saved = false;
+      var needsCacheHeal = false;
       try {
         saved = await prefs.setString(_key, data);
         if (!saved) throw StateError('漫画书架保存失败，请重试');
       } finally {
+        needsCacheHeal = coord.endWrite(committed: saved);
         if (!saved) await prefs.reload();
+      }
+      if (needsCacheHeal) {
+        await coord.syncWithBackend(prefs);
       }
       _entries = books;
       _settings = next;
