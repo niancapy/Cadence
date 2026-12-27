@@ -46,6 +46,7 @@ class AuxStoreInFlightTracker<T> {
   bool _needsOverlapConvergence = false;
 
   bool get hasInFlight => _entries.isNotEmpty;
+  int get latestStartedToken => _latestStartedToken;
   int get latestCommittedToken => _latestCommittedToken;
 
   /// `true` ONLY when an in-flight write is strictly newer than the latest
@@ -148,7 +149,9 @@ class SharedPrefsSyncCoord {
   bool needsPostWriteCacheSync = false;
   bool cacheDriftedByExhaustedReload = false;
   int activeStaleReloadRetries = 0;
-  int activeFailureRecoveries = 0;
+  int activeComicFailureRecoveries = 0;
+  int activeVideoPrefsFailureRecoveries = 0;
+  int activeRoomPrefsFailureRecoveries = 0;
 
   bool hasConfirmedComic = false;
   bool comicHadNonNull = false;
@@ -311,39 +314,84 @@ class SharedPrefsSyncCoord {
   /// Probes the real platform backend for `cadence_comic_library` when an
   /// unconfirmed in-flight comic write exists (`comicInFlight.hasNewerInFlight`),
   /// distinguishing a write already committed on platform with a delayed
-  /// receipt (R20 P0-1) from a write paused before platform execution that may
-  /// still be rejected (R23 P0-1).
+  /// receipt (R20 P0-1 / R24 P0-2) from a write paused before platform
+  /// execution that may still be rejected (R23 P0-1).
+  ///
+  /// Uses the same cross-key [anyStoreCommitEpoch] linearizable retry loop as
+  /// [syncWithBackend]: if all writes drain while our `prefs.reload()` was
+  /// suspended and any store committed in the interim, retries until the whole
+  /// `_preferenceCache` converges across comic, room, video, and history keys.
   Future<({bool detached, String? raw})> probeComicBackendRaw(
     SharedPreferences prefs,
   ) async {
-    final committedBefore = comicInFlight.latestCommittedToken;
-    await prefs.reload();
-    if (!await isBoundPrefsActive(prefs)) {
-      return (detached: true, raw: null);
+    var countedStaleRetry = false;
+    try {
+      for (var attempt = 0; attempt < maxReloadAttempts; attempt++) {
+        final epochBefore = anyStoreCommitEpoch;
+        final committedBefore = comicInFlight.latestCommittedToken;
+        await prefs.reload();
+        if (!await isBoundPrefsActive(prefs)) {
+          return (detached: true, raw: null);
+        }
+        if (activeInFlightWrites > 0) {
+          needsPostWriteCacheSync = true;
+          if (comicInFlight.latestCommittedToken != committedBefore &&
+              hasConfirmedComic) {
+            return (detached: false, raw: lastConfirmedComicRaw);
+          }
+          return (detached: false, raw: prefs.getString(_comicLibraryKey));
+        }
+        if (anyStoreCommitEpoch == epochBefore) {
+          cacheDriftedByExhaustedReload = false;
+          needsPostWriteCacheSync = false;
+          _reconcileAuxiliaryFromSyncedPrefs(prefs);
+          _reconcileHistoryStoresFromSyncedPrefs(prefs);
+          _notifyPostSyncListeners();
+          return (detached: false, raw: prefs.getString(_comicLibraryKey));
+        }
+        if (!countedStaleRetry) {
+          countedStaleRetry = true;
+          activeStaleReloadRetries++;
+        }
+      }
+      cacheDriftedByExhaustedReload = true;
+      if (!await isBoundPrefsActive(prefs)) {
+        return (detached: true, raw: null);
+      }
+      return (
+        detached: false,
+        raw: hasConfirmedComic
+            ? lastConfirmedComicRaw
+            : prefs.getString(_comicLibraryKey),
+      );
+    } finally {
+      if (countedStaleRetry && activeStaleReloadRetries > 0) {
+        activeStaleReloadRetries--;
+      }
     }
-    if (activeInFlightWrites > 0) {
-      needsPostWriteCacheSync = true;
-    }
-    if (comicInFlight.latestCommittedToken != committedBefore &&
-        hasConfirmedComic) {
-      return (detached: false, raw: lastConfirmedComicRaw);
-    }
-    return (detached: false, raw: prefs.getString(_comicLibraryKey));
   }
 
   /// Coordinated failure recovery replacing bare `prefs.reload()` in
   /// `LocalComicStore` / `VideoPreferencesStore` / `RoomPreferencesStore` /
   /// `SoloHistoryController.clearHistory` `finally` blocks:
-  /// - Tracks [activeFailureRecoveries] so concurrent readers never consume a
-  ///   dirty pre-recovery cache before the reload finishes.
+  /// - Tracks per-store failure recovery counts so concurrent readers of the
+  ///   failing store never consume a dirty pre-recovery cache before the reload
+  ///   finishes, without masking unrelated stores or committed-in-flight probes.
   /// - If another key has an in-flight write (`activeInFlightWrites > 0`),
   ///   reloads to restore the failed key's cache and marks
   ///   [needsPostWriteCacheSync] so the last in-flight write heals the full
   ///   cache upon completion.
   /// - Otherwise runs linearizable [syncWithBackend], automatically retrying if
   ///   another key commits during the suspended `reload()`.
-  Future<void> reloadAfterKeyFailure(SharedPreferences prefs) async {
-    activeFailureRecoveries++;
+  Future<void> reloadAfterKeyFailure(
+    SharedPreferences prefs, {
+    bool isComic = false,
+    bool isVideoPrefs = false,
+    bool isRoomPrefs = false,
+  }) async {
+    if (isComic) activeComicFailureRecoveries++;
+    if (isVideoPrefs) activeVideoPrefsFailureRecoveries++;
+    if (isRoomPrefs) activeRoomPrefsFailureRecoveries++;
     try {
       if (activeInFlightWrites > 0) {
         final epochBefore = anyStoreCommitEpoch;
@@ -360,8 +408,14 @@ class SharedPrefsSyncCoord {
       }
       await syncWithBackend(prefs);
     } finally {
-      if (activeFailureRecoveries > 0) {
-        activeFailureRecoveries--;
+      if (isComic && activeComicFailureRecoveries > 0) {
+        activeComicFailureRecoveries--;
+      }
+      if (isVideoPrefs && activeVideoPrefsFailureRecoveries > 0) {
+        activeVideoPrefsFailureRecoveries--;
+      }
+      if (isRoomPrefs && activeRoomPrefsFailureRecoveries > 0) {
+        activeRoomPrefsFailureRecoveries--;
       }
     }
   }

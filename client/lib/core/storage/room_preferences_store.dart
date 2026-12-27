@@ -109,7 +109,7 @@ class RoomPreferencesStore {
       preferAuthoritative: coord.cacheDriftedByExhaustedReload ||
           coord.needsPostWriteCacheSync ||
           coord.activeStaleReloadRetries > 0 ||
-          coord.activeFailureRecoveries > 0,
+          coord.activeRoomPrefsFailureRecoveries > 0,
     );
     return RoomPreferences(
       serverBaseUrl: raw.server ?? AppConfig.defaultServerUrl,
@@ -125,11 +125,11 @@ class RoomPreferencesStore {
         coord.cacheDriftedByExhaustedReload || coord.needsPostWriteCacheSync;
     var preferAuthoritative = needsCacheSync ||
         coord.activeStaleReloadRetries > 0 ||
-        coord.activeFailureRecoveries > 0;
+        coord.activeRoomPrefsFailureRecoveries > 0;
     if (needsCacheSync &&
         coord.activeInFlightWrites == 0 &&
         coord.activeStaleReloadRetries == 0 &&
-        coord.activeFailureRecoveries == 0) {
+        coord.activeRoomPrefsFailureRecoveries == 0) {
       final outcome = await coord.syncWithBackend(prefs);
       preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
     }
@@ -159,11 +159,11 @@ class RoomPreferencesStore {
         coord.cacheDriftedByExhaustedReload || coord.needsPostWriteCacheSync;
     var preferAuthoritative = needsCacheSync ||
         coord.activeStaleReloadRetries > 0 ||
-        coord.activeFailureRecoveries > 0;
+        coord.activeRoomPrefsFailureRecoveries > 0;
     if (needsCacheSync &&
         coord.activeInFlightWrites == 0 &&
         coord.activeStaleReloadRetries == 0 &&
-        coord.activeFailureRecoveries == 0) {
+        coord.activeRoomPrefsFailureRecoveries == 0) {
       final outcome = await coord.syncWithBackend(prefs);
       preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
     }
@@ -219,7 +219,9 @@ class RoomPreferencesStore {
       if (needsOverlapHeal && coord.activeInFlightWrites > 0) {
         coord.needsPostWriteCacheSync = true;
       }
-      if (!saved) await coord.reloadAfterKeyFailure(prefs);
+      if (!saved) {
+        await coord.reloadAfterKeyFailure(prefs, isRoomPrefs: true);
+      }
     }
     if ((needsCacheHeal ||
             (needsOverlapHeal && coord.activeInFlightWrites == 0)) &&

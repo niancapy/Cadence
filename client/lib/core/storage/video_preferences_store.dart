@@ -86,7 +86,7 @@ class VideoPreferencesStore {
     final preferAuthoritative = coord.cacheDriftedByExhaustedReload ||
         coord.needsPostWriteCacheSync ||
         coord.activeStaleReloadRetries > 0 ||
-        coord.activeFailureRecoveries > 0;
+        coord.activeVideoPrefsFailureRecoveries > 0;
     final String? raw;
     if (coord.videoPrefsInFlight.hasNewerInFlight) {
       raw = coord.videoPrefsInFlight.latestInFlight;
@@ -106,11 +106,11 @@ class VideoPreferencesStore {
         coord.cacheDriftedByExhaustedReload || coord.needsPostWriteCacheSync;
     var preferAuthoritative = needsCacheSync ||
         coord.activeStaleReloadRetries > 0 ||
-        coord.activeFailureRecoveries > 0;
+        coord.activeVideoPrefsFailureRecoveries > 0;
     if (needsCacheSync &&
         coord.activeInFlightWrites == 0 &&
         coord.activeStaleReloadRetries == 0 &&
-        coord.activeFailureRecoveries == 0) {
+        coord.activeVideoPrefsFailureRecoveries == 0) {
       final outcome = await coord.syncWithBackend(prefs);
       preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
     }
@@ -176,7 +176,9 @@ class VideoPreferencesStore {
       if (needsOverlapHeal && coord.activeInFlightWrites > 0) {
         coord.needsPostWriteCacheSync = true;
       }
-      if (!saved) await coord.reloadAfterKeyFailure(prefs);
+      if (!saved) {
+        await coord.reloadAfterKeyFailure(prefs, isVideoPrefs: true);
+      }
     }
     if ((needsCacheHeal ||
             (needsOverlapHeal && coord.activeInFlightWrites == 0)) &&

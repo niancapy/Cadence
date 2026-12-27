@@ -47,6 +47,7 @@ class ComicEntry {
 class LocalComicStore {
   static const _key = 'cadence_comic_library';
   static const _legacyBadge = 'cadence_default_corner_badge_v1';
+  static const int _maxProbeRecheckAttempts = 16;
   final SharedPreferences? preferences;
   LocalComicStore({this.preferences});
 
@@ -99,7 +100,8 @@ class LocalComicStore {
     final String? raw;
     if (useOverrideRaw) {
       raw = overrideRaw;
-    } else if (coord.activeFailureRecoveries > 0 && coord.hasConfirmedComic) {
+    } else if (coord.activeComicFailureRecoveries > 0 &&
+        coord.hasConfirmedComic) {
       raw = coord.lastConfirmedComicRaw;
     } else if (coord.comicInFlight.hasNewerInFlight) {
       raw = coord.comicInFlight.latestInFlight;
@@ -111,7 +113,7 @@ class LocalComicStore {
     }
     if (!useOverrideRaw &&
         !preferAuthoritative &&
-        coord.activeFailureRecoveries == 0 &&
+        coord.activeComicFailureRecoveries == 0 &&
         !coord.comicInFlight.hasInFlight) {
       if (raw != null && raw.isNotEmpty) {
         coord.hasConfirmedComic = true;
@@ -221,7 +223,9 @@ class LocalComicStore {
           if (needsOverlapHeal && coord.activeInFlightWrites > 0) {
             coord.needsPostWriteCacheSync = true;
           }
-          if (!resetOk) await coord.reloadAfterKeyFailure(prefs);
+          if (!resetOk) {
+            await coord.reloadAfterKeyFailure(prefs, isComic: true);
+          }
         }
         if ((needsCacheHeal ||
                 (needsOverlapHeal && coord.activeInFlightWrites == 0)) &&
@@ -240,32 +244,54 @@ class LocalComicStore {
         }
         return;
       }
-      final needsCacheSync =
-          coord.cacheDriftedByExhaustedReload || coord.needsPostWriteCacheSync;
-      var preferAuthoritative = needsCacheSync ||
-          coord.activeStaleReloadRetries > 0 ||
-          coord.activeFailureRecoveries > 0;
-      String? probedRaw;
-      var hasProbedRaw = false;
-      if (coord.comicInFlight.hasNewerInFlight &&
-          coord.activeFailureRecoveries == 0) {
-        final probed = await coord.probeComicBackendRaw(prefs);
-        if (probed.detached) return;
-        probedRaw = probed.raw;
-        hasProbedRaw = true;
-      } else if (needsCacheSync &&
-          coord.activeInFlightWrites == 0 &&
-          coord.activeStaleReloadRetries == 0 &&
-          coord.activeFailureRecoveries == 0) {
-        final outcome = await coord.syncWithBackend(prefs);
-        preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
+      late ({Map<ComicBookKey, ComicEntry> entries, ComicPreferences settings})
+          baseline;
+      for (var attempt = 0; attempt < _maxProbeRecheckAttempts; attempt++) {
+        final needsCacheSync = coord.cacheDriftedByExhaustedReload ||
+            coord.needsPostWriteCacheSync;
+        var preferAuthoritative = needsCacheSync ||
+            coord.activeStaleReloadRetries > 0 ||
+            coord.activeComicFailureRecoveries > 0;
+        String? probedRaw;
+        var hasProbedRaw = false;
+        final startedBefore = coord.comicInFlight.latestStartedToken;
+        final committedBefore = coord.comicInFlight.latestCommittedToken;
+        if (coord.comicInFlight.hasNewerInFlight) {
+          final probed = await coord.probeComicBackendRaw(prefs);
+          if (probed.detached) return;
+          if ((media != null || settings != null) &&
+              attempt + 1 < _maxProbeRecheckAttempts &&
+              (coord.comicInFlight.latestStartedToken != startedBefore ||
+                  coord.comicInFlight.latestCommittedToken !=
+                      committedBefore)) {
+            continue;
+          }
+          probedRaw = probed.raw;
+          hasProbedRaw = true;
+        } else if (needsCacheSync &&
+            coord.activeInFlightWrites == 0 &&
+            coord.activeStaleReloadRetries == 0 &&
+            coord.activeComicFailureRecoveries == 0) {
+          final outcome = await coord.syncWithBackend(prefs);
+          if (outcome == BackendSyncOutcome.detached) return;
+          preferAuthoritative =
+              outcome == BackendSyncOutcome.deferredToInFlight;
+          if ((media != null || settings != null) &&
+              attempt + 1 < _maxProbeRecheckAttempts &&
+              (coord.comicInFlight.latestStartedToken != startedBefore ||
+                  coord.comicInFlight.latestCommittedToken !=
+                      committedBefore)) {
+            continue;
+          }
+        }
+        baseline = _decodeBaseline(
+          prefs,
+          preferAuthoritative: preferAuthoritative,
+          useOverrideRaw: hasProbedRaw,
+          overrideRaw: probedRaw,
+        );
+        break;
       }
-      final baseline = _decodeBaseline(
-        prefs,
-        preferAuthoritative: preferAuthoritative,
-        useOverrideRaw: hasProbedRaw,
-        overrideRaw: probedRaw,
-      );
       if (media == null && settings == null) {
         _entries = baseline.entries;
         _settings = baseline.settings;
@@ -326,7 +352,9 @@ class LocalComicStore {
         if (needsOverlapHeal && coord.activeInFlightWrites > 0) {
           coord.needsPostWriteCacheSync = true;
         }
-        if (!saved) await coord.reloadAfterKeyFailure(prefs);
+        if (!saved) {
+          await coord.reloadAfterKeyFailure(prefs, isComic: true);
+        }
       }
       if ((needsCacheHeal ||
               (needsOverlapHeal && coord.activeInFlightWrites == 0)) &&
