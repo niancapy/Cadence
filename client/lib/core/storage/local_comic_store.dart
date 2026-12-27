@@ -95,9 +95,10 @@ class LocalComicStore {
   }) {
     final coord = SharedPrefsSyncCoord.forPrefs(prefs);
     final String? raw;
-    if (coord.comicInFlight.hasInFlight) {
+    if (coord.comicInFlight.hasNewerInFlight) {
       raw = coord.comicInFlight.latestInFlight;
-    } else if (preferAuthoritative && coord.hasConfirmedComic) {
+    } else if ((preferAuthoritative || coord.comicInFlight.hasInFlight) &&
+        coord.hasConfirmedComic) {
       raw = coord.lastConfirmedComicRaw;
     } else {
       raw = prefs.getString(_key);
@@ -167,6 +168,14 @@ class LocalComicStore {
       final prefs = preferences ?? await SharedPreferences.getInstance();
       final coord = SharedPrefsSyncCoord.forPrefs(prefs);
       if (reset) {
+        if (!coord.hasConfirmedComic) {
+          final preRaw = prefs.getString(_key);
+          coord.hasConfirmedComic = true;
+          coord.lastConfirmedComicRaw = preRaw;
+          if (preRaw != null && preRaw.isNotEmpty) {
+            coord.comicHadNonNull = true;
+          }
+        }
         final token = coord.comicInFlight.begin(null);
         coord.beginOtherStoreWrite();
         var resetOk = false;
@@ -190,6 +199,7 @@ class LocalComicStore {
           if (needsOverlapHeal && coord.activeInFlightWrites > 0) {
             coord.needsPostWriteCacheSync = true;
           }
+          if (!resetOk) await coord.reloadAfterKeyFailure(prefs);
         }
         if ((needsCacheHeal ||
                 (needsOverlapHeal && coord.activeInFlightWrites == 0)) &&

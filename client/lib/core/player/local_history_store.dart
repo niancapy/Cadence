@@ -46,6 +46,17 @@ class AuxStoreInFlightTracker<T> {
   bool _needsOverlapConvergence = false;
 
   bool get hasInFlight => _entries.isNotEmpty;
+
+  /// `true` ONLY when an in-flight write is strictly newer than the latest
+  /// committed write (`_entries.last.token > _latestCommittedToken`).
+  ///
+  /// If a newer write `B` (including `LocalComicStore.reset()`) has already
+  /// committed while an older write `A` only has a delayed receipt still in
+  /// flight (`A.token < _latestCommittedToken`), callers MUST read the newer
+  /// confirmed value (`lastConfirmed*`) instead of stale `A`.
+  bool get hasNewerInFlight =>
+      _entries.isNotEmpty && _entries.last.token > _latestCommittedToken;
+
   T get latestInFlight => _entries.last.value;
 
   int begin(T value) {

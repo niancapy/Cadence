@@ -76,7 +76,7 @@ class RoomPreferencesStore {
     SharedPrefsSyncCoord coord, {
     required bool preferAuthoritative,
   }) {
-    if (coord.roomPrefsInFlight.hasInFlight) {
+    if (coord.roomPrefsInFlight.hasNewerInFlight) {
       final latest = coord.roomPrefsInFlight.latestInFlight;
       return (
         server: latest.server,
@@ -84,7 +84,8 @@ class RoomPreferencesStore {
         effects: latest.effects,
       );
     }
-    if (preferAuthoritative && coord.hasConfirmedRoomPrefs) {
+    if ((preferAuthoritative || coord.roomPrefsInFlight.hasInFlight) &&
+        coord.hasConfirmedRoomPrefs) {
       return (
         server: coord.lastConfirmedRoomServer,
         nickname: coord.lastConfirmedRoomNickname,

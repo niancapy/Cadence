@@ -70,9 +70,10 @@ class VideoPreferencesStore {
       preferAuthoritative = outcome == BackendSyncOutcome.deferredToInFlight;
     }
     final String? raw;
-    if (coord.videoPrefsInFlight.hasInFlight) {
+    if (coord.videoPrefsInFlight.hasNewerInFlight) {
       raw = coord.videoPrefsInFlight.latestInFlight;
-    } else if (preferAuthoritative && coord.hasConfirmedVideoPrefs) {
+    } else if ((preferAuthoritative || coord.videoPrefsInFlight.hasInFlight) &&
+        coord.hasConfirmedVideoPrefs) {
       raw = coord.lastConfirmedVideoPrefsRaw;
     } else {
       raw = prefs.getString(_key);
