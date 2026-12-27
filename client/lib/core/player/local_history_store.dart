@@ -330,7 +330,8 @@ class SharedPrefsSyncCoord {
         final epochBefore = anyStoreCommitEpoch;
         final committedBefore = comicInFlight.latestCommittedToken;
         await prefs.reload();
-        if (!countedStaleRetry && anyStoreCommitEpoch != epochBefore) {
+        if (!countedStaleRetry &&
+            (anyStoreCommitEpoch != epochBefore || activeInFlightWrites > 0)) {
           countedStaleRetry = true;
           activeStaleReloadRetries++;
         }
@@ -352,6 +353,10 @@ class SharedPrefsSyncCoord {
           _reconcileHistoryStoresFromSyncedPrefs(prefs);
           _notifyPostSyncListeners();
           return (detached: false, raw: prefs.getString(_comicLibraryKey));
+        }
+        if (!countedStaleRetry) {
+          countedStaleRetry = true;
+          activeStaleReloadRetries++;
         }
       }
       cacheDriftedByExhaustedReload = true;
@@ -398,7 +403,9 @@ class SharedPrefsSyncCoord {
         var countedStaleRetry = false;
         try {
           await prefs.reload();
-          if (anyStoreCommitEpoch != epochBefore) {
+          if (!countedStaleRetry &&
+              (anyStoreCommitEpoch != epochBefore ||
+                  activeInFlightWrites > 0)) {
             countedStaleRetry = true;
             activeStaleReloadRetries++;
           }
@@ -408,6 +415,10 @@ class SharedPrefsSyncCoord {
             return;
           }
           if (anyStoreCommitEpoch != epochBefore) {
+            if (!countedStaleRetry) {
+              countedStaleRetry = true;
+              activeStaleReloadRetries++;
+            }
             await syncWithBackend(prefs);
           }
         } finally {
@@ -515,7 +526,8 @@ class SharedPrefsSyncCoord {
         await prefs.reload();
         if (!countedStaleRetry &&
             (historyCommitEpoch != historyEpochBefore ||
-                otherStoreCommitEpoch != otherEpochBefore)) {
+                otherStoreCommitEpoch != otherEpochBefore ||
+                activeInFlightWrites > 0)) {
           countedStaleRetry = true;
           activeStaleReloadRetries++;
         }
@@ -533,6 +545,10 @@ class SharedPrefsSyncCoord {
             otherStoreCommitEpoch != otherEpochBefore) {
           // An auxiliary store committed during our reload; retry once more now
           // that all writes drained so `_preferenceCache` reflects its commit.
+          if (!countedStaleRetry) {
+            countedStaleRetry = true;
+            activeStaleReloadRetries++;
+          }
           needsPostWriteCacheSync = true;
           continue;
         }
@@ -545,6 +561,10 @@ class SharedPrefsSyncCoord {
             _notifyPostSyncListeners();
           }
           return BackendSyncOutcome.synced;
+        }
+        if (!countedStaleRetry) {
+          countedStaleRetry = true;
+          activeStaleReloadRetries++;
         }
       }
       cacheDriftedByExhaustedReload = true;
@@ -588,7 +608,8 @@ class SharedPrefsSyncCoord {
         }
         final epochBefore = anyStoreCommitEpoch;
         await prefs.reload();
-        if (!countedStaleRetry && anyStoreCommitEpoch != epochBefore) {
+        if (!countedStaleRetry &&
+            (anyStoreCommitEpoch != epochBefore || activeInFlightWrites > 0)) {
           countedStaleRetry = true;
           activeStaleReloadRetries++;
         }
@@ -609,6 +630,10 @@ class SharedPrefsSyncCoord {
           _reconcileHistoryStoresFromSyncedPrefs(prefs);
           _notifyPostSyncListeners();
           return BackendSyncOutcome.synced;
+        }
+        if (!countedStaleRetry) {
+          countedStaleRetry = true;
+          activeStaleReloadRetries++;
         }
       }
       cacheDriftedByExhaustedReload = true;
