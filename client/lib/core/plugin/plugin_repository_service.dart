@@ -160,7 +160,10 @@ class PluginRepositoryService extends ChangeNotifier {
   }
 
   Future<void> setShowNsfw(bool value) async {
-    if (_showNsfw && value) return;
+    if (_showNsfw == value) {
+      if (!value) await _lastAdultRevocationFuture;
+      return;
+    }
     _showNsfw = value;
     _visibilityRevision++;
     _lastAdultRevocationError = null;
@@ -176,51 +179,55 @@ class PluginRepositoryService extends ChangeNotifier {
           token.cancel('nsfw_disabled');
         }
       }
+      final op = _revokeAdultSourcesSerialized();
+      _lastAdultRevocationFuture = op;
+      unawaited(op.then((_) {}, onError: (Object _, StackTrace __) {}));
+      if (!_disposed) notifyListeners();
+      await op;
+      return;
     }
+    _lastAdultRevocationFuture = Future<void>.value();
     if (!_disposed) notifyListeners();
-    if (!value) {
-      final done = Completer<void>();
-      _lastAdultRevocationFuture = done.future;
-      try {
-        await _serialized(() async {
-          final seen = <String>{};
-          final sources = <PluginManifest>[];
-          for (final plugin in [
-            ...await listCatalogPlugins(),
-            ...await listInstalledPlugins(),
-          ]) {
-            if (_isAdultPlugin(plugin) && seen.add(_scope(plugin))) {
-              sources.add(plugin);
-            }
+  }
+
+  Future<void> _revokeAdultSourcesSerialized() async {
+    try {
+      await _serialized(() async {
+        final seen = <String>{};
+        final sources = <PluginManifest>[];
+        for (final plugin in [
+          ...await listCatalogPlugins(),
+          ...await listInstalledPlugins(),
+        ]) {
+          if (_isAdultPlugin(plugin) && seen.add(_scope(plugin))) {
+            sources.add(plugin);
           }
-          if (sources.isEmpty) return;
-          Object? firstError;
-          StackTrace? firstStack;
+        }
+        if (sources.isEmpty) return;
+        Object? firstError;
+        StackTrace? firstStack;
+        try {
+          await settingsStore.revokeNsfw(sources);
+        } catch (error, stack) {
+          firstError ??= error;
+          firstStack ??= stack;
+        }
+        for (final source in sources) {
           try {
-            await settingsStore.revokeNsfw(sources);
+            await _clearNetwork(source);
           } catch (error, stack) {
             firstError ??= error;
             firstStack ??= stack;
           }
-          for (final source in sources) {
-            try {
-              await _clearNetwork(source);
-            } catch (error, stack) {
-              firstError ??= error;
-              firstStack ??= stack;
-            }
-          }
-          if (firstError != null) {
-            Error.throwWithStackTrace(firstError, firstStack!);
-          }
-        });
-      } catch (error) {
-        _lastAdultRevocationError = error;
-        if (!_disposed) notifyListeners();
-        rethrow;
-      } finally {
-        if (!done.isCompleted) done.complete();
-      }
+        }
+        if (firstError != null) {
+          Error.throwWithStackTrace(firstError, firstStack!);
+        }
+      });
+    } catch (error) {
+      _lastAdultRevocationError = error;
+      if (!_disposed) notifyListeners();
+      rethrow;
     }
   }
 

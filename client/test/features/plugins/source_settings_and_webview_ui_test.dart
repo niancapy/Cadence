@@ -1179,6 +1179,11 @@ void main() {
           reason: 'settingsStore.remove must be called strictly once per adult source',
         );
         expect(
+          cookieStorage.removeCounts.values.fold<int>(0, (a, b) => a + b),
+          greaterThanOrEqualTo(1),
+          reason: 'cookieJar must actually remove persisted adult cookie keys',
+        );
+        expect(
           cookieStorage.removeCounts.values
               .where((count) => count > 0)
               .every((count) => count == 1),
@@ -1186,7 +1191,7 @@ void main() {
           reason: 'cookieJar keys must each be removed strictly once per adult source',
         );
 
-        // Re-enable, inject remove failure, and verify immediate UI hide + error delivery + 1x attempt
+        // Concurrent double-call on settings remove failure: BOTH waiters receive the exact StateError and delete runs strictly once
         await hub.setShowNsfw(true);
         await settingsStore.write(adult, 'line', 'mirror2');
         await cookieJar.saveFromResponseHeaders(
@@ -1199,21 +1204,87 @@ void main() {
         cookieStorage.removeCounts.clear();
         settingsStorage.removeError = StateError('settings_disk_fail');
 
-        await expectLater(
-          hub.setShowNsfw(false),
-          throwsA(isA<StateError>().having(
-            (e) => e.message,
-            'message',
-            'settings_disk_fail',
-          )),
-        );
+        final firstSettingsFail = hub.setShowNsfw(false);
+        final secondSettingsFail = hub.setShowNsfw(false);
         expect(hub.showNsfw, isFalse);
+        await Future.wait([
+          expectLater(
+            firstSettingsFail,
+            throwsA(isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              'settings_disk_fail',
+            )),
+          ),
+          expectLater(
+            secondSettingsFail,
+            throwsA(isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              'settings_disk_fail',
+            )),
+          ),
+        ]);
         expect(hub.lastAdultRevocationError, isA<StateError>());
         expect(
           settingsStorage.removeCounts.values.fold<int>(0, (a, b) => a + b),
           1,
         );
-        // Cookie cleanup still ran once despite settings remove failure
+        expect(
+          cookieStorage.removeCounts.values.fold<int>(0, (a, b) => a + b),
+          greaterThanOrEqualTo(1),
+        );
+        expect(
+          cookieStorage.removeCounts.values
+              .where((count) => count > 0)
+              .every((count) => count == 1),
+          isTrue,
+        );
+
+        // Concurrent double-call on cookie remove failure: BOTH waiters receive the exact StateError and delete runs strictly once
+        settingsStorage.removeError = null;
+        await hub.setShowNsfw(true);
+        await settingsStore.write(adult, 'line', 'mirror3');
+        await cookieJar.saveFromResponseHeaders(
+          adult.repoUrl,
+          adult.id,
+          Uri.parse('https://adult.once.test/'),
+          const ['sid=18plus3; Path=/; Secure'],
+        );
+        settingsStorage.removeCounts.clear();
+        cookieStorage.removeCounts.clear();
+        cookieStorage.removeError = StateError('cookie_disk_fail');
+
+        final firstCookieFail = hub.setShowNsfw(false);
+        final secondCookieFail = hub.setShowNsfw(false);
+        expect(hub.showNsfw, isFalse);
+        await Future.wait([
+          expectLater(
+            firstCookieFail,
+            throwsA(isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              'cookie_disk_fail',
+            )),
+          ),
+          expectLater(
+            secondCookieFail,
+            throwsA(isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              'cookie_disk_fail',
+            )),
+          ),
+        ]);
+        expect(hub.lastAdultRevocationError, isA<StateError>());
+        expect(
+          settingsStorage.removeCounts.values.fold<int>(0, (a, b) => a + b),
+          1,
+        );
+        expect(
+          cookieStorage.removeCounts.values.fold<int>(0, (a, b) => a + b),
+          greaterThanOrEqualTo(1),
+        );
         expect(
           cookieStorage.removeCounts.values
               .where((count) => count > 0)
@@ -1224,7 +1295,7 @@ void main() {
     );
 
     test(
-      'standalone PluginHubController without repositoryService revokes once and surfaces storage errors',
+      'standalone PluginHubController without repositoryService revokes once and delivers storage errors to all concurrent waiters',
       () async {
         final prefs = await SharedPreferences.getInstance();
         final settingsStorage = _CountingStorage();
@@ -1267,15 +1338,27 @@ void main() {
         cookieStorage.removeCounts.clear();
         cookieStorage.removeError = StateError('cookie_disk_fail');
 
-        await expectLater(
-          hub.setShowNsfw(false),
-          throwsA(isA<StateError>().having(
-            (e) => e.message,
-            'message',
-            'cookie_disk_fail',
-          )),
-        );
+        final first = hub.setShowNsfw(false);
+        final second = hub.setShowNsfw(false);
         expect(hub.showNsfw, isFalse);
+        await Future.wait([
+          expectLater(
+            first,
+            throwsA(isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              'cookie_disk_fail',
+            )),
+          ),
+          expectLater(
+            second,
+            throwsA(isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              'cookie_disk_fail',
+            )),
+          ),
+        ]);
         expect(hub.lastAdultRevocationError, isA<StateError>());
         expect(
           settingsStorage.removeCounts.values.fold<int>(0, (a, b) => a + b),
@@ -1284,6 +1367,12 @@ void main() {
         expect(
           cookieStorage.removeCounts.values.fold<int>(0, (a, b) => a + b),
           greaterThanOrEqualTo(1),
+        );
+        expect(
+          cookieStorage.removeCounts.values
+              .where((count) => count > 0)
+              .every((count) => count == 1),
+          isTrue,
         );
       },
     );
