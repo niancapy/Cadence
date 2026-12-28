@@ -1,4 +1,5 @@
 #include "flutter_window.h"
+#include "site_webview_window.h"
 
 #include <flutter/standard_method_codec.h>
 #include <shellapi.h>
@@ -49,7 +50,9 @@ bool IsUnsafeWideChar(wchar_t wc) {
          wc == L'"' || wc == L'\\' || IsUnicodeWhitespace(wc);
 }
 
-bool OpenHttpsUrl(const std::string& url) {
+}  // namespace
+
+bool ValidateHttpsUrl(const std::string& url, std::wstring& wide) {
   if (url.size() <= 8 ||
       url.size() > static_cast<size_t>((std::numeric_limits<int>::max)()) ||
       url.compare(0, 8, "https://") != 0 ||
@@ -70,7 +73,7 @@ bool OpenHttpsUrl(const std::string& url) {
   const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
                                        url.data(), raw_len, nullptr, 0);
   if (size <= 0) return false;
-  std::wstring wide(static_cast<size_t>(size), L'\0');
+  wide.assign(static_cast<size_t>(size), L'\0');
   if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, url.data(), raw_len,
                           wide.data(), size) != size) {
     return false;
@@ -78,6 +81,13 @@ bool OpenHttpsUrl(const std::string& url) {
   if (std::any_of(wide.begin(), wide.end(), IsUnsafeWideChar)) {
     return false;
   }
+  return true;
+}
+
+namespace {
+bool OpenHttpsUrl(const std::string& url) {
+  std::wstring wide;
+  if (!ValidateHttpsUrl(url, wide)) return false;
   const auto opened = ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr,
                                     nullptr, SW_SHOWNORMAL);
   return reinterpret_cast<INT_PTR>(opened) > 32;
@@ -106,6 +116,7 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   RegisterWindowChrome();
+  RegisterSiteWebView(GetHandle(), flutter_controller_->engine()->messenger());
   flutter::MethodChannel<EncodableValue> external_url(
       flutter_controller_->engine()->messenger(), "cadence/external_url",
       &flutter::StandardMethodCodec::GetInstance());

@@ -6,6 +6,9 @@
 #include <flutter/method_channel.h>
 
 #include <memory>
+#include <string>
+
+bool ValidateHttpsUrl(const std::string& url, std::wstring& wide);
 
 #include "win32_window.h"
 
