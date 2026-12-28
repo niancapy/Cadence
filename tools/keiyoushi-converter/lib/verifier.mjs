@@ -1,13 +1,16 @@
+import { fixtureMatcher } from '../../../scripts/schema-fixture.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { Script, createContext } from 'node:vm';
 
+const schema = JSON.parse(readFileSync(new URL('../../../shared/protocol/extension-index.v2.schema.json', import.meta.url)));
+const accepts = fixtureMatcher(schema.$defs);
 const definitions = JSON.parse(readFileSync(new URL('../../../shared/protocol/protocol.v1.json', import.meta.url))).$defs;
 const unsafe = name => new RegExp(definitions[name].not.pattern, 'u');
 const invalidKey = unsafe('ComicKey');
 const invalidText = ['SafeText', 'DisplayText', 'PlainText'].map(unsafe);
 const exportsByCapability = {
-  search: 'search', detail: 'getDetail', pages: 'getChapterPages', popular: 'getPopular', latest: 'getLatest',
+  lazyPages: 'resolvePageUrl', search: 'search', detail: 'getDetail', pages: 'getChapterPages', popular: 'getPopular', latest: 'getLatest',
 };
 
 function validUrl(value, https = false) {
@@ -29,10 +32,36 @@ export function validateManifest(m) {
       (!['safe', 'mixed', 'nsfw'].includes(m.contentWarning) || (m.contentWarning === 'nsfw') !== m.nsfw))) throw Error('Invalid nsfw');
   if (!validUrl(m.baseUrl) || (m.iconUrl !== undefined && !validUrl(m.iconUrl, true)) ||
       (m.mirrors !== undefined && (!Array.isArray(m.mirrors) || !m.mirrors.every(url => validUrl(url))))) throw Error('Invalid URL');
+  for (const key of ['rateLimit', 'preferences', 'verified']) {
+    if (key in m && !accepts(schema.$defs.manifest.properties[key], m[key])) throw Error('Invalid ' + key);
+  }
+  if (m.rateLimit) {
+    const rule = schema.$defs.manifest.properties.rateLimit.properties.hosts.additionalProperties;
+    for (const [host, limit] of Object.entries(m.rateLimit.hosts ?? {})) {
+      if (!host.trim() || !accepts(rule, limit)) throw Error('Invalid rateLimit host');
+    }
+    for (const limit of [m.rateLimit, ...Object.values(m.rateLimit.hosts ?? {})]) {
+      if (limit.permits < 1 || limit.periodMs < 100) throw Error('Invalid rateLimit');
+    }
+  }
+  const prefs = m.preferences ?? [];
+  if (prefs.length > 16 || new Set(prefs.map(p => p.key)).size !== prefs.length) throw Error('Invalid preferences');
+  for (const pref of prefs) {
+    if (pref.options && (!pref.options.length || new Set(pref.options.map(o => o.value)).size !== pref.options.length)) {
+      throw Error('Invalid preference options');
+    }
+    if (pref.type === 'select' && 'defaultValue' in pref && !pref.options.some(o => o.value === pref.defaultValue)) {
+      throw Error('Invalid select');
+    }
+  }
+  if (m.verified) {
+    const date = m.verified.at.slice(0, 10);
+    if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) throw Error('Invalid verified date');
+  }
   const o = m.origin;
-  if (o?.provider !== 'keiyoushi' || ![o.pkg, o.convertedBy, o.commit].every(x => typeof x === 'string' && x.trim()) ||
+  if (o !== undefined && (o?.provider !== 'keiyoushi' || ![o.pkg, o.convertedBy, o.commit].every(x => typeof x === 'string' && x.trim()) ||
       (o.theme !== undefined && (typeof o.theme !== 'string' || !o.theme.trim())) ||
-      (o.sourceId !== undefined && (typeof o.sourceId !== 'string' || !o.sourceId.trim()))) throw Error('Invalid origin');
+      (o.sourceId !== undefined && (typeof o.sourceId !== 'string' || !o.sourceId.trim())))) throw Error('Invalid origin');
   if (!Array.isArray(m.capabilities) || new Set(m.capabilities).size !== m.capabilities.length ||
       !['search', 'detail', 'pages'].every(cap => m.capabilities.includes(cap)) ||
       m.capabilities.some(cap => typeof cap !== 'string' || !Object.hasOwn(exportsByCapability, cap))) throw Error('Invalid capabilities');

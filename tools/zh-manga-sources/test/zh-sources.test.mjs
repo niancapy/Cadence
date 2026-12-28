@@ -1,0 +1,88 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { verifyVideoPlugin } from '../../vod-converter/lib/verifier.mjs';
+import { verifyPlugin } from '../../keiyoushi-converter/lib/verifier.mjs';
+import { verifyRepo } from '../../keiyoushi-converter/cli.mjs';
+import { parseIndexPb } from '../../keiyoushi-converter/lib/index-pb.mjs';
+import { scanSources } from '../../keiyoushi-converter/lib/source-scanner.mjs';
+import { recordResults } from '../verify-live.mjs';
+import { build } from '../build.mjs';
+
+test('override, add, inherit 33 videos, clean stale files and reject duplicates before replacement', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'zh-build-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sources = join(root, 'sources');
+  const out = join(root, 'out');
+  mkdirSync(sources);
+  mkdirSync(join(root, 'plugins'));
+  const repo = { id: 'test', name: 'test' };
+  const common = { schemaVersion: 2, name: 'Sample', version: '1', lang: 'zh', nsfw: false,
+    contentWarning: 'safe', baseUrl: 'https://example.org' };
+  const comic = { ...common, mediaType: 'comic', capabilities: ['search', 'detail', 'pages'], id: 'kei.zh.sample' };
+  function install() {
+    globalThis.search = async () => ({ items: [] });
+    globalThis.getDetail = async () => ({});
+    globalThis.getChapterPages = async () => ({ pages: [] });
+  }
+  function entry(manifest) {
+    const video = manifest.mediaType === 'video';
+    const methods = video ? ['getPopular', 'getLatest', 'search', 'getDetail', 'getStream'] : ['search', 'getDetail', 'getChapterPages'];
+    const code = 'globalThis.manifest=' + JSON.stringify(manifest) + ';\n' +
+      methods.map(name => 'globalThis.' + name + '=async()=>{};').join('\n');
+    const scriptUrl = './plugins/' + manifest.id + '.js';
+    writeFileSync(join(root, scriptUrl), code);
+    return { ...(video ? verifyVideoPlugin(code) : verifyPlugin(code)), scriptUrl };
+  }
+  const videos = Array.from({ length: 33 }, (_, i) => entry({ ...common, mediaType: 'video',
+    id: 'vod.zh.sample' + i, capabilities: ['popular', 'latest', 'search', 'detail', 'streams'] }));
+  const videoIndex = join(root, 'video-index.v2.json');
+  writeFileSync(videoIndex, JSON.stringify({ schemaVersion: 2, repo, plugins: videos }));
+  writeFileSync(join(root, 'index.v2.json'), JSON.stringify({ schemaVersion: 2, repo, plugins: [entry(comic)] }));
+  const add = (file, id) => writeFileSync(join(sources, file), 'export const manifest=' +
+    JSON.stringify({ ...comic, id, version: '2' }) + '; export ' + install);
+  add('old.js', comic.id);
+  add('new.js', 'kei.zh.new');
+  const options = { base: root, videoIndex, sources, out };
+  await build(options);
+  writeFileSync(join(out, 'plugins/kei.en.stale.js'), '');
+  await build(options);
+  assert.equal(readdirSync(join(out, 'plugins')).length, 35);
+  assert.equal(verifyRepo(out, true).verified, 35);
+  const { plugins } = JSON.parse(readFileSync(join(out, 'index.v2.json')));
+  assert.deepEqual(plugins.filter(p => p.mediaType === 'video'), videos);
+  assert.equal(plugins.find(p => p.id === comic.id).version, '2');
+  const results = [{ id: comic.id, stage: 'first_image' }, { id: 'kei.zh.new', failedAt: 'load' }];
+  assert.throws(() => recordResults(out, results.slice(1), 'local'), /Incomplete/);
+  recordResults(out, results, 'local');
+  assert.equal(verifyRepo(out, true).verified, 35);
+  const audited = JSON.parse(readFileSync(join(out, 'index.v2.json'))).plugins;
+  assert.equal(audited.find(p => p.id === comic.id).verified.stage, 'first_image');
+  assert.equal(audited.find(p => p.id === 'kei.zh.new').verified, undefined);
+  assert.deepEqual(audited.filter(p => p.mediaType === 'video'), videos);
+  add('duplicate.js', comic.id);
+  await assert.rejects(build(options), /Duplicate/);
+  assert.equal(verifyRepo(out, true).verified, 35);
+});
+
+const { CADENCE_ZH_UPSTREAM: upstream, CADENCE_ZH_INDEX_PB: indexPb } = process.env;
+if (upstream || indexPb) {
+  test('b7e8d357b1ed Gradle inventory matches every Chinese index language and package', () => {
+    const languages = sources => sources.filter(s => /^zh(?:-|$)/i.test(s.lang)).map(s => s.lang).sort();
+    const scanned = new Map();
+    for (const { gradle, lang, slug } of scanSources(upstream)) {
+      const langs = languages(gradle.sources);
+      if (langs.length) scanned.set(gradle.pkgName || lang + '.' + slug, langs);
+    }
+    const expected = new Map();
+    for (const ext of parseIndexPb(readFileSync(indexPb)).extensions) {
+      const langs = languages(ext.sources);
+      if (langs.length) expected.set(ext.pkg.split('.').slice(-2).join('.'), langs);
+    }
+    assert.equal(scanned.size, 139);
+    assert.equal([...scanned.values()].flat().length, 157);
+    assert.deepEqual(scanned, expected);
+  });
+}

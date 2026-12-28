@@ -506,3 +506,38 @@ export function aurora({ base, config, json }) {
     },
   };
 }
+
+export function dm5({ html, images, request, absolute, failure, unpackPackedJs }) {
+  return {
+    async pages(path) {
+      const doc = await html(path);
+      const referer = absolute(path);
+      const direct = await images(doc, path);
+      if (direct.length) return direct.map(url => ({ url, httpHeaders: { Referer: referer } }));
+      if (await doc.selectFirst('div.view-pay-form')) throw failure('lockedChapter', 'Restricted chapter');
+      const script = (await doc.select('script')).map(node => node.data()).find(data => data.includes('DM5_MID'));
+      const field = name => {
+        const value = script?.match(new RegExp('DM5_' + name + '\\s*=\\s*"?([^";]+)"?;'))?.[1];
+        if (!value) throw Error('Missing reader data');
+        return encodeURIComponent(value);
+      };
+      const count = Number(field('IMAGE_COUNT'));
+      if (!Number.isInteger(count) || count < 1 || count > 10000) throw Error('Invalid page count');
+      const cid = field('CID');
+      const query = '?cid=' + cid + '&key=&language=1&gtk=6&_cid=' + cid + '&_mid=' + field('MID') +
+        '&_dt=' + field('VIEWSIGN_DT') + '&_sign=' + field('VIEWSIGN');
+      const endpoint = path.replace(/\/$/, '') + '/chapterfun.ashx' + query;
+      return Array.from({ length: count }, (_, i) => ({ endpoint: endpoint + '&page=' + (i + 1), referer }));
+    },
+    async resolve(page) {
+      if (page.url) return page;
+      const httpHeaders = { Referer: page.referer };
+      const script = unpackPackedJs((await request(page.endpoint, undefined, httpHeaders)).body);
+      const prefix = script.match(/var pix="([^"]+)"/)?.[1];
+      const file = script.match(/var pvalue=\["([^"]+)"/)?.[1];
+      const query = script.match(/pix\+pvalue\[i\]\+"([^"]*)"/)?.[1];
+      if (!prefix || !file || query === undefined) throw Error('Invalid reader response');
+      return { url: prefix + file + query, httpHeaders };
+    },
+  };
+}
