@@ -27,16 +27,31 @@ export const { manifest, install } = htmlSource({
     async detail(path) {
       const data = await payload(path);
       const book = data.topicInfo ?? data.res.data.topic_info;
-      const chapters = (data.comicList ?? data.comics ?? book.comics).map(ch => ({
-        title: ch.title, url: '/web/comic/' + ch.id, updated_at_ms: ch.created_at,
-      })).reverse();
+      const parseDate = value => {
+        if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+          return value > 1e11 ? Math.trunc(value) : Math.trunc(value * 1000);
+        }
+        const match = typeof value === 'string' && value.trim().match(/^(\d{2,4})-(\d{1,2})-(\d{1,2})$/);
+        if (!match) return undefined;
+        const year = Number(match[1]) < 100 ? 2000 + Number(match[1]) : Number(match[1]);
+        return Date.UTC(year, Number(match[2]) - 1, Number(match[3]));
+      };
+      const chapters = (data.comicList ?? data.comics ?? book.comics).map(ch => {
+        const updated = parseDate(ch.created_at);
+        return {
+          title: ch.title, url: '/web/comic/' + ch.id,
+          ...(updated !== undefined ? { updated_at_ms: updated } : {}),
+        };
+      }).reverse();
       return { title: book.title, cover: book.vertical_image_url, author: book.user?.nickname, desc: book.description, chapters };
     },
     async pages(path) {
       const data = await payload(path.replace('/web/comic/', '/webs/comic-next/'));
-      const info = data.res.data.comic_info;
+      const info = data.comicInfo ?? data.res?.data?.comic_info;
+      if (!info) throw failure('parseError', '未找到章节图片');
       if (info.locked || info.is_pay_comic || info.need_vip) throw failure('lockedChapter', '付费章节');
-      return info.comic_images.map(image => image.url1280 || image.url);
+      const images = info.comicImages ?? info.comic_images ?? [];
+      return images.map(image => image.url1280 || image.url).filter(Boolean);
     },
   };
 });

@@ -159,6 +159,7 @@ class JsPluginRuntime {
         'search': 'search',
         'detail': 'getDetail',
         'pages': 'getChapterPages',
+        'lazyPages': 'resolvePageUrl',
         'streams': 'getStream'
       };
       for (final capability in capabilities) {

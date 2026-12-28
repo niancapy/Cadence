@@ -20,14 +20,14 @@
   "detail": {
     "css": {
       "script": {
-        "text": "window.__NUXT__=(function(a){a.nickname=\"作者\";return {data:[{\"topicInfo\":{\"id\":1,\"title\":\"样本\"},\"comics\":[{\"id\":2,\"title\":\"第二话\"}]}]}}({}));"
+        "text": "window.__NUXT__=(function(a){a.nickname=\"作者\";return {data:[{\"topicInfo\":{\"id\":1,\"title\":\"样本\"},\"comics\":[{\"id\":2,\"title\":\"第二话\",\"created_at\":\"19-08-31\"}]}]}}({}));"
       }
     }
   },
   "reader": {
     "css": {
       "script": {
-        "text": "window.__NUXT__=(function(a){a.nickname=\"作者\";return {data:[{\"res\":{\"data\":{\"comic_info\":{\"comic_images\":[{\"url\":\"https://img.test/1.jpg\"}]}}}}]}}({}));"
+        "text": "window.__NUXT__=(function(a){a.nickname=\"作者\";return {data:[{\"comicInfo\":{\"locked\":false,\"comicImages\":[{\"url\":\"https://img.test/1.jpg\"}]}}]}}({}));"
       }
     }
   },

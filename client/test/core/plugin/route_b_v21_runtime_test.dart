@@ -157,7 +157,21 @@ void main() {
             .having((e) => e.failure.name, 'failure', code.name)))));
   });
   test('v2.1 mirror allowlist and resolved pages', () async {
-    final plugin = await load('''
+    final lazyMeta = {
+      ...manifest,
+      'capabilities': ['search', 'detail', 'pages', 'lazyPages'],
+      'mirrors': ['https://mirror.test']
+    };
+    await expectLater(
+      runtime.loadPluginScript('''
+        globalThis.manifest = ${jsonEncode(lazyMeta)};
+        $source
+      '''),
+      throwsFormatException,
+    );
+    final plugin = await runtime.loadPluginScript('''
+      globalThis.manifest = ${jsonEncode(lazyMeta)};
+      $source
       globalThis.resolvePageUrl = async (book, chapter, token) => {
         if (token === 'bad') return {url: 'file:///bad'};
         if (token === 'lazy') return {lazy: true, pageToken: token};
