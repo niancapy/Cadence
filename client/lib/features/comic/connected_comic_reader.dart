@@ -34,6 +34,7 @@ class ConnectedComicReader extends StatefulWidget {
   final VoidCallback? onOpenContentSwitcher;
   final WidgetBuilder? canvasSurfaceBuilder;
   final VoidCallback onOpenSources;
+  final VoidCallback? onOpenSourceSettings;
 
   const ConnectedComicReader(
       {super.key,
@@ -45,6 +46,7 @@ class ConnectedComicReader extends StatefulWidget {
       required this.nickname,
       required this.media,
       required this.onOpenSources,
+      this.onOpenSourceSettings,
       this.initialMode = SessionMode.solo,
       this.showCornerPageBadge,
       this.onShowCornerPageBadgeChanged,
@@ -620,6 +622,6 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
       adapter: adapter,
       serverBaseUrl: widget.serverUrl,
       nickname: widget.nickname,
-      onOpenSources: widget.onOpenSources,
+      onOpenSources: widget.onOpenSourceSettings ?? widget.onOpenSources,
       canvasSurfaceBuilder: widget.canvasSurfaceBuilder);
 }
