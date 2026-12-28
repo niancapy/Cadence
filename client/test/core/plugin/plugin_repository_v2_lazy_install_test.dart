@@ -2,6 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cadence_client/core/comic/comic_models.dart'
+    show ComicMedia, ComicPosition;
+import 'package:cadence_client/features/comic/comic_library.dart';
+import 'package:cadence_client/core/plugin/plugin_http.dart'
+    show resetPluginImageClient;
+import 'image_fixture.dart';
 import 'package:cadence_client/core/config/app_config.dart';
 import 'package:cadence_client/core/player/local_player_controller.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
@@ -292,6 +298,53 @@ void main() {
           .timeout(const Duration(seconds: 1));
     });
   }
+  test('reader resolves lazy pages using repository mirror and network scope',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    release(comic: true, extra: '''
+      globalThis.getChapterPages=async()=>({pages:[{index:0,lazy:true,pageToken:'first'}]});
+      globalThis.resolvePageUrl=async(b,c,t)=>({url:cadence.source.baseUrl+'/'+b+'/'+c+'/'+t});
+    ''');
+    entry['baseUrl'] = 'https://demo.test';
+    entry['mirrors'] = ['https://mirror.test'];
+    await service.subscribe(repo);
+    final plugin = await service.installPlugin(repoUrl: repo, pluginId: id);
+    await service.settingsStore.write(plugin, '_mirror', 'https://mirror.test');
+    final reader = createLocalComic(service);
+    addTearDown(reader.dispose);
+    final media = ComicMedia(
+        book: (repoUrl: repo, pluginId: id, mediaId: 'book'),
+        position: ComicPosition('ch', 0));
+    final pages = await reader.loadPages(media);
+    expect(reader.images.cookieJar, same(service.cookieJar));
+    expect(reader.images.rateLimiter, same(service.rateLimiter));
+    expect(pages.single.isLazy, isTrue);
+    final uri = Uri.parse('https://mirror.test/book/ch/first');
+    await service.cookieJar
+        .saveFromResponseHeaders(repo, id, uri, ['sid=demo; Secure']);
+    final fixture = await imageFixture(2, 2);
+    final images = Dio();
+    late RequestOptions sent;
+    images.interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
+      sent = request;
+      handler.resolve(Response(
+          requestOptions: request,
+          statusCode: 200,
+          data: ResponseBody.fromBytes(fixture.png, 200)));
+    }));
+    resetPluginImageClient(images);
+    addTearDown(resetPluginImageClient);
+    final loaded = Completer<void>();
+    reader.images.setChapter(media, service.registrationGeneration(repo, id),
+        spread: false);
+    reader.images.addListener(loaded.complete);
+    reader.images.show(pages, [0]);
+    await loaded.future.timeout(const Duration(seconds: 5));
+    expect(reader.images.error(pages.single), isNull);
+    expect(reader.images.image(pages.single), isNotNull);
+    expect(sent.uri, uri);
+    expect(sent.headers['cookie'], 'sid=demo');
+  });
   test('v2.1 lazy pages enforce cancellation and revocation', () async {
     release(
         comic: true,

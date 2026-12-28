@@ -6,6 +6,10 @@ import 'package:cadence_client/core/plugin/plugin_html.dart';
 import 'package:cadence_client/core/plugin/plugin_http.dart';
 import 'package:cadence_client/core/plugin/plugin_image_transform.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
+import 'package:cadence_client/core/plugin/plugin_cookie_jar.dart';
+import 'package:cadence_client/core/plugin/plugin_rate_limiter.dart';
+import 'package:cadence_client/core/plugin/plugin_source_settings_store.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -46,21 +50,28 @@ Future<Map<String, dynamic>> audit(
   final client = Dio(BaseOptions(
       connectTimeout: const Duration(seconds: 10),
       receiveTimeout: const Duration(seconds: 15)));
-  final runtime = JsPluginRuntime(dio: client, storage: MemoryStorage());
+  final storage = MemoryStorage();
+  final jar = PluginCookieJar(storage);
+  final limiter = PluginHostRateLimiter();
+  SharedPreferences.setMockInitialValues({});
+  final settings = PluginSourceSettingsStore(
+      await SharedPreferences.getInstance(),
+      storage: storage);
+  final runtime = JsPluginRuntime(
+      dio: client,
+      storage: storage,
+      cookieJar: jar,
+      rateLimiter: limiter,
+      settingsStore: settings);
   var step = 'load';
   try {
     final path = entry['scriptUrl'] as String;
     final script = File('$root/$path').readAsStringSync();
     final caps = (entry['capabilities'] as List).cast<String>();
-    final registration = PluginManifest.fromJson({
-      ...entry,
-      'capabilities': caps.where((c) => c != 'lazyPages').toList(),
-    },
+    final registration = PluginManifest.fromJson(entry,
         repoUrl:
             'https://raw.githubusercontent.com/niancapy/cadence-extensions/main/index.v2.json');
-    await runtime.loadPluginScript(
-        caps.contains('lazyPages') ? '$script\n$_firstPageBridge' : script,
-        registration: registration);
+    await runtime.loadPluginScript(script, registration: registration);
     step = 'css';
     final html = PluginHtml();
     final doc = html.parse({'html': '<main></main>'});
@@ -97,11 +108,18 @@ Future<Map<String, dynamic>> audit(
     result['stage'] = 'pages';
     if (page.isLazy) {
       step = 'resolvePageUrl';
-      page = (await runtime.getChapterPages(book.mediaId, chapter)).first;
+      page = await runtime.resolvePageUrl(
+          registration, book.mediaId, chapter, page.pageToken!,
+          index: page.index);
     }
     step = 'image';
     final bytes = await pluginImageBytes(page.url, page.headers,
-        requestMethod: page.requestMethod, requestBody: page.requestBody);
+        repoUrl: registration.repoUrl,
+        pluginId: registration.id,
+        cookieJar: jar,
+        rateLimiter: limiter,
+        requestMethod: page.requestMethod,
+        requestBody: page.requestBody);
     step = 'decode';
     final image = await decodeAndTransformPluginImage(bytes,
         transform: page.imageTransform);
@@ -118,22 +136,3 @@ Future<Map<String, dynamic>> audit(
   }
   return result;
 }
-
-// The Wave 1 host exposes only getChapterPages. Keep both calls in the same QuickJS context.
-const _firstPageBridge = r'''
-;(() => {
-  const manifest = globalThis.manifest;
-  manifest.capabilities = manifest.capabilities.filter(c => c !== 'lazyPages');
-  const list = globalThis.getChapterPages;
-  let token;
-  globalThis.getChapterPages = async (comic, chapter) => {
-    if (token === undefined) {
-      const result = await list(comic, chapter);
-      token = result.pages[0].pageToken;
-      return result;
-    }
-    const page = await globalThis.resolvePageUrl(comic, chapter, token);
-    return {pages: [{...page, index: 0}]};
-  };
-})();
-''';

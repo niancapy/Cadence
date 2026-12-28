@@ -390,8 +390,18 @@ class ComicImagePreloader extends ChangeNotifier {
       ComicImageKey key, CancelToken token) async {
     Uint8List? bytes;
     final book = _media(page)?.book;
-    var cacheable =
-        !page.isLazy && request.requestMethod != 'POST' && cookieJar == null;
+    final repo = book?.repoUrl ?? repoUrl;
+    final source = book?.pluginId ?? pluginId;
+    final jar = cookieJar;
+    var cacheable = !page.isLazy && request.requestMethod != 'POST';
+    if (cacheable && jar != null && !request.url.startsWith(_png)) {
+      cacheable = repo != null &&
+          source != null &&
+          (await jar.buildCookieHeader(repo, source, Uri.parse(request.url)))
+              .isEmpty &&
+          await jar.loadSourceUserAgent(repo, source) == null;
+      if (token.isCancelled) throw token.cancelError!;
+    }
     var downloaded = false;
     final diskAllowed = cacheable &&
         key.diskAllowed &&
@@ -415,8 +425,8 @@ class ComicImagePreloader extends ChangeNotifier {
     if (bytes == null) {
       downloaded = true;
       bytes = await pluginImageBytes(request.url, request.httpHeaders,
-          repoUrl: book?.repoUrl ?? repoUrl,
-          pluginId: book?.pluginId ?? pluginId,
+          repoUrl: repo,
+          pluginId: source,
           cookieJar: cookieJar,
           rateLimiter: rateLimiter,
           requestMethod: request.requestMethod,

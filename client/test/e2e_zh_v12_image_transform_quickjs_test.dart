@@ -410,12 +410,16 @@ void main() {
               final reader = createLocalComic(service);
               addTearDown(reader.dispose);
               final chapter = detail.chapters.single;
-              final pages = await reader.loadPages(ComicMedia(
+              final media = ComicMedia(
                 book: (repoUrl: _repo, pluginId: id, mediaId: hit.mediaId),
                 title: detail.title,
                 chapterTitle: chapter.title,
                 position: ComicPosition(chapter.chapterId, 0),
-              ));
+              );
+              final pages = await reader.loadPages(media);
+              reader.images.setChapter(
+                  media, service.registrationGeneration(_repo, id),
+                  spread: false);
               final page = pages.single;
               if (active == 'kutoon') {
                 expect(hit.coverTransform?.type, 'aesDecrypt');

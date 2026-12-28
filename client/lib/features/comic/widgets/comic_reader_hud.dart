@@ -2235,12 +2235,14 @@ class _ComicRolePill extends StatelessWidget {
 class ComicReaderErrorOverlay extends StatelessWidget {
   final ComicReaderOverlayError error;
   final VoidCallback onRetry;
+  final VoidCallback? onOpenSiteWebView;
   final VoidCallback? onOpenSources;
 
   const ComicReaderErrorOverlay({
     super.key,
     required this.error,
     required this.onRetry,
+    this.onOpenSiteWebView,
     this.onOpenSources,
   });
 
@@ -2303,11 +2305,16 @@ class ComicReaderErrorOverlay extends StatelessWidget {
                         onPressed: onRetry,
                         child: const Text('重试加载'),
                       ),
+                    if (onOpenSiteWebView != null)
+                      OutlinedButton(
+                        onPressed: onOpenSiteWebView,
+                        child: const Text('打开站点'),
+                      ),
                     if (error.canOpenSources && onOpenSources != null)
                       OutlinedButton(
                         key: const ValueKey('comic_reader_open_sources_btn'),
                         onPressed: onOpenSources,
-                        child: const Text('前往扩展'),
+                        child: Text(onOpenSiteWebView == null ? '前往扩展' : '源设置'),
                       ),
                   ],
                 ),

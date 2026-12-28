@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 
 import 'core/comic/local_comic_controller.dart';
@@ -53,8 +52,8 @@ PluginHubController createPluginHub(
     cookieJar: cookieJar,
     cookieJarProvider: cookieJarProvider,
     siteWebViewBridge: siteWebViewBridge,
-    onPluginToggle: (plugin, enabled) =>
-        repository.setPluginEnabled(plugin.id, enabled, repoUrl: plugin.repoUrl),
+    onPluginToggle: (plugin, enabled) => repository
+        .setPluginEnabled(plugin.id, enabled, repoUrl: plugin.repoUrl),
     onUnsubscribeRepo: repository.unsubscribe,
     onImportLocalPlugin: ({required id, required name, required code}) {
       final version = PluginHubController.extractDeclaredManifestVersion(code);
@@ -210,10 +209,6 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
   late final VideoPreferencesController _videoPreferences;
   late final RoomPreferencesController _roomPreferences;
   late final PluginRepositoryService _pluginRepository;
-  PluginCookieJar? _sharedCookieJar;
-  late final SiteWebViewBridge _siteWebViewBridge;
-  PluginSourceSettingsStore? _sharedSourceSettingsStore;
-  Future<PluginSourceSettingsStore>? _sourceSettingsStoreFuture;
   late final PluginHubController _pluginHub;
   late final LocalPlayerController _localPlayer;
   late final LocalComicController _localComic;
@@ -223,19 +218,6 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
   CadenceThemeController? _ownedThemeController;
   late final CadenceThemeController _themeController;
 
-  PluginCookieJar _provideCookieJar() =>
-      _sharedCookieJar ??= widget.cookieJar ?? PluginCookieJar();
-
-  Future<PluginSourceSettingsStore> _provideSourceSettingsStore() {
-    final existing = widget.sourceSettingsStore ?? _sharedSourceSettingsStore;
-    if (existing != null) return Future<PluginSourceSettingsStore>.value(existing);
-    return _sourceSettingsStoreFuture ??=
-        SharedPreferences.getInstance().then((prefs) {
-      // Fail-closed for secret storage until platform keystore transforms are injected.
-      return _sharedSourceSettingsStore ??= PluginSourceSettingsStore(prefs);
-    });
-  }
-
   @override
   void initState() {
     super.initState();
@@ -243,25 +225,27 @@ class _CadenceAppState extends State<CadenceApp> with WidgetsBindingObserver {
     final config =
         VideoBufferConfig(VideoBufferProfile.standard, defaultTargetPlatform);
     _player = widget.player ??
-        Player(configuration: PlayerConfiguration(bufferSize: config.bufferSize));
+        Player(
+            configuration: PlayerConfiguration(bufferSize: config.bufferSize));
     _historyStore = const LocalHistoryStore();
     _videoPreferences = VideoPreferencesController();
     _roomPreferences = RoomPreferencesController();
     unawaited(_videoPreferences.load());
     unawaited(_roomPreferences.load());
-    _pluginRepository = widget.pluginRepository ?? PluginRepositoryService();
-    _sharedCookieJar = widget.cookieJar;
-    _siteWebViewBridge = widget.siteWebViewBridge ?? const SiteWebViewBridge();
-    _sharedSourceSettingsStore = widget.sourceSettingsStore;
+    _pluginRepository = widget.pluginRepository ??
+        PluginRepositoryService(
+          cookieJar: widget.cookieJar,
+          settingsStore: widget.sourceSettingsStore,
+          siteWebViewBridge:
+              widget.siteWebViewBridge ?? const SiteWebViewBridge(),
+        );
     _localComic = createLocalComic(_pluginRepository);
     _pluginHub = createPluginHub(
       _pluginRepository,
       localComic: _localComic,
-      sourceSettingsStore: widget.sourceSettingsStore,
-      sourceSettingsStoreProvider: _provideSourceSettingsStore,
-      cookieJar: widget.cookieJar,
-      cookieJarProvider: _provideCookieJar,
-      siteWebViewBridge: _siteWebViewBridge,
+      sourceSettingsStore: _pluginRepository.settingsStore,
+      cookieJar: _pluginRepository.cookieJar,
+      siteWebViewBridge: _pluginRepository.siteWebViewBridge,
     );
     _comicHub = createComicHub(_pluginRepository, _localComic);
     unawaited(_initializeLibrary());

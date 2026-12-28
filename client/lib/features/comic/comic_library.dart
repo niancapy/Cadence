@@ -66,11 +66,10 @@ LocalComicController createLocalComic(PluginRepositoryService repository,
     LocalComicController(
       store: LocalComicStore(),
       disk: disk,
-      cookieJar: cookieJar,
-      rateLimiter: rateLimiter,
-      resolverForChapter: pageUrlResolver == null
-          ? null
-          : (media) => (page, {cancelToken}) => pageUrlResolver(
+      cookieJar: cookieJar ?? repository.cookieJar,
+      rateLimiter: rateLimiter ?? repository.rateLimiter,
+      resolverForChapter: (media) => (page, {cancelToken}) =>
+          (pageUrlResolver ?? repository.resolveComicPageUrl)(
               media.book.pluginId,
               media.book.mediaId,
               media.position.chapterId,

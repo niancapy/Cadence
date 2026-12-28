@@ -69,6 +69,7 @@ class ComicReaderPage extends StatefulWidget {
   final ComicReaderAdapter adapter;
   final String serverBaseUrl;
   final String nickname;
+  final VoidCallback? onOpenSiteWebView;
   final VoidCallback? onOpenSources;
 
   /// Optional custom canvas surface builder (useful for integration hooks and
@@ -80,6 +81,7 @@ class ComicReaderPage extends StatefulWidget {
     required this.adapter,
     this.serverBaseUrl = '',
     this.nickname = '念念',
+    this.onOpenSiteWebView,
     this.onOpenSources,
     this.canvasSurfaceBuilder,
   });
@@ -582,6 +584,7 @@ class _ComicReaderPageState extends State<ComicReaderPage> {
                             error: adapter.overlayError!,
                             onRetry: () =>
                                 unawaited(adapter.retryCurrentChapter()),
+                            onOpenSiteWebView: widget.onOpenSiteWebView,
                             onOpenSources: widget.onOpenSources ??
                                 adapter.onOpenPluginSources,
                           ),

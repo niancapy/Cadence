@@ -10,6 +10,8 @@ import '../../core/sync/sync_session_controller.dart';
 import '../../theme/cadence_theme.dart';
 import '../../theme/material_compat.dart';
 import '../plugins/plugin_hub_controller.dart';
+import '../plugins/widgets/source_settings_sheet.dart';
+import '../../core/platform/site_webview_bridge.dart';
 import '../rooms/widgets/room_media_switcher_sheet.dart';
 import 'comic_hub_controller.dart';
 import 'comic_library.dart';
@@ -188,7 +190,8 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
             adapter.syncState.partnerMember?.pageIndex ?? 0);
       }
     });
-    duoReactions = session.incomingDuoReactions.listen(adapter.receiveDuoReaction);
+    duoReactions =
+        session.incomingDuoReactions.listen(adapter.receiveDuoReaction);
     widget.roomPreferences?.addListener(_onRoomPreferencesChanged);
     reader.onViewportRequested = (_) => _render();
     reader.addListener(_render);
@@ -301,8 +304,8 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
     unawaited(
       reader
           .setPreferences(
-            reader.settings.copyWith(paperTheme: theme.toPreset()),
-          )
+        reader.settings.copyWith(paperTheme: theme.toPreset()),
+      )
           .catchError((Object error) {
         _notice('阅读偏好保存失败（${error.runtimeType}）');
       }),
@@ -314,8 +317,8 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
     unawaited(
       reader
           .setPreferences(
-            reader.settings.copyWith(preloadAheadPages: pages),
-          )
+        reader.settings.copyWith(preloadAheadPages: pages),
+      )
           .catchError((Object error) {
         _notice('阅读偏好保存失败（${error.runtimeType}）');
       }),
@@ -329,8 +332,8 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
     unawaited(
       reader
           .setPreferences(
-            reader.settings.copyWith(prefetchNextChapter: enabled),
-          )
+        reader.settings.copyWith(prefetchNextChapter: enabled),
+      )
           .catchError((Object error) {
         _notice('阅读偏好保存失败（${error.runtimeType}）');
       }),
@@ -618,10 +621,36 @@ class _ConnectedComicReaderState extends State<ConnectedComicReader>
   }
 
   @override
-  Widget build(BuildContext context) => ComicReaderPage(
-      adapter: adapter,
-      serverBaseUrl: widget.serverUrl,
-      nickname: widget.nickname,
-      onOpenSources: widget.onOpenSourceSettings ?? widget.onOpenSources,
-      canvasSurfaceBuilder: widget.canvasSurfaceBuilder);
+  Widget build(BuildContext context) {
+    final hub = widget.pluginHub;
+    final book = (session.comic.media ?? selection).book;
+    final source = hub?.installedPlugins
+        .where((p) =>
+            p.id == book.pluginId &&
+            p.repoUrl == book.repoUrl &&
+            hub.isVisible(p))
+        .firstOrNull;
+    return ComicReaderPage(
+        adapter: adapter,
+        serverBaseUrl: widget.serverUrl,
+        nickname: widget.nickname,
+        onOpenSiteWebView: source == null
+            ? null
+            : () async {
+                final result = await hub!.openSourceInWebView(source);
+                if (!context.mounted) return;
+                if (result.status == SiteWebViewStatus.completed) {
+                  await adapter.retryCurrentChapter();
+                } else if (result.status != SiteWebViewStatus.cancelled) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(result.errorMessage ?? '无法打开站点')));
+                }
+              },
+        onOpenSources: widget.onOpenSourceSettings ??
+            (source == null
+                ? widget.onOpenSources
+                : () => showSourceSettingsSheet(context,
+                    plugin: source, pluginHub: hub!)),
+        canvasSurfaceBuilder: widget.canvasSurfaceBuilder);
+  }
 }
