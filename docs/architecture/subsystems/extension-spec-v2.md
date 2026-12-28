@@ -58,6 +58,25 @@
 
 ---
 
+### 2.3 Spec v2.1 可选字段与本机接口
+
+[索引 Schema](../../../shared/protocol/extension-index.v2.schema.json) 继续使用 `schemaVersion: 2`。清单与索引条目共用以下可选声明。旧版漫画、视频索引无需迁移，静态页仍直接使用原 URL。
+
+| 字段 | 约束 |
+| --- | --- |
+| `capabilities` | 可追加 `lazyPages`，漫画仍须声明 `pages`。 |
+| `rateLimit` | `permits` 为至少 1 的整数，`periodMs` 为至少 100 的整数。可选 `hosts` 以主机名为键，每项独立声明这两个值。 |
+| `preferences` | 最多 16 项，唯一 `key`、非空 `label`、`type` 必填。可选 `description`、`defaultValue`、`options`。类型为 `switch` 时默认值为布尔值，`text`、`secret`、`select` 使用字符串。`select` 要求非空的 `[{value,label}]`，默认值须匹配选项。 |
+| `verified` | `at` 为 ISO 日期或带时区的时间戳，`stage` 取 `first_image`、`pages`、`detail`、`catalog`，可选 `region`。 |
+
+[模型](../../../client/lib/core/plugin/plugin_models.dart) 中 `ExtensionIndexEntry.manifest` 复用 `PluginManifest`。`effectivePreferences` 在有镜像时自动追加保留项 `_mirror`，按主站、镜像顺序去重并过滤非法地址。`resolveEffectiveBaseUrl` 只接受与清单主站或镜像完全相等的 HTTPS 地址，拒绝凭据、片段及任意自定义地址。
+
+[每源设置](../../../client/lib/core/plugin/plugin_source_settings_store.dart) 使用 `SharedPreferencesAsync`，分区键为 `plugin.prefs:` 加上 UTF-8 JSON 数组 `[repoUrl,pluginId]` 的 SHA-256 十六进制摘要。`read`、`readAll` 合并默认值，`write` 校验类型和选项。宿主注入 `encrypt`、`decrypt` 处理 secret，缺少对应回调时拒绝操作。诊断只用 `redactedSnapshot`，密文项显示 `***`。重置调用 `reset`，卸载调用 `removeSource`，关闭 `showNsfw` 前用完整源列表调用 `revokeNsfw`，删除对应源整个分区。
+
+懒页返回 `{"index":0,"lazy":true,"pageToken":"p1"}`，允许省略 URL 或传 null、空串。令牌非空、最长 2048、禁控制字符。宿主通过 `PageUrlResolver` 传递页面与可选取消信号，调用插件 `resolvePageUrl(comicId, chapterId, pageToken)`，将返回对象与原页序号组合后按静态页校验。静态页必填合法 `url`，可带 `httpHeaders`、`imageTransform`。两态的 `requestMethod` 可省略或为 null、GET、POST，`requestBody` 按 UTF-8 计最多 16 KiB。令牌、请求体及地址只驻留本机阅读管线，禁止写入同步消息、历史与书签。
+
+`PluginStructuredError.code` 使用 `PluginFailureCode` 的 `lockedChapter`、`loginRequired`、`challengeRequired`、`rateLimited`、`emptyCatalog`、`networkError`、`parseError`，可选 `reason` 用于细分原因。`SiteSessionActions` 由宿主实现打开站点、清除 Cookie 和图片缓存。
+
 ## 三、统一生命周期方法契约
 
 所有方法均挂载于 `globalThis` 且返回 `Promise`（异步导出统一 30 秒超时，QuickJS 内存上限 64 MiB）。
