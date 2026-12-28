@@ -49,6 +49,26 @@ endfunction()
 set(FLUTTER_MANAGED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/flutter")
 add_subdirectory(${FLUTTER_MANAGED_DIR})
 
+set(WEBVIEW2_SDK "$ENV{CADENCE_WEBVIEW2_SDK_DIR}")
+if(WEBVIEW2_SDK)
+  file(TO_CMAKE_PATH "$ENV{CADENCE_WEBVIEW2_SDK_DIR}" WEBVIEW2_SDK)
+else()
+  set(WEBVIEW2_SDK "${CMAKE_BINARY_DIR}/webview2")
+  set(WEBVIEW2_VERSION "1.0.2903.40")
+  set(WEBVIEW2_PACKAGE "${WEBVIEW2_SDK}/${WEBVIEW2_VERSION}.zip")
+  file(MAKE_DIRECTORY "${WEBVIEW2_SDK}")
+  file(DOWNLOAD
+    "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/${WEBVIEW2_VERSION}/microsoft.web.webview2.${WEBVIEW2_VERSION}.nupkg"
+    "${WEBVIEW2_PACKAGE}"
+    EXPECTED_HASH SHA256=ef128016dd1e51c59178c827ed5b8aa3322c57afa8675d930f8109505542ad74
+    TLS_VERIFY ON)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E tar xf "${WEBVIEW2_PACKAGE}"
+    WORKING_DIRECTORY "${WEBVIEW2_SDK}" RESULT_VARIABLE WEBVIEW2_EXTRACT_RESULT)
+  if(NOT WEBVIEW2_EXTRACT_RESULT EQUAL 0)
+    message(FATAL_ERROR "Failed to extract WebView2 SDK")
+  endif()
+endif()
+
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
 
