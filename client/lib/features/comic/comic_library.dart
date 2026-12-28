@@ -5,9 +5,13 @@ import 'package:dio/dio.dart' show CancelToken;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/comic/comic_disk_image_cache.dart';
+import '../../core/comic/comic_image_preloader.dart';
 import '../../core/comic/comic_models.dart';
 import '../../core/comic/local_comic_controller.dart';
-import '../../core/plugin/plugin_models.dart' show inheritedCoverHeaders;
+import '../../core/plugin/plugin_cookie_jar.dart';
+import '../../core/plugin/plugin_models.dart'
+    show ComicPage, inheritedCoverHeaders;
+import '../../core/plugin/plugin_rate_limiter.dart';
 import '../../core/plugin/plugin_repository_service.dart';
 import '../../core/storage/local_comic_store.dart';
 import '../home/recent_activity_store.dart';
@@ -52,10 +56,26 @@ Future<void> cleanupLegacyAutoComicDemo(PluginHubController plugins) async {
 }
 
 LocalComicController createLocalComic(PluginRepositoryService repository,
-        {ComicDiskImageCache? disk}) =>
+        {ComicDiskImageCache? disk,
+        PluginCookieJar? cookieJar,
+        PluginHostRateLimiter? rateLimiter,
+        Future<ComicPage> Function(String sourceId, String comicId,
+                String chapterId, ComicPage page,
+                {CancelToken? cancelToken})?
+            pageUrlResolver}) =>
     LocalComicController(
       store: LocalComicStore(),
       disk: disk,
+      cookieJar: cookieJar,
+      rateLimiter: rateLimiter,
+      resolverForChapter: pageUrlResolver == null
+          ? null
+          : (media) => (page, {cancelToken}) => pageUrlResolver(
+              media.book.pluginId,
+              media.book.mediaId,
+              media.position.chapterId,
+              page,
+              cancelToken: cancelToken),
       registrations: repository,
       registrationGeneration: (book) =>
           repository.registrationGeneration(book.repoUrl, book.pluginId),
@@ -72,16 +92,7 @@ LocalComicController createLocalComic(PluginRepositoryService repository,
           chapterId: media.position.chapterId,
           cancelToken: cancelToken,
         );
-        return [
-          for (final page in pages)
-            ComicPageSource(
-                index: page.index,
-                url: page.url,
-                httpHeaders: page.httpHeaders,
-                imageTransform: page.imageTransform,
-                width: page.width,
-                height: page.height),
-        ];
+        return pages.map(comicPageSource).toList();
       },
     );
 

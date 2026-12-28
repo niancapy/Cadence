@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import '../../core/comic/comic_image_preloader.dart';
 import '../../core/comic/comic_models.dart'
     show
         ComicNextChapterPrefetchState,
@@ -686,10 +687,13 @@ class ComicReaderAdapter extends ChangeNotifier {
       notifyListeners();
     } catch (e) {
       _loadingChapter = false;
+      final failure = comicFailure(e);
       _overlayError = ComicReaderOverlayError(
         kind: ComicOverlayErrorKind.loadFailed,
         title: '章节加载失败',
-        message: '未能读取「${chapter.title}」的页面，请重试或检查来源状态（$e）',
+        message: failure == null
+            ? '未能读取「${chapter.title}」的页面，请重试或检查来源状态'
+            : comicFailureMessage(failure),
         canRetry: true,
         canOpenSources: true,
       );
@@ -730,15 +734,19 @@ class ComicReaderAdapter extends ChangeNotifier {
         _pages = List<ComicPageImage>.unmodifiable(after);
       }
     } catch (e) {
+      final failure = comicFailure(e);
+      final message = failure == null
+          ? '该页图源暂时受限，可尝试重试或切换线路'
+          : comicFailureMessage(failure);
       final after = List<ComicPageImage>.from(_pages);
       if (pageIndex < after.length) {
         after[pageIndex] = current.copyWith(
           isLoading: false,
           isFailed: true,
-          errorMessage: '该页图源暂时受限，可尝试重试或切换线路',
-          loadState: const ComicPageLoadState(
+          errorMessage: message,
+          loadState: ComicPageLoadState(
             phase: ComicPageLoadPhase.error,
-            errorMessage: '该页图源暂时受限，可尝试重试或切换线路',
+            errorMessage: message,
           ),
         );
         _pages = List<ComicPageImage>.unmodifiable(after);

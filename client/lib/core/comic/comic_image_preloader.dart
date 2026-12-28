@@ -8,6 +8,10 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
+import '../plugin/js_plugin_runtime.dart' show PluginCallError;
+import '../plugin/plugin_cookie_jar.dart';
+import '../plugin/plugin_models.dart';
+import '../plugin/plugin_rate_limiter.dart';
 import '../plugin/plugin_http.dart';
 import '../plugin/plugin_image_transform.dart';
 import 'comic_disk_image_cache.dart';
@@ -15,11 +19,74 @@ import 'comic_models.dart';
 
 typedef ComicImageLoader = Future<ui.Image> Function(ComicPageSource page);
 
+PluginFailure? comicFailure(Object error) => switch (error) {
+      PluginStructuredError e => PluginFailure.values.byName(e.code.name),
+      PluginCallError e => e.failure,
+      PluginImageFailure e => e.failure,
+      DioException e when e.response != null =>
+        PluginFailure.httpStatus(e.response!.statusCode) ??
+            PluginFailure.decode,
+      DioException e => PluginFailure.httpError(e),
+      TimeoutException() => PluginFailure.timeout,
+      SocketException() || HttpException() => PluginFailure.connect,
+      _ => null,
+    };
+
+String comicFailureMessage(PluginFailure failure) => switch (failure) {
+      PluginFailure.lockedChapter => '该章节需站点付费或权限解锁',
+      PluginFailure.challengeRequired => '站点触发安全验证，请在内置浏览器中完成验证',
+      PluginFailure.loginRequired => '请前往源设置或内置浏览器登录',
+      _ => failure.message,
+    };
+
+class _PageError extends ComicPageLoadState {
+  final PluginFailure kind;
+  _PageError(this.kind, int attempt)
+      : super(
+            phase: ComicPageLoadPhase.error,
+            attempt: attempt,
+            errorMessage: comicFailureMessage(kind));
+}
+
+extension ComicPageFailure on ComicPageLoadState {
+  PluginFailure? get failure =>
+      switch (this) { _PageError e => e.kind, _ => null };
+}
+
+ComicPageSource comicPageSource(ComicPage page) => ComicPageSource(
+    index: page.index,
+    url: page.url,
+    isLazy: page.isLazy,
+    pageToken: page.pageToken,
+    requestMethod: page.requestMethod,
+    requestBody: page.requestBody,
+    httpHeaders: page.httpHeaders,
+    imageTransform: page.imageTransform,
+    width: page.width,
+    height: page.height);
+
 class ComicImagePreloader extends ChangeNotifier {
-  ComicImagePreloader({ComicImageLoader? load, ComicDiskImageCache? disk})
+  ComicImagePreloader(
+      {this.pageUrlResolver,
+      this.resolverForChapter,
+      this.repoUrl,
+      this.pluginId,
+      this.cookieJar,
+      this.rateLimiter,
+      ComicImageLoader? load,
+      ComicDiskImageCache? disk})
       : _load = load,
         _disk = disk ?? ComicDiskImageCache();
 
+  final PageUrlResolver? pageUrlResolver;
+  final PageUrlResolver Function(ComicMedia)? resolverForChapter;
+  final String? repoUrl, pluginId;
+  final PluginCookieJar? cookieJar;
+  final PluginHostRateLimiter? rateLimiter;
+  // Page identity separates the current and prefetched chapters at equal indices.
+  final _resolvedPages = <ComicPageSource, ComicPageSource>{};
+  final _refreshed = <ComicPageSource>{};
+  int _resolving = 0;
   final ComicImageLoader? _load;
   final ComicDiskImageCache _disk;
   static const _png = 'data:image/png;base64,';
@@ -82,6 +149,12 @@ class ComicImagePreloader extends ChangeNotifier {
             _chapter!.book.pluginId != chapter.book.pluginId ||
             registration != _registration)) {
       invalidate();
+    }
+    if (_chapter != null && !_chapter!.sameChapter(chapter)) {
+      for (final page
+          in _window.where((p) => p.isLazy && _active.containsKey(p))) {
+        _forget(page);
+      }
     }
     _chapter = chapter;
     _registration = registration;
@@ -158,6 +231,8 @@ class ComicImagePreloader extends ChangeNotifier {
 
   void _forget(ComicPageSource page) {
     _cancel(page);
+    _resolvedPages.remove(page);
+    _refreshed.remove(page);
     _errors.remove(page);
     _dropImage(page);
   }
@@ -187,6 +262,9 @@ class ComicImagePreloader extends ChangeNotifier {
           _backoff.containsKey(page)) {
         continue;
       }
+      if (page.isLazy && !_resolvedPages.containsKey(page) && _resolving >= 2) {
+        continue;
+      }
       if (_visible.contains(page)) {
         if (_active.keys.where(_visible.contains).length >= 2) return;
         if (_active.length == 3) {
@@ -209,12 +287,49 @@ class ComicImagePreloader extends ChangeNotifier {
         phase: phase, attempt: stateOf(page).attempt, progress: progress);
   }
 
+  ComicMedia? _media(ComicPageSource page) =>
+      _next.contains(page) ? _nextChapter : _chapter;
+
+  Future<ComicPageSource> _resolve(
+      ComicPageSource page, CancelToken token) async {
+    _resolving++;
+    try {
+      final resolver =
+          resolverForChapter?.call(_media(page)!) ?? pageUrlResolver;
+      if (resolver == null) throw PluginImageFailure(PluginFailure.parseError);
+      final result = await resolver(
+          ComicPage(
+              index: page.index,
+              url: page.url,
+              isLazy: true,
+              pageToken: page.pageToken,
+              requestMethod: page.requestMethod,
+              requestBody: page.requestBody,
+              httpHeaders: page.httpHeaders,
+              imageTransform: page.imageTransform,
+              width: page.width,
+              height: page.height),
+          cancelToken: token);
+      if (token.isCancelled) throw token.cancelError!;
+      if (result.isLazy) throw PluginImageFailure(PluginFailure.parseError);
+      return _resolvedPages[page] = comicPageSource(result);
+    } finally {
+      _resolving--;
+      scheduleMicrotask(_pump);
+    }
+  }
+
   Future<void> _fetch(ComicPageSource page, CancelToken token) async {
     final key = _key(page);
     final attempt = stateOf(page).attempt;
     _phase(page, ComicPageLoadPhase.downloading);
     try {
-      final image = await (_load?.call(page) ?? _decode(page, key, token));
+      final request = page.isLazy
+          ? _resolvedPages[page] ?? await _resolve(page, token)
+          : page;
+      if (token.isCancelled) return;
+      final image =
+          await (_load?.call(request) ?? _decode(page, request, key, token));
       if (token.isCancelled) {
         image.dispose();
         return;
@@ -236,16 +351,17 @@ class ComicImagePreloader extends ChangeNotifier {
 
   void _failed(
       ComicPageSource page, ComicImageKey key, Object error, int attempt) {
-    final failure = switch (error) {
-      PluginImageFailure e => e.failure,
-      DioException e when e.response != null =>
-        PluginFailure.httpStatus(e.response!.statusCode) ??
-            PluginFailure.decode,
-      DioException e => PluginFailure.httpError(e),
-      TimeoutException() => PluginFailure.timeout,
-      SocketException() || HttpException() => PluginFailure.connect,
-      _ => PluginFailure.decode,
-    };
+    final failure = comicFailure(error) ?? PluginFailure.decode;
+    // pluginImageBytes reports unmapped statuses as StateError.
+    final expired = failure == PluginFailure.http403 ||
+        error is StateError && error.message == 'Image HTTP 410' ||
+        error is DioException && error.response?.statusCode == 410;
+    if (expired && _resolvedPages.containsKey(page) && _refreshed.add(page)) {
+      _resolvedPages.remove(page);
+      _states[page] = ComicPageLoadState(
+          phase: ComicPageLoadPhase.queued, attempt: attempt);
+      return;
+    }
     const transient = {
       PluginFailure.timeout,
       PluginFailure.connect,
@@ -267,26 +383,27 @@ class ComicImagePreloader extends ChangeNotifier {
     _removeEncoded(key);
     unawaited(_disk.remove(key));
     _errors[page] = error.runtimeType;
-    _states[page] = ComicPageLoadState(
-        phase: ComicPageLoadPhase.error,
-        attempt: attempt,
-        errorMessage: failure.message);
+    _states[page] = _PageError(failure, attempt);
   }
 
-  Future<ui.Image> _decode(
-      ComicPageSource page, ComicImageKey key, CancelToken token) async {
+  Future<ui.Image> _decode(ComicPageSource page, ComicPageSource request,
+      ComicImageKey key, CancelToken token) async {
     Uint8List? bytes;
-    var cacheable = true;
+    final book = _media(page)?.book;
+    var cacheable =
+        !page.isLazy && request.requestMethod != 'POST' && cookieJar == null;
     var downloaded = false;
-    final diskAllowed =
-        key.diskAllowed && key.transform == null && !_next.contains(page);
-    if (page.url.startsWith(_png)) {
-      if (page.httpHeaders.isNotEmpty || page.url.length > 128 * 1024) {
+    final diskAllowed = cacheable &&
+        key.diskAllowed &&
+        key.transform == null &&
+        !_next.contains(page);
+    if (request.url.startsWith(_png)) {
+      if (request.httpHeaders.isNotEmpty || request.url.length > 128 * 1024) {
         throw const FormatException('离线漫画图片无效');
       }
-      bytes = base64Decode(page.url.substring(_png.length));
+      bytes = base64Decode(request.url.substring(_png.length));
       cacheable = false;
-    } else if (!_forced.contains(page)) {
+    } else if (cacheable && !_forced.contains(page)) {
       bytes = _encoded.remove(key);
       if (bytes != null) {
         _encoded[key] = bytes;
@@ -297,7 +414,13 @@ class ComicImagePreloader extends ChangeNotifier {
     }
     if (bytes == null) {
       downloaded = true;
-      bytes = await pluginImageBytes(page.url, page.httpHeaders,
+      bytes = await pluginImageBytes(request.url, request.httpHeaders,
+          repoUrl: book?.repoUrl ?? repoUrl,
+          pluginId: book?.pluginId ?? pluginId,
+          cookieJar: cookieJar,
+          rateLimiter: rateLimiter,
+          requestMethod: request.requestMethod,
+          requestBody: request.requestBody,
           cancelToken: token,
           onUncacheable: () => cacheable = false,
           onProgress: (received, total) {
@@ -312,7 +435,7 @@ class ComicImagePreloader extends ChangeNotifier {
     _phase(page, ComicPageLoadPhase.decoding);
     onStateChanged?.call();
     final ui.Image image;
-    if (page.imageTransform?.skipsGif(bytes) == true) {
+    if (request.imageTransform?.skipsGif(bytes) == true) {
       final codec = await pluginImageCodec(bytes);
       if (token.isCancelled) {
         codec.dispose();
@@ -321,7 +444,7 @@ class ComicImagePreloader extends ChangeNotifier {
       image = await _playGif(page, codec);
     } else {
       image = await decodeAndTransformPluginImage(bytes,
-          transform: page.imageTransform);
+          transform: request.imageTransform);
     }
     if (cacheable && !token.isCancelled) {
       if (bytes.length <= _maxEncoded) {
@@ -415,12 +538,10 @@ class ComicImagePreloader extends ChangeNotifier {
   /// partition belonging to `(repoUrl, pluginId)`. Cancels active requests for
   /// that source if currently loaded; never touches other sources or auth state.
   Future<void> clearSourceCache(String repoUrl, String pluginId) async {
-    final partition = sha256
-        .convert(utf8.encode(jsonEncode([repoUrl, pluginId])))
-        .toString();
-    final encodedKeys = _encoded.keys
-        .where((key) => key.partition == partition)
-        .toList();
+    final partition =
+        sha256.convert(utf8.encode(jsonEncode([repoUrl, pluginId]))).toString();
+    final encodedKeys =
+        _encoded.keys.where((key) => key.partition == partition).toList();
     for (final key in encodedKeys) {
       _removeEncoded(key);
     }

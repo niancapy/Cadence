@@ -3,6 +3,9 @@ import 'dart:async';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/foundation.dart';
 
+import '../plugin/plugin_cookie_jar.dart';
+import '../plugin/plugin_models.dart' show PageUrlResolver;
+import '../plugin/plugin_rate_limiter.dart';
 import '../storage/local_comic_store.dart';
 import 'comic_disk_image_cache.dart';
 import 'comic_image_preloader.dart';
@@ -33,9 +36,17 @@ class LocalComicController extends ChangeNotifier {
       this.canReuse,
       this.registrations,
       this.registrationGeneration,
+      PageUrlResolver Function(ComicMedia)? resolverForChapter,
+      PluginCookieJar? cookieJar,
+      PluginHostRateLimiter? rateLimiter,
       ComicImageLoader? loadImage,
       ComicDiskImageCache? disk})
-      : images = ComicImagePreloader(load: loadImage, disk: disk) {
+      : images = ComicImagePreloader(
+            resolverForChapter: resolverForChapter,
+            cookieJar: cookieJar,
+            rateLimiter: rateLimiter,
+            load: loadImage,
+            disk: disk) {
     images.onStateChanged = notifyListeners;
     images.addListener(_checkPrefetch);
     registrations?.addListener(_checkRegistration);
@@ -326,8 +337,12 @@ class LocalComicController extends ChangeNotifier {
   void _fail(Object error) {
     _loading = false;
     if (_pages.isNotEmpty) images.show(_pages, visiblePages);
-    _error =
-        error is FormatException ? '请检查漫画目录、页码或本地记录' : '漫画加载失败，请检查订阅或本地源后重试';
+    final failure = comicFailure(error);
+    _error = failure != null
+        ? comicFailureMessage(failure)
+        : error is FormatException
+            ? '请检查漫画目录、页码或本地记录'
+            : '漫画加载失败，请检查订阅或本地源后重试';
     notifyListeners();
   }
 
