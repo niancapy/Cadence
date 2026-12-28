@@ -22,6 +22,78 @@ const _hex = {
 };
 
 void main() {
+  test('SHA512 and RFC 4231', () {
+    expect(pluginCrypto('crypto.sha512', {'text': 'abc'}),
+        'ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f');
+    expect(
+        pluginCrypto('crypto.hmacSha512', {
+          'key': String.fromCharCodes(List.filled(20, 11)),
+          'text': 'Hi There'
+        }),
+        '87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854');
+  });
+  test('ephemeral RSA keys round trip with Node', () async {
+    final proc = await Process.start('node', [
+      '-e',
+      r'''
+ const c=require('node:crypto');
+ const {privateKey,publicKey}=c.generateKeyPairSync('rsa',{modulusLength:1024});
+ for(const type of ['pkcs1','spki']) console.log(publicKey.export({type,format:'der'}).toString('base64'));
+ let i=0;
+ require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+ const bytes=c.privateDecrypt({key:privateKey,padding:i?c.constants.RSA_PKCS1_OAEP_PADDING:c.constants.RSA_NO_PADDING,oaepHash:'sha256'},Buffer.from(line,'base64'));
+ if(!i++ && (bytes[0]!==0||bytes[1]!==2||bytes.indexOf(0,2)!==124))process.exit(1);
+ console.log(bytes.subarray(-3).toString());
+ });
+ '''
+    ]);
+    final lines =
+        proc.stdout.transform(utf8.decoder).transform(const LineSplitter());
+    var index = 0;
+    await for (final line in lines) {
+      if (index < 2) {
+        final opts = {
+          'publicKeyBase64': line,
+          'padding': index == 0 ? 'pkcs1' : 'oaep-sha256',
+          'plaintext': 'abc'
+        };
+        expect(
+            () => pluginCrypto('crypto.rsaEncrypt',
+                {...opts, 'plaintext': 'x' * (index == 0 ? 118 : 63)}),
+            throwsFormatException);
+        proc.stdin.writeln(pluginCrypto('crypto.rsaEncrypt', opts));
+        if (index == 1) await proc.stdin.close();
+      } else {
+        expect(line, 'abc');
+      }
+      index++;
+    }
+    expect(await proc.exitCode, 0);
+    expect(index, 4);
+    final oversized = base64Encode([
+      0x30,
+      0x82,
+      2,
+      10,
+      2,
+      0x82,
+      2,
+      1,
+      1,
+      ...List.filled(512, 255),
+      2,
+      3,
+      1,
+      0,
+      1
+    ]);
+    for (final key in ['AA==', 'A' * 1000, oversized]) {
+      expect(
+          () => pluginCrypto('crypto.rsaEncrypt',
+              {'publicKeyBase64': key, 'padding': 'pkcs1', 'plaintext': 'abc'}),
+          throwsFormatException);
+    }
+  });
   // FIPS 197 Appendix C, SP 800-38A Appendix F (first two blocks).
   for (final (key, ecb, cbc, ctr) in const [
     (

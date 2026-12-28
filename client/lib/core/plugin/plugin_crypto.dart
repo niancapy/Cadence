@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' show min;
+import 'dart:math' show min, Random;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -11,6 +11,20 @@ const _invalid = FormatException('Invalid crypto input');
 String pluginCrypto(String method, Map<String, dynamic> options) {
   try {
     switch (method) {
+      case 'crypto.sha512':
+        return sha512.convert(_bytes(options['text'])).toString();
+      case 'crypto.hmacSha512':
+        return Hmac(sha512, _bytes(options['key']))
+            .convert(_bytes(options['text']))
+            .toString();
+      case 'crypto.rsaEncrypt':
+        return _encode(
+            rsaEncrypt(
+                publicKeyBase64: options.option('publicKeyBase64', ''),
+                padding: options.option('padding', ''),
+                plaintext: _bytes(options['plaintext'],
+                    options.option('inputEncoding'), 512)),
+            options.option('outputEncoding', 'base64'));
       case 'crypto.sha1':
         return sha1.convert(_bytes(options['text'])).toString();
       case 'crypto.hmacSha1':
@@ -573,4 +587,125 @@ String _aes(Map<String, dynamic> options, {required bool encrypt}) {
     _ctr(keys, data, iv!);
   }
   return _encode(data, output);
+}
+
+class _Der {
+  final Uint8List bytes;
+  int offset = 0;
+  _Der(this.bytes);
+
+  int read() {
+    if (offset >= bytes.length) throw _invalid;
+    return bytes[offset++];
+  }
+
+  Uint8List field(int tag) {
+    if (read() != tag) throw _invalid;
+    var size = read();
+    if (size >= 128) {
+      if (size == 129) {
+        size = read();
+        if (size < 128) throw _invalid;
+      } else if (size == 130) {
+        size = read() * 256 + read();
+        if (size < 256) throw _invalid;
+      } else {
+        throw _invalid;
+      }
+    }
+    if (size > bytes.length - offset) throw _invalid;
+    offset += size;
+    return Uint8List.sublistView(bytes, offset - size, offset);
+  }
+
+  void finish() {
+    if (offset != bytes.length) throw _invalid;
+  }
+
+  BigInt integer() {
+    final data = field(2);
+    if (data.isEmpty ||
+        data.first >= 128 ||
+        (data.first == 0 && (data.length == 1 || data[1] < 128))) {
+      throw _invalid;
+    }
+    return BigInt.parse(_hex(data), radix: 16);
+  }
+}
+
+_Der _sequence(Uint8List bytes) {
+  final der = _Der(bytes);
+  final contents = der.field(0x30);
+  der.finish();
+  if (contents.isEmpty) throw _invalid;
+  return _Der(contents);
+}
+
+void _mask(Uint8List target, Uint8List seed) {
+  for (var start = 0; start < target.length; start += 32) {
+    final digest = sha256.convert([...seed, 0, 0, 0, start ~/ 32]).bytes;
+    for (var i = 0; i < min(32, target.length - start); i++) {
+      target[start + i] ^= digest[i];
+    }
+  }
+}
+
+Uint8List rsaEncrypt(
+    {required String publicKeyBase64,
+    required String padding,
+    required List<int> plaintext}) {
+  var key = _sequence(_bytes(publicKeyBase64, 'base64', 560));
+  if (key.bytes.first == 0x30) {
+    final algorithm = _hex(key.field(0x30));
+    if (algorithm != '06092a864886f70d0101010500' &&
+        algorithm != '06092a864886f70d010101') {
+      throw _invalid;
+    }
+    final bits = key.field(3);
+    key.finish();
+    if (bits.isEmpty || bits.first != 0) throw _invalid;
+    key = _sequence(Uint8List.sublistView(bits, 1));
+  }
+  final modulus = key.integer();
+  final exponent = key.integer();
+  key.finish();
+  if (modulus.bitLength < 1024 ||
+      modulus.bitLength > 4096 ||
+      modulus.isEven ||
+      exponent <= BigInt.one ||
+      exponent.isEven ||
+      exponent >= modulus) {
+    throw _invalid;
+  }
+  final size = (modulus.bitLength + 7) ~/ 8;
+  final overhead = switch (padding) {
+    'pkcs1' => 11,
+    'oaep-sha256' => 66,
+    _ => throw _invalid
+  };
+  if (plaintext.length > size - overhead ||
+      plaintext.any((b) => b < 0 || b > 255)) {
+    throw _invalid;
+  }
+  final random = Random.secure();
+  final block = Uint8List(size)..setAll(size - plaintext.length, plaintext);
+  if (padding == 'pkcs1') {
+    block[1] = 2;
+    for (var i = 2; i < size - plaintext.length - 1; i++) {
+      block[i] = 1 + random.nextInt(255);
+    }
+  } else {
+    final seed = Uint8List.sublistView(block, 1, 33);
+    final db = Uint8List.sublistView(block, 33);
+    db.setAll(0, sha256.convert(const []).bytes);
+    db[db.length - plaintext.length - 1] = 1;
+    for (var i = 0; i < seed.length; i++) {
+      seed[i] = random.nextInt(256);
+    }
+    _mask(db, seed);
+    _mask(seed, db);
+  }
+  final encrypted =
+      BigInt.parse(_hex(block), radix: 16).modPow(exponent, modulus);
+  return _bytes(encrypted.toRadixString(16).padLeft(size * 2, '0'), 'hex');
 }
