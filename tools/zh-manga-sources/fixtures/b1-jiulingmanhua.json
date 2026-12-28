@@ -1,0 +1,40 @@
+{
+  "list": {
+    "css": {
+      "#contList > li, li.list-comic": {
+        "css": {
+          "p > a, h3 > a": {
+            "href": "/manhua/1/",
+            "text": "样本"
+          }
+        }
+      }
+    }
+  },
+  "search": "list",
+  "detail": {
+    "css": {
+      ".view-sub h1.title": "样本",
+      "ul.Drama li > a": {
+        "href": "/chapter/2.html",
+        "text": "样本"
+      }
+    }
+  },
+  "reader": {
+    "css": {
+      "#k_total": "8",
+      "#chapter-image img": {
+        "src": "https://img.test/1.jpg"
+      }
+    }
+  },
+  "resolve": {
+    "css": {
+      "#chapter-image img": {
+        "src": "https://img.test/1.jpg"
+      }
+    }
+  },
+  "count": 8
+}

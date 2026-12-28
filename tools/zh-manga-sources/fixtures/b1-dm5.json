@@ -1,0 +1,53 @@
+{
+  "list": {
+    "css": {
+      "ul.mh-list > li > div.mh-item": {
+        "css": {
+          ".title > a": {
+            "href": "/book/",
+            "text": "样本"
+          }
+        }
+      }
+    }
+  },
+  "search": {
+    "css": {
+      "ul.mh-list > li": {
+        "href": "/book/",
+        "text": "样本"
+      },
+      "ul.mh-list > li, div.banner_detail_form": {
+        "href": "/book/",
+        "text": "样本"
+      }
+    }
+  },
+  "detail": {
+    "css": {
+      "div.banner_detail_form": {
+        "css": {
+          "p.title": "样本"
+        }
+      },
+      "div#chapterlistload > ul": {
+        "css": {
+          "li > a": {
+            "href": "/m2/",
+            "text": "第二话"
+          }
+        }
+      },
+      ".detail-list-title > a.block": "正篇"
+    }
+  },
+  "reader": {
+    "css": {
+      "script": {
+        "text": "DM5_MID=1;DM5_CID=2;DM5_IMAGE_COUNT=20;DM5_VIEWSIGN_DT=\"sample\";DM5_VIEWSIGN=\"fixture\";"
+      }
+    }
+  },
+  "resolve": "function(p,a,c,k,e,d){}('var pix=\"https://img.test\";var pvalue=[\"/1.jpg\"];pix+pvalue[i]+\"\"',62,1,'x'.split('|'))",
+  "count": 20
+}

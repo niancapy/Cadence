@@ -1,0 +1,52 @@
+{
+  "list": {
+    "css": {
+      "ul#contList > li": {
+        "css": {
+          "a.bcover": {
+            "href": "/1",
+            "text": "样本"
+          }
+        }
+      }
+    }
+  },
+  "search": {
+    "css": {
+      "div.book-result > ul > li": {
+        "css": {
+          "div.book-detail dl > dt > a": {
+            "href": "/1",
+            "text": "样本"
+          }
+        }
+      }
+    }
+  },
+  "detail": {
+    "css": {
+      "div.book-title > h1:nth-child(1)": "样本",
+      "[id^=chapter-list-]": {
+        "css": {
+          "ul": {
+            "css": {
+              "li > a.status0": {
+                "href": "/2",
+                "text": "样本",
+                "title": "第二话"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "reader": {
+    "css": {
+      "script": {
+        "text": "function(p,a,c,k,e,d){}('SMH.imgData({\"path\":\"/\",\"files\":[\"1.jpg\"]});',62,1,'B5A='['decode']('|'))"
+      }
+    }
+  },
+  "image": "https://i.hamreus.com/1.jpg"
+}

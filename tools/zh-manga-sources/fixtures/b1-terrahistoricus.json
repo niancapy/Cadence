@@ -1,0 +1,39 @@
+{
+  "list": {
+    "data": [
+      {
+        "id": 1,
+        "title": "样本",
+        "cid": "1"
+      }
+    ]
+  },
+  "search": "list",
+  "detail": {
+    "data": {
+      "title": "样本",
+      "authors": [],
+      "episodes": [
+        {
+          "cid": "2",
+          "title": "第二话",
+          "type": 1
+        }
+      ]
+    }
+  },
+  "reader": {
+    "data": {
+      "pageInfos": [
+        {},
+        {}
+      ]
+    }
+  },
+  "resolve": {
+    "data": {
+      "url": "https://img.test/1.jpg"
+    }
+  },
+  "count": 2
+}

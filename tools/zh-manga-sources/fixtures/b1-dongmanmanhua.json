@@ -1,0 +1,55 @@
+{
+  "list": {
+    "css": {
+      "div#dailyList .daily_section li a[href], div.daily_lst.comp li a[href]": [
+        {
+          "href": "https://invalid.example/bad",
+          "text": "样本"
+        },
+        {
+          "href": "/1",
+          "css": {
+            "p.subj": "样本"
+          }
+        }
+      ]
+    }
+  },
+  "search": {
+    "css": {
+      "#content > div.card_wrap.search ul:not(#filterLayer) li a[href]": [
+        {
+          "href": "https://invalid.example/bad",
+          "text": "样本"
+        },
+        {
+          "href": "/1",
+          "css": {
+            "p.subj": "样本"
+          }
+        }
+      ]
+    }
+  },
+  "detail": {
+    "css": {
+      "h1.subj, h3.subj": "样本",
+      "ul#_listUl li": {
+        "css": {
+          "a": {
+            "href": "/2",
+            "text": "样本"
+          },
+          "span.subj span": "第二话"
+        }
+      }
+    }
+  },
+  "reader": {
+    "css": {
+      "div#_imageList > img": {
+        "data-url": "https://img.test/1.jpg"
+      }
+    }
+  }
+}

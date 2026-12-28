@@ -1,0 +1,49 @@
+{
+  "list": {
+    "data": {
+      "popularityList": [
+        {
+          "id": 1,
+          "title": "样本"
+        }
+      ]
+    }
+  },
+  "search": {
+    "data": {
+      "docinfos": [
+        {
+          "albumDocInfo": {
+            "comics": {
+              "id": 1,
+              "title": "样本"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "detail": {
+    "data": {
+      "title": "样本",
+      "episodes": [
+        {
+          "comicId": 1,
+          "episodeId": 2,
+          "episodeOrder": 2,
+          "episodeTitle": "第二话"
+        }
+      ]
+    }
+  },
+  "reader": {
+    "data": {
+      "authPass": 1,
+      "content": [
+        {
+          "imageUrl": "https://img.test/1.jpg"
+        }
+      ]
+    }
+  }
+}

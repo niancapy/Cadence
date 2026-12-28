@@ -1,0 +1,42 @@
+{
+  "list": [
+    {
+      "Title": "样本",
+      "Url": "/1"
+    }
+  ],
+  "search": "list",
+  "desktop": {
+    "css": {
+      "div.detailTop, div.comicInfo": "样本",
+      "div.comicInfo .info > p.title": "样本",
+      "#chapterlistload .list > a[href^=\"/m\"]": { "text": "第二话", "href": "/m2/" }
+    }
+  },
+  "desktopReader": {
+    "css": { "img.indexImg[id^=\"mangaImg_\"]": [{}, {}, {}] }
+  },
+  "spread": "var chapterimage={\"ImagePix\":\"https://img.test/\",\"Images\":[\"1.jpg\",\"2.jpg\"]};",
+  "last": "var chapterimage={\"ImagePix\":\"https://img.test/\",\"Images\":[\"3.jpg\"]};",
+  "detail": {
+    "css": {
+      "div.detailTop": "样本",
+      "div.detailTop p.title, h1, meta[property=\"og:title\"]": "样本",
+      "div.chapter.swiper-slide": {
+        "css": {
+          "ul.chapterList > li > a": {
+            "href": "/2",
+            "text": "样本"
+          }
+        }
+      }
+    }
+  },
+  "reader": {
+    "css": {
+      "script": {
+        "text": "function(p,a,c,k,e,d){}('newImgs=[\"https://img.test/1.jpg\"];',62,1,'x'.split('|'))"
+      }
+    }
+  }
+}

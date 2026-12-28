@@ -1,0 +1,44 @@
+{
+  "list": {
+    "data": {
+      "data": [
+        {
+          "comic_id": 1,
+          "comic_name": "样本"
+        }
+      ]
+    }
+  },
+  "search": "list",
+  "detail": {
+    "css": {
+      "div.description h1.title": "样本",
+      "#j_chapter_list > li.item:not(.lock)": {
+        "css": {
+          "a": {
+            "href": "/1/2.html",
+            "text": "样本"
+          },
+          "p.name": "第二话"
+        }
+      }
+    }
+  },
+  "reader": {
+    "data": {
+      "current_chapter": {
+        "chapter_img_list": [
+          "https://img.test/1.jpg"
+        ]
+      }
+    }
+  },
+  "empty": {
+    "data": {
+      "data": []
+    }
+  },
+  "sort": {
+    "css": {}
+  }
+}

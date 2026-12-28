@@ -1,0 +1,49 @@
+{
+  "list": {
+    "data": [
+      {
+        "id": 1,
+        "title": "样本"
+      }
+    ]
+  },
+  "search": {
+    "data": {
+      "list": [
+        {
+          "id": 1,
+          "title": "样本"
+        }
+      ],
+      "total": 1
+    }
+  },
+  "detail": {
+    "data": {
+      "data": {
+        "id": 1,
+        "title": "样本",
+        "chapterList": [
+          {
+            "data": [
+              {
+                "chapter_id": 2,
+                "chapter_title": "2"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "reader": {
+    "data": {
+      "data": {
+        "canRead": true,
+        "page_url_hd": [
+          "https://img.test/1.jpg"
+        ]
+      }
+    }
+  }
+}

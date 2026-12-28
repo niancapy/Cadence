@@ -1,0 +1,37 @@
+{
+  "list": {
+    "css": {
+      "div.comics-card": {
+        "css": {
+          ".comics-card__title": "样本",
+          ".comics-card__poster": {
+            "href": "/comic/book",
+            "text": "样本"
+          }
+        }
+      }
+    }
+  },
+  "search": "list",
+  "detail": {
+    "css": {
+      "h1.comics-detail__title": "样本",
+      ".comics-chapters": {
+        "text": "第二话",
+        "css": {
+          "a[href]": {
+            "href": "/comic/chapter/book/0_2.html",
+            "text": "样本"
+          }
+        }
+      }
+    }
+  },
+  "reader": {
+    "css": {
+      ".comic-contain img[data-src]": {
+        "data-src": "https://img.test/1.jpg"
+      }
+    }
+  }
+}

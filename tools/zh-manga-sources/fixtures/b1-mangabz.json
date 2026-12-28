@@ -1,0 +1,28 @@
+{
+  "list": {
+    "css": {
+      ".mh-list > *": {
+        "css": {
+          "a": {
+            "href": "/1bz/",
+            "text": "样本"
+          },
+          "h2": "样本"
+        }
+      }
+    }
+  },
+  "search": "list",
+  "detail": {
+    "css": {
+      ".detail-info-title": "样本",
+      "#chapterlistload > a": {
+        "href": "/m2/",
+        "text": "第二话（30P）"
+      }
+    }
+  },
+  "reader": "detail",
+  "resolve": "function(p,a,c,k,e,d){}('var pix=\"https://img.test\";var data=[\"/1.jpg\",\"/2.jpg\"];',62,1,'x'.split('|'))",
+  "count": 30
+}

@@ -1,0 +1,32 @@
+{
+  "list": {
+    "css": {
+      "article.card": {
+        "css": {
+          "a.cover-wrap": {
+            "href": "/1",
+            "text": "样本"
+          },
+          "h3 a": "样本"
+        }
+      }
+    }
+  },
+  "search": "list",
+  "detail": {
+    "css": {
+      ".mobile-comic-title, h1, meta[property=\"og:title\"]": "样本",
+      "section.mobile-comic-all-chapters div.mobile-chapter-grid a": {
+        "href": "/2",
+        "text": "样本"
+      }
+    }
+  },
+  "reader": {
+    "css": {
+      "section[data-reader-images] img": {
+        "src": "https://img.test/1.jpg"
+      }
+    }
+  }
+}

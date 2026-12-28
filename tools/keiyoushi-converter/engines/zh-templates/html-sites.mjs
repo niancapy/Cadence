@@ -1,6 +1,29 @@
+import { render } from '../runtime.mjs';
+
+// Serialize the same host and codecs as the converter into standalone handwritten modules.
+export function htmlSource(metadata, template, config, customize) {
+  const slug = metadata.id.split('.').at(-1);
+  const manifest = { schemaVersion: 2, mediaType: 'comic', lang: 'zh', nsfw: false,
+    contentWarning: 'safe', version: '1.7.0',
+    iconUrl: 'https://cdn.jsdelivr.net/gh/keiyoushi/extensions-source@main/src/zh/' + slug + '/res/mipmap-xxxhdpi/ic_launcher.png',
+    ...metadata };
+  const adapter = {
+    toString: () => `host => {
+      const readerPages = (urls, headers) => urls.map((url, i) => ({ url, httpHeaders: headers(i) }));
+      const create = ${template.create ?? '() => ({})'};
+      const options = { ...host, readerPages };
+      return ${customize ? '(' + customize + ')(options, create)' : 'create(options)'};
+    }`,
+  };
+  const script = render(manifest, {
+    ...template, adapter, config: { popular: true, latest: true, ...template.config, ...config },
+  });
+  return { manifest, install: { toString: () => 'function install() {\n' + script + '\n}' } };
+}
+
 export function manhuagui({ base, html, cards, text, image }) {
   async function options() {
-    return await cadence.storage.get('showR18Default') === true ? { Cookie: 'isAdult=1' } : {};
+    return await (cadence.prefs ?? cadence.storage).get('showR18Default') === true ? { Cookie: 'isAdult=1' } : {};
   }
   return {
     async list(mode, page, keyword) {

@@ -1,0 +1,27 @@
+{
+  "list": {
+    "css": {
+      "a[href*=\"/details/?kuid=\"]": {
+        "href": "/details/?kuid=1",
+        "text": "样本"
+      }
+    }
+  },
+  "search": "list",
+  "detail": {
+    "css": {
+      "main h1": "样本",
+      "div.grid a[href*=\"/view/index.php\"]": {
+        "href": "/view/index.php?id=2",
+        "text": "样本"
+      }
+    }
+  },
+  "reader": {
+    "css": {
+      "#image-container img.manga-image": {
+        "src": "https://img.test/1.jpg"
+      }
+    }
+  }
+}

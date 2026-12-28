@@ -1,0 +1,34 @@
+{
+  "list": {
+    "css": {
+      "a[href*=book]": {
+        "css": {
+          "div.container-title": "样本",
+          "div.container": {
+            "id": "1"
+          }
+        }
+      }
+    }
+  },
+  "search": "list",
+  "detail": {
+    "css": {
+      "div.title": "样本"
+    }
+  },
+  "reader": {
+    "css": {
+      "img.lazy.comic_img": {
+        "data-original": "https://img.test/1.jpg"
+      }
+    }
+  },
+  "chapters": [
+    {
+      "bookid": 1,
+      "chapterid": 2,
+      "title": "第二话"
+    }
+  ]
+}

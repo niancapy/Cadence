@@ -1,0 +1,55 @@
+{
+  "list": {
+    "data": {
+      "comics": [
+        {
+          "id": 1,
+          "title": "样本"
+        }
+      ]
+    }
+  },
+  "search": {
+    "data": {
+      "searchComicsAndAuthors": {
+        "comics": [
+          {
+            "id": 1,
+            "title": "样本"
+          }
+        ]
+      }
+    }
+  },
+  "detail": {
+    "data": {
+      "comicById": {
+        "id": 1,
+        "title": "样本",
+        "authors": []
+      },
+      "chaptersByComicId": [
+        {
+          "id": 1,
+          "serial": "1",
+          "type": "book"
+        },
+        {
+          "id": 2,
+          "serial": "2",
+          "type": "chapter"
+        }
+      ]
+    }
+  },
+  "reader": {
+    "data": {
+      "imagesByChapterId": [
+        {
+          "kid": "1"
+        }
+      ]
+    }
+  },
+  "image": "https://komiic.cc/api/image/1"
+}

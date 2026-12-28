@@ -1,0 +1,47 @@
+{
+  "list": {
+    "css": {
+      ".container > .cardlist .pb-2 a": {
+        "href": "/manga/story",
+        "css": {
+          "img": {
+            "src": "/cover.jpg"
+          },
+          "h3": "样本"
+        }
+      }
+    }
+  },
+  "search": "list",
+  "detail": {
+    "css": {
+      "main h1": "样本",
+      "#mangachapters": {
+        "data-mid": "1"
+      }
+    }
+  },
+  "reader": {
+    "data": {
+      "info": {
+        "images": {
+          "images": "J7r3U390ADKnM2RpwG40X2ynl3wckDMjB3G3xp93U3wWMnKDA0M2XleW4skRGwpR2xcw3lny7G3BjMpLWwnQ"
+        }
+      }
+    }
+  },
+  "chapters": {
+    "data": {
+      "id": 1,
+      "chapters": [
+        {
+          "id": 2,
+          "attributes": {
+            "title": "第二话"
+          }
+        }
+      ]
+    }
+  },
+  "image": "https://c-nd2-1.6wm.top/1.jpg"
+}

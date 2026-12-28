@@ -1,0 +1,44 @@
+{
+  "list": {
+    "RankingSet": [
+      {
+        "Week": [
+          {
+            "BookGroupID": "1",
+            "IsSerial": true,
+            "BookTitle": "样本",
+            "Authors": []
+          }
+        ]
+      }
+    ]
+  },
+  "search": [
+    {
+      "BookGroupID": "1",
+      "IsSerial": true,
+      "BookTitle": "样本",
+      "Authors": []
+    }
+  ],
+  "detail": {
+    "BookGroupID": "1",
+    "IsSerial": true,
+    "BookTitle": "样本",
+    "Authors": []
+  },
+  "reader": {
+    "Pages": [
+      {
+        "ImageURL": "https://img.test/1.jpg"
+      }
+    ]
+  },
+  "chapters": [
+    {
+      "BookID": "2",
+      "Vol": "第二话",
+      "IsFree": true
+    }
+  ]
+}
