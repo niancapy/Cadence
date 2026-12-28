@@ -67,6 +67,44 @@ test('override, add, inherit 33 videos, clean stale files and reject duplicates 
   assert.equal(verifyRepo(out, true).verified, 35);
 });
 
+test('recordResults renders catalog failure summaries and offline rows distinctly in Markdown', t => {
+  const root = mkdtempSync(join(tmpdir(), 'zh-report-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'plugins'));
+  const common = {
+    schemaVersion: 2, name: 'Sample', version: '1', lang: 'zh', mediaType: 'comic',
+    nsfw: false, contentWarning: 'safe', baseUrl: 'https://example.org',
+    capabilities: ['popular', 'latest', 'search', 'detail', 'pages'],
+  };
+  const makeComic = id => {
+    const code = 'globalThis.manifest=' + JSON.stringify({ ...common, id }) + ';\n' +
+      ['getPopular', 'getLatest', 'search', 'getDetail', 'getChapterPages']
+        .map(m => 'globalThis.' + m + '=async()=>{};').join('\n');
+    const scriptUrl = './plugins/' + id + '.js';
+    writeFileSync(join(root, scriptUrl), code);
+    return { ...verifyPlugin(code), scriptUrl };
+  };
+  const entries = [
+    makeComic('kei.zh.allfail'),
+    makeComic('kei.zh.mixedfail'),
+    makeComic('kei.zh.offlineonly'),
+  ];
+  writeFileSync(join(root, 'index.v2.json'), JSON.stringify({
+    schemaVersion: 2, repo: { id: 'test', name: 'test' }, plugins: entries,
+  }));
+  recordResults(root, [
+    { id: 'kei.zh.allfail', popular: 'loginRequired', search: 'loginRequired' },
+    { id: 'kei.zh.mixedfail', popular: 0, latest: 'script', search: 0 },
+    { id: 'kei.zh.offlineonly', offline: 'ok' },
+  ], 'CN');
+  const md = readFileSync(join(root, 'verification-report.md'), 'utf8');
+  assert.match(md, /\| kei\.zh\.allfail \|  \| catalog \| popular:loginRequired, search:loginRequired \|/);
+  assert.match(md, /\| kei\.zh\.mixedfail \|  \| catalog \| popular:0, latest:script, search:0 \|/);
+  assert.match(md, /\| kei\.zh\.offlineonly \| offline \|  \|  \|/);
+  const audited = JSON.parse(readFileSync(join(root, 'index.v2.json'), 'utf8')).plugins;
+  for (const entry of audited) assert.equal(entry.verified, undefined);
+});
+
 const { CADENCE_ZH_UPSTREAM: upstream, CADENCE_ZH_INDEX_PB: indexPb } = process.env;
 if (upstream || indexPb) {
   test('b7e8d357b1ed Gradle inventory matches every Chinese index language and package', () => {

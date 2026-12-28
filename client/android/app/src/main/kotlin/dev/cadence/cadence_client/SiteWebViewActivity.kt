@@ -55,9 +55,9 @@ class SiteWebViewActivity : Activity() {
                 setOnClickListener { action() }
             }, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        button("??") { web.reload() }
-        button("??????") { clearSite(web) { if (!isFinishing) web.loadUrl(url) } }
-        button("?????") { complete("completed") }
+        button("刷新") { web.reload() }
+        button("清除站点数据") { clearSite(web) { if (!isFinishing) web.loadUrl(url) } }
+        button("完成并返回") { complete("completed") }
         layout.addView(actions)
         layout.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(layout)
@@ -74,7 +74,7 @@ class SiteWebViewActivity : Activity() {
 
             override fun onPageStarted(view: WebView, url: String, icon: android.graphics.Bitmap?) {
                 heading.text = listOf(intent.getStringExtra("title"), Uri.parse(url).host)
-                    .joinToString(" ? ")
+                    .joinToString(" · ")
             }
         }
         web.loadUrl(url)

@@ -5,6 +5,13 @@ import { parseArgs } from 'node:util';
 import { verifyPlugin } from '../keiyoushi-converter/lib/verifier.mjs';
 import { publish, verify } from './build.mjs';
 
+function summarizeCatalog(row) {
+  return ['popular', 'latest', 'search']
+    .filter(mode => Object.prototype.hasOwnProperty.call(row, mode))
+    .map(mode => `${mode}:${row[mode]}`)
+    .join(', ');
+}
+
 export function recordResults(dir, rows, region) {
   const path = join(dir, 'index.v2.json');
   const index = JSON.parse(readFileSync(path));
@@ -15,8 +22,14 @@ export function recordResults(dir, rows, region) {
   const at = new Date().toISOString();
   const lines = ['# 中文漫画源验收', '', at, '', '| ID | 通过阶段 | 失败步骤 | 错误 |', '| --- | --- | --- | --- |'];
   for (const entry of comics) {
-    const { stage, failedAt, error } = results.get(entry.id);
-    lines.push('| ' + [entry.id, stage, failedAt, error].join(' | ') + ' |');
+    const row = results.get(entry.id);
+    const { stage } = row;
+    const catalogSummary = summarizeCatalog(row);
+    const offlineOnly = row.offline === 'ok' && !stage && !row.failedAt && !row.error && !catalogSummary;
+    const displayStage = offlineOnly ? 'offline' : (stage || '');
+    const failedAt = offlineOnly ? '' : (row.failedAt || (!stage ? 'catalog' : ''));
+    const error = offlineOnly ? '' : (row.error || (!stage ? (catalogSummary || 'emptyCatalog') : ''));
+    lines.push('| ' + [entry.id, displayStage, failedAt, error].join(' | ') + ' |');
     const file = join(dir, entry.scriptUrl);
     const code = readFileSync(file, 'utf8').replace(/\n;globalThis\.manifest\.verified = [^\n]+;\n$/, '');
     const value = stage ? JSON.stringify({ at, stage, region }) : 'undefined';
@@ -32,7 +45,13 @@ export function recordResults(dir, rows, region) {
 }
 
 if (import.meta.main) {
-  const { values } = parseArgs({ options: { out: { type: 'string' }, region: { type: 'string' } } });
+  const { values } = parseArgs({
+    options: {
+      out: { type: 'string' },
+      region: { type: 'string' },
+      'record-only': { type: 'boolean', default: false },
+    },
+  });
   const out = resolve(values.out);
   verify(out);
   const stage = mkdtempSync(out + '.audit-');
@@ -40,12 +59,16 @@ if (import.meta.main) {
     for (const file of ['index.v2.json', 'video-index.v2.json', 'manifest-summary.json', 'plugins']) {
       cpSync(join(out, file), join(stage, file), { recursive: true });
     }
-    const windows = process.platform === 'win32';
-    execFileSync(windows ? 'cmd.exe' : 'flutter',
-      [...(windows ? ['/d', '/c', 'flutter.bat'] : []), 'test', '--no-pub', 'test/tools/live_zh_manga_audit_test.dart'], {
-        cwd: join(import.meta.dirname, '../../client'), stdio: 'inherit',
-        env: { ...process.env, CADENCE_LIVE_ZH_AUDIT: '1', CADENCE_ZH_BUNDLE: stage },
-      });
+    if (values['record-only']) {
+      cpSync(join(out, 'verification-report.json'), join(stage, 'verification-report.json'));
+    } else {
+      const windows = process.platform === 'win32';
+      execFileSync(windows ? 'cmd.exe' : 'flutter',
+        [...(windows ? ['/d', '/c', 'flutter.bat'] : []), 'test', '--no-pub', 'test/tools/live_zh_manga_audit_test.dart'], {
+          cwd: join(import.meta.dirname, '../../client'), stdio: 'inherit',
+          env: { ...process.env, CADENCE_LIVE_ZH_AUDIT: '1', CADENCE_ZH_BUNDLE: stage },
+        });
+    }
     recordResults(stage, JSON.parse(readFileSync(join(stage, 'verification-report.json'))), values.region);
     verify(stage);
     publish(stage, out);

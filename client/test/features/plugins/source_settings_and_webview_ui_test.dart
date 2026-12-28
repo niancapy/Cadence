@@ -5,9 +5,12 @@ import 'package:cadence_client/core/plugin/js_plugin_runtime.dart';
 import 'package:cadence_client/core/plugin/plugin_cookie_jar.dart';
 import 'package:cadence_client/core/plugin/plugin_http.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
+import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
 import 'package:cadence_client/core/plugin/plugin_source_settings_store.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/features/plugins/plugin_hub_controller.dart';
+import 'package:cadence_client/main.dart' show createPluginHub;
+import 'package:dio/dio.dart';
 import 'package:cadence_client/features/plugins/widgets/extension_browse_page.dart';
 import 'package:cadence_client/features/plugins/widgets/extension_details_panel.dart';
 import 'package:cadence_client/features/plugins/widgets/extension_meta_badges.dart';
@@ -25,6 +28,24 @@ import '../../core/plugin/test_runtime.dart';
 
 const _repoUrl = 'https://repo.cadence.test/index.v2.json';
 const _sha = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+class _CountingStorage extends MemoryStorage {
+  final removeCounts = <String, int>{};
+  final _removeErrorSlot = <Object?>[null];
+
+  Object? get removeError => _removeErrorSlot[0];
+  set removeError(Object? error) => _removeErrorSlot[0] = error;
+
+  @override
+  Future<void> remove(String key) async {
+    removeCounts[key] = (removeCounts[key] ?? 0) + 1;
+    final error = removeError;
+    if (error != null) {
+      throw error;
+    }
+    await super.remove(key);
+  }
+}
 
 PluginManifest _makeSource({
   required String id,
@@ -1065,6 +1086,205 @@ void main() {
           await tester.pump();
           expect(tester.takeException(), isNull, reason: 'tiny viewport $tiny');
         }
+      },
+    );
+  });
+
+  group('P1-1 review regression: single-owner adult revocation & error delivery', () {
+    test(
+      'disabling showNsfw with shared repositoryService triggers strictly one settings and cookie deletion per adult source',
+      () async {
+        final prefs = await SharedPreferences.getInstance();
+        final repoStorage = MemoryStorage();
+        final settingsStorage = _CountingStorage();
+        final cookieStorage = _CountingStorage();
+        final settingsStore = PluginSourceSettingsStore(
+          prefs,
+          storage: settingsStorage,
+        );
+        final cookieJar = PluginCookieJar(cookieStorage);
+
+        final adultJson = {
+          'schemaVersion': 2,
+          'id': 'kei.zh.adult_once',
+          'name': '单次清理成人源',
+          'mediaType': 'comic',
+          'version': '1.0.0',
+          'lang': 'zh',
+          'nsfw': true,
+          'contentWarning': 'nsfw',
+          'baseUrl': 'https://adult.once.test',
+          'capabilities': ['popular', 'search', 'detail', 'pages'],
+          'sha256': _sha,
+          'scriptUrl': './plugins/kei.zh.adult_once.js',
+          'preferences': [
+            {
+              'key': 'line',
+              'type': 'text',
+              'label': '线路',
+              'defaultValue': 'default',
+            },
+          ],
+        };
+        final dio = Dio()
+          ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+            handler.resolve(Response<dynamic>(
+              requestOptions: options,
+              statusCode: 200,
+              data: jsonEncode({
+                'schemaVersion': 2,
+                'repo': {'id': 'test', 'name': 'Test Repo'},
+                'plugins': [adultJson],
+              }),
+            ));
+          }));
+        addTearDown(() => dio.close(force: true));
+
+        final service = PluginRepositoryService(
+          dio: dio,
+          storage: repoStorage,
+          settingsStore: settingsStore,
+          cookieJar: cookieJar,
+        );
+        addTearDown(service.dispose);
+        final hub = createPluginHub(
+          service,
+          sourceSettingsStore: service.settingsStore,
+          cookieJar: service.cookieJar,
+        );
+        addTearDown(hub.dispose);
+
+        await hub.loadSavedRepositories();
+        await hub.subscribeRepository(_repoUrl);
+        hub.showNsfw = true;
+        final adult = hub.catalogPlugins.single;
+        await settingsStore.write(adult, 'line', 'mirror1');
+        await cookieJar.saveFromResponseHeaders(
+          adult.repoUrl,
+          adult.id,
+          Uri.parse('https://adult.once.test/'),
+          const ['sid=18plus; Path=/; Secure'],
+        );
+
+        settingsStorage.removeCounts.clear();
+        cookieStorage.removeCounts.clear();
+
+        await hub.setShowNsfw(false);
+
+        expect(hub.showNsfw, isFalse);
+        expect(hub.lastAdultRevocationError, isNull);
+        expect(
+          settingsStorage.removeCounts.values.fold<int>(0, (a, b) => a + b),
+          1,
+          reason: 'settingsStore.remove must be called strictly once per adult source',
+        );
+        expect(
+          cookieStorage.removeCounts.values
+              .where((count) => count > 0)
+              .every((count) => count == 1),
+          isTrue,
+          reason: 'cookieJar keys must each be removed strictly once per adult source',
+        );
+
+        // Re-enable, inject remove failure, and verify immediate UI hide + error delivery + 1x attempt
+        await hub.setShowNsfw(true);
+        await settingsStore.write(adult, 'line', 'mirror2');
+        await cookieJar.saveFromResponseHeaders(
+          adult.repoUrl,
+          adult.id,
+          Uri.parse('https://adult.once.test/'),
+          const ['sid=18plus2; Path=/; Secure'],
+        );
+        settingsStorage.removeCounts.clear();
+        cookieStorage.removeCounts.clear();
+        settingsStorage.removeError = StateError('settings_disk_fail');
+
+        await expectLater(
+          hub.setShowNsfw(false),
+          throwsA(isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            'settings_disk_fail',
+          )),
+        );
+        expect(hub.showNsfw, isFalse);
+        expect(hub.lastAdultRevocationError, isA<StateError>());
+        expect(
+          settingsStorage.removeCounts.values.fold<int>(0, (a, b) => a + b),
+          1,
+        );
+        // Cookie cleanup still ran once despite settings remove failure
+        expect(
+          cookieStorage.removeCounts.values
+              .where((count) => count > 0)
+              .every((count) => count == 1),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'standalone PluginHubController without repositoryService revokes once and surfaces storage errors',
+      () async {
+        final prefs = await SharedPreferences.getInstance();
+        final settingsStorage = _CountingStorage();
+        final cookieStorage = _CountingStorage();
+        final settingsStore = PluginSourceSettingsStore(
+          prefs,
+          storage: settingsStorage,
+        );
+        final cookieJar = PluginCookieJar(cookieStorage);
+        final adult = _makeSource(
+          id: 'kei.zh.standalone_adult',
+          name: '独立成人源',
+          nsfw: true,
+          preferences: [
+            PluginPreferenceSpec.fromJson({
+              'key': 'line',
+              'type': 'text',
+              'label': '线路',
+              'defaultValue': 'default',
+            }),
+          ],
+        );
+        final hub = PluginHubController(
+          sourceSettingsStore: settingsStore,
+          cookieJar: cookieJar,
+          onListCatalogPlugins: () async => [adult],
+          onListInstalledPlugins: () async => [adult],
+        );
+        addTearDown(hub.dispose);
+        await hub.loadSavedRepositories();
+        await hub.setShowNsfw(true);
+        await settingsStore.write(adult, 'line', 'v1');
+        await cookieJar.saveFromResponseHeaders(
+          adult.repoUrl,
+          adult.id,
+          Uri.parse('https://manga.example.com/'),
+          const ['sid=solo18; Path=/; Secure'],
+        );
+        settingsStorage.removeCounts.clear();
+        cookieStorage.removeCounts.clear();
+        cookieStorage.removeError = StateError('cookie_disk_fail');
+
+        await expectLater(
+          hub.setShowNsfw(false),
+          throwsA(isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            'cookie_disk_fail',
+          )),
+        );
+        expect(hub.showNsfw, isFalse);
+        expect(hub.lastAdultRevocationError, isA<StateError>());
+        expect(
+          settingsStorage.removeCounts.values.fold<int>(0, (a, b) => a + b),
+          1,
+        );
+        expect(
+          cookieStorage.removeCounts.values.fold<int>(0, (a, b) => a + b),
+          greaterThanOrEqualTo(1),
+        );
       },
     );
   });

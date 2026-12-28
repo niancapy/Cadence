@@ -528,9 +528,11 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       _showNsfw = service.showNsfw;
       if (!service.showNsfw) {
         unawaited(_clearAdultLastUsed());
-        unawaited(_revokeAdultSiteData());
       }
       _bumpCatalogRevision();
+      _safeNotifyListeners();
+    } else if (service.lastAdultRevocationError != _lastObservedServiceRevocationError) {
+      _lastObservedServiceRevocationError = service.lastAdultRevocationError;
       _safeNotifyListeners();
     }
   }
@@ -587,6 +589,17 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     return _sourceSettingsStore!;
   }
 
+  Object? _lastAdultRevocationError;
+  Object? _lastObservedServiceRevocationError;
+  Future<void> _lastAdultRevocationFuture = Future<void>.value();
+
+  Object? get lastAdultRevocationError =>
+      _repositoryService?.lastAdultRevocationError ?? _lastAdultRevocationError;
+
+  Future<void> get lastAdultRevocationFuture =>
+      _repositoryService?.lastAdultRevocationFuture ??
+      _lastAdultRevocationFuture;
+
   Future<void> _revokeAdultSiteData() async {
     final seen = <String>{};
     final adults = <PluginManifest>[];
@@ -597,19 +610,32 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       }
     }
     if (adults.isEmpty) return;
-    try {
-      final store = _sourceSettingsStore;
-      if (store != null) {
+    Object? firstError;
+    StackTrace? firstStack;
+    final store = _sourceSettingsStore;
+    if (store != null) {
+      try {
         await store.revokeNsfw(adults);
+      } catch (error, stack) {
+        firstError ??= error;
+        firstStack ??= stack;
       }
-    } catch (_) {}
+    }
     final jar = _cookieJar;
     if (jar != null) {
       for (final adult in adults) {
         try {
           await jar.clearAllForSource(adult.repoUrl, adult.id);
-        } catch (_) {}
+        } catch (error, stack) {
+          firstError ??= error;
+          firstStack ??= stack;
+        }
       }
+    }
+    if (firstError != null) {
+      _lastAdultRevocationError = firstError;
+      _safeNotifyListeners();
+      Error.throwWithStackTrace(firstError, firstStack!);
     }
   }
 
@@ -790,19 +816,57 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
 
   set showNsfw(bool value) {
     if (showNsfw == value) return;
+    unawaited(setShowNsfw(value).catchError((Object _, StackTrace __) {}));
+  }
+
+  /// Updates the session-only NSFW visibility flag immediately for UI, then
+  /// awaits adult site-data revocation when turning off (`false`).
+  ///
+  /// When bound to a [PluginRepositoryService], persistence cleanup is owned
+  /// exclusively by the service's serialized queue so each adult source is
+  /// cleared strictly once. Standalone hubs (without a service) run cleanup
+  /// directly. Any storage cleanup failure is recorded in
+  /// [lastAdultRevocationError] and propagated to callers awaiting this Future.
+  Future<void> setShowNsfw(bool value) async {
+    if (showNsfw == value) {
+      if (!value) await lastAdultRevocationFuture;
+      return;
+    }
     _showNsfw = value;
     _visibilityRevision++;
+    _lastAdultRevocationError = null;
     final service = _repositoryService;
     if (service != null) {
-      service.showNsfw = value;
+      final serviceFuture = service.setShowNsfw(value);
       _lastServiceVisibilityRevision = service.visibilityRevision;
+      _lastObservedServiceRevocationError = service.lastAdultRevocationError;
+      if (!value) {
+        unawaited(_clearAdultLastUsed());
+      }
+      _bumpCatalogRevision();
+      _safeNotifyListeners();
+      try {
+        await serviceFuture;
+      } finally {
+        _lastObservedServiceRevocationError = service.lastAdultRevocationError;
+      }
+      return;
     }
     if (!value) {
       unawaited(_clearAdultLastUsed());
-      unawaited(_revokeAdultSiteData());
+      final done = Completer<void>();
+      _lastAdultRevocationFuture = done.future;
+      _bumpCatalogRevision();
+      _safeNotifyListeners();
+      try {
+        await _revokeAdultSiteData();
+      } finally {
+        if (!done.isCompleted) done.complete();
+      }
+      return;
     }
     _bumpCatalogRevision();
-    notifyListeners();
+    _safeNotifyListeners();
   }
 
   static bool _isAdultManifest(PluginManifest plugin) =>

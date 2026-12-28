@@ -179,9 +179,9 @@ private final class SiteWebViewPanel: NSObject, NSWindowDelegate, WKNavigationDe
     web.autoresizingMask = [.width, .height]
     window.contentView?.addSubview(web)
     let actions = NSStackView(views: [
-      NSButton(title: "??", target: self, action: #selector(refresh)),
-      NSButton(title: "??????", target: self, action: #selector(clearSite)),
-      NSButton(title: "?????", target: self, action: #selector(done)),
+      NSButton(title: "刷新", target: self, action: #selector(refresh)),
+      NSButton(title: "清除站点数据", target: self, action: #selector(clearSite)),
+      NSButton(title: "完成并返回", target: self, action: #selector(done)),
     ])
     actions.frame = NSMakeRect(8, 724, 360, 32)
     actions.autoresizingMask = [.minYMargin]

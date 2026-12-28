@@ -2768,7 +2768,19 @@ class _HomeHubPageState extends State<HomeHubPage> {
           onClearSavedRooms: _clearAllSavedRooms,
           showNsfw: _pluginHub.showNsfw,
           showNsfwGetter: () => _pluginHub.showNsfw,
-          onShowNsfwChanged: (value) => _pluginHub.showNsfw = value,
+          onShowNsfwChanged: (value) {
+            final messenger = ScaffoldMessenger.maybeOf(context);
+            unawaited(
+              _pluginHub.setShowNsfw(value).catchError((Object _, StackTrace __) {
+                if (!mounted) return;
+                messenger?.showSnackBar(
+                  const SnackBar(
+                    content: Text('已隐藏成人内容，但部分站点数据清理失败，请重试'),
+                  ),
+                );
+              }),
+            );
+          },
           mobileThemeToggle:
               isDesktop ? null : _buildThemeToggleButton(context),
           externalRefreshListenable: Listenable.merge([

@@ -157,6 +157,12 @@ Future<Map<String, dynamic>> audit(
         }
       }
       if (book == null) {
+        final summary = [
+          for (final mode in ['popular', 'latest', 'search'])
+            if (result.containsKey(mode)) '$mode:${result[mode]}',
+        ].join(', ');
+        result['failedAt'] = 'catalog';
+        result['error'] = summary.isEmpty ? 'emptyCatalog' : summary;
         result['elapsedMs'] = watch.elapsedMilliseconds;
         return result;
       }

@@ -141,4 +141,36 @@ void main() {
       }
     }
   });
+
+  test('Android, macOS, and Windows site webview windows share valid Chinese button labels without mojibake', () {
+    final android = File(
+            'android/app/src/main/kotlin/dev/cadence/cadence_client/SiteWebViewActivity.kt')
+        .readAsStringSync();
+    final macos =
+        File('macos/Runner/MainFlutterWindow.swift').readAsStringSync();
+    final windowsRaw =
+        File('windows/runner/site_webview_window.cpp').readAsStringSync();
+    final windowsDecoded = windowsRaw.replaceAllMapped(
+      RegExp(r'\\u([0-9a-fA-F]{4})'),
+      (m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)),
+    );
+
+    const expectedLabels = ['刷新', '清除站点数据', '完成并返回'];
+    for (final entry in {
+      'SiteWebViewActivity.kt': android,
+      'MainFlutterWindow.swift': macos,
+      'site_webview_window.cpp': windowsDecoded,
+    }.entries) {
+      for (final label in expectedLabels) {
+        expect(entry.value, contains('"$label"'),
+            reason: '${entry.key} missing label "$label"');
+      }
+      expect(entry.value, isNot(contains('"??"')),
+          reason: '${entry.key} contains mojibake "??"');
+      expect(entry.value, isNot(contains('"?????"')),
+          reason: '${entry.key} contains mojibake "?????"');
+      expect(entry.value, isNot(contains('"??????"')),
+          reason: '${entry.key} contains mojibake "??????"');
+    }
+  });
 }

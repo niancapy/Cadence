@@ -147,14 +147,23 @@ class PluginRepositoryService extends ChangeNotifier {
   static bool _isAdultPlugin(PluginManifest plugin) =>
       plugin.nsfw || plugin.contentWarning == 'nsfw';
 
+  Object? _lastAdultRevocationError;
+  Future<void> _lastAdultRevocationFuture = Future<void>.value();
+
+  Object? get lastAdultRevocationError => _lastAdultRevocationError;
+  Future<void> get lastAdultRevocationFuture => _lastAdultRevocationFuture;
+
   set showNsfw(bool value) {
-    if (_showNsfw != value) unawaited(setShowNsfw(value));
+    if (_showNsfw != value) {
+      unawaited(setShowNsfw(value).catchError((Object _, StackTrace __) {}));
+    }
   }
 
   Future<void> setShowNsfw(bool value) async {
     if (_showNsfw && value) return;
     _showNsfw = value;
     _visibilityRevision++;
+    _lastAdultRevocationError = null;
     if (!value) {
       for (final source in _adultSources) {
         _revisions[source] = ++_nextGeneration;
@@ -170,14 +179,48 @@ class PluginRepositoryService extends ChangeNotifier {
     }
     if (!_disposed) notifyListeners();
     if (!value) {
-      await _serialized(() async {
-        final sources =
-            (await listCatalogPlugins()).where((p) => p.nsfw).toList();
-        await Future.wait([
-          settingsStore.revokeNsfw(sources),
-          ...sources.map(_clearNetwork),
-        ]);
-      });
+      final done = Completer<void>();
+      _lastAdultRevocationFuture = done.future;
+      try {
+        await _serialized(() async {
+          final seen = <String>{};
+          final sources = <PluginManifest>[];
+          for (final plugin in [
+            ...await listCatalogPlugins(),
+            ...await listInstalledPlugins(),
+          ]) {
+            if (_isAdultPlugin(plugin) && seen.add(_scope(plugin))) {
+              sources.add(plugin);
+            }
+          }
+          if (sources.isEmpty) return;
+          Object? firstError;
+          StackTrace? firstStack;
+          try {
+            await settingsStore.revokeNsfw(sources);
+          } catch (error, stack) {
+            firstError ??= error;
+            firstStack ??= stack;
+          }
+          for (final source in sources) {
+            try {
+              await _clearNetwork(source);
+            } catch (error, stack) {
+              firstError ??= error;
+              firstStack ??= stack;
+            }
+          }
+          if (firstError != null) {
+            Error.throwWithStackTrace(firstError, firstStack!);
+          }
+        });
+      } catch (error) {
+        _lastAdultRevocationError = error;
+        if (!_disposed) notifyListeners();
+        rethrow;
+      } finally {
+        if (!done.isCompleted) done.complete();
+      }
     }
   }
 
