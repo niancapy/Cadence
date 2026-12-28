@@ -12,6 +12,13 @@
 
 ## 活跃条目
 
+### 中文漫画源要把撤权、验收记录、原生文案和长章节放到真实宿主中验证
+- **成人源撤权**：Item 80 R1–R4（`a6d9c7b`、`5e25bfc`、`9142ac6`）中，重复清理和同步监听重入会让等待者漏掉删除错误。由 Service 独占清理，只有无 Service 的 Hub 才兜底。在清状态或 `notifyListeners()` 前登记真实操作的 Future，禁止在 `finally` 无条件 `completer.complete()`。[并发与重入测试](client/test/features/plugins/source_settings_and_webview_ui_test.dart)断言只物理删除一次，所有等待者收到同一错误。
+- **报告重建**：`5e25bfc` 修复重建时刷新历史验收信息的问题。`verify-live --record-only` 只从已有记录渲染 Markdown，不能用当前时间或命令行参数改写 `verified.at`、`region`。[回归测试](tools/zh-manga-sources/test/zh-sources.test.mjs)逐字节核对原始报告、索引和脚本。
+- **原生文案**：`a6d9c7b` 修复中文变为 `??` 的问题。Android Kotlin、macOS Swift、Windows C++ 源文件统一用 UTF-8 写入，[源码测试](client/test/core/platform/site_webview_bridge_test.dart)直接比对中文字符串字面量。
+- **漫画请求与阅读**：`65d7247`、`bc96a67`、`c365699` 将插件和图片请求接入共享、按来源分区的 RFC 6265 CookieJar，统一浏览器 UA 和 Accept，避免图片回落到 `Dart/3.14`。长章节一次解析全部图片会触发 30 秒超时，改用 [`resolvePageUrl` 按页懒解析](client/test/core/comic/comic_lazy_page_resolution_test.dart)，并发上限为 2。发布中文目录时运行 `--verify-only --zh-only`，拒绝混入非中文漫画源。
+- **计数**：以上各 Seen 1× (2026-12-28) | 状态：active
+
 ### 串行队列空闲时清除队尾 Future，避免跨 Zone 等待
 - **证据**：[GuoappIsolateEngine](client/lib/core/plugin/guoapp_isolate_engine.dart) 在 Linux 等 POSIX 平台串行启动测试 worker。组件导入完成后若仍保留队尾，一次紧接着的 `runAsync` 浏览就会在 `await prev` 时把续体排到已暂停的 `FakeAsync` Zone，导致 Ubuntu CI 一直等到超时（`06361b0` 修复）。
 - **做法**：仅在有前驱时等待。退出时在 `finally` 中用 `identical` 确认当前任务仍是队尾才清空引用，再完成自己的 `gate`，让已排队的后继继续串行执行。在 Ubuntu 跑[小果导入联调](client/test/e2e_guoapp_video_import_wiring_test.dart)，验证组件导入后可立即浏览。
