@@ -1,0 +1,611 @@
+{
+  "bilibilimanga": {
+    "ClassPage": {
+      "code": 0,
+      "data": [
+        {
+          "season_id": 1,
+          "title": "样例"
+        }
+      ]
+    },
+    "Search": {
+      "code": 0,
+      "data": {
+        "list": [
+          {
+            "id": 1,
+            "title": "样例",
+            "vertical_cover": "https://img.example/1.webp"
+          }
+        ]
+      }
+    },
+    "ComicDetail": {
+      "code": 0,
+      "data": {
+        "id": 1,
+        "title": "样例",
+        "vertical_cover": "https://img.example/1.webp",
+        "ep_list": [
+          {
+            "id": 2,
+            "title": "样例",
+            "name": "样例",
+            "is_locked": false
+          },
+          {
+            "id": 3,
+            "title": "样例",
+            "is_locked": true
+          }
+        ]
+      }
+    },
+    "GetImageIndex": {
+      "code": 0,
+      "data": {
+        "images": [
+          {
+            "path": "/free"
+          }
+        ]
+      }
+    },
+    "ImageToken": {
+      "code": 0,
+      "data": [
+        {
+          "complete_url": "https://img.example/1.webp"
+        }
+      ]
+    }
+  },
+  "hanabimanga": {
+    "comics?order": [
+      {
+        "id": 1,
+        "title": "样例",
+        "cover_url": "https://img.example/1.webp"
+      }
+    ],
+    "search_comics_pgroonga": [
+      {
+        "id": 1,
+        "title": "样例",
+        "cover_url": "https://img.example/1.webp"
+      }
+    ],
+    "comics?select": [
+      {
+        "id": 1,
+        "title": "样例",
+        "cover_url": "https://img.example/1.webp",
+        "chapters": [
+          {
+            "id": 2,
+            "title": "样例",
+            "name": "样例",
+            "image_count": 1
+          }
+        ]
+      }
+    ],
+    "sd-image-url": {
+      "urls": [
+        {
+          "url": "https://img.example/1.webp"
+        }
+      ]
+    }
+  },
+  "hikarinagi": {
+    "mangas/browse": {
+      "list": {
+        "items": [
+          {
+            "id": 1,
+            "name": "样例",
+            "covers": [
+              {
+                "media": {
+                  "src": "https://img.example/1.webp"
+                }
+              }
+            ]
+          }
+        ],
+        "meta": {
+          "total_pages": 1
+        }
+      }
+    },
+    "mangas/1": {
+      "manga": {
+        "id": 1,
+        "name": "样例",
+        "covers": [
+          {
+            "media": {
+              "src": "https://img.example/1.webp"
+            }
+          }
+        ]
+      },
+      "chapters": [
+        {
+          "id": 2,
+          "title": "样例",
+          "name": "样例"
+        }
+      ]
+    },
+    "reader/1/2": {
+      "manifest": {
+        "pages": [
+          {
+            "id": "3",
+            "mime_type": "image/webp"
+          }
+        ]
+      }
+    }
+  },
+  "manhuaren": {
+    "createAnonyUser2": {
+      "response": {
+        "userId": 1,
+        "tokenResult": {
+          "scheme": "Mock",
+          "parameter": "fixture"
+        }
+      }
+    },
+    "getCategoryMangas": {
+      "response": {
+        "mangas": [
+          {
+            "mangaId": 1,
+            "mangaName": "样例",
+            "mangaCoverimageUrl": "https://img.example/1.webp"
+          }
+        ]
+      }
+    },
+    "getSearchManga": {
+      "response": {
+        "result": [
+          {
+            "mangaId": 1,
+            "mangaName": "样例",
+            "mangaCoverimageUrl": "https://img.example/1.webp"
+          }
+        ]
+      }
+    },
+    "getDetail": {
+      "response": {
+        "mangaId": 1,
+        "mangaName": "样例",
+        "mangaCoverimageUrl": "https://img.example/1.webp",
+        "mangaWords": [
+          {
+            "sectionId": 2,
+            "sectionName": "样例",
+            "isMustPay": 0
+          }
+        ]
+      }
+    },
+    "getRead": {
+      "response": {
+        "hostList": [
+          "https://img.example"
+        ],
+        "mangaSectionImages": [
+          "/1.webp"
+        ],
+        "query": ""
+      }
+    }
+  },
+  "noyacg": {
+    "/api/login": {
+      "status": "login"
+    },
+    "readLeaderboard": {
+      "info": [
+        {
+          "Bid": 1,
+          "Bookname": "样例"
+        }
+      ],
+      "len": 1
+    },
+    "search/fetch": {
+      "data": [
+        {
+          "id": 1,
+          "name": "样例"
+        }
+      ],
+      "count": 1
+    },
+    "/book/1": {
+      "book": {
+        "info": {
+          "id": 1,
+          "name": "样例"
+        }
+      },
+      "chapters": {
+        "categories": [
+          {
+            "id": 1,
+            "name": "sample"
+          }
+        ],
+        "data": {
+          "1": [
+            {
+              "id": 2,
+              "title": "样例",
+              "name": "样例",
+              "count": 1
+            }
+          ]
+        }
+      }
+    }
+  },
+  "vomic": {
+    "getCartoonList": {
+      "code": 200,
+      "data": [
+        {
+          "id": 1,
+          "name": "样例",
+          "cover": "https://img.example/1.webp"
+        }
+      ]
+    },
+    "getCartoonInfoV1": {
+      "code": 200,
+      "data": {
+        "id": 1,
+        "name": "样例",
+        "cover": "https://img.example/1.webp",
+        "chapter_list": [
+          {
+            "values": [
+              {
+                "id": 2,
+                "title": "样例",
+                "name": "样例"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "getChapterInfo": {
+      "code": 200,
+      "data": {
+        "img_list": [
+          {
+            "url": "https://img.example/1.webp"
+          }
+        ]
+      }
+    },
+    "/login": {
+      "code": 200,
+      "token": "fixture"
+    }
+  },
+  "mojoin": {
+    "/rank": {
+      "data": {
+        "pop": [
+          {
+            "id": 1,
+            "name": "样例",
+            "cover": "https://img.example/1.webp"
+          }
+        ]
+      }
+    },
+    "search/page": {
+      "data": {
+        "last_page": 1,
+        "data": [
+          {
+            "id": 1,
+            "name": "样例",
+            "cover": "https://img.example/1.webp"
+          }
+        ]
+      }
+    },
+    "book/info/1": {
+      "data": {
+        "id": 1,
+        "name": "样例",
+        "cover": "https://img.example/1.webp"
+      }
+    },
+    "chapter?": {
+      "data": {
+        "data": [
+          {
+            "customized_number": "2",
+            "name": "样例",
+            "is_free": 1
+          },
+          {
+            "customized_number": "3",
+            "name": "样例",
+            "is_free": 0
+          }
+        ]
+      }
+    },
+    "chapter/2": {
+      "data": {
+        "content": [
+          {
+            "url": "https://img.example/1.webp",
+            "key": "wrapped"
+          }
+        ]
+      }
+    }
+  },
+  "renta": {
+    "/search": {
+      "records": [
+        {
+          "sid": "1",
+          "tid": "2",
+          "name": "样例"
+        }
+      ],
+      "from": 0,
+      "total_hits": 1
+    },
+    "/item/1": "renta",
+    "free-token/2": "fixture",
+    "epub/2": {
+      "pages": [
+        {
+          "src": "https://img.example/1.webp"
+        }
+      ]
+    }
+  },
+  "manmanapp": {
+    "filter/cate-list": {
+      "works": [
+        {
+          "id": 1,
+          "title": "样例"
+        }
+      ]
+    },
+    "search/index": {
+      "search": [
+        {
+          "id": 1,
+          "title": "样例"
+        }
+      ]
+    },
+    "works/index": {
+      "id": 1,
+      "title": "样例"
+    },
+    "works/comic-list": [
+      {
+        "id": 2,
+        "title": "样例",
+        "name": "样例",
+        "is_read": 1
+      }
+    ],
+    "comic/detail": {
+      "is_read": 1,
+      "content": [
+        {
+          "u": "https://img.example/1.webp"
+        }
+      ]
+    }
+  },
+  "mkzhan": {
+    "/search/filter": {
+      "data": {
+        "list": [
+          {
+            "comic_id": "1",
+            "title": "样例"
+          }
+        ],
+        "count": 1
+      }
+    },
+    "/search/keyword": {
+      "data": {
+        "list": [
+          {
+            "comic_id": "1",
+            "title": "样例"
+          }
+        ],
+        "count": 1
+      }
+    },
+    "mkzhan.com/1/": "mkzhan",
+    "chapter/v1": {
+      "data": [
+        {
+          "chapter_id": "2",
+          "title": "样例",
+          "price": 0
+        },
+        {
+          "chapter_id": "3",
+          "title": "样例",
+          "price": 1
+        }
+      ]
+    },
+    "content/v1": {
+      "data": {
+        "page": [
+          {
+            "image": "https://img.example/1.webp"
+          }
+        ]
+      }
+    }
+  },
+  "xipimanhua": {
+    "/v1/search": {
+      "data": {
+        "items": [
+          {
+            "mid": "1",
+            "title": "样例",
+            "vertical_image_url": "/cover.jpg"
+          }
+        ],
+        "page": 1,
+        "total_pages": 1
+      }
+    },
+    "/v1/mangas": {
+      "data": {
+        "data": [
+          {
+            "mid": "1",
+            "title": "样例",
+            "vertical_image_url": "/cover.jpg"
+          }
+        ],
+        "page": 1,
+        "total_pages": 1
+      }
+    },
+    "/v1/manga?": {
+      "data": {
+        "mid": "1",
+        "title": "样例",
+        "vertical_image_url": "/cover.jpg"
+      }
+    },
+    "/v1/manga/chapters": {
+      "data": {
+        "items": [
+          {
+            "hid": "MS0y-x",
+            "title": "样例"
+          }
+        ],
+        "total_pages": 1
+      }
+    },
+    "/v2/chapter": {
+      "data": {
+        "images": [
+          "/1.webp"
+        ],
+        "sid": 1,
+        "order_id": 99,
+        "line": 9
+      }
+    }
+  },
+  "creativecomic": {
+    "/book?": {
+      "data": {
+        "data": [
+          {
+            "id": 1,
+            "name": "样例",
+            "image1": "https://img.example/1.webp"
+          }
+        ],
+        "total": 1
+      }
+    },
+    "/1/info": {
+      "data": {
+        "name": "样例",
+        "image1": "https://img.example/1.webp"
+      }
+    },
+    "/1/chapter": {
+      "data": {
+        "chapters": [
+          {
+            "id": 2,
+            "title": "样例",
+            "name": "样例",
+            "is_free": 1
+          }
+        ]
+      }
+    },
+    "/chapter/2": {
+      "data": {
+        "chapter": {
+          "proportion": [
+            {
+              "id": 3
+            }
+          ]
+        }
+      }
+    },
+    "image/3": {
+      "data": {
+        "key": "wrapped"
+      }
+    }
+  },
+  "yibenmanhua": {
+    "cartoon/list": {
+      "data": {
+        "list": [
+          {
+            "id": 1,
+            "title": "样例"
+          }
+        ],
+        "max_page": 1
+      }
+    },
+    "cartoon/searchResult": {
+      "data": {
+        "list": [
+          {
+            "id": 1,
+            "title": "样例"
+          }
+        ],
+        "max_page": 1
+      }
+    },
+    "/comic/id/1": "yibenmanhua",
+    "chapter/index": {
+      "data": {
+        "type": "1",
+        "list": [
+          {
+            "img": "https://img.example/1.webp"
+          }
+        ]
+      }
+    }
+  }
+}

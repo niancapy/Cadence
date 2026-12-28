@@ -1,0 +1,137 @@
+{
+  "aymry": {
+    "cards": ".card a",
+    "search": ".comic-item a",
+    "href": "/book/1/",
+    "heading": "#js_comic-title",
+    "links": "a.comic-chapter-link",
+    "chapter": "/chapter/1/2.html",
+    "reader": "num:'1',count:'1'"
+  },
+  "mhkami": {
+    "cards": "/api/comic/index/lists",
+    "search": "/api/front/index/search",
+    "href": "/book/1",
+    "heading": "#js_comic-title",
+    "links": "a.comic-chapter-link",
+    "chapter": "/chapter/1/2.html",
+    "reader": "slots"
+  },
+  "mhkami.yeman": {
+    "cards": "/api/comic/index/lists",
+    "search": "/api/front/index/search",
+    "href": "/book/1",
+    "heading": "#js_comic-title",
+    "links": "a.comic-chapter-link",
+    "chapter": "/chapter/1/2.html",
+    "reader": "slots"
+  },
+  "dingmanhua": {
+    "cards": ".manga-card, .update-item, .all-rank-winner, .all-rank-row, .rank-row",
+    "search": null,
+    "href": "/comic/1.html",
+    "heading": "#mangaTitle",
+    "links": null,
+    "chapter": "/chapter/1-2.html",
+    "reader": "var num =parseInt(\"1\"); var pasd = \"https://img.example/\""
+  },
+  "wmanhua": {
+    "cards": ".rank-winner, .rank-row[href], .rising-list a",
+    "search": "a.book",
+    "href": "/comic/1.html",
+    "heading": ".comic-profile h1",
+    "links": null,
+    "chapter": "/chapter/1-2.html",
+    "reader": "totalPages = parseInt('1'); imgBaseUrl = 'https://img.example/' + ('2' || 'Chapter')"
+  },
+  "bilimanga": {
+    "cards": ".book-layout",
+    "search": null,
+    "href": "/detail/1.html",
+    "heading": ".book-title",
+    "links": ".chapter-li-a",
+    "chapter": "/read/1/2.html",
+    "reader": "image"
+  },
+  "comicabc": {
+    "cards": "div.cu-grid .cu-card",
+    "search": null,
+    "href": "/comic/1.html",
+    "heading": ".item_content_box .h2",
+    "links": "#chapters a, .comic_chapters a",
+    "chapter": "/online/new-1.html?ch=2",
+    "reader": "var images = [\"https://img.example/1.webp\"]"
+  },
+  "tencentcomics": {
+    "cards": "ul.ret-search-list.clearfix > li",
+    "search": "ul > li.comic-item > a",
+    "href": "/comic/index/id/1",
+    "heading": ".works-intro-title > strong",
+    "links": ".chapter-page-all .works-chapter-item",
+    "chapter": "/ComicView/index/id/1/cid/2",
+    "reader": "tencent"
+  },
+  "guoman8": {
+    "cards": "#contList a.bcover, .book-result a.bcover",
+    "search": null,
+    "href": "/book/1/",
+    "heading": ".book-title h1",
+    "links": ".chapter-list ul a",
+    "chapter": "/book/1/2.html",
+    "reader": "function(p,a,c,k,e,d){}('{\"0\":[\"https://img.example/1.webp\"]}',2,1,'fs'.split('|'))"
+  },
+  "laimanhua": {
+    "cards": ".itemBox",
+    "search": "#dmList li",
+    "href": "/kanmanhua/1/",
+    "heading": ".intro_l h1",
+    "links": ".plist li a",
+    "chapter": "/kanmanhua/1/2.html",
+    "reader": "qTcms_S_m_murl_e = \"aHR0cHM6Ly9pbWcuZXhhbXBsZS8xLndlYnA=\"; qTcms_S_p_id = \"2\""
+  },
+  "mycomic": {
+    "cards": "div.grid > div.group",
+    "search": null,
+    "href": "/comics/1",
+    "heading": "div[data-flux-card] div[data-flux-heading]",
+    "links": "div[data-flux-card] + div div[x-data]",
+    "chapter": "/chapters/2",
+    "reader": "image"
+  },
+  "wnacg": {
+    "cards": ".gallary_item",
+    "search": null,
+    "href": "/photos-index-aid-1.html",
+    "heading": "h2",
+    "links": "div.sr_compact a.tagshow[data-chid]",
+    "chapter": "/photos-gallery-aid-2.html",
+    "reader": "//img.example/1.webp"
+  },
+  "yiqiqimanhua": {
+    "cards": "#main article",
+    "search": null,
+    "href": "/1.html",
+    "heading": "body",
+    "links": null,
+    "chapter": "/wp/v2/posts/1",
+    "reader": "image"
+  },
+  "bookwalkertw": {
+    "cards": ".bw_searchbox, .bwbookitem",
+    "search": null,
+    "href": "/product/1",
+    "heading": "#app",
+    "links": null,
+    "chapter": null,
+    "reader": "lockedChapter"
+  },
+  "miaoqu": {
+    "cards": "#mangawrap > *",
+    "search": null,
+    "href": "/book/1",
+    "heading": ".infobox .title",
+    "links": "ul.list > li a",
+    "chapter": "/chapter/2.html",
+    "reader": "var DATA='bx4cMBIvHApxRwAwFz8ESVtlIm86Dm8JWnoMLCwvPhFadS0qLCRuAXRDCzUvGRcQXntfZA=='"
+  }
+}
