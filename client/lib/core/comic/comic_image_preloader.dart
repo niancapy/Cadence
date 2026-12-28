@@ -250,6 +250,7 @@ class ComicImagePreloader extends ChangeNotifier {
       PluginFailure.timeout,
       PluginFailure.connect,
       PluginFailure.http429,
+      PluginFailure.rateLimited,
       PluginFailure.http5xx
     };
     if (attempt < 2 && transient.contains(failure)) {
