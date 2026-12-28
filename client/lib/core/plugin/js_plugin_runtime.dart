@@ -15,6 +15,9 @@ import '../comic/comic_models.dart' as comic;
 import 'guoapp_isolate_engine.dart';
 import 'guoapp_models.dart';
 import 'guoapp_network_guard.dart';
+import 'plugin_cookie_jar.dart';
+import 'plugin_rate_limiter.dart';
+import 'plugin_source_settings_store.dart';
 import 'plugin_crypto.dart';
 import 'plugin_html.dart';
 import 'plugin_http.dart';
@@ -42,7 +45,19 @@ class JsPluginRuntime {
   final bool _allowGuoappLoopbackForTest;
   final Duration _guoappCallTimeout;
   PluginManifest? _manifest;
-  final _calls = <Object, PluginCallError?>{};
+  final PluginCookieJar cookieJar;
+  final PluginHostRateLimiter rateLimiter;
+  PluginSourceSettingsStore? _settings;
+  Future<PluginSourceSettingsStore> get _store async => _settings ??=
+      PluginSourceSettingsStore(await SharedPreferences.getInstance(),
+          storage: _storage);
+  String get _scope => jsonEncode([_manifest!.repoUrl, _manifest!.id]);
+  final _configuredHosts = <String>{};
+  int skippedCount = 0;
+  Future<void>? _tail;
+  Object? _activeCall;
+  CancelToken? _activeToken;
+  PluginCallError? _failure;
   late List<String> _storageScope;
 
   PluginManifest? get manifest => _manifest;
@@ -54,11 +69,17 @@ class JsPluginRuntime {
     Dio? dio,
     SharedPreferencesAsync? storage,
     this.isAuthorized,
+    PluginCookieJar? cookieJar,
+    PluginHostRateLimiter? rateLimiter,
+    PluginSourceSettingsStore? settingsStore,
     GuoappHostLookup? guoappHostLookup,
     @visibleForTesting bool allowGuoappLoopbackForTest = false,
     @visibleForTesting Duration guoappCallTimeout = const Duration(seconds: 30),
   })  : _storage = storage ?? SharedPreferencesAsync(),
         _ownsDio = dio == null,
+        cookieJar = cookieJar ?? PluginCookieJar(storage),
+        rateLimiter = rateLimiter ?? PluginHostRateLimiter(),
+        _settings = settingsStore,
         _guoappHostLookup = guoappHostLookup,
         _allowGuoappLoopbackForTest = allowGuoappLoopbackForTest,
         _guoappCallTimeout = guoappCallTimeout,
@@ -153,7 +174,28 @@ class JsPluginRuntime {
       _storageScope = registration == null
           ? ['standalone', repoUrl, declared.id]
           : [registration.repoUrl, registration.id];
-      return _manifest = registration ?? declared;
+      final plugin = registration ?? declared;
+      _configuredHosts.clear();
+
+      final base = plugin.mirrors.isEmpty
+          ? plugin.baseUrl
+          : resolveEffectiveBaseUrl(
+              plugin, await (await _store).redactedSnapshot(plugin));
+      if (_js != js || isAuthorized?.call() == false) {
+        throw StateError('Plugin revoked');
+      }
+      _manifest = plugin;
+      _evaluate('__setBase(${jsonEncode(base)})');
+      final limit = plugin.rateLimit;
+      if (limit != null) {
+        for (final host in {
+          ...limit.hosts.keys,
+          if (base.isNotEmpty) Uri.parse(base).host
+        }) {
+          _configureHost(host);
+        }
+      }
+      return plugin;
     } finally {
       if (_manifest == null) _closeScript();
     }
@@ -229,11 +271,10 @@ class JsPluginRuntime {
   Future<void> _reply(QuickJsRuntime2 js, Map<String, dynamic> args) async {
     final method = args['method'] as String;
     final id = args['id'] as int;
-    // The bridge has request IDs but no caller ID. Never guess across overlapping calls.
-    final call = _calls.length == 1 ? _calls.keys.single : null;
+    final owner = _activeCall;
     void record(PluginFailure? failure) {
-      if (_js != js || !_calls.containsKey(call)) return;
-      _calls[call!] = failure == null
+      if (_js != js || owner != _activeCall) return;
+      _failure = failure == null
           ? null
           : PluginCallError(failure,
               legacyMethod: _v2 || _manifest?.type == 'comic' ? null : method);
@@ -244,11 +285,16 @@ class JsPluginRuntime {
       if (_js != js || _manifest == null || isAuthorized?.call() == false) {
         throw StateError('Plugin not loaded');
       }
-      final value = await _handle(method, args['params'],
-          cancelToken: call is CancelToken ? call : null);
+      final value =
+          await _handle(method, args['params'], cancelToken: _activeToken);
       if (isAuthorized?.call() == false) throw StateError('Plugin revoked');
       if (method == 'http.request') {
-        record(PluginFailure.httpStatus((value as Map)['status'] as int?));
+        final status = (value as Map)['status'] as int?;
+        final failure = value['failure'] as String?;
+        record(failure == null ||
+                (status == 429 && failure == PluginFailure.rateLimited.name)
+            ? PluginFailure.httpStatus(status)
+            : PluginFailure.values.byName(failure));
       }
       reply = jsonEncode({'value': value});
     } on Exception catch (error) {
@@ -265,14 +311,53 @@ class JsPluginRuntime {
     } on StateError {
       reply = jsonEncode({'error': '$method failed (StateError)'});
     }
-    if (_js == js) _evaluate('__reply($id, $reply)');
+    if (_js != js) return;
+    // Settle cancelled promises too, so queued crypto calls can release their turn.
+    if (owner != _activeCall) reply = '{"error":"Plugin call expired"}';
+    _evaluate('__reply($id, $reply)');
   }
 
-  Future<Object> _handle(String method, Map<String, dynamic> params,
+  void _configureHost(String host) {
+    final limit = _manifest!.rateLimit;
+    if (limit == null || !_configuredHosts.add(host)) return;
+    final config = limit.hosts[host] ?? limit;
+    rateLimiter.configure(_scope, host, config.permits, config.periodMs);
+  }
+
+  Future<Object?> _handle(String method, Map<String, dynamic> params,
       {CancelToken? cancelToken}) async {
     switch (method) {
+      case 'prefs.get':
+      case 'prefs.getAll':
+      case 'prefs.set':
+        final plugin = _manifest!;
+        final store = await _store;
+        if (plugin != _manifest || isAuthorized?.call() == false) {
+          throw StateError('Plugin revoked');
+        }
+        if (method == 'prefs.getAll') return store.readAll(plugin);
+        final key = params['key'] as String;
+        if (method == 'prefs.get') return store.read(plugin, key);
+        await store.write(plugin, key, params['value'] as Object);
+        if (key == '_mirror') {
+          return resolveEffectiveBaseUrl(plugin, {'_mirror': params['value']});
+        }
+        return null;
+      case 'http.setRateLimit':
+        final host = (params['host'] as String).toLowerCase();
+        if (host.isEmpty || Uri.tryParse('https://$host')?.host != host) {
+          throw const FormatException('Invalid host');
+        }
+        rateLimiter.configure(
+            _scope, host, params['permits'] as int, params['periodMs'] as int);
+        _configuredHosts.add(host);
+        return true;
       case 'http.request':
+        _configureHost(pluginHttpUri(params['url'] as String).host);
         return pluginRequest(_dio, _manifest!, params,
+            cookieJar: cookieJar,
+            rateLimiter: rateLimiter,
+            sourceScope: _scope,
             cancelToken: cancelToken);
       case 'html.parse':
         return _html!.parse(params);
@@ -282,6 +367,8 @@ class JsPluginRuntime {
         final doc = html_parser.parse(params['html'] as String);
         final result = HtmlXPath.node(doc).query(params['expr'] as String);
         return result.attrs.map((e) => e ?? '').toList();
+      case 'crypto.sha512':
+      case 'crypto.hmacSha512':
       case 'crypto.sha1':
       case 'crypto.hmacSha1':
       case 'crypto.hexEncode':
@@ -289,6 +376,7 @@ class JsPluginRuntime {
       case 'crypto.xorBytes':
       case 'crypto.gunzip':
         return pluginCrypto(method, params);
+      case 'crypto.rsaEncrypt':
       case 'crypto.aesEncrypt':
       case 'crypto.aesDecrypt':
       case 'crypto.pbkdf2':
@@ -378,14 +466,28 @@ class JsPluginRuntime {
       }
       final rows = legacy ? data : data['items'] as List;
       final items = <MediaSearchItem>[];
+      skippedCount = 0;
       for (final row in rows) {
-        final hit = MediaSearchItem.fromJson(row);
-        if (_v2) {
-          comic.comicId(row['mediaId']);
-        } else if (_manifest?.type == 'comic') {
-          logicalComicId(hit.mediaId);
+        try {
+          final hit = MediaSearchItem.fromJson(row);
+          if (_v2) {
+            comic.comicId(row['mediaId']);
+            if (row['title'] == null) {
+              throw const FormatException('Missing title');
+            }
+            if (hit.cover.isNotEmpty) pluginHttpUri(hit.cover);
+          } else if (_manifest?.type == 'comic') {
+            logicalComicId(hit.mediaId);
+          }
+          items.add(hit);
+        } on FormatException {
+          skippedCount++;
+        } on TypeError {
+          skippedCount++;
         }
-        items.add(hit);
+      }
+      if (items.isEmpty && skippedCount > 0) {
+        throw const FormatException('Invalid cards');
       }
       return MediaPageResult(
           items: items,
@@ -422,6 +524,26 @@ class JsPluginRuntime {
     return _call('getChapterPages', chapterOnly ? [chapterId] : ids,
         (data) => ComicPage.parsePages(data, pluginId: plugin.id),
         cancelToken: cancelToken);
+  }
+
+  Future<ComicPage> resolvePageUrl(
+      PluginManifest plugin, String comicId, String chapterId, String pageToken,
+      {int index = 0, CancelToken? cancelToken}) {
+    if (plugin.id != _manifest?.id ||
+        plugin.repoUrl != _manifest?.repoUrl ||
+        _manifest?.type != 'comic') {
+      throw StateError('Expected loaded comic plugin');
+    }
+    comic.validatePageRequest('', true, pageToken, null, null);
+    return _call('resolvePageUrl',
+        [comic.comicId(comicId), comic.comicId(chapterId), pageToken], (data) {
+      final page = ComicPage.fromJson(
+          {...data as Map<String, dynamic>, 'index': index},
+          pluginId: plugin.id);
+      if (page.isLazy) throw const FormatException('Expected resolved page');
+      pluginHttpUri(page.url);
+      return page;
+    }, cancelToken: cancelToken);
   }
 
   Future<MediaDetail> getDetail(String mediaId,
@@ -482,14 +604,25 @@ class JsPluginRuntime {
       throw StateError('Plugin not loaded');
     }
     final context = _js;
-    final call = cancelToken ?? Object();
-    _calls[call] = null;
+    // QuickJS host messages carry request IDs but no async caller identity.
+    final previous = _tail;
+    final done = Completer<void>();
+    _tail = done.future;
     try {
+      if (previous != null) await previous;
+      if (context != _js ||
+          isAuthorized?.call() == false ||
+          cancelToken?.isCancelled == true) {
+        throw StateError('Plugin revoked');
+      }
+      _activeCall = done;
+      _activeToken = cancelToken;
+      _failure = null;
       // Rejections may contain arbitrary JS values. Only serialized results cross the bridge.
       final result = _evaluate('''
         (async () => {
           try { return JSON.stringify(await globalThis.$method(...${jsonEncode(args)})); }
-          catch { return false; }
+          catch (error) { return typeof error?.cadenceCode === 'string' ? ':'+error.cadenceCode : false; }
         })()
       ''');
       final evalFuture =
@@ -512,7 +645,15 @@ class JsPluginRuntime {
         throw StateError('Plugin revoked');
       }
       if (raw == false) {
-        throw _calls[call] ?? PluginCallError(PluginFailure.script);
+        throw _failure ?? PluginCallError(PluginFailure.script);
+      }
+      if (raw is String && raw.startsWith(':')) {
+        final code = PluginFailureCode.values
+            .where((c) => c.name == raw.substring(1))
+            .firstOrNull;
+        throw PluginCallError(code == null
+            ? PluginFailure.script
+            : PluginFailure.values.byName(code.name));
       }
       return parse(jsonDecode(raw as String));
     } on TypeError {
@@ -523,7 +664,10 @@ class JsPluginRuntime {
     } on JSError {
       throw PluginCallError(PluginFailure.script);
     } finally {
-      _calls.remove(call);
+      _activeCall = null;
+      _activeToken = null;
+      if (_tail == done.future) _tail = null;
+      done.complete();
     }
   }
 
@@ -618,6 +762,9 @@ const _sdk = r'''
         parse: async (html, baseUrl) => selectors(await call('html.parse',{html,baseUrl}))
       },
       crypto: {
+        sha512: text => cryptoCall('crypto.sha512',{text}),
+        hmacSha512: (text,key) => cryptoCall('crypto.hmacSha512',{text,key}),
+        rsaEncrypt: opts => cryptoCall('crypto.rsaEncrypt',{...opts}),
         sha1: text => cryptoCall('crypto.sha1', {text}),
         hmacSha1: (key,text) => cryptoCall('crypto.hmacSha1', {key,text}),
         hexEncode: text => cryptoCall('crypto.hexEncode', {text}),
@@ -641,9 +788,26 @@ const _sdk = r'''
         set: (key, value) => call('storage.set', {key, value})
       }
     };
+    let baseUrl;
+    Object.defineProperty(globalThis,'__setBase',{value: value => {
+      if (baseUrl === undefined) baseUrl = value;
+    }});
     globalThis.cadence = {
+      source: Object.freeze({get baseUrl() { return baseUrl; }}),
+      prefs: {
+        get: key => call('prefs.get', {key}),
+        getAll: () => call('prefs.getAll', {}),
+        async set(key, value) {
+          const base = await call('prefs.set', {key, value});
+          if (key === '_mirror') baseUrl = base;
+        }
+      },
+      error(code, message) {
+        throw Object.assign(new Error(message), {cadenceCode: code});
+      },
       ...sdk,
       http: {
+        setRateLimit: opts => call('http.setRateLimit', {...opts}),
         request: sdk.http.request,
         get: (url, options) => call('http.request', {...options,url,method:'GET'}),
         post(url, body, options) {

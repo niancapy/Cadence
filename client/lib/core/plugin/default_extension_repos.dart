@@ -8,11 +8,11 @@ import 'plugin_models.dart';
 class DefaultExtensionRepos {
   DefaultExtensionRepos._();
 
-  /// Full official catalog (comics + videos).
+  /// Official Chinese-language catalog (????? + ?????).
   static const String fullCatalogUrl =
       'https://raw.githubusercontent.com/niancapy/cadence-extensions/main/index.v2.json';
 
-  /// Official video-only catalog.
+  /// Legacy official Chinese video-only catalog.
   static const String videoOnlyUrl =
       'https://raw.githubusercontent.com/niancapy/cadence-extensions/main/video-index.v2.json';
 

@@ -97,6 +97,16 @@ void main() {
               ? null
               : PluginManifest.validated(meta, repoUrl: repo));
 
+  test('v2.1 isolates broken cards and reports skippedCount', () async {
+    await load('''globalThis.search = async (q,page,filters) => ({items:[
+      {mediaId:'bad'}, {mediaId:'bad2',title:'bad',cover:'file:///local'},
+      {mediaId:'ok',title:filters.tag}],hasNextPage:true});''');
+    final result = await runtime.searchPage('q', filters: {'tag': 'ok'});
+    expect(result.items.single.title, 'ok');
+    expect(result.hasNextPage, isTrue);
+    expect(runtime.skippedCount, 2);
+  });
+
   group('plugin failure diagnostics', () {
     const secret =
         'private-token X-Custom:private-header Cookie:private-cookie '

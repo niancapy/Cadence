@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:cadence_client/core/config/app_config.dart';
 import 'package:cadence_client/core/player/local_player_controller.dart';
 import 'package:cadence_client/core/plugin/plugin_models.dart';
+import 'package:cadence_client/core/plugin/plugin_source_settings_store.dart';
 import 'package:cadence_client/core/plugin/plugin_repository_service.dart';
 import 'package:cadence_client/core/protocol/ws_models.dart';
 import 'package:cadence_client/core/sync/clock_sync.dart';
@@ -242,6 +243,69 @@ void main() {
           data:
               options.uri.path.endsWith('.json') ? jsonEncode(index) : bytes));
     }));
+  });
+  for (final action in ['uninstall', 'unsubscribe', 'hide']) {
+    test('v2.1 $action clears source cookies, cooldown and sealed settings',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      service.dispose();
+      final store = PluginSourceSettingsStore(
+          await SharedPreferences.getInstance(),
+          storage: storage,
+          encrypt: (value) => 'sealed-$value',
+          decrypt: (value) => value.substring(7));
+      service = PluginRepositoryService(
+          dio: dio, storage: storage, settingsStore: store)
+        ..showNsfw = true;
+      release(comic: true, nsfw: true);
+      entry['preferences'] = [
+        {'key': 'token', 'label': 'Token', 'type': 'secret'}
+      ];
+      final plugin = (await service.subscribe(repo)).single;
+      await service.installPlugin(repoUrl: repo, pluginId: id);
+      await store.write(plugin, 'token', 'demo');
+      final uri = Uri.parse('https://demo.test');
+      await service.cookieJar.saveFromResponseHeaders(
+          repo, id, uri, ['sid=demo; Secure; HttpOnly']);
+      expect(
+          await service.cookieJar.buildCookieHeader(repo, id, uri), 'sid=demo');
+      expect(
+          storage.values.values.any((value) => value.contains('sealed-demo')),
+          isTrue);
+      final scope = jsonEncode([repo, id]);
+      service.rateLimiter.recordRetryAfter(scope, uri.host, '60');
+      switch (action) {
+        case 'hide':
+          await service.setShowNsfw(false);
+        case 'unsubscribe':
+          await service.unsubscribe(repo);
+        default:
+          await service.uninstallExtension(repo, id);
+      }
+      expect(await service.cookieJar.buildCookieHeader(repo, id, uri), isEmpty);
+      expect(await store.read(plugin, 'token'), isNull);
+      expect(
+          storage.values.keys.where((key) => key.startsWith('plugin.prefs:')),
+          isEmpty);
+      await service.rateLimiter
+          .acquire(scope, uri.host)
+          .timeout(const Duration(seconds: 1));
+    });
+  }
+  test('v2.1 lazy pages enforce cancellation and revocation', () async {
+    release(
+        comic: true,
+        extra:
+            "globalThis.resolvePageUrl=async (b,c,t)=>({url:'https://cdn.test/'+t});");
+    await service.subscribe(repo);
+    await service.installPlugin(repoUrl: repo, pluginId: id);
+    final page = ComicPage.lazy(index: 3, pageToken: 'page');
+    Future<ComicPage> resolve([CancelToken? token]) =>
+        service.resolveComicPageUrl(id, 'book', 'ch', page, cancelToken: token);
+    expect((await resolve()).index, 3);
+    await expectLater(resolve(CancelToken()..cancel()), throwsStateError);
+    await service.uninstallExtension(repo, id);
+    await expectLater(resolve(), throwsStateError);
   });
   tearDown(() {
     service.dispose();

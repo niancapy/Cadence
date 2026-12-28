@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show File, FileSystemEntity, FileSystemException, InternetAddress;
+import 'dart:developer' as developer;
+import 'dart:io'
+    show File, FileSystemEntity, FileSystemException, InternetAddress;
 import 'dart:math' show Random, max, min;
 
 import 'package:crypto/crypto.dart';
@@ -17,6 +19,11 @@ import 'guoapp_network_guard.dart';
 import 'guoapp_zip_reader.dart';
 import 'js_plugin_runtime.dart';
 import 'plugin_models.dart';
+import '../platform/site_webview_bridge.dart';
+import 'plugin_cookie_jar.dart';
+import 'plugin_rate_limiter.dart';
+import 'plugin_source_settings_store.dart';
+import 'plugin_http.dart';
 
 typedef _Entry = ({
   PluginManifest manifest,
@@ -141,7 +148,11 @@ class PluginRepositoryService extends ChangeNotifier {
       plugin.nsfw || plugin.contentWarning == 'nsfw';
 
   set showNsfw(bool value) {
-    if (_showNsfw == value) return;
+    if (_showNsfw != value) unawaited(setShowNsfw(value));
+  }
+
+  Future<void> setShowNsfw(bool value) async {
+    if (_showNsfw && value) return;
     _showNsfw = value;
     _visibilityRevision++;
     if (!value) {
@@ -158,6 +169,16 @@ class PluginRepositoryService extends ChangeNotifier {
       }
     }
     if (!_disposed) notifyListeners();
+    if (!value) {
+      await _serialized(() async {
+        final sources =
+            (await listCatalogPlugins()).where((p) => p.nsfw).toList();
+        await Future.wait([
+          settingsStore.revokeNsfw(sources),
+          ...sources.map(_clearNetwork),
+        ]);
+      });
+    }
   }
 
   Future<T> _runWithTransferCancelToken<T>(
@@ -194,13 +215,23 @@ class PluginRepositoryService extends ChangeNotifier {
   final bool _allowGuoappLoopbackForTest;
   final Duration _guoappCallTimeout;
 
+  late final PluginCookieJar cookieJar;
+  final PluginHostRateLimiter rateLimiter;
+  late final PluginSourceSettingsStore settingsStore;
+  final SiteWebViewBridge siteWebViewBridge;
+
   PluginRepositoryService({
+    PluginCookieJar? cookieJar,
+    PluginHostRateLimiter? rateLimiter,
+    PluginSourceSettingsStore? settingsStore,
+    this.siteWebViewBridge = const SiteWebViewBridge(),
     Dio? dio,
     SharedPreferencesAsync? storage,
     GuoappHostLookup? guoappHostLookup,
     @visibleForTesting bool allowGuoappLoopbackForTest = false,
     @visibleForTesting Duration guoappCallTimeout = const Duration(seconds: 30),
-  })  : _dio = dio ??
+  })  : rateLimiter = rateLimiter ?? PluginHostRateLimiter(),
+        _dio = dio ??
             Dio(BaseOptions(
               connectTimeout: const Duration(seconds: 10),
               receiveTimeout: const Duration(seconds: 25),
@@ -209,7 +240,10 @@ class PluginRepositoryService extends ChangeNotifier {
         _storage = storage ?? SharedPreferencesAsync(),
         _guoappHostLookup = guoappHostLookup,
         _allowGuoappLoopbackForTest = allowGuoappLoopbackForTest,
-        _guoappCallTimeout = guoappCallTimeout;
+        _guoappCallTimeout = guoappCallTimeout {
+    this.cookieJar = cookieJar ?? PluginCookieJar(_storage);
+    this.settingsStore = settingsStore ?? _DeferredSettings(_storage);
+  }
 
   static bool _shouldFallbackToMirror(Object error, CancelToken? cancelToken) {
     if (cancelToken?.isCancelled == true) return false;
@@ -885,9 +919,23 @@ class PluginRepositoryService extends ChangeNotifier {
     final repo = pluginHttpUri(repoUrl);
     _pendingSubscriptions.remove(repo);
     await _serialized(() async {
+      final raw = await _storage.getString('$_indexPrefix$repo');
+      final sources = <PluginManifest>[];
+      if (raw != null) {
+        try {
+          sources
+              .addAll(_parse(repo, raw).values.map((entry) => entry.manifest));
+        } on FormatException {
+          // Corrupt indexes must still be removable through repository reset.
+          developer.log('Cannot enumerate corrupt extension index');
+        }
+      }
       await _storage.remove('$_indexPrefix$repo');
       _refreshedAtMs.remove(repo.toString());
       _changed(repo.toString(), null);
+      for (final source in sources) {
+        await _clearSource(source);
+      }
       for (final key in await _scriptKeys(repo)) {
         await _storage.remove(key);
       }
@@ -911,8 +959,12 @@ class PluginRepositoryService extends ChangeNotifier {
   }
 
   Future<void> removeLocalPlugin(String pluginId) => _serialized(() async {
+        final raw = await _storage.getString('$_localPrefix$pluginId');
         await _storage.remove('$_localPrefix$pluginId');
         _changed(PluginManifest.localRepoUrl, pluginId);
+        if (raw != null) {
+          await _clearSource(_localManifest(pluginId, jsonDecode(raw)));
+        }
         await GuoappHostBridge.clearPersistedData(
           _storage,
           repoUrl: PluginManifest.localRepoUrl,
@@ -1667,6 +1719,7 @@ class PluginRepositoryService extends ChangeNotifier {
       index['_installed'][pluginId] = null;
       await _storage.setString('$_indexPrefix$repo', jsonEncode(index));
       _changed(repo.toString(), pluginId);
+      await _clearSource(entry.manifest);
       final prefix =
           'plugin.script:[${jsonEncode(repo.toString())},${jsonEncode(pluginId)},';
       for (final key
@@ -1968,6 +2021,9 @@ class PluginRepositoryService extends ChangeNotifier {
     final runtime = JsPluginRuntime(
       dio: _dio,
       storage: _storage,
+      settingsStore: settingsStore,
+      cookieJar: cookieJar,
+      rateLimiter: rateLimiter,
       isAuthorized: () =>
           registrationGeneration(expected.repoUrl, expected.id) == generation,
       guoappHostLookup: _guoappHostLookup,
@@ -2232,7 +2288,10 @@ class PluginRepositoryService extends ChangeNotifier {
         await _authorization(repoUrl, pluginId, runtime.manifest!.type);
         throw StateError('Plugin changed during request');
       }
-      final result = await action(runtime, callToken);
+      final result = await _runWithTransferCancelToken(
+          _isAdultPlugin(runtime.manifest!) && !isGuoapp,
+          callToken,
+          (token) => action(runtime, token));
       if (cancelToken?.isCancelled == true) {
         throw StateError('Plugin call cancelled');
       }
@@ -2360,6 +2419,101 @@ class PluginRepositoryService extends ChangeNotifier {
   }) =>
       _withPlugin(repoUrl, pluginId, 'comic',
           (runtime, _) => runtime.getComicDetail(comicId));
+
+  String _scope(PluginManifest source) =>
+      jsonEncode([source.repoUrl, source.id]);
+
+  Future<void> _clearNetwork(PluginManifest source) {
+    rateLimiter.clearScope(_scope(source));
+    return cookieJar.clearAllForSource(source.repoUrl, source.id);
+  }
+
+  Future<void> _clearSource(PluginManifest source) async {
+    await Future.wait(
+        [_clearNetwork(source), settingsStore.removeSource(source)]);
+  }
+
+  Future<void> clearSourceCookies(PluginManifest manifest) async {
+    await cookieJar.clearAllForSource(manifest.repoUrl, manifest.id);
+    final domains = {manifest.baseUrl, ...manifest.mirrors}
+        .where(isPluginHttpsUrl)
+        .map((url) => Uri.parse(url).host)
+        .toList();
+    if (domains.isEmpty) return;
+    final result = await siteWebViewBridge.clearSiteWebViewCookies(
+        domains: domains, partitionKey: _scope(manifest));
+    if (result.status != SiteWebViewStatus.completed) {
+      throw StateError('WebView cookie cleanup failed');
+    }
+  }
+
+  Future<SiteWebViewResult> openSourceInWebView(PluginManifest manifest,
+      {String? url}) async {
+    final target = url ??
+        (manifest.mirrors.isEmpty
+            ? manifest.baseUrl
+            : resolveEffectiveBaseUrl(
+                manifest, await settingsStore.redactedSnapshot(manifest)));
+    if (!isPluginHttpsUrl(target) ||
+        !{manifest.baseUrl, ...manifest.mirrors}.where(isPluginHttpsUrl).any(
+            (base) => Uri.parse(base).origin == Uri.parse(target).origin)) {
+      throw const FormatException('Invalid source URL');
+    }
+    _checkVisibility(manifest);
+    return siteWebViewBridge.openSiteSession(SiteWebViewRequest(
+        url: target, title: manifest.name, partitionKey: _scope(manifest)));
+  }
+
+  Future<Uint8List> loadSourceImage(
+      PluginManifest manifest, String url, Map<String, String> headers,
+      {CancelToken? cancelToken,
+      ProgressCallback? onProgress,
+      void Function()? onUncacheable,
+      String? requestMethod,
+      Object? requestBody}) {
+    _checkVisibility(manifest);
+    final limit = manifest.rateLimit;
+    if (limit != null) {
+      final host = pluginHttpUri(url).host;
+      final config = limit.hosts[host] ?? limit;
+      rateLimiter.configure(
+          _scope(manifest), host, config.permits, config.periodMs);
+    }
+    return _runWithTransferCancelToken(
+        _isAdultPlugin(manifest),
+        cancelToken,
+        (token) => pluginImageBytes(url, headers,
+            repoUrl: manifest.repoUrl,
+            pluginId: manifest.id,
+            cookieJar: cookieJar,
+            rateLimiter: rateLimiter,
+            cancelToken: token,
+            onProgress: onProgress,
+            onUncacheable: onUncacheable,
+            requestMethod: requestMethod,
+            requestBody: requestBody));
+  }
+
+  Future<ComicPage> resolveComicPageUrl(
+      String sourceId, String comicId, String chapterId, ComicPage page,
+      {CancelToken? cancelToken}) async {
+    if (cancelToken?.isCancelled == true) {
+      throw StateError('Plugin call cancelled');
+    }
+    comic.comicId(sourceId);
+    comic.comicId(comicId);
+    comic.comicId(chapterId);
+    final source = (await listInstalledPlugins())
+        .where((p) => p.id == sourceId && p.type == 'comic')
+        .single;
+    return _withPlugin(source.repoUrl, sourceId, 'comic',
+        (runtime, token) async {
+      if (!page.isLazy) return page;
+      return runtime.resolvePageUrl(
+          runtime.manifest!, comicId, chapterId, page.pageToken!,
+          index: page.index, cancelToken: token);
+    }, cancelToken: cancelToken);
+  }
 
   Future<List<ComicPage>> resolveComicChapterPages({
     required String repoUrl,
@@ -2527,5 +2681,55 @@ class PluginRepositoryService extends ChangeNotifier {
     _enablementChanges.close();
     super.dispose();
     if (_ownsDio) _dio.close(force: true);
+  }
+}
+
+// Service construction is synchronous. Bind the legacy prefs coordinator on first use.
+class _DeferredSettings implements PluginSourceSettingsStore {
+  _DeferredSettings(this.storage);
+  @override
+  final SharedPreferencesAsync storage;
+  @override
+  late final SharedPreferences prefs;
+  @override
+  SecretTransform? get encrypt => null;
+  @override
+  SecretTransform? get decrypt => null;
+  Future<PluginSourceSettingsStore>? _binding;
+  Future<PluginSourceSettingsStore> get _store =>
+      _binding ??= SharedPreferences.getInstance().then((instance) {
+        prefs = instance;
+        return PluginSourceSettingsStore(instance, storage: storage);
+      });
+  @override
+  Future<Map<String, dynamic>> redactedSnapshot(PluginManifest source) async =>
+      (await _store).redactedSnapshot(source);
+  @override
+  Future<Map<String, dynamic>> readAll(PluginManifest source) async =>
+      (await _store).readAll(source);
+  @override
+  Future<Object?> read(PluginManifest source, String key) async =>
+      (await _store).read(source, key);
+  @override
+  Future<void> write(PluginManifest source, String key, Object value) async {
+    await (await _store).write(source, key, value);
+  }
+
+  @override
+  Future<void> reset(PluginManifest source) => removeSource(source);
+  Future<bool> get _hasSettings async =>
+      _binding != null ||
+      (await storage.getKeys()).any((key) => key.startsWith('plugin.prefs:'));
+
+  @override
+  Future<void> removeSource(PluginManifest source) async {
+    if (await _hasSettings) await (await _store).removeSource(source);
+  }
+
+  @override
+  Future<void> revokeNsfw(Iterable<PluginManifest> sources) async {
+    if (sources.isNotEmpty && await _hasSettings) {
+      await (await _store).revokeNsfw(sources);
+    }
   }
 }
