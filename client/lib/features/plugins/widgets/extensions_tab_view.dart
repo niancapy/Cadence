@@ -1082,21 +1082,19 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
           key: ValueKey('extensions_section_lang_$normalizedLang'),
           title: '可安装 · $displayLabel',
           count: count,
+          trailingHint: '已订阅未安装 · 安装后加入搜索',
         );
 
       case ExtensionsAvailableItemEntry(:final plugin):
         final scopedKey =
             PluginHubController.pluginKey(plugin.repoUrl, plugin.id);
         final actionState = hub.actionStateFor(plugin);
-        return ExtensionCatalogTile(
+        return _UninstalledCatalogTile(
           plugin: plugin,
           showNsfw: hub.showNsfw,
           isAdultOverride: hub.isEffectivelyAdult(plugin),
-          isInstalled: false,
           isInstalling: hub.isPluginInstalling(plugin),
           isUninstalling: hub.isPluginUninstalling(plugin),
-          isEnabled: true,
-          hasUpdate: false,
           actionState: actionState,
           selected: widget.selectedDetailKey == scopedKey,
           groupedPosition: _tilePosition(entries, index),
@@ -1193,14 +1191,216 @@ class _ExtensionsTabViewState extends State<ExtensionsTabView> {
   }
 }
 
+class _UninstalledCatalogTile extends StatelessWidget {
+  final PluginManifest plugin;
+  final bool showNsfw;
+  final bool isAdultOverride;
+  final bool isInstalling;
+  final bool isUninstalling;
+  final ExtensionActionState actionState;
+  final bool selected;
+  final AppleGroupedTilePosition groupedPosition;
+  final VoidCallback onTap;
+  final VoidCallback onInstall;
+
+  const _UninstalledCatalogTile({
+    required this.plugin,
+    required this.showNsfw,
+    required this.isAdultOverride,
+    required this.isInstalling,
+    required this.isUninstalling,
+    required this.actionState,
+    required this.selected,
+    required this.groupedPosition,
+    required this.onTap,
+    required this.onInstall,
+  });
+
+  bool get _isReservedType =>
+      plugin.type != 'video' && plugin.type != 'comic';
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final effectiveBusy = isInstalling || isUninstalling || actionState.isBusy;
+    final actionError = actionState.phase == ExtensionActionPhase.failed
+        ? actionState.errorMessage
+        : null;
+    final scopeKey = PluginHubController.pluginKey(plugin.repoUrl, plugin.id);
+
+    Widget buildAction() {
+      if (_isReservedType) {
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Text(
+            '暂未开放',
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: cs.onSurfaceVariant,
+            ),
+          ),
+        );
+      }
+      if (effectiveBusy) {
+        final isQueued =
+            actionState.phase == ExtensionActionPhase.queued && !isInstalling;
+        return SizedBox(
+          key: ValueKey('store_installing_${plugin.repoUrl}_${plugin.id}'),
+          height: 36,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isQueued)
+                  Icon(
+                    Icons.schedule_rounded,
+                    size: 16,
+                    color: cs.onSurfaceVariant,
+                  )
+                else
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                if (isQueued) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    '排队中',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      }
+      return FilledButton.tonal(
+        key: ValueKey('store_install_btn_${plugin.repoUrl}_${plugin.id}'),
+        onPressed: onInstall,
+        style: FilledButton.styleFrom(
+          backgroundColor: cs.primaryContainer,
+          foregroundColor: cs.primary,
+          shape: const StadiumBorder(),
+          minimumSize: const Size(64, 34),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          visualDensity: VisualDensity.compact,
+          textStyle: theme.textTheme.labelMedium?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        child: const Text('安装'),
+      );
+    }
+
+    return KeyedSubtree(
+      key: ValueKey('store_ext_tile_$scopeKey'),
+      child: AppleGroupedSliverTile(
+        position: groupedPosition,
+        selected: selected,
+        dividerIndent: 66,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    ExtensionAvatar(plugin: plugin, enabled: true, size: 40),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            plugin.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              color: cs.onSurface,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          ExtensionMetaBadges.fromManifest(
+                            plugin,
+                            showNsfw: showNsfw,
+                            isAdultOverride: isAdultOverride,
+                            keyPrefix: scopeKey,
+                            trailingMeta: Text(
+                              'v${plugin.version}',
+                              style: CadenceTypography.tabular(
+                                theme.textTheme.bodySmall ?? const TextStyle(),
+                              ),
+                            ),
+                          ),
+                          if (!_isReservedType) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              '安装后加入搜索',
+                              key: ValueKey(
+                                'store_uninstalled_search_hint_$scopeKey',
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                fontSize: 11.5,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    buildAction(),
+                  ],
+                ),
+                if (actionError != null && actionError.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 52),
+                    child: Text(
+                      actionError,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cs.error,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SectionHeaderRow extends StatelessWidget {
   final String title;
   final int count;
+  final String? trailingHint;
 
   const _SectionHeaderRow({
     super.key,
     required this.title,
     required this.count,
+    this.trailingHint,
   });
 
   @override
@@ -1232,6 +1432,21 @@ class _SectionHeaderRow extends StatelessWidget {
               ),
             ),
           ),
+          if (trailingHint != null) ...[
+            const Spacer(),
+            Flexible(
+              child: Text(
+                trailingHint!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.end,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  fontSize: 11,
+                  color: cs.onSurfaceVariant.withValues(alpha: 0.85),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

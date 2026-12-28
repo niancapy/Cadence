@@ -926,12 +926,16 @@ class AppleGroupedTextField extends StatefulWidget {
   final String? errorText;
   final bool enabled;
   final bool autofocus;
+  final bool obscureText;
   final int? maxLength;
   final int? minLines;
   final int? maxLines;
   final int? helperMaxLines;
   final int? errorMaxLines;
   final String? counterText;
+  final Widget? suffix;
+  final Widget? suffixIcon;
+  final BoxConstraints? suffixIconConstraints;
   final TextInputType? keyboardType;
   final TextCapitalization textCapitalization;
   final List<TextInputFormatter>? inputFormatters;
@@ -950,12 +954,16 @@ class AppleGroupedTextField extends StatefulWidget {
     this.errorText,
     this.enabled = true,
     this.autofocus = false,
+    this.obscureText = false,
     this.maxLength,
     this.minLines,
     this.maxLines = 1,
     this.helperMaxLines,
     this.errorMaxLines,
     this.counterText,
+    this.suffix,
+    this.suffixIcon,
+    this.suffixIconConstraints,
     this.keyboardType,
     this.textCapitalization = TextCapitalization.none,
     this.inputFormatters,
@@ -1053,9 +1061,12 @@ class _AppleGroupedTextFieldState extends State<AppleGroupedTextField> {
               focusNode: _effectiveFocusNode,
               enabled: widget.enabled,
               autofocus: widget.autofocus,
+              obscureText: widget.obscureText,
               maxLength: widget.maxLength,
-              minLines: widget.minLines,
-              maxLines: widget.maxLines,
+              minLines: widget.obscureText ? null : widget.minLines,
+              maxLines: widget.obscureText ? 1 : widget.maxLines,
+              textAlignVertical:
+                  widget.suffixIcon != null ? TextAlignVertical.center : null,
               keyboardType: widget.keyboardType,
               textCapitalization: widget.textCapitalization,
               inputFormatters: widget.inputFormatters,
@@ -1083,6 +1094,12 @@ class _AppleGroupedTextFieldState extends State<AppleGroupedTextField> {
                   fontSize: 15,
                   color: cs.onSurfaceVariant.withValues(alpha: 0.72),
                 ),
+                suffix: widget.suffix,
+                suffixIcon: widget.suffixIcon,
+                suffixIconConstraints: widget.suffixIconConstraints ??
+                    (widget.suffixIcon != null
+                        ? const BoxConstraints(minWidth: 36, minHeight: 36)
+                        : null),
                 counterText:
                     widget.counterText ?? (widget.maxLength != null ? '' : null),
               ),

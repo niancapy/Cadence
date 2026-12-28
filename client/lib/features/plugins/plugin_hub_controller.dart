@@ -5,12 +5,15 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/platform/site_webview_bridge.dart';
 import '../../core/plugin/default_extension_repos.dart';
 import '../../core/plugin/guoapp_models.dart';
 import '../../core/plugin/js_plugin_runtime.dart';
+import '../../core/plugin/plugin_cookie_jar.dart';
 import '../../core/plugin/plugin_http.dart';
 import '../../core/plugin/plugin_models.dart';
 import '../../core/plugin/plugin_repository_service.dart';
+import '../../core/plugin/plugin_source_settings_store.dart';
 import '../../core/plugin/source_preferences.dart';
 import '../../core/protocol/ws_models.dart';
 import 'widgets/guoapp_import_sheet.dart'
@@ -295,8 +298,9 @@ class DefaultRepoSeedState {
 /// operations.
 class PluginHubException implements Exception {
   final String message;
+  final PluginFailure? failure;
 
-  const PluginHubException(this.message);
+  const PluginHubException(this.message, {this.failure});
 
   @override
   String toString() => message;
@@ -377,6 +381,12 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   bool _ownsRepositoryService = false;
   final SourcePreferencesController _sourcePreferences;
   final bool _ownsSourcePreferences;
+  PluginSourceSettingsStore? _sourceSettingsStore;
+  final Future<PluginSourceSettingsStore> Function()?
+      _sourceSettingsStoreProvider;
+  PluginCookieJar? _cookieJar;
+  final PluginCookieJar Function()? _cookieJarProvider;
+  final SiteWebViewBridge _siteWebViewBridge;
   final Dio? _readOnlyDio;
   final Future<SharedPreferences> Function() _prefsProvider;
   final ValueNotifier<MediaResolveState> resolveState =
@@ -447,6 +457,11 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   PluginHubController({
     PluginRepositoryService? repositoryService,
     SourcePreferencesController? sourcePreferences,
+    PluginSourceSettingsStore? sourceSettingsStore,
+    Future<PluginSourceSettingsStore> Function()? sourceSettingsStoreProvider,
+    PluginCookieJar? cookieJar,
+    PluginCookieJar Function()? cookieJarProvider,
+    SiteWebViewBridge? siteWebViewBridge,
     Dio? readOnlyHttpClient,
     Future<SharedPreferences> Function()? prefsProvider,
     this.onPluginToggle,
@@ -474,6 +489,11 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     this.onImportLocalGuoapp,
     this.onReadGuoappManifest,
   })  : _repositoryService = repositoryService,
+        _sourceSettingsStore = sourceSettingsStore,
+        _sourceSettingsStoreProvider = sourceSettingsStoreProvider,
+        _cookieJar = cookieJar,
+        _cookieJarProvider = cookieJarProvider,
+        _siteWebViewBridge = siteWebViewBridge ?? const SiteWebViewBridge(),
         _readOnlyDio = readOnlyHttpClient,
         _prefsProvider = prefsProvider ?? SharedPreferences.getInstance,
         _ownsSourcePreferences = sourcePreferences == null,
@@ -508,6 +528,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       _showNsfw = service.showNsfw;
       if (!service.showNsfw) {
         unawaited(_clearAdultLastUsed());
+        unawaited(_revokeAdultSiteData());
       }
       _bumpCatalogRevision();
       _safeNotifyListeners();
@@ -546,6 +567,169 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
   }
 
   SourcePreferencesController get sourcePreferences => _sourcePreferences;
+
+  PluginCookieJar get cookieJar =>
+      _cookieJar ??= _cookieJarProvider?.call() ?? PluginCookieJar();
+
+  SiteWebViewBridge get siteWebViewBridge => _siteWebViewBridge;
+
+  Future<PluginSourceSettingsStore> _resolveSourceSettingsStore() async {
+    final existing = _sourceSettingsStore;
+    if (existing != null) return existing;
+    final provider = _sourceSettingsStoreProvider;
+    if (provider != null) {
+      final created = await provider();
+      _sourceSettingsStore ??= created;
+      return _sourceSettingsStore!;
+    }
+    final prefs = await _prefsProvider();
+    _sourceSettingsStore ??= PluginSourceSettingsStore(prefs);
+    return _sourceSettingsStore!;
+  }
+
+  Future<void> _revokeAdultSiteData() async {
+    final seen = <String>{};
+    final adults = <PluginManifest>[];
+    for (final plugin in [...installedPlugins, ...allPlugins]) {
+      final key = pluginKey(plugin.repoUrl, plugin.id);
+      if (seen.add(key) && isEffectivelyAdult(plugin)) {
+        adults.add(plugin);
+      }
+    }
+    if (adults.isEmpty) return;
+    try {
+      final store = _sourceSettingsStore;
+      if (store != null) {
+        await store.revokeNsfw(adults);
+      }
+    } catch (_) {}
+    final jar = _cookieJar;
+    if (jar != null) {
+      for (final adult in adults) {
+        try {
+          await jar.clearAllForSource(adult.repoUrl, adult.id);
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Reads all non-redacted source preference values for [plugin] from
+  /// [PluginSourceSettingsStore].
+  Future<Map<String, dynamic>> readSourceSettings(PluginManifest plugin) async {
+    if (!isVisible(plugin)) {
+      throw const PluginHubException('该扩展当前不可见');
+    }
+    final store = await _resolveSourceSettingsStore();
+    return store.readAll(plugin);
+  }
+
+  /// Saves a single source preference value for [plugin]. Secret values are
+  /// never logged or included in error messages.
+  Future<void> saveSourceSetting(
+    PluginManifest plugin,
+    String key,
+    Object value,
+  ) async {
+    if (!isVisible(plugin)) {
+      throw const PluginHubException('该扩展当前不可见，无法保存设置');
+    }
+    final store = await _resolveSourceSettingsStore();
+    await store.write(plugin, key, value);
+    _safeNotifyListeners();
+  }
+
+  /// Resets all saved per-source preferences for [plugin] back to defaults.
+  Future<void> resetSourceSettings(PluginManifest plugin) async {
+    if (!isVisible(plugin)) {
+      throw const PluginHubException('该扩展当前不可见，无法重置设置');
+    }
+    final store = await _resolveSourceSettingsStore();
+    await store.reset(plugin);
+    _safeNotifyListeners();
+  }
+
+  static List<String> _sourceSiteDomains(PluginManifest plugin) {
+    final domains = <String>{};
+    for (final raw in [plugin.baseUrl, ...plugin.mirrors]) {
+      if (raw.isEmpty || !isPluginHttpsUrl(raw)) continue;
+      final host = Uri.tryParse(raw)?.host.toLowerCase() ?? '';
+      if (host.isNotEmpty) domains.add(host);
+    }
+    return domains.toList();
+  }
+
+  Future<String?> _resolveSourceWebViewUrl(
+    PluginManifest plugin, {
+    String? initialUrl,
+  }) async {
+    if (initialUrl != null &&
+        initialUrl.trim().isNotEmpty &&
+        isPluginHttpsUrl(initialUrl.trim())) {
+      return initialUrl.trim();
+    }
+    try {
+      final prefs = await readSourceSettings(plugin);
+      final effective = resolveEffectiveBaseUrl(plugin, prefs);
+      if (isPluginHttpsUrl(effective)) return effective;
+    } on Object {
+      // Fallback to manifest baseUrl / mirrors below.
+    }
+    for (final candidate in [plugin.baseUrl, ...plugin.mirrors]) {
+      if (candidate.isNotEmpty && isPluginHttpsUrl(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  /// Opens [plugin]'s site inside the native WebView session (Track 1B
+  /// security contract: keeps session inside WebView and returns status only;
+  /// never exports or transfers HttpOnly cookies).
+  Future<SiteWebViewResult> openSourceInWebView(
+    PluginManifest plugin, {
+    String? initialUrl,
+  }) async {
+    if (!isVisible(plugin)) {
+      return const SiteWebViewResult(SiteWebViewStatus.cancelled);
+    }
+    final url = await _resolveSourceWebViewUrl(plugin, initialUrl: initialUrl);
+    if (url == null) {
+      return const SiteWebViewResult(
+        SiteWebViewStatus.error,
+        errorCode: 'missingBaseUrl',
+        errorMessage: '该图源未提供可用的 HTTPS 站点地址',
+      );
+    }
+    final result = await _siteWebViewBridge.openSiteSession(
+      SiteWebViewRequest(
+        url: url,
+        title: plugin.name,
+        partitionKey: pluginKey(plugin.repoUrl, plugin.id),
+      ),
+    );
+    if (!isVisible(plugin)) {
+      return const SiteWebViewResult(SiteWebViewStatus.cancelled);
+    }
+    return result;
+  }
+
+  /// Clears both [PluginCookieJar] site cookies and native WebView cookies for
+  /// [plugin]'s site domains.
+  Future<SiteWebViewResult> clearSourceSiteData(PluginManifest plugin) async {
+    final domains = _sourceSiteDomains(plugin);
+    await cookieJar.clearSiteCookies(
+      plugin.repoUrl,
+      plugin.id,
+      domains: domains.isEmpty ? null : domains,
+    );
+    if (domains.isEmpty) {
+      return const SiteWebViewResult(SiteWebViewStatus.completed);
+    }
+    return _siteWebViewBridge.clearSiteWebViewCookies(
+      domains: domains,
+      partitionKey: pluginKey(plugin.repoUrl, plugin.id),
+    );
+  }
 
   List<SubscribedRepoRecord> get repositories =>
       List.unmodifiable(_repositories);
@@ -615,6 +799,7 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
     }
     if (!value) {
       unawaited(_clearAdultLastUsed());
+      unawaited(_revokeAdultSiteData());
     }
     _bumpCatalogRevision();
     notifyListeners();
@@ -2654,7 +2839,10 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       }
       if (e is PluginHubException) rethrow;
       if (e is StateError && e.message == 'Plugin revoked') rethrow;
-      throw PluginHubException(formatPluginError(e));
+      throw PluginHubException(
+        formatPluginError(e),
+        failure: classifyPluginFailure(e),
+      );
     }
   }
 
@@ -2747,7 +2935,10 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       }
       if (e is PluginHubException) rethrow;
       if (e is StateError && e.message == 'Plugin revoked') rethrow;
-      throw PluginHubException(formatPluginError(e));
+      throw PluginHubException(
+        formatPluginError(e),
+        failure: classifyPluginFailure(e),
+      );
     }
   }
 
@@ -3749,8 +3940,32 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
             : (declares('getPlayUrl') || declares('getStream')));
   }
 
+  static PluginFailure? classifyPluginFailure(Object error) {
+    if (error is PluginHubException) return error.failure;
+    if (error is PluginCallError) return error.failure;
+    if (error is PluginImageFailure) return error.failure;
+    if (error is PluginStructuredError) {
+      return switch (error.code) {
+        PluginFailureCode.challengeRequired => PluginFailure.challengeRequired,
+        PluginFailureCode.loginRequired => PluginFailure.loginRequired,
+        PluginFailureCode.lockedChapter => PluginFailure.lockedChapter,
+        PluginFailureCode.rateLimited => PluginFailure.rateLimited,
+        PluginFailureCode.emptyCatalog => PluginFailure.emptyCatalog,
+        PluginFailureCode.networkError => PluginFailure.networkError,
+        PluginFailureCode.parseError => PluginFailure.parseError,
+      };
+    }
+    if (error is TimeoutException) return PluginFailure.timeout;
+    if (error is DioException) return PluginFailure.httpError(error);
+    return null;
+  }
+
   static String formatPluginError(Object error) {
     if (error is PluginCallError) return error.failure.message;
+    if (error is PluginImageFailure) return error.failure.message;
+    if (error is PluginStructuredError) {
+      return classifyPluginFailure(error)!.message;
+    }
     if (error is PluginResultError) return error.message;
     if (error is TimeoutException) return PluginFailure.timeout.message;
     if (error is PluginHubException) return error.message;

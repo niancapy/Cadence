@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 
+import '../../../core/platform/site_webview_bridge.dart';
 import '../../../core/plugin/guoapp_models.dart';
+import '../../../core/plugin/plugin_http.dart';
 import '../../../core/plugin/plugin_models.dart';
 import '../../../core/protocol/ws_models.dart';
 import '../../../theme/apple_hig_widgets.dart';
@@ -16,6 +18,8 @@ import '../../home/widgets/plugin_hub_sheet.dart';
 import '../../home/widgets/solo_hero_section.dart';
 import '../plugin_hub_controller.dart';
 import 'extension_meta_badges.dart';
+import 'site_challenge_banner.dart';
+import 'source_settings_sheet.dart';
 
 enum ExtensionBrowseMode {
   popular('热门'),
@@ -82,7 +86,9 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
   bool _hasNextPage = false;
   bool _loading = false;
   bool _loadingMore = false;
+  bool _openingWebView = false;
   String? _error;
+  PluginFailure? _errorFailure;
   bool _revoked = false;
   int _loadGeneration = 0;
   int _lastCatalogRevision = 0;
@@ -172,6 +178,50 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
   }
 
   @override
+  void didUpdateWidget(covariant ExtensionBrowsePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.pluginHub != widget.pluginHub) {
+      oldWidget.pluginHub.removeListener(_onHubChanged);
+      widget.pluginHub.addListener(_onHubChanged);
+      _lastCatalogRevision = widget.pluginHub.catalogRevision;
+      _lastVisibilityRevision = widget.pluginHub.visibilityRevision;
+    }
+    if (oldWidget.plugin.repoUrl != widget.plugin.repoUrl ||
+        oldWidget.plugin.id != widget.plugin.id ||
+        oldWidget.pluginHub != widget.pluginHub) {
+      _searchDebounce?.cancel();
+      _cancelInFlight('plugin_switched');
+      _plugin =
+          widget.pluginHub.installedManifestFor(widget.plugin) ?? widget.plugin;
+      _activeQuery = widget.initialQuery.trim();
+      _searchCtrl.text = _activeQuery;
+      _lastNonSearchMode = _plugin.supportsPopular
+          ? ExtensionBrowseMode.popular
+          : (_plugin.supportsLatest
+              ? ExtensionBrowseMode.latest
+              : ExtensionBrowseMode.search);
+      if (_activeQuery.isNotEmpty) {
+        _mode = ExtensionBrowseMode.search;
+        _searchBarOpen = true;
+      } else if (widget.initialMode != null &&
+          _supportsMode(_plugin, widget.initialMode!)) {
+        _mode = widget.initialMode!;
+        _searchBarOpen = _mode == ExtensionBrowseMode.search;
+        if (_mode != ExtensionBrowseMode.search) {
+          _lastNonSearchMode = _mode;
+        }
+      } else {
+        _mode = _lastNonSearchMode;
+        _searchBarOpen = _mode == ExtensionBrowseMode.search;
+      }
+      _revoked = false;
+      _syncGuoappManifestLoad();
+      _scheduleRecordSourceUsed();
+      unawaited(_loadPage(reset: true));
+    }
+  }
+
+  @override
   void dispose() {
     _searchDebounce?.cancel();
     _cancelInFlight('disposed');
@@ -251,6 +301,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
         _loadingMore = false;
         _hasNextPage = false;
         _error = null;
+        _errorFailure = null;
         _items.clear();
         _seenMediaIds.clear();
       });
@@ -303,11 +354,25 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
           _loadingMore = false;
           _hasNextPage = false;
           _error = null;
+          _errorFailure = null;
           _items.clear();
           _seenMediaIds.clear();
         });
       }
       return;
+    }
+
+    if (!_supportsMode(_plugin, _mode)) {
+      _mode = _plugin.supportsPopular
+          ? ExtensionBrowseMode.popular
+          : (_plugin.supportsLatest
+              ? ExtensionBrowseMode.latest
+              : ExtensionBrowseMode.search);
+      _searchBarOpen = _mode == ExtensionBrowseMode.search;
+      if (_mode == ExtensionBrowseMode.search && _activeQuery.isEmpty) {
+        if (mounted) setState(() {});
+        return;
+      }
     }
 
     if (reset) {
@@ -325,6 +390,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
         _loading = true;
         _loadingMore = false;
         _error = null;
+        _errorFailure = null;
         _page = 1;
         _hasNextPage = false;
         _items.clear();
@@ -332,6 +398,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
       } else {
         _loadingMore = true;
         _error = null;
+        _errorFailure = null;
       }
     });
 
@@ -375,6 +442,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
         _loading = false;
         _loadingMore = false;
         _error = null;
+        _errorFailure = null;
       });
     } on PluginHubException catch (e) {
       if (!mounted || token.isCancelled || generation != _loadGeneration) {
@@ -384,6 +452,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
         _loading = false;
         _loadingMore = false;
         _error = e.message;
+        _errorFailure = e.failure;
       });
     } catch (e) {
       if (!mounted ||
@@ -397,11 +466,50 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
         _loading = false;
         _loadingMore = false;
         _error = PluginHubController.formatPluginError(e);
+        _errorFailure = PluginHubController.classifyPluginFailure(e);
       });
     } finally {
       if (identical(_activeCancelToken, token)) {
         _activeCancelToken = null;
       }
+    }
+  }
+
+  Future<void> _openSourceSettings() async {
+    if (_revoked || !_isAuthorized) return;
+    await showSourceSettingsSheet(
+      context,
+      plugin: _plugin,
+      pluginHub: widget.pluginHub,
+      onWebViewCompleted: () {
+        if (mounted && !_revoked && _isAuthorized) {
+          unawaited(_loadPage(reset: true));
+        }
+      },
+    );
+  }
+
+  Future<void> _openWebViewAndRetry() async {
+    if (_openingWebView || _revoked || !_isAuthorized) return;
+    setState(() => _openingWebView = true);
+    try {
+      final result = await widget.pluginHub.openSourceInWebView(_plugin);
+      if (!mounted || _revoked || !_isAuthorized) return;
+      if (result.status == SiteWebViewStatus.completed) {
+        unawaited(_loadPage(reset: true));
+      } else if (result.status == SiteWebViewStatus.unavailable) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text('当前平台暂不支持内置浏览器')),
+        );
+      } else if (result.status == SiteWebViewStatus.error) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text(result.errorMessage ?? '无法打开内置浏览器，请检查站点地址'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _openingWebView = false);
     }
   }
 
@@ -424,6 +532,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
         _loadingMore = false;
         _hasNextPage = false;
         _error = null;
+        _errorFailure = null;
         _items.clear();
         _seenMediaIds.clear();
       });
@@ -466,6 +575,7 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
         _loadingMore = false;
         _hasNextPage = false;
         _error = null;
+        _errorFailure = null;
         _items.clear();
         _seenMediaIds.clear();
       });
@@ -709,6 +819,13 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                 _searchBarOpen ? Icons.search_off_rounded : Icons.search_rounded,
               ),
             ),
+          if (!_revoked)
+            IconButton(
+              key: const ValueKey('extension_browse_settings_btn'),
+              tooltip: '图源设置',
+              onPressed: () => unawaited(_openSourceSettings()),
+              icon: const Icon(Icons.tune_rounded),
+            ),
           IconButton(
             key: const ValueKey('extension_browse_refresh_btn'),
             tooltip: '刷新',
@@ -895,34 +1012,50 @@ class _ExtensionBrowsePageState extends State<ExtensionBrowsePage> {
                       child: Center(
                         child: Padding(
                           padding: EdgeInsets.symmetric(horizontal: sidePad),
-                          child: Container(
-                            key: const ValueKey('extension_browse_error'),
-                            constraints: const BoxConstraints(maxWidth: 440),
-                            padding: const EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              color: colorScheme.errorContainer,
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  _error!,
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: colorScheme.onErrorContainer,
+                          child: _errorFailure != null &&
+                                  SiteChallengeBanner.isStructuredBannerFailure(
+                                    _errorFailure!,
+                                  )
+                              ? SiteChallengeBanner(
+                                  failure: _errorFailure!,
+                                  sourceName: _plugin.name,
+                                  busy: _openingWebView,
+                                  onOpenWebView: () =>
+                                      unawaited(_openWebViewAndRetry()),
+                                  onOpenSettings: () =>
+                                      unawaited(_openSourceSettings()),
+                                  onRetry: () => _loadPage(reset: true),
+                                )
+                              : Container(
+                                  key: const ValueKey('extension_browse_error'),
+                                  constraints:
+                                      const BoxConstraints(maxWidth: 440),
+                                  padding: const EdgeInsets.all(16),
+                                  decoration: BoxDecoration(
+                                    color: colorScheme.errorContainer,
+                                    borderRadius: BorderRadius.circular(14),
                                   ),
-                                  textAlign: TextAlign.center,
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        _error!,
+                                        style:
+                                            theme.textTheme.bodySmall?.copyWith(
+                                          color: colorScheme.onErrorContainer,
+                                        ),
+                                        textAlign: TextAlign.center,
+                                      ),
+                                      const SizedBox(height: 12),
+                                      OutlinedButton(
+                                        key: const ValueKey(
+                                            'extension_browse_retry_btn'),
+                                        onPressed: () => _loadPage(reset: true),
+                                        child: const Text('重试'),
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                                const SizedBox(height: 12),
-                                OutlinedButton(
-                                  key: const ValueKey(
-                                      'extension_browse_retry_btn'),
-                                  onPressed: () => _loadPage(reset: true),
-                                  child: const Text('重试'),
-                                ),
-                              ],
-                            ),
-                          ),
                         ),
                       ),
                     )
