@@ -1,0 +1,52 @@
+{
+  "mangadex": {
+    "id": "abc",
+    "attributes": { "title": { "zh": "简体", "zh-hk": "繁體" }, "description": { "en": "Story" } },
+    "relationships": [{ "type": "cover_art", "attributes": { "fileName": "cover.jpg" } }]
+  },
+  "globalcomix": {
+    "manga": { "id": 42, "name": "测试", "image_url": "https://img.example/cover.jpg" },
+    "releases": [{ "key": "one", "title": "第一话" }, { "key": "two", "premium_only": 1, "title": "第二话" }],
+    "page": { "desktop_image_url": "https://img.example/large.jpg", "mobile_image_url": "https://img.example/small.jpg", "is_page_paid": false }
+  },
+  "namicomi": {
+    "id": "title1",
+    "attributes": { "title": { "zh-hans": "简体", "zh-hant": "繁體" }, "description": { "en": "Story" } },
+    "relationships": [{ "type": "cover_art", "attributes": { "fileName": "cover.jpg" } }]
+  },
+  "comicomoe": {
+    "pages": ["/img/one.jpg"],
+    "drmData": [[[0, 100, 100], [100, 0, 100]]]
+  },
+  "bomtoon": {
+    "alias": "book", "title": "测试", "thumbnails": [{ "imagePath": "https://img.example/cover.jpg" }],
+    "episodes": [
+      { "alias": "free", "title": "第一话", "possessionCoin": 0, "isLogin": false },
+      { "alias": "paid", "title": "第二话", "possessionCoin": 1 },
+      { "alias": "login", "title": "第三话", "possessionCoin": 0, "isLogin": true }
+    ]
+  },
+  "pixiv": {
+    "id": "123", "title": "漫画", "url": "https://img.example/cover.jpg",
+    "urls": { "regular": "https://img.example/small.jpg", "original": "https://img.example/large.jpg" }
+  },
+  "toonlook": {
+    "lang": "zh", "base": "https://img.example/zh/book/1",
+    "data": "W3sic3JjIjoiMS5qcGcifV0=",
+    "imageScramble": { "enabled": true, "stripHeight": 500, "salt": "fixture" }
+  },
+  "webtoons": {
+    "result": { "episodeList": [{ "viewerLink": "https://m.webtoons.com/zh-hant/viewer?episode_no=1", "episodeTitle": "第一话", "exposureDateMillis": 1000 }] }
+  },
+  "luscious": {
+    "title": "测试", "url": "/albums/story_42/", "cover": { "url": "https://img.example/cover.jpg" }
+  },
+  "xkcd": { "1": { "id": 1, "title": "漫画" } },
+  "yaoime": [{ "label": "第一话", "variants": [{ "id": 1, "s": 2, "lang": "zh" }, { "id": 3, "s": 4, "lang": "en" }] }],
+  "hostLimited": {
+    "5892305961700928875": "Manga Million zh-TW requires binary Protobuf responses",
+    "1593100200301948195": "Manga Million zh-CN requires binary Protobuf responses",
+    "4931345632004567033": "Manga Million zh-HK requires binary Protobuf responses",
+    "7139811400769884559": "PandaChaika zh requires ZIP range reads and image extraction"
+  }
+}
