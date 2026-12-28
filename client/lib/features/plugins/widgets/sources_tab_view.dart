@@ -9,6 +9,7 @@ import '../../../theme/material_compat.dart';
 import '../plugin_hub_controller.dart';
 import 'extension_meta_badges.dart';
 import 'extension_store_widgets.dart';
+import 'source_settings_sheet.dart';
 
 /// Apple HIG "内容源" (Sources) daily browsing view.
 ///
@@ -106,7 +107,13 @@ final class _SourcesHiddenLangBannerEntry extends _SourcesListEntry {
   const _SourcesHiddenLangBannerEntry(this.hiddenCount);
 }
 
-enum _SourceRowMenuAction { pin, details, clearCache, disable }
+final class _SourcesUninstalledHintEntry extends _SourcesListEntry {
+  final int uninstalledCount;
+
+  const _SourcesUninstalledHintEntry(this.uninstalledCount);
+}
+
+enum _SourceRowMenuAction { pin, settings, details, clearCache, disable }
 
 class _SourcesTabBody extends StatefulWidget {
   final PluginHubController pluginHub;
@@ -266,6 +273,7 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
   List<_SourcesListEntry> _buildEntries({
     required List<PluginManifest> allEnabledVisible,
     required ExtensionNsfwFilter effectiveNsfwFilter,
+    required int uninstalledVisibleCount,
   }) {
     final hub = widget.pluginHub;
     final prefs = hub.sourcePreferences;
@@ -399,6 +407,10 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
       entries.add(_SourcesHiddenLangBannerEntry(hiddenByLangCount));
     }
 
+    if (uninstalledVisibleCount > 0) {
+      entries.add(_SourcesUninstalledHintEntry(uninstalledVisibleCount));
+    }
+
     return entries;
   }
 
@@ -517,6 +529,12 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                               .pop(_SourceRowMenuAction.pin),
                         ),
                         AppleGroupedRow(
+                          icon: Icons.tune_rounded,
+                          title: '图源设置',
+                          onTap: () => Navigator.of(sheetCtx)
+                              .pop(_SourceRowMenuAction.settings),
+                        ),
+                        AppleGroupedRow(
                           icon: Icons.info_outline_rounded,
                           title: '查看扩展详情',
                           onTap: () => Navigator.of(sheetCtx)
@@ -557,6 +575,14 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
     switch (action) {
       case _SourceRowMenuAction.pin:
         await _handleTogglePin(plugin);
+      case _SourceRowMenuAction.settings:
+        if (!mounted) return;
+        await showSourceSettingsSheet(
+          context,
+          plugin: plugin,
+          pluginHub: widget.pluginHub,
+          onStatusFeedback: widget.onClearCacheFeedback,
+        );
       case _SourceRowMenuAction.details:
         widget.onOpenDetails(plugin);
       case _SourceRowMenuAction.clearCache:
@@ -592,10 +618,25 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
         final allEnabledVisible = hub.enabledPlugins
             .where((p) => hub.isVisible(p) && hub.isPluginInstalled(p))
             .toList();
+        final installedKeys = <String>{
+          for (final p in hub.installedPlugins)
+            PluginHubController.pluginKey(p.repoUrl, p.id),
+        };
+        final uninstalledVisibleCount = hub.catalogPlugins
+            .where(
+              (p) =>
+                  p.schemaVersion == 2 &&
+                  hub.isVisible(p) &&
+                  !installedKeys.contains(
+                    PluginHubController.pluginKey(p.repoUrl, p.id),
+                  ),
+            )
+            .length;
 
         final entries = _buildEntries(
           allEnabledVisible: allEnabledVisible,
           effectiveNsfwFilter: effectiveNsfwFilter,
+          uninstalledVisibleCount: uninstalledVisibleCount,
         );
         final hasVisibleSourceItems =
             entries.any((entry) => entry is _SourcesItemEntry);
@@ -698,7 +739,9 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                                 officialRepo != null &&
                                 (officialComics + officialVideos) > 0)
                             ? '官方扩展仓已就绪（含 $officialComics 个漫画源、$officialVideos 个影视源），前往扩展库一键按需安装'
-                            : '前往「扩展库」安装或启用影视与漫画扩展后，即可在此快速浏览热门与最新内容。';
+                            : (uninstalledVisibleCount > 0
+                                ? '已订阅 $uninstalledVisibleCount 个未安装扩展（安装后加入搜索与浏览），前往「扩展库」按需安装。'
+                                : '前往「扩展库」安装或启用影视与漫画扩展后，即可在此快速浏览热门与最新内容。');
                         return AppleEmptyState(
                           icon: Icons.explore_outlined,
                           title: '暂无已启用的内容源',
@@ -859,6 +902,53 @@ class _SourcesTabBodyState extends State<_SourcesTabBody> {
                                     visualDensity: VisualDensity.compact,
                                   ),
                                   child: const Text('调整语言'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      _SourcesUninstalledHintEntry() => Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: Container(
+                            key: const ValueKey(
+                              'sources_uninstalled_hint_banner',
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colorScheme.surfaceContainerLow,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: colorScheme.outlineVariant,
+                                width: CadenceTokens.hairlineWidth,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.download_for_offline_outlined,
+                                  size: 18,
+                                  color: colorScheme.primary,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    '还有 ${entry.uninstalledCount} 个已订阅未安装扩展，安装后加入搜索',
+                                    style: theme.textTheme.bodySmall,
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: widget.onOpenExtensionsTab,
+                                  style: TextButton.styleFrom(
+                                    minimumSize: const Size(48, 36),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  child: const Text('前往安装'),
                                 ),
                               ],
                             ),
@@ -1121,6 +1211,16 @@ class _SourceRowTileState extends State<_SourceRowTile> {
                             ),
                             const SizedBox(width: 10),
                             Text(widget.isPinned ? '取消置顶' : '置顶内容源'),
+                          ],
+                        ),
+                      ),
+                      const PopupMenuItem(
+                        value: _SourceRowMenuAction.settings,
+                        child: Row(
+                          children: [
+                            Icon(Icons.tune_rounded, size: 18),
+                            SizedBox(width: 10),
+                            Text('图源设置'),
                           ],
                         ),
                       ),

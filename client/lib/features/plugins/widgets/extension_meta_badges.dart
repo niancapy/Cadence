@@ -53,6 +53,8 @@ class ExtensionMetaBadges extends StatelessWidget {
   final bool allowAdultPreview;
   final bool isGuoapp;
   final bool isLocal;
+  final PluginVerificationInfo? verified;
+  final bool showVerified;
   final bool showMediaType;
   final bool showLanguage;
   final bool singleLine;
@@ -60,6 +62,7 @@ class ExtensionMetaBadges extends StatelessWidget {
   final String? keyPrefix;
   final Key? adultBadgeKey;
   final Key? languageBadgeKey;
+  final Key? verifiedBadgeKey;
   final List<Widget> extraBadges;
   final Widget? trailingMeta;
 
@@ -72,6 +75,8 @@ class ExtensionMetaBadges extends StatelessWidget {
     this.allowAdultPreview = false,
     this.isGuoapp = false,
     this.isLocal = false,
+    this.verified,
+    this.showVerified = true,
     this.showMediaType = true,
     this.showLanguage = true,
     this.singleLine = false,
@@ -79,6 +84,7 @@ class ExtensionMetaBadges extends StatelessWidget {
     this.keyPrefix,
     this.adultBadgeKey,
     this.languageBadgeKey,
+    this.verifiedBadgeKey,
     this.extraBadges = const [],
     this.trailingMeta,
   });
@@ -89,6 +95,7 @@ class ExtensionMetaBadges extends StatelessWidget {
     required bool showNsfw,
     bool? isAdultOverride,
     bool allowAdultPreview = false,
+    bool showVerified = true,
     bool showMediaType = true,
     bool showLanguage = true,
     bool showSourceOrigin = false,
@@ -98,6 +105,7 @@ class ExtensionMetaBadges extends StatelessWidget {
     String? keyPrefix,
     Key? adultBadgeKey,
     Key? languageBadgeKey,
+    Key? verifiedBadgeKey,
     List<Widget> extraBadges = const [],
     Widget? trailingMeta,
   }) {
@@ -112,6 +120,8 @@ class ExtensionMetaBadges extends StatelessWidget {
       allowAdultPreview: allowAdultPreview,
       isGuoapp: (showGuoapp ?? !singleLine) && plugin.isGuoapp,
       isLocal: showSourceOrigin && isLocal,
+      verified: plugin.verified,
+      showVerified: showVerified,
       showMediaType: showMediaType,
       showLanguage: showLanguage,
       singleLine: singleLine,
@@ -119,10 +129,26 @@ class ExtensionMetaBadges extends StatelessWidget {
       keyPrefix: keyPrefix,
       adultBadgeKey: adultBadgeKey,
       languageBadgeKey: languageBadgeKey,
+      verifiedBadgeKey: verifiedBadgeKey,
       extraBadges: extraBadges,
       trailingMeta: trailingMeta,
     );
   }
+
+  /// Formats a concise verified micro-badge label such as `已验证 · 12-28`.
+  static String formatVerifiedLabel(PluginVerificationInfo info) {
+    final date = info.at.length >= 10 ? info.at.substring(5, 10) : info.at;
+    return '已验证 · $date';
+  }
+
+  /// Human-readable verification stage label for tooltips and details.
+  static String formatVerifiedStageLabel(String stage) => switch (stage) {
+        'first_image' => '首图解码通过',
+        'pages' => '章节页表通过',
+        'detail' => '作品详情通过',
+        'catalog' => '目录列表通过',
+        _ => stage,
+      };
 
   static bool _isChineseNormalized(String normalized) =>
       normalized == 'zh' ||
@@ -143,6 +169,15 @@ class ExtensionMetaBadges extends StatelessWidget {
     final prefix = keyPrefix;
     if (prefix != null && prefix.isNotEmpty) {
       return ValueKey('ext_badge_18plus_$prefix');
+    }
+    return null;
+  }
+
+  Key? get _resolvedVerifiedKey {
+    if (verifiedBadgeKey != null) return verifiedBadgeKey;
+    final prefix = keyPrefix;
+    if (prefix != null && prefix.isNotEmpty) {
+      return ValueKey('ext_badge_verified_$prefix');
     }
     return null;
   }
@@ -263,6 +298,74 @@ class ExtensionMetaBadges extends StatelessWidget {
               maxLines: 1,
               softWrap: false,
               style: baseStyle,
+            ),
+          ),
+        ),
+      );
+    }
+
+    // 3b. Restrained Apple HIG green verified micro-badge
+    final verifiedInfo = verified;
+    if (showVerified && verifiedInfo != null) {
+      final tokens = context.cadence;
+      final label = formatVerifiedLabel(verifiedInfo);
+      final stageLabel = formatVerifiedStageLabel(verifiedInfo.stage);
+      final dateStr = verifiedInfo.at.length >= 10
+          ? verifiedInfo.at.substring(0, 10)
+          : verifiedInfo.at;
+      final regionSuffix =
+          verifiedInfo.region != null && verifiedInfo.region!.isNotEmpty
+              ? ' (${verifiedInfo.region})'
+              : '';
+      final tooltipMessage = '已验证 · $dateStr · $stageLabel$regionSuffix';
+      final fg = isDark ? const Color(0xFF30D158) : const Color(0xFF1F7A36);
+      final bg = tokens.semanticSuccess.withValues(
+        alpha: isDark ? 0.18 : 0.13,
+      );
+      final borderColor = tokens.semanticSuccess.withValues(
+        alpha: isDark ? 0.38 : 0.32,
+      );
+      items.add(
+        Tooltip(
+          message: tooltipMessage,
+          child: Semantics(
+            label: tooltipMessage,
+            excludeSemantics: true,
+            child: Container(
+              key: _resolvedVerifiedKey,
+              padding: badgePadding,
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: borderColor,
+                  width: CadenceTokens.hairlineWidth,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.verified_rounded,
+                    size: useCompact ? 11 : 11.5,
+                    color: fg,
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    label,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: CadenceTypography.tabular(
+                      theme.textTheme.labelSmall ?? const TextStyle(),
+                    ).copyWith(
+                      fontSize: fontSize,
+                      fontWeight: FontWeight.w600,
+                      color: fg,
+                      height: 1.2,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

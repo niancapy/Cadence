@@ -11,6 +11,7 @@ import '../../../theme/material_compat.dart';
 import '../plugin_hub_controller.dart';
 import 'extension_meta_badges.dart';
 import 'extension_store_widgets.dart';
+import 'source_settings_sheet.dart';
 
 /// Mihon-inspired Extension Details view usable both as a desktop Master-Detail
 /// right side pane (`isSidePane: true`) and inside [ExtensionDetailsPage] on
@@ -434,6 +435,7 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
         'detail' => '详情',
         'pages' => '漫画页',
         'streams' => '视频流',
+        'lazyPages' => '按页懒解析',
         _ => capability,
       };
 
@@ -842,6 +844,24 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
                             ? (_) => unawaited(_handleTogglePin(active))
                             : null,
                       ),
+                      AppleGroupedRow(
+                        key: const ValueKey(
+                          'extension_details_source_settings_btn',
+                        ),
+                        icon: Icons.tune_rounded,
+                        iconBackground: colorScheme.primary,
+                        title: '图源设置',
+                        subtitle: '镜像域名、偏好项、内置浏览器验证与站点 Cookie',
+                        showChevron: true,
+                        onTap: () => unawaited(
+                          showSourceSettingsSheet(
+                            context,
+                            plugin: active,
+                            pluginHub: hub,
+                            onStatusFeedback: widget.onStatusFeedback,
+                          ),
+                        ),
+                      ),
                       ListTile(
                         key: const ValueKey(
                           'extension_details_clear_cache_btn',
@@ -903,6 +923,15 @@ class _ExtensionDetailsBodyState extends State<_ExtensionDetailsBody> {
                             value: 'Spec v${active.schemaVersion}',
                             tabular: true,
                           ),
+                          if (active.verified != null) ...[
+                            const SizedBox(height: 8),
+                            _MetaRow(
+                              label: '验收状态',
+                              value:
+                                  '${ExtensionMetaBadges.formatVerifiedLabel(active.verified!)} · ${ExtensionMetaBadges.formatVerifiedStageLabel(active.verified!.stage)}',
+                              tabular: true,
+                            ),
+                          ],
                           if (active.isGuoapp) ...[
                             const SizedBox(height: 8),
                             const _MetaRow(
