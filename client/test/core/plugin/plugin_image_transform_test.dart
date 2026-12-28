@@ -88,6 +88,61 @@ Future<void> _expectPage(
 }
 
 void main() {
+  test('strip permutation, tail and cropped canvas', () async {
+    const shuffle = {
+      'type': 'shuffledStrips',
+      'stripHeight': 2,
+      'prng': 'mulberry32',
+      'seed': 1
+    };
+    for (final h in [10, 11]) {
+      final input = await imageFixture(2, h,
+          ys: [8, 9, 4, 5, 2, 3, 0, 1, 6, 7, if (h == 11) 10]);
+      await _expectPage(input.png, shuffle, (await imageFixture(2, h)).pixels);
+    }
+    final keyed = await imageFixture(2, 10, ys: [4, 5, 0, 1, 2, 3, 6, 7, 8, 9]);
+    for (final seed in ['salt|2|page', '91e22cfe']) {
+      await _expectPage(keyed.png, {...shuffle, 'seed': seed},
+          (await imageFixture(2, 10)).pixels);
+    }
+    final crop = {
+      'type': 'stripMap',
+      'axis': 'vertical',
+      'strips': [
+        [0, 0, 2]
+      ],
+      'outputHeight': 2,
+      'outputWidth': 1
+    };
+    await _expectPage((await imageFixture(2, 4)).png, crop,
+        (await imageFixture(1, 2)).pixels);
+    for (final bad in [
+      {...crop, 'outputHeight': 32769},
+      {...crop, 'outputWidth': 0},
+      {...shuffle, 'seed': ''},
+      {...shuffle, 'seed': 0x100000000},
+      {...shuffle, 'prng': 'invalid'},
+      {...shuffle, 'stripHeight': 0},
+      {..._cbc, 'maxBytes': 0},
+      {..._cbc, 'maxBytes': 16777217}
+    ]) {
+      expect(() => PluginImageTransform.fromJson(bad), throwsFormatException);
+    }
+  });
+  test('AES prefix leaves plaintext tail intact', () async {
+    final png = (await imageFixture(2, 3)).png;
+    final params = {..._cbc, 'padding': 'none'};
+    final bytes = Uint8List.fromList(
+        [..._encrypt(png.sublist(0, 16), params), ...png.skip(16)]);
+    expect(
+        await transformPluginImageBytes(
+            bytes, PluginImageTransform.fromJson({...params, 'maxBytes': 16})),
+        png);
+    await expectLater(
+        transformPluginImageBytes(
+            bytes, PluginImageTransform.fromJson({...params, 'maxBytes': 15})),
+        throwsFormatException);
+  });
   test(
       'QuickJS parses local list, detail and page transforms without serializing them',
       () async {

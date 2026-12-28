@@ -3,6 +3,7 @@ import 'dart:isolate';
 import 'dart:math' show min;
 import 'dart:ui' as ui;
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 
 import 'plugin_crypto.dart';
@@ -68,8 +69,12 @@ final class PluginImageTransform {
             'padding',
             'aad',
             'aadEncoding',
-            'outputFormat'
+            'outputFormat',
+            'maxBytes'
           });
+          if (params.containsKey('maxBytes')) {
+            positive('maxBytes', max: maxPluginImageBytes);
+          }
           final mode = params['cipher'];
           final blocks = mode == 'CBC' || mode == 'ECB';
           final gcm = mode == 'GCM';
@@ -125,8 +130,38 @@ final class PluginImageTransform {
             throw _invalid;
           }
           mapping = List<int>.unmodifiable(values);
+        case 'shuffledStrips':
+          fields(const {'stripHeight', 'prng', 'seed', 'skipGif'});
+          positive('stripHeight');
+          if (params['prng'] != 'mulberry32') throw _invalid;
+          final seed = params['seed'];
+          if (seed is String && seed.isNotEmpty && seed.length <= 4096) {
+            if (RegExp(r'^(?:0x[0-9a-f]{1,8}|[0-9a-f]{8})$',
+                    caseSensitive: false)
+                .hasMatch(seed)) {
+              params['seed'] =
+                  int.parse(seed.replaceFirst(RegExp('^0[xX]'), ''), radix: 16);
+            } else {
+              params['seed'] = int.parse(
+                  sha256.convert(utf8.encode(seed)).toString().substring(0, 8),
+                  radix: 16);
+            }
+          }
+          positive('seed', min: 0, max: 0xffffffff);
         case 'stripMap':
-          fields(const {'axis', 'strips', 'skipGif'});
+          fields(const {
+            'axis',
+            'strips',
+            'skipGif',
+            'outputWidth',
+            'outputHeight'
+          });
+          if (params.containsKey('outputWidth')) {
+            positive('outputWidth', max: 8192);
+          }
+          if (params.containsKey('outputHeight')) {
+            positive('outputHeight', max: 32768);
+          }
           final values = params.remove('strips');
           if (!const ['vertical', 'horizontal'].contains(params['axis']) ||
               values is! List ||
@@ -181,7 +216,15 @@ Future<Uint8List> transformPluginImageBytes(
         return xorRawBytes(raw, cryptoFieldBytes(params, 'key', 4096),
             maxBytes: params['maxBytes']);
       }
-      var result = decryptRawAes(raw, params);
+      final int prefix = params['prependedIvLength'] ?? 0;
+      final int limit = params['maxBytes'] ?? raw.length;
+      final end = min(raw.length, prefix + limit);
+      var result = decryptRawAes(Uint8List.sublistView(raw, 0, end), params);
+      if (end < raw.length) {
+        result = Uint8List(result.length + raw.length - end)
+          ..setAll(0, result)
+          ..setRange(result.length, result.length + raw.length - end, raw, end);
+      }
       if (params['outputFormat'] == 'dataUri') {
         final uri = ascii.decode(result);
         final prefix =
@@ -293,10 +336,14 @@ Future<ui.Image> _reorder(
   final count = params['count'] as int?;
   final maxHeight = params['maxHeight'] as int?;
   final vertical = params['axis'] == 'vertical';
+  final int width = params['outputWidth'] ?? w,
+      height = params['outputHeight'] ?? h;
+  checkedPluginImageSize(width, height);
+  final dest = vertical ? height : width;
   final dim = vertical ? h : w;
   for (final (src, dst, size) in transform._strips) {
     // Subtraction also rejects positions that would overflow on addition.
-    if (src > dim - size || dst > dim - size) throw _failed;
+    if (src > dim - size || dst > dest - size) throw _failed;
   }
   if (count != null &&
       ((transform.type == 'reverseVerticalStrips' ? h : w) < count ||
@@ -346,6 +393,24 @@ Future<ui.Image> _reorder(
           final (dx, dy, dw, dh) = tile(dst);
           copy(sx, sy, dx, dy, min(sw, dw), min(sh, dh));
         }
+      case 'shuffledStrips':
+        final int step = params['stripHeight'];
+        final order = List.generate(h ~/ step, (i) => i);
+        int state = params['seed'];
+        for (var i = order.length - 1; i > 0; i--) {
+          state = (state + 0x6d2b79f5).toUnsigned(32);
+          var t = ((state ^ (state >> 15)) * (state | 1)).toUnsigned(32);
+          t = (t ^ (t + ((t ^ (t >> 7)) * (t | 61)))).toUnsigned(32);
+          final j = ((t ^ (t >> 14)) * (i + 1)) >> 32;
+          final tmp = order[i];
+          order[i] = order[j];
+          order[j] = tmp;
+        }
+        for (final (src, dst) in order.indexed) {
+          copy(0, src * step, 0, dst * step, w, step);
+        }
+        final tail = order.length * step;
+        if (tail < h) copy(0, tail, 0, tail, w, h - tail);
       case 'stripMap':
         for (final (src, dst, size) in transform._strips) {
           if (vertical) {
@@ -357,7 +422,7 @@ Future<ui.Image> _reorder(
     }
     final picture = recorder.endRecording();
     try {
-      return await picture.toImage(w, h);
+      return await picture.toImage(width, height);
     } finally {
       picture.dispose();
     }

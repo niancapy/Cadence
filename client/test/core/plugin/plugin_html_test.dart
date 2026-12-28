@@ -2,6 +2,44 @@ import 'package:cadence_client/core/plugin/plugin_html.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('relative selectors and complex negation', () {
+    final parser = PluginHtml();
+    final id = parser.parse({
+      'html':
+          '<div class="detail-list"><span><strong>作者</strong></span><b id="x"></b><a href="/album/123"><img></a><a>text</a><img></div><dl class="gameshows"><dd>A</dd><dd>B</dd><dt>C</dt></dl>'
+    });
+    List<Object> find(String css) => parser.query({'doc': id, 'css': css});
+    for (final css in [
+      r'div:has(a[href~=^/album/\d+$])',
+      'div:has(> a[href^=/album/] img)',
+      'a:not(:has(img))',
+      'a:not(:not(:not(:has(img))))',
+      'img:not(a img)',
+      '.detail-list span:has(> strong:contains(作者))',
+      'span:has(+ b[id=x], i)',
+      'span:has(~ a:containsOwn(text))',
+      'span:has(strong:matches(作者))',
+      '.gameshows dd:last-of-type',
+      'dd:first-of-type:nth-last-of-type(2)',
+      'dd:nth-of-type(2n)'
+    ]) {
+      expect(find(css), hasLength(1), reason: css);
+    }
+    for (final css in [
+      'a:has()',
+      'a:not(> img)',
+      'a:has(> > img)',
+      'a:has(img:matches((a+)+))',
+      'a:not(img,)',
+      'a:has(>)',
+      'a:not(:has(img)',
+      'a:has(img))',
+      'a:not(:not(:not(:not(:has(img)))))',
+      'dd:nth-of-type(2 n)'
+    ]) {
+      expect(() => find(css), throwsFormatException, reason: css);
+    }
+  });
   final html = PluginHtml();
   final doc = html.parse({
     'html': '''
