@@ -8,6 +8,7 @@ import { fixtureMatcher } from '../../scripts/schema-fixture.mjs';
 import { parseIndexPb } from './lib/index-pb.mjs';
 import { restProfile } from './engines/rest.mjs';
 import { scanSources, imageBlock } from './lib/source-scanner.mjs';
+import { verifyVideoPlugin } from '../vod-converter/lib/verifier.mjs';
 import { verifyPlugin } from './lib/verifier.mjs';
 import { multisrc } from './engines/multisrc/index.mjs';
 import { transpile, extractHeaders } from './engines/declarative-transpiler.mjs';
@@ -72,7 +73,8 @@ function location(site, result) {
 
 function convertSite(site, ext, source, commit) {
   const { gradle, code, theme, slug } = site;
-  const definition = gradle.sources.find(item => item.id === source.id) ?? gradle.sources.find(item => item.lang === source.lang);
+  const definition = gradle.sources.find(item => item.id === source.id) ?? gradle.sources.find(item =>
+    item.lang === source.lang && item.baseUrl === source.baseUrl) ?? gradle.sources.find(item => item.lang === source.lang);
   const baseUrl = (source.baseUrl || definition?.baseUrl || gradle.baseUrl || '').replace(/\/$/, '');
   const resolved = { ...source, baseUrl };
   let profile;
@@ -99,25 +101,30 @@ function convertSite(site, ext, source, commit) {
     if (!defaults) return { reason: 'custom_interceptor_or_protocol', symbol: code.includes('headersBuilder') ? 'headersBuilder' : 'Cookie' };
     Object.assign(config, defaults, { headers: { ...config.headers, ...defaults.headers } });
   }
+  const permits = code.match(/\brateLimit\(\s*(?:permits\s*=\s*)?(\d+)\s*\)/)?.[1];
+  if (permits) manifest.rateLimit = { permits: Number(permits), periodMs: 1000 };
   const script = render(manifest, profile);
   return { script, entry: verifyPlugin(script), imageTransform: profile.imageTransform, tier: profile.tier || (theme ? 'multisrc' : 'transpiled') };
 }
 
-export function buildRepo({ root, index, out, commit, langs }) {
+export function buildRepo({ root, index, out, commit, langs, zhOnly = false }) {
   const extensions = new Map(index.extensions.map(ext => [ext.pkg.split('.').slice(-2).join('.'), ext]));
   const rows = [];
   const plugins = [];
   const seen = new Set();
   mkdirSync(join(out, 'plugins'), { recursive: true });
+  const matches = lang => (!zhOnly || /^zh(?:-|$)/i.test(lang)) &&
+    (!langs || langs.some(value => value === 'zh*' ? /^zh(?:-|$)/i.test(lang) : value.toLowerCase() === lang.toLowerCase()));
   for (const site of scanSources(root)) {
     const { dir, slug, lang, gradle, theme, problem } = site;
     const ext = extensions.get(gradle.pkgName || lang + '.' + slug);
     if (!ext?.sources.length) {
+      if (!matches(lang)) continue;
       rows.push({ dir, lang, theme, status: 'manual', reason: 'missing_index_source' });
       continue;
     }
     for (const source of ext.sources) {
-      if (langs && !langs.includes(source.lang)) continue;
+      if (!matches(source.lang)) continue;
       const row = { dir, pkg: ext.pkg, lang: source.lang, sourceId: source.id, theme };
       if (problem && (!imageBlock(problem) || site.hardBlock)) {
         rows.push({ ...row, status: 'blocked', ...problem, ...(imageBlock(problem) && { hardBlock: site.hardBlock.reason }) });
@@ -158,7 +165,7 @@ export function buildRepo({ root, index, out, commit, langs }) {
   return report;
 }
 
-export function verifyRepo(out) {
+export function verifyRepo(out, zhOnly = false) {
   const index = JSON.parse(readFileSync(join(out, 'index.v2.json')));
   const schema = JSON.parse(readFileSync(new URL('../../shared/protocol/extension-index.v2.schema.json', import.meta.url)));
   const accepts = fixtureMatcher(schema.$defs);
@@ -167,7 +174,9 @@ export function verifyRepo(out) {
   for (const { scriptUrl, ...entry } of index.plugins) {
     if (!/^[\w.-]+$/.test(entry.id) || scriptUrl !== './plugins/' + entry.id + '.js' || ids.has(entry.id)) throw Error('Invalid script path or duplicate');
     ids.add(entry.id);
-    if (!isDeepStrictEqual(verifyPlugin(readFileSync(join(out, scriptUrl))), entry)) throw Error('Digest or manifest mismatch for ' + entry.id);
+    if (zhOnly && entry.mediaType === 'comic' && !/^zh(?:-|$)/i.test(entry.lang)) throw Error('Non-Chinese comic ' + entry.id);
+    const verify = entry.mediaType === 'video' ? verifyVideoPlugin : verifyPlugin;
+    if (!isDeepStrictEqual(verify(readFileSync(join(out, scriptUrl))), entry)) throw Error('Digest or manifest mismatch for ' + entry.id);
   }
   return { verified: ids.size };
 }
@@ -176,10 +185,10 @@ async function main() {
   const { values } = parseArgs({ options: {
     'index-pb': { type: 'string', default: indexUrl }, 'source-dir': { type: 'string' },
     'out-dir': { type: 'string', default: 'dist/cadence-keiyoushi-repo' },
-    langs: { type: 'string' }, 'verify-only': { type: 'boolean' },
+    'zh-only': { type: 'boolean' }, langs: { type: 'string' }, 'verify-only': { type: 'boolean' },
   } });
   const out = resolve(values['out-dir']);
-  if (values['verify-only']) return verifyRepo(out);
+  if (values['verify-only']) return verifyRepo(out, values['zh-only']);
   if (existsSync(out) && readdirSync(out).length) throw Error('Choose an empty output directory');
   const input = values['index-pb'];
   let bytes;
@@ -196,7 +205,7 @@ async function main() {
   try {
     if (temp) execFileSync('git', ['-c', 'core.longpaths=true', 'clone', '--depth', '1', sourceUrl, root], { stdio: 'inherit' });
     const commit = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-    const { stats } = buildRepo({ root, index, out: stage, commit, langs: values.langs?.split(',') });
+    const { stats } = buildRepo({ root, index, out: stage, commit, zhOnly: values['zh-only'], langs: values.langs?.split(',').map(lang => lang.trim()) });
     if (!stats.scannedSources) throw Error('No matching sources');
     if (existsSync(out)) rmdirSync(out);
     renameSync(stage, out);

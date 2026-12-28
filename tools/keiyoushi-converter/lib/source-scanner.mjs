@@ -36,6 +36,13 @@ export function parseGradle(raw) {
   const text = mask(raw, false);
   let body = blocks(text, /\bkeiyoushi\s*\{/g)[0]?.body ?? text;
   const sources = [];
+  const lists = new Map([...text.matchAll(/\bval\s+(\w+)\s*=\s*(?:list|map)Of\(([^()]*)\)/g)]
+    .map(([, name, values]) => [name, values]));
+  const loops = blocks(body, /\.forEach\s*\{/g);
+  for (const loop of loops) {
+    const prefix = body.slice(0, loop.start).trimEnd();
+    loop.values = prefix.match(/(?:list|map)Of\(([^()]*)\)$/)?.[1] ?? lists.get(prefix.match(/\w+$/)?.[0]) ?? '';
+  }
   for (const block of blocks(body, /\bsource\s*\{/g).reverse()) {
     const part = block.body;
     const mirrors = [...(part.match(/\bmirrors\s*\(([^)]*)\)/)?.[1] ?? '').matchAll(/"(https?:\/\/[^"]+)"/g)].map(m => m[1]);
@@ -45,9 +52,14 @@ export function parseGradle(raw) {
       baseUrl: literal(part, 'baseUrl') ?? part.match(/\bbaseUrl\s*\{\s*custom\s*\(\s*"(https?:\/\/[^"$]+)"\s*\)/)?.[1] ?? mirrors[0],
       mirrors,
     };
-    const loop = body.slice(0, block.start).match(/listOf\(([^()]*)\)\s*\.forEach\s*\{\s*(?:\w+\s*->\s*)?$/);
+    const loop = loops.find(item => item.start < block.start && item.end >= block.end);
     if (loop && !source.lang) {
-      sources.unshift(...[...loop[1].matchAll(/"([\w-]+)"/g)].map(m => ({ ...source, lang: m[1] })));
+      const entries = [...loop.values.matchAll(/"([\w-]+)"(?:\s+to\s+(\d+)L?)?/g)];
+      const overrides = new Map([...part.matchAll(/"([\w-]+)"\s*(?:->|\)\s*\{)\s*id\s*=\s*(\d+)/g)]
+        .map(([, lang, id]) => [lang, id]));
+      sources.unshift(...entries.map(([, lang, id]) => ({
+        ...source, lang, id: overrides.get(lang) ?? id ?? (overrides.size ? undefined : source.id),
+      })));
     } else sources.unshift(source);
     body = body.slice(0, block.start) + body.slice(block.end);
   }

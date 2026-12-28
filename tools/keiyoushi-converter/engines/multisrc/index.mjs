@@ -498,5 +498,7 @@ function themeProfile({ theme, code, themeCode = '' }, source, methods, declarat
     config.key = literal(code, 'encryptionKey');
     if (!config.key) return { reason: 'unsupported_crypto_flow' };
   }
+  if (theme === 'dm5') return { config: { ...config, lazyPages: true }, adapter: html.dm5, codecs: ['unpackPackedJs'] };
+  if (theme === 'galleryadults') config.lazyPages = true;
   return { config, adapter: adapters[theme] };
 }

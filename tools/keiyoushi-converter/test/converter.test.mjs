@@ -1151,7 +1151,22 @@ test('Gallery language constant, read path normalization and sequential cover di
     '#cover img': [element('<img src="/books/cover.jpg">')],
     '#info > div': [element('<div>2 pages</div>')],
   });
-  const { calls } = await exercise(script('kei.en.site'), () => 'doc', { doc }, 'term', [base + '/books/1.webp', base + '/books/2.webp']);
+  const { calls, host } = fixtureHost(script('kei.en.site'), () => 'doc', { doc });
+  const id = (await host.getPopular()).items[0].mediaId;
+  assert.equal((await host.search('term', 2)).items[0].mediaId, id);
+  const detail = await host.getDetail(id);
+  assert.equal(detail.title, 'Story');
+  assert.equal(detail.chapters.length, 1);
+  const chapter = detail.chapters[0].chapter_id;
+  const { pages } = await host.getChapterPages(id, chapter);
+  assert.equal(pages.length, 2);
+  for (const [i, page] of pages.entries()) {
+    assert.deepEqual({ ...page }, { index: i, lazy: true, pageToken: String(i + 1) });
+    const resolved = await host.resolvePageUrl(id, chapter, page.pageToken);
+    assert.equal(resolved.url, base + '/books/' + (i + 1) + '.webp');
+    assert.equal(resolved.httpHeaders.Referer, base + '/');
+  }
+  await assert.rejects(host.resolvePageUrl(id, chapter, '3'), /Invalid page token/);
   assert.equal(calls[0].url, base + '/language/english/?page=1');
   assert.equal(calls[1].url, base + '/search?q=term&page=2');
   assert.equal(calls[2].url, base + '/g/1');
@@ -1543,4 +1558,107 @@ test('gallery search keeps its language and retries an alternate cover only for 
   status = 403;
   assert.equal((await host.getLatest()).items[0].cover, base + '/thumb.jpg');
   assert.equal(calls.filter(call => call.url === picture(1)).length, 1);
+});
+
+test('Gradle language loops preserve paired IDs, conditional IDs and sibling sources', () => {
+  const { sources } = parseGradle(`keiyoushi {
+    val languages = listOf("en", "zh")
+    languages.forEach { language ->
+      source { lang = language
+        when(language) { "en" -> id = 123L }
+      }
+    }
+    val oldIds = listOf("zh-Hant" to 456L)
+    oldIds.forEach { (langCode, oldId) -> source { lang = langCode
+      id = oldId } }
+    mapOf("zh-Hans" to 789L).forEach { (lang, sourceId) -> source { lang = lang
+      id = sourceId } }
+    listOf("zh-Hans","zh-Hant").forEach {
+      source { lang = it
+        if (it == "zh-Hans") { id = 987L } }
+      source { lang = it }
+    }
+    source { lang = "zh" }
+    source { lang = "zh" }
+  }`);
+  assert.deepEqual(sources.map(s => [s.lang, s.id]), [
+    ['en', '123'], ['zh', undefined], ['zh-Hant', '456'], ['zh-Hans', '789'],
+    ['zh-Hans', '987'], ['zh-Hant', undefined], ['zh-Hans', undefined], ['zh-Hant', undefined],
+    ['zh', undefined], ['zh', undefined],
+  ]);
+});
+
+test('mixed cards preserve valid rows, mirror, filters, preferences and structured errors', async t => {
+  const { script, out } = convert(t, { site: ['madara', 'class Site'] });
+  assert.throws(() => verifyRepo(out, true), /Non-Chinese/);
+  const { sha256, ...manifest } = verifyPlugin(script('kei.en.site'));
+  const mirror = 'https://mirror.example.org';
+  manifest.mirrors = [mirror];
+  const code = render(manifest, {
+    config: { optInCookie: 'isAdult=1' },
+    adapter: function ({ base, request }) {
+      return {
+        async list(mode, page, keyword, filters) {
+          await request('/search');
+          return { rows: [
+            { title: 'token=bad', url: '/bad' }, { title: 'Bad', url: 'javascript:void(0)' },
+            { title: 'Foreign', url: 'https://foreign.test/1' }, { title: 'Bad', url: '/%' },
+            { title: filters.tag, url: base + '/ok' },
+          ] };
+        },
+      };
+    },
+  });
+  let status = 200;
+  const { host, calls } = fixtureHost(code, () => ({ status, body: 'cf-turnstile' }));
+  host.cadence.source = { baseUrl: mirror };
+  host.cadence.prefs = { get: async key => key === 'showR18Default' };
+  host.cadence.error = code => Error(code);
+  const result = await host.search('x', 1, { tag: 'Valid' });
+  assert.deepEqual(Array.from(result.items, row => row.title), ['Valid']);
+  assert.equal(calls[0].url, mirror + '/search');
+  assert.equal(calls[0].options.headers.Cookie, 'isAdult=1');
+  status = 401;
+  await assert.rejects(host.search('x'), /loginRequired/);
+  status = 403;
+  await assert.rejects(host.search('x'), /challengeRequired/);
+});
+
+test('v2.1 optional fields require valid limits, preferences, date and lazy export', t => {
+  const { script } = convert(t, { site: ['madara', 'class Site'] });
+  const source = script('kei.en.site');
+  const pref = { key: 'mode', label: 'Mode', type: 'select', options: [{ value: 'a', label: 'A' }] };
+  const valid = { preferences: [pref], rateLimit: { permits: 2, periodMs: 1000 },
+    verified: { at: '2026-12-28', stage: 'first_image' } };
+  const check = fields => verifyPlugin(source + '\nObject.assign(globalThis.manifest,' + JSON.stringify(fields) + ');');
+  assert.deepEqual(check(valid).verified, valid.verified);
+  for (const invalid of [
+    { preferences: [pref, pref] }, { preferences: [{ ...pref, defaultValue: 'b' }] },
+    { preferences: [{ ...pref, options: [...pref.options, ...pref.options] }] },
+    { rateLimit: { permits: 0, periodMs: 1000 } },
+    { rateLimit: { ...valid.rateLimit, hosts: { site: { permits: 1, periodMs: 99 } } } },
+    { verified: { at: '2026-02-30', stage: 'pages' } },
+    { capabilities: ['search', 'detail', 'pages', 'lazyPages'] },
+  ]) assert.throws(() => check(invalid));
+});
+
+test('DM5 requests only the selected page and carries the chapter referer', async t => {
+  const { script } = convert(t, { site: ['dm5', 'class Site'] });
+  const doc = document({ script: [{ data: () => 'var DM5_MID=3;var DM5_CID=5;var DM5_IMAGE_COUNT=4;' +
+    'var DM5_VIEWSIGN_DT="date";var DM5_VIEWSIGN="sample";' }] });
+  const { calls, host } = fixtureHost(script('kei.en.site'), url => {
+    if (url.pathname === '/chapter/') return 'doc';
+    assert.equal(url.pathname, '/chapter/chapterfun.ashx');
+    assert.equal(url.searchParams.get('page'), '3');
+    const body = 'var pix="https://images.example/";var pvalue=["third.jpg"];pix+pvalue[i]+"?ok"';
+    return "function(p,a,c,k,e,d){}('" + body + "',2,2,'one|two'.split('|'),0,{})";
+  }, { doc });
+  const key = await keyCodec(crypto).encodeKey('/chapter/');
+  const { pages } = await host.getChapterPages(key, key);
+  assert.equal(pages.length, 4);
+  assert.equal(calls.length, 1);
+  const resolved = await host.resolvePageUrl(key, key, pages[2].pageToken);
+  assert.equal(resolved.url, 'https://images.example/third.jpg?ok');
+  assert.equal(resolved.httpHeaders.Referer, base + '/chapter/');
+  assert.equal(calls.length, 2);
 });
