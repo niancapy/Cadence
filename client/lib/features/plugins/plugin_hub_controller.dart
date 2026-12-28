@@ -853,10 +853,10 @@ class PluginHubController extends ChangeNotifier implements LegacyVideoCatalog {
       return;
     }
     if (!value) {
-      unawaited(_clearAdultLastUsed());
       final op = _revokeAdultSiteData();
       _lastAdultRevocationFuture = op;
       unawaited(op.then((_) {}, onError: (Object _, StackTrace __) {}));
+      unawaited(_clearAdultLastUsed());
       _bumpCatalogRevision();
       _safeNotifyListeners();
       await op;

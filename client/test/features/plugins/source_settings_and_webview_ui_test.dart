@@ -1376,5 +1376,103 @@ void main() {
         );
       },
     );
+
+    test(
+      'standalone PluginHubController registers revocation Future before clearing lastUsed so synchronous listeners re-entering setShowNsfw(false) receive the same StateError',
+      () async {
+        for (final failTarget in ['settings', 'cookie']) {
+          SharedPreferences.setMockInitialValues({});
+          final prefs = await SharedPreferences.getInstance();
+          final settingsStorage = _CountingStorage();
+          final cookieStorage = _CountingStorage();
+          final settingsStore = PluginSourceSettingsStore(
+            prefs,
+            storage: settingsStorage,
+          );
+          final cookieJar = PluginCookieJar(cookieStorage);
+          final adult = _makeSource(
+            id: 'kei.zh.reentrant_$failTarget',
+            name: '同步监听成人源',
+            nsfw: true,
+            preferences: [
+              PluginPreferenceSpec.fromJson({
+                'key': 'line',
+                'type': 'text',
+                'label': '线路',
+                'defaultValue': 'default',
+              }),
+            ],
+          );
+          final hub = PluginHubController(
+            sourceSettingsStore: settingsStore,
+            cookieJar: cookieJar,
+            onListCatalogPlugins: () async => [adult],
+            onListInstalledPlugins: () async => [adult],
+          );
+          addTearDown(hub.dispose);
+
+          await hub.loadSavedRepositories();
+          await hub.setShowNsfw(true);
+          await hub.recordSourceUsed(adult);
+          await settingsStore.write(adult, 'line', 'v1');
+          await cookieJar.saveFromResponseHeaders(
+            adult.repoUrl,
+            adult.id,
+            Uri.parse('https://manga.example.com/'),
+            const ['sid=reentrant18; Path=/; Secure'],
+          );
+          settingsStorage.removeCounts.clear();
+          cookieStorage.removeCounts.clear();
+
+          final injected = StateError('${failTarget}_reentrant_fail');
+          if (failTarget == 'settings') {
+            settingsStorage.removeError = injected;
+          } else {
+            cookieStorage.removeError = injected;
+          }
+
+          Future<void>? during;
+          Future<void>? second;
+          hub.addListener(() {
+            if (!hub.showNsfw && second == null) {
+              during = hub.lastAdultRevocationFuture;
+              second = hub.setShowNsfw(false);
+            }
+          });
+
+          final first = hub.setShowNsfw(false);
+          expect(hub.showNsfw, isFalse, reason: failTarget);
+          expect(second, isNotNull, reason: 'listener must have fired ($failTarget)');
+          expect(
+            identical(during, hub.lastAdultRevocationFuture),
+            isTrue,
+            reason: 'revocation Future must be registered before lastUsed listener fires ($failTarget)',
+          );
+
+          await Future.wait([
+            expectLater(first, throwsA(same(injected))),
+            expectLater(second!, throwsA(same(injected))),
+          ]);
+          expect(hub.lastAdultRevocationError, same(injected));
+          expect(
+            settingsStorage.removeCounts.values.fold<int>(0, (a, b) => a + b),
+            1,
+            reason: 'settings remove strictly once ($failTarget)',
+          );
+          expect(
+            cookieStorage.removeCounts.values.fold<int>(0, (a, b) => a + b),
+            greaterThanOrEqualTo(1),
+            reason: 'cookie remove attempted ($failTarget)',
+          );
+          expect(
+            cookieStorage.removeCounts.values
+                .where((count) => count > 0)
+                .every((count) => count == 1),
+            isTrue,
+            reason: 'cookie keys removed strictly once ($failTarget)',
+          );
+        }
+      },
+    );
   });
 }
