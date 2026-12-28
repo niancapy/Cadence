@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
@@ -91,7 +92,23 @@ class ComicPreferences {
   }
 }
 
+void validatePageRequest(
+    String url, bool isLazy, String? token, String? method, String? body) {
+  if ((!isLazy && url.isEmpty) ||
+      (isLazy && (token == null || token.trim().isEmpty)) ||
+      (token != null &&
+          (token.length > 2048 ||
+              RegExp(r'[\x00-\x1f\x7f-\x9f]').hasMatch(token))) ||
+      (method != null && method != 'GET' && method != 'POST') ||
+      (body != null && utf8.encode(body).length > 16 * 1024)) {
+    throw const FormatException('Invalid page request');
+  }
+}
+
 class ComicPageSource {
+  final bool isLazy;
+  final String? pageToken, requestMethod, requestBody;
+
   final int index;
   final String url;
   final Map<String, String> httpHeaders;
@@ -101,12 +118,28 @@ class ComicPageSource {
 
   ComicPageSource(
       {required this.index,
-      required this.url,
+      this.url = "",
+      this.isLazy = false,
+      this.pageToken,
+      this.requestMethod,
+      this.requestBody,
       Map<String, String> httpHeaders = const {},
       this.imageTransform,
       this.width,
       this.height})
-      : httpHeaders = Map.unmodifiable(httpHeaders);
+      : httpHeaders = Map.unmodifiable(httpHeaders) {
+    validatePageRequest(url, isLazy, pageToken, requestMethod, requestBody);
+    if (url.isNotEmpty && !url.startsWith('data:image/png;base64,')) {
+      final uri = Uri.tryParse(url);
+      if (uri == null ||
+          !const {'https', 'http'}.contains(uri.scheme) ||
+          uri.host.isEmpty ||
+          uri.userInfo.isNotEmpty ||
+          RegExp(r'[\x00-\x1f\x7f\\]').hasMatch(url)) {
+        throw const FormatException('Invalid page URL');
+      }
+    }
+  }
 }
 
 String comicId(Object? value) {

@@ -1,8 +1,10 @@
 import 'dart:convert';
 
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/foundation.dart' show immutable;
 
-import '../comic/comic_models.dart' show comicId, comicText;
+import '../comic/comic_models.dart'
+    show comicId, comicText, validatePageRequest;
 import 'plugin_image_transform.dart';
 import 'source_preferences.dart';
 
@@ -86,6 +88,216 @@ String logicalEpisodeId(Object? value) {
   return value;
 }
 
+bool isPluginHttpsUrl(String url) {
+  if (RegExp(r'\s').hasMatch(url)) return false;
+  try {
+    final uri = pluginHttpUri(url);
+    return uri.scheme == 'https' && !uri.hasFragment;
+  } on FormatException {
+    return false;
+  }
+}
+
+enum PluginFailureCode {
+  lockedChapter,
+  loginRequired,
+  challengeRequired,
+  rateLimited,
+  emptyCatalog,
+  networkError,
+  parseError
+}
+
+class PluginStructuredError implements Exception {
+  final PluginFailureCode code;
+  final String? reason;
+  const PluginStructuredError(this.code, {this.reason});
+}
+
+typedef PageUrlResolver = Future<ComicPage> Function(ComicPage page,
+    {CancelToken? cancelToken});
+
+abstract interface class SiteSessionActions {
+  Future<void> openSite(PluginManifest manifest);
+  Future<void> clearCookies(PluginManifest manifest);
+  Future<void> clearImageCache(PluginManifest manifest);
+}
+
+class ExtensionIndexEntry {
+  final PluginManifest manifest;
+  final String scriptUrl;
+  const ExtensionIndexEntry._(this.manifest, this.scriptUrl);
+  factory ExtensionIndexEntry.fromJson(Map<String, dynamic> json,
+      {required String repoUrl}) {
+    final path = json['scriptUrl'];
+    if (json['schemaVersion'] != 2 ||
+        !json.containsKey('sha256') ||
+        path is! String ||
+        path.isEmpty ||
+        path.startsWith('//') ||
+        RegExp(r'\s').hasMatch(path)) {
+      throw const FormatException('Invalid extension entry');
+    }
+    final uri = pluginHttpUri(path, base: Uri.parse(repoUrl));
+    if (uri.scheme != 'https' || uri.hasFragment) {
+      throw const FormatException('Invalid script URL');
+    }
+    return ExtensionIndexEntry._(
+        PluginManifest.validated(json, repoUrl: repoUrl), path);
+  }
+  Map<String, dynamic> toJson() =>
+      {...manifest.toJson(), 'scriptUrl': scriptUrl};
+}
+
+String _label(Object? value) {
+  if (value is! String || value.trim().isEmpty) {
+    throw const FormatException('Expected non-empty string');
+  }
+  return value;
+}
+
+class PluginRateLimitConfig {
+  final int permits, periodMs;
+  final Map<String, PluginRateLimitConfig> hosts;
+  const PluginRateLimitConfig._(this.permits, this.periodMs, this.hosts);
+  factory PluginRateLimitConfig.fromJson(Object? json, {bool host = false}) {
+    if (json is! Map<String, dynamic> ||
+        json.keys.any(
+            (k) => !{'permits', 'periodMs', if (!host) 'hosts'}.contains(k))) {
+      throw const FormatException('Invalid rate limit');
+    }
+    final permits = json['permits'], period = json['periodMs'];
+    final hosts =
+        json.containsKey('hosts') ? json['hosts'] : const <String, dynamic>{};
+    if (permits is! int ||
+        permits < 1 ||
+        period is! int ||
+        period < 100 ||
+        hosts is! Map<String, dynamic>) {
+      throw const FormatException('Invalid rate limit');
+    }
+    return PluginRateLimitConfig._(
+        permits,
+        period,
+        Map.unmodifiable(hosts.map((key, value) => MapEntry(
+            _label(key), PluginRateLimitConfig.fromJson(value, host: true)))));
+  }
+  Map<String, dynamic> toJson() => {
+        'permits': permits,
+        'periodMs': periodMs,
+        if (hosts.isNotEmpty)
+          'hosts': hosts.map((k, v) => MapEntry(k, v.toJson()))
+      };
+}
+
+class PluginVerificationInfo {
+  final String at, stage;
+  final String? region;
+  const PluginVerificationInfo._(this.at, this.stage, this.region);
+  factory PluginVerificationInfo.fromJson(Object? json) {
+    if (json is! Map<String, dynamic> ||
+        json.keys.any((k) => !const {'at', 'stage', 'region'}.contains(k))) {
+      throw const FormatException('Invalid verification');
+    }
+    final at = _label(json['at']), stage = _label(json['stage']);
+    if (!const {'first_image', 'pages', 'detail', 'catalog'}.contains(stage) ||
+        !RegExp(r'^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d))?$')
+            .hasMatch(at) ||
+        DateTime.tryParse(at.substring(0, 10))
+                ?.toIso8601String()
+                .substring(0, 10) !=
+            at.substring(0, 10)) {
+      throw const FormatException('Invalid verification');
+    }
+    return PluginVerificationInfo._(
+        at, stage, json.containsKey('region') ? _label(json['region']) : null);
+  }
+  Map<String, dynamic> toJson() =>
+      {'at': at, 'stage': stage, if (region != null) 'region': region};
+}
+
+typedef PluginPreferenceOption = ({String value, String label});
+
+class PluginPreferenceSpec {
+  final String key, type, label;
+  final String? description;
+  final Object? defaultValue;
+  final List<PluginPreferenceOption> options;
+  const PluginPreferenceSpec._(this.key, this.type, this.label,
+      this.description, this.defaultValue, this.options);
+  static List<PluginPreferenceSpec> parseAll(Object? rows) {
+    if (rows is! List || rows.length > 16) {
+      throw const FormatException('Invalid preferences');
+    }
+    final specs = rows.map(PluginPreferenceSpec.fromJson).toList();
+    if (specs.map((s) => s.key).toSet().length != specs.length) {
+      throw const FormatException('Duplicate preference');
+    }
+    return List.unmodifiable(specs);
+  }
+
+  factory PluginPreferenceSpec.fromJson(Object? json) {
+    if (json is! Map<String, dynamic> ||
+        json.keys.any((k) => !const {
+              'key',
+              'type',
+              'label',
+              'description',
+              'options',
+              'defaultValue'
+            }.contains(k))) {
+      throw const FormatException('Invalid preference');
+    }
+    final key = _label(json['key']), type = _label(json['type']);
+    final rows = json['options'];
+    if (key == '_mirror' ||
+        !const {'select', 'switch', 'text', 'secret'}.contains(type) ||
+        (json.containsKey('description') && json['description'] is! String) ||
+        ((type == 'select' || json.containsKey('options')) &&
+            (rows is! List || rows.isEmpty))) {
+      throw const FormatException('Invalid preference');
+    }
+    final options = <PluginPreferenceOption>[];
+    final values = <String>{};
+    if (rows is List) {
+      for (final row in rows) {
+        if (row is! Map<String, dynamic> ||
+            row.length != 2 ||
+            row['value'] is! String ||
+            !values.add(row['value'])) {
+          throw const FormatException('Invalid option');
+        }
+        options
+            .add((value: row['value'] as String, label: _label(row['label'])));
+      }
+    }
+    final spec = PluginPreferenceSpec._(key, type, _label(json['label']),
+        json['description'], json['defaultValue'], List.unmodifiable(options));
+    if (json.containsKey('defaultValue')) spec.validate(spec.defaultValue);
+    return spec;
+  }
+  void validate(Object? value) {
+    if (type == 'switch'
+        ? value is! bool
+        : value is! String ||
+            type == 'select' && !options.any((o) => o.value == value)) {
+      throw const FormatException('Invalid preference value');
+    }
+  }
+
+  Map<String, dynamic> toJson() => {
+        'key': key,
+        'type': type,
+        'label': label,
+        if (description != null) 'description': description,
+        if (defaultValue != null) 'defaultValue': defaultValue,
+        if (options.isNotEmpty)
+          'options': [
+            for (final o in options) {'value': o.value, 'label': o.label}
+          ]
+      };
+}
+
 class PluginManifest {
   static const localRepoUrl = 'local://custom';
 
@@ -100,7 +312,22 @@ class PluginManifest {
   final String contentWarning;
   final String baseUrl;
   final String iconUrl;
+  final PluginRateLimitConfig? rateLimit;
+  final PluginVerificationInfo? verified;
+  final List<PluginPreferenceSpec> preferences;
   final List<String> mirrors;
+
+  List<PluginPreferenceSpec> get effectivePreferences {
+    if (mirrors.isEmpty) return preferences;
+    final urls = {baseUrl, ...mirrors}.where(isPluginHttpsUrl).toList();
+    if (urls.isEmpty) return preferences;
+    return [
+      ...preferences,
+      PluginPreferenceSpec._('_mirror', 'select', '镜像', null, urls.first,
+          [for (final url in urls) (value: url, label: url)])
+    ];
+  }
+
   final List<String> capabilities;
   final String sha256;
   final Map<String, Object?>? origin;
@@ -126,6 +353,9 @@ class PluginManifest {
     this.contentWarning = 'safe',
     this.baseUrl = '',
     this.iconUrl = '',
+    this.rateLimit,
+    this.verified,
+    this.preferences = const [],
     this.mirrors = const [],
     List<String>? capabilities,
     this.sha256 = '',
@@ -267,8 +497,15 @@ class PluginManifest {
         (warning == 'nsfw') != adult ||
         caps is! List ||
         caps.toSet().length != caps.length ||
-        !const {'popular', 'latest', 'search', 'detail', 'pages', 'streams'}
-            .containsAll(caps) ||
+        !const {
+          'popular',
+          'latest',
+          'search',
+          'detail',
+          'pages',
+          'streams',
+          'lazyPages'
+        }.containsAll(caps) ||
         !caps.contains('search') ||
         !caps.contains('detail') ||
         (type == 'comic' && !caps.contains('pages')) ||
@@ -329,6 +566,14 @@ class PluginManifest {
         contentWarning: warning,
         baseUrl: json['baseUrl'] ?? '',
         iconUrl: icon,
+        rateLimit: json.containsKey('rateLimit')
+            ? PluginRateLimitConfig.fromJson(json['rateLimit'])
+            : null,
+        verified: json.containsKey('verified')
+            ? PluginVerificationInfo.fromJson(json['verified'])
+            : null,
+        preferences: PluginPreferenceSpec.parseAll(
+            json.containsKey('preferences') ? json['preferences'] : const []),
         mirrors: List.unmodifiable(mirrors),
         capabilities: List.unmodifiable(caps),
         sha256: hash,
@@ -357,6 +602,10 @@ class PluginManifest {
           'nsfw': nsfw,
           'contentWarning': contentWarning,
           'capabilities': capabilities,
+          if (rateLimit != null) 'rateLimit': rateLimit!.toJson(),
+          if (verified != null) 'verified': verified!.toJson(),
+          if (preferences.isNotEmpty)
+            'preferences': [for (final spec in preferences) spec.toJson()],
           if (baseUrl.isNotEmpty) 'baseUrl': baseUrl,
           if (iconUrl.isNotEmpty) 'iconUrl': iconUrl,
           if (mirrors.isNotEmpty) 'mirrors': mirrors,
@@ -547,6 +796,9 @@ class ComicDetail {
 
 /// Local image request only. Never serialize this into room or history data.
 class ComicPage {
+  final bool isLazy;
+  final String? pageToken, requestMethod, requestBody;
+
   final int index;
   final String url;
   final Map<String, String> httpHeaders;
@@ -559,11 +811,30 @@ class ComicPage {
   const ComicPage({
     required this.index,
     required this.url,
+    this.isLazy = false,
+    this.pageToken,
+    this.requestMethod,
+    this.requestBody,
     this.httpHeaders = const {},
     this.imageTransform,
     this.width,
     this.height,
   });
+
+  factory ComicPage.lazy(
+      {required int index,
+      required String pageToken,
+      String? requestMethod,
+      String? requestBody}) {
+    validatePageRequest('', true, pageToken, requestMethod, requestBody);
+    return ComicPage(
+        index: index,
+        url: '',
+        isLazy: true,
+        pageToken: pageToken,
+        requestMethod: requestMethod,
+        requestBody: requestBody);
+  }
 
   static List<ComicPage> parsePages(Map<String, dynamic> json,
       {required String pluginId}) {
@@ -585,7 +856,17 @@ class ComicPage {
 
   factory ComicPage.fromJson(Map<String, dynamic> json,
       {required String pluginId}) {
-    final url = json['url'];
+    final url = json['url'] ?? '';
+    final lazy = json.containsKey('lazy') ? json['lazy'] : false;
+    final token = json['pageToken'],
+        method = json['requestMethod'],
+        body = json['requestBody'];
+    if (lazy is! bool ||
+        token != null && token is! String ||
+        method != null && method is! String ||
+        body != null && body is! String) {
+      throw const FormatException('Invalid page request');
+    }
     final index = json['index'];
     final width = json['width'];
     final height = json['height'];
@@ -598,6 +879,7 @@ class ComicPage {
       throw const FormatException('Invalid comic page');
     }
     final headers = pluginHeaders(json['httpHeaders'] ?? json['headers']);
+    validatePageRequest(url, lazy, token, method, body);
     const prefix = 'data:image/png;base64,';
     if (pluginId == 'mock_comic_demo' && url.startsWith(prefix)) {
       if (headers.isNotEmpty || url.length > 128 * 1024) {
@@ -615,10 +897,14 @@ class ComicPage {
           data.getUint32(20) > 2048) {
         throw const FormatException('Invalid offline PNG');
       }
-    } else {
+    } else if (url.isNotEmpty) {
       pluginHttpUri(url);
     }
     return ComicPage(
+      isLazy: lazy,
+      pageToken: token,
+      requestMethod: method,
+      requestBody: body,
       index: index,
       url: url,
       httpHeaders: Map.unmodifiable(headers),
@@ -874,9 +1160,8 @@ class RepoMetadata {
         (json['repo_url'] as String?) ??
         '';
     final rawSchema = json['schemaVersion'] ?? json['schema_version'];
-    final schemaVersion = rawSchema is int && (rawSchema == 1 || rawSchema == 2)
-        ? rawSchema
-        : 1;
+    final schemaVersion =
+        rawSchema is int && (rawSchema == 1 || rawSchema == 2) ? rawSchema : 1;
     final rawCount = json['pluginCount'] ?? json['plugin_count'];
     final rawRefreshed =
         json['lastRefreshedAtMs'] ?? json['last_refreshed_at_ms'];
