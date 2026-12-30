@@ -1,0 +1,100 @@
+{
+  "discoveryPayload": {
+    "Server": [
+      "localhost",
+      "127.0.0.1",
+      "10.0.0.5",
+      "192.168.1.2",
+      "169.254.169.254",
+      "[::1]",
+      "metadata.google.internal",
+      "router.local",
+      "evil.org/ssrf",
+      "bad.org:8443",
+      "api-one.jmfixture.net",
+      "api-two.jmfixture.org",
+      "api-three.jmfixture.cc"
+    ]
+  },
+  "popular": {
+    "total": "100",
+    "content": [
+      {
+        "id": "123456",
+        "name": "测试作品 &amp; 篇 &lt;1&gt;",
+        "category": { "title": "同人" },
+        "category_sub": { "title": "汉化" },
+        "tags": ["全彩"]
+      },
+      {
+        "id": "123457",
+        "name": "被屏蔽样本",
+        "category": { "title": "重口" },
+        "category_sub": { "title": "其他" },
+        "tags": ["猎奇"]
+      }
+    ]
+  },
+  "latest": {
+    "total": "1",
+    "content": [
+      {
+        "id": "421926",
+        "name": "最新作品 &#x2605;",
+        "category": { "title": "单本" }
+      }
+    ]
+  },
+  "searchNormal": {
+    "total": "1",
+    "content": [
+      {
+        "id": "268850",
+        "name": "检索命中 &quot;示例&quot;",
+        "category": { "title": "单本" }
+      }
+    ]
+  },
+  "searchRedirect": {
+    "redirect_aid": "123456",
+    "content": []
+  },
+  "albumSingle": {
+    "id": 123456,
+    "name": "直搜单章 &amp; 标题",
+    "author": ["作者甲"],
+    "description": "简介 &lt;脱敏&gt; &#39;测试&#39;",
+    "tags": ["同人", "全彩"],
+    "series": []
+  },
+  "albumMulti": {
+    "id": 421926,
+    "name": "多章合集 &amp; 系列",
+    "author": ["作者乙"],
+    "description": "多话简介 &mdash; 测试",
+    "tags": ["长篇"],
+    "series": [
+      { "id": "200001", "sort": "1", "name": "序幕 &amp; 开端" },
+      { "id": "220980", "sort": "2", "name": "中段" },
+      { "id": "421926", "sort": "3", "name": "终章 &#x2764;" }
+    ]
+  },
+  "comicReadByAid": {
+    "200001": {
+      "id": 200001,
+      "images": ["00001.webp", "00002.jpg"]
+    },
+    "220980": {
+      "id": 220980,
+      "images": ["00001.webp", "00002.webp"]
+    },
+    "268850": {
+      "id": 268850,
+      "images": ["00001.webp", "00002.jpg"]
+    },
+    "421926": {
+      "id": 421926,
+      "images": ["00001.webp", "00002.jpg", "00003.gif"]
+    }
+  }
+}

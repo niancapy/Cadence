@@ -1,0 +1,211 @@
+{
+  "signInSuccess": {
+    "code": 200,
+    "message": "success",
+    "data": {
+      "token": "fixture-pica-token-v1"
+    }
+  },
+  "signInRefreshed": {
+    "code": 200,
+    "message": "success",
+    "data": {
+      "token": "fixture-pica-token-v2"
+    }
+  },
+  "signInInvalid": {
+    "code": 400,
+    "error": "1004",
+    "message": "invalid email or password"
+  },
+  "popularPage1": {
+    "code": 200,
+    "message": "success",
+    "data": {
+      "comics": {
+        "page": 1,
+        "pages": 2,
+        "total": 3,
+        "docs": [
+          {
+            "_id": "507f1f77bcf86cd799439011",
+            "title": "示例漫画A",
+            "author": "测试作者",
+            "epsCount": 3,
+            "categories": ["长篇", "热血"],
+            "tags": ["冒险"],
+            "thumb": {
+              "fileServer": "https://storage.example.org/",
+              "path": "/tobeimg/cover-a.jpg",
+              "originalName": "cover-a.jpg"
+            }
+          },
+          {
+            "_id": "507f1f77bcf86cd799439012",
+            "title": "屏蔽分类样本B",
+            "author": "测试作者B",
+            "epsCount": 1,
+            "categories": ["BL", "纯爱"],
+            "tags": ["耽美"],
+            "thumb": {
+              "fileServer": "https://storage.example.org",
+              "path": "tobeimg/cover-b.jpg",
+              "originalName": "cover-b.jpg"
+            }
+          },
+          {
+            "_id": "507f1f77bcf86cd799439013",
+            "title": "屏蔽标签样本C",
+            "author": "测试作者C",
+            "epsCount": 2,
+            "categories": ["短篇"],
+            "tags": ["NTR", "同人"],
+            "thumb": {
+              "fileServer": "https://storage.example.org",
+              "path": "tobeimg/cover-c.jpg",
+              "originalName": "cover-c.jpg"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "random": {
+    "code": 200,
+    "message": "success",
+    "data": {
+      "comics": [
+        {
+          "_id": "507f1f77bcf86cd799439014",
+          "title": "随机最新样本D",
+          "categories": ["单行本"],
+          "tags": ["日常"],
+          "thumb": {
+            "fileServer": "https://storage.example.org",
+            "path": "tobeimg/cover-d.jpg",
+            "originalName": "cover-d.jpg"
+          }
+        }
+      ]
+    }
+  },
+  "searchPage1": {
+    "code": 200,
+    "message": "success",
+    "data": {
+      "comics": {
+        "page": 1,
+        "pages": 1,
+        "total": 1,
+        "docs": [
+          {
+            "_id": "507f1f77bcf86cd799439011",
+            "title": "示例漫画A",
+            "categories": ["长篇", "热血"],
+            "tags": ["冒险"],
+            "thumb": {
+              "fileServer": "https://storage.example.org/",
+              "path": "/tobeimg/cover-a.jpg",
+              "originalName": "cover-a.jpg"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "detail": {
+    "code": 200,
+    "message": "success",
+    "data": {
+      "comic": {
+        "_id": "507f1f77bcf86cd799439011",
+        "title": "示例漫画A",
+        "author": "测试作者",
+        "description": "脱敏离线作品简介",
+        "categories": ["长篇", "热血"],
+        "tags": ["冒险", "热血"],
+        "finished": true,
+        "thumb": {
+          "fileServer": "https://storage.example.org/",
+          "path": "/tobeimg/cover-a.jpg",
+          "originalName": "cover-a.jpg"
+        }
+      }
+    }
+  },
+  "epsPage1": {
+    "code": 200,
+    "message": "success",
+    "data": {
+      "eps": {
+        "page": 1,
+        "pages": 2,
+        "docs": [
+          { "_id": "ep_obj_3", "title": "第三话", "order": 3 },
+          { "_id": "ep_obj_2", "title": "第二话", "order": 2 }
+        ]
+      }
+    }
+  },
+  "epsPage2": {
+    "code": 200,
+    "message": "success",
+    "data": {
+      "eps": {
+        "page": 2,
+        "pages": 2,
+        "docs": [
+          { "_id": "ep_obj_1", "title": "第一话", "order": 1 }
+        ]
+      }
+    }
+  },
+  "pagesPage1": {
+    "code": 200,
+    "message": "success",
+    "data": {
+      "pages": {
+        "page": 1,
+        "pages": 2,
+        "docs": [
+          {
+            "_id": "page_1",
+            "media": {
+              "fileServer": "https://storage.example.org/",
+              "path": "/tobeimg/001.jpg",
+              "originalName": "001.jpg"
+            }
+          },
+          {
+            "_id": "page_2",
+            "media": {
+              "fileServer": "https://storage.example.org",
+              "path": "tobeimg/002.jpg",
+              "originalName": "002.jpg"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "pagesPage2": {
+    "code": 200,
+    "message": "success",
+    "data": {
+      "pages": {
+        "page": 2,
+        "pages": 2,
+        "docs": [
+          {
+            "_id": "page_3",
+            "media": {
+              "fileServer": "https://storage.example.org",
+              "path": "tobeimg/003.jpg",
+              "originalName": "003.jpg"
+            }
+          }
+        ]
+      }
+    }
+  }
+}
