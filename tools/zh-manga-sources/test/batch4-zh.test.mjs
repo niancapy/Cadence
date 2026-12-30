@@ -539,6 +539,45 @@ test('jinmantiantang supports JM<digits> direct search, redirect_aid, single/mul
   assert.equal(switched.cover, 'https://cdn-msp.jmcomic-zzz.org/media/albums/123456_3x4.jpg');
 });
 
+test('jinmantiantang applies blockGenres across normal search, redirect_aid, JM<digits>, and numeric direct search', async () => {
+  const { code } = await loadSource('b4-jinmantiantang.js');
+  const rt = createRuntime(code, {
+    prefs: { apiNode: 'www.cdnhjk.net', _mirror: 'https://18comic.vip' },
+    baseUrl: 'https://18comic.vip',
+    onHttp: ({ url, headers }) => {
+      const u = new URL(url);
+      assert.equal(u.hostname, 'www.cdnhjk.net');
+      const ts = String(headers['Tokenparam']).split(',')[0];
+      const key = md5Hex(ts + JM_TOKEN_SECRET);
+      const reply = payload => ({ status: 200, body: { code: 200, data: aes256EcbEncryptBase64(JSON.stringify(payload), key) } });
+
+      if (u.pathname === '/album' && u.searchParams.get('id') === '123456') {
+        return reply(jmFixture.albumSingle);
+      }
+      if (u.pathname === '/search') {
+        const q = u.searchParams.get('search_query');
+        if (q === '跳转关键词') return reply(jmFixture.searchRedirect);
+        return reply({ total: 1, content: [jmFixture.albumSingle] });
+      }
+      throw new Error('Unexpected URL: ' + url);
+    },
+  });
+
+  const queries = ['普通词', '跳转关键词', 'JM123456', '123456'];
+  const counts = async () => {
+    const out = [];
+    for (const q of queries) {
+      out.push((await rt.host.search(q, 1)).items.length);
+    }
+    return out;
+  };
+
+  assert.deepEqual(await counts(), [1, 1, 1, 1]);
+
+  rt.setPrefs({ blockGenres: '直搜单章' });
+  assert.deepEqual(await counts(), [0, 0, 0, 0]);
+});
+
 test('jinmantiantang falls back to built-in servers when discovery fails and maps code 401 to loginRequired', async () => {
   const { code } = await loadSource('b4-jinmantiantang.js');
   const hostsHit = [];

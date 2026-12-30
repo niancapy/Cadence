@@ -517,7 +517,9 @@ export function install() {
     const album = await requestApi('/album?id=' + encodeURIComponent(aid) + '&lang=CN');
     const id = String(album?.id ?? '').trim();
     const title = decodeHtmlEntities(String(album?.name || '').trim());
-    if (!id || !title) return { items: [], hasNextPage: false };
+    if (!id || !title || isBlockedItem(album, await getBlockedTerms())) {
+      return { items: [], hasNextPage: false };
+    }
     const host = await mirrorHost();
     return {
       items: [{ mediaId: id, title, cover: coverUrl(id, host) }],
