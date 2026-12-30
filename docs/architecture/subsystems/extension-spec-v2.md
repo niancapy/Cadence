@@ -1,7 +1,17 @@
+---
+title: 统一扩展规范（Extension Spec v2）
+paths:
+  - "client/lib/core/plugin/**"
+  - "client/lib/features/plugins/**"
+  - "plugins/**"
+  - "plugins-repo/**"
+  - "tools/keiyoushi-converter/**"
+  - "shared/protocol/**"
+---
+
 # 统一扩展规范（Extension Spec v2）
 
 > **读取时机**：修改 Spec v2 插件清单/索引、QuickJS `cadence.*` 宿主 SDK、按需懒安装仓库服务或 Keiyoushi 批量转换器前
-> **适用路径**：`client/lib/core/plugin/**, client/lib/features/plugins/**, plugins/**, plugins-repo/**, tools/keiyoushi-converter/**, shared/protocol/**`
 
 本文档定义 **Cadence Extension Spec v2** 统一插件与扩展仓库规范，在 **100% 向后兼容现网 v1 视频与漫画插件**的前提下，统一多类型媒体扩展接口、升级 QuickJS 宿主运行库（`cadence.*`）、建立面向百/千级扩展仓库的**按需懒安装 + `sha256` 完整性校验**机制，并为 Keiyoushi/Mihon 生态的通用批量转换提供稳定落点。配套调研数据与三轨施工方案见[Spec v2 与 Keiyoushi 通用转换器施工计划](../../plans/2026-12-23-extension-spec-v2-and-keiyoushi-converter-plan.md)。
 

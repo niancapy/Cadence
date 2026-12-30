@@ -1,7 +1,13 @@
+---
+title: 界面设计与交互
+paths:
+  - "client/lib/features/**"
+  - "docs/design/**"
+---
+
 # 界面设计与交互
 
 > **读取时机**：调整首页、三模式播放浮层、邀请流程或跨端布局时
-> **适用路径**：`client/lib/features/**, docs/design/**`
 
 ## 设计入口
 - [设计系统](../../design/DESIGN.md)规定 Apple HIG（Clarity · Deference · Depth）视觉体系、明暗 OLED 分层色阶、9 个零依赖共享原语、桌面无边框一体化标题栏、渐进披露与跨端适配。

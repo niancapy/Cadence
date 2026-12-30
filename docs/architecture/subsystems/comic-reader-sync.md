@@ -1,7 +1,27 @@
+---
+title: 漫画阅读与同步
+paths:
+  - "client/lib/core/comic/**"
+  - "client/lib/features/comic/**"
+  - "client/lib/core/plugin/**"
+  - "client/lib/core/sync/**"
+  - "client/lib/core/protocol/**"
+  - "client/lib/features/home/**"
+  - "client/test/core/comic/**"
+  - "client/test/features/comic/**"
+  - "plugins-repo/**"
+  - "plugins/**"
+  - "protocol/**"
+  - "shared/protocol/**"
+  - "client/lib/main.dart"
+  - "client/test/e2e_comic_sync_wiring_test.dart"
+  - "server/internal/hub/**"
+  - "server/cmd/cadence-server/**"
+---
+
 # 漫画阅读与同步
 
 > **读取时机**：修改漫画插件、书架、阅读定位、共读信令或双人续读前
-> **适用路径**：`client/lib/core/comic/**, client/lib/features/comic/**, client/lib/core/plugin/**, client/lib/core/sync/**, client/lib/core/protocol/**, client/lib/features/home/**, client/test/core/comic/**, client/test/features/comic/**, plugins-repo/**, plugins/**, protocol/**, shared/protocol/**, client/lib/main.dart, client/test/e2e_comic_sync_wiring_test.dart, server/internal/hub/**, server/cmd/cadence-server/**`
 
 Wave 5 的协议、插件、阅读内核和页面已完成接线，后续真机验收见[施工计划](../../plans/2026-12-22-cadence-comic-sync-plan.md)。
 

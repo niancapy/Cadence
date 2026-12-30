@@ -1,7 +1,16 @@
+---
+title: 子系统设计索引
+paths:
+  - "server/**"
+  - "client/lib/**"
+  - "plugins-repo/**"
+  - "protocol/**"
+  - "docs/design/**"
+---
+
 # 子系统设计索引
 
 > **读取时机**：跨模块协作、变更边界或交接接口时
-> **适用路径**：`server/**, client/lib/**, plugins-repo/**, protocol/**, docs/design/**`
 
 | 子系统 | 职责边界 | 文档 |
 | --- | --- | --- |

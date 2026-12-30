@@ -1,16 +1,17 @@
+---
+title: 规则索引维护
+paths:
+  - "docs/rules/**"
+  - "docs/architecture/**"
+  - "scripts/rule-index.mjs"
+  - "scripts/rule-index.test.mjs"
+---
+
 # 规则索引
 
-> 由 `node scripts/rule-index.mjs write` 生成，勿手改。改动前运行 `node scripts/rule-index.mjs for <路径…>`。
+改动前在仓库根目录运行 `node scripts/rule-index.mjs for <路径…>`，可同时传入多个文件或目录。结果列出命中的规则，末尾单列按主题查阅的文档。完整列表见 [INDEX.json](INDEX.json)。
 
-| 规则 | 读取时机 | 适用路径 |
-| --- | --- | --- |
-| [架构不变量](../architecture/invariants.md) | 修改模块依赖边界、核心状态真源、高风险模块或跨模块重构前 | `server/**`<br>`client/**`<br>`plugins-repo/**`<br>`protocol/**` |
-| [开源参考与选型](../architecture/oss-references.md) | 评估播放器、插件宿主、空间模型或互动方案时 | 按主题 |
-| [漫画阅读与同步](../architecture/subsystems/comic-reader-sync.md) | 修改漫画插件、书架、阅读定位、共读信令或双人续读前 | `client/lib/core/comic/**`<br>`client/lib/features/comic/**`<br>`client/lib/core/plugin/**`<br>`client/lib/core/sync/**`<br>`client/lib/core/protocol/**`<br>`client/lib/features/home/**`<br>`client/test/core/comic/**`<br>`client/test/features/comic/**`<br>`plugins-repo/**`<br>`plugins/**`<br>`protocol/**`<br>`shared/protocol/**`<br>`client/lib/main.dart`<br>`client/test/e2e_comic_sync_wiring_test.dart`<br>`server/internal/hub/**`<br>`server/cmd/cadence-server/**` |
-| [统一扩展规范（Extension Spec v2）](../architecture/subsystems/extension-spec-v2.md) | 修改 Spec v2 插件清单/索引、QuickJS `cadence.*` 宿主 SDK、按需懒安装仓库服务或 Keiyoushi 批量转换器前 | `client/lib/core/plugin/**`<br>`client/lib/features/plugins/**`<br>`plugins/**`<br>`plugins-repo/**`<br>`tools/keiyoushi-converter/**`<br>`shared/protocol/**` |
-| [客户端播放与同步](../architecture/subsystems/player-sync-client.md) | 修改播放器生命周期、会话切换、对时或进度校正时 | `client/lib/core/player/**`<br>`client/lib/core/sync/**` |
-| [QuickJS 插件 SDK](../architecture/subsystems/plugin-sdk.md) | 更改插件导出、宿主能力、仓库订阅或媒体坐标时 | `client/lib/core/plugin/**`<br>`plugins-repo/**` |
-| [子系统设计索引](../architecture/subsystems/README.md) | 跨模块协作、变更边界或交接接口时 | `server/**`<br>`client/lib/**`<br>`plugins-repo/**`<br>`protocol/**`<br>`docs/design/**` |
-| [同步服务与协议](../architecture/subsystems/sync-server.md) | 修改空间、票据、权限、同步信令或缓冲屏障前 | `server/**`<br>`protocol/**` |
-| [界面设计与交互](../architecture/subsystems/ui-design.md) | 调整首页、三模式播放浮层、邀请流程或跨端布局时 | `client/lib/features/**`<br>`docs/design/**` |
-| [测试规范](test-standards.md) | 新增或修改测试、验证插件或协议前 | `**/*_test.go`<br>`client/test/**/*_test.dart`<br>`plugins-repo/**/*.js`<br>`plugins-repo/index.json`<br>`protocol/**` |
+- 在 `docs/rules/` 和 `docs/architecture/` 的 Markdown 文件开头用 `---` 包围 YAML，填写 `title` 和 `paths`。路径支持带引号的逐行列表或行内数组，`paths: []` 表示按主题查阅。
+- `server/**` 匹配目录本身和后代，`**/*_test.go` 匹配任意层级的 Go 测试，不含斜杠的 `*.test.*` 只看文件名。
+- 修改规则头后运行 `node scripts/rule-index.mjs write` 和 `node scripts/rule-index.mjs check`，提交生成的索引。用 `node scripts/rule-index.mjs for client/lib/core/plugin server/internal/hub` 核对插件与同步规则。
+- 修改路由脚本时，运行 `node --test scripts/rule-index.test.mjs` 检查目录、文件名、Windows 换行及过期索引。

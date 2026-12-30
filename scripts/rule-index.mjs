@@ -1,118 +1,195 @@
 #!/usr/bin/env node
-// Zero-dep rule router: node scripts/rule-index.mjs <write|check|for <paths...>>
+/**
+ * Zero-dependency Node.js path & filename-suffix rule router (write / check / for).
+ */
 import fs from "node:fs";
 import path from "node:path";
 
-const ROOT = process.cwd();
-const SCAN_DIRS = ["docs/rules", "docs/architecture"];
-const INDEX_PATH = path.join(ROOT, "docs/rules/rule-index.md");
+const DEFAULT_RULES_DIR = "docs/rules";
 
-function walkMd(dir) {
-  if (!fs.existsSync(dir)) return [];
-  const out = [];
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, e.name);
-    if (e.isDirectory()) out.push(...walkMd(full));
-    else if (e.isFile() && e.name.endsWith(".md") && path.resolve(full) !== path.resolve(INDEX_PATH)) {
-      out.push(full);
+function parseFrontmatter(text) {
+  const lines = text.split(/\r?\n/);
+  if (!lines.length || lines[0].trim() !== "---") return {};
+  let endIdx = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === "---") {
+      endIdx = i;
+      break;
     }
   }
-  return out;
-}
+  if (endIdx === -1) return {};
 
-function parseRule(absPath) {
-  const relPath = path.relative(ROOT, absPath).split(path.sep).join("/");
-  const lines = fs.readFileSync(absPath, "utf8").split(/\r?\n/).slice(0, 25);
-  let title = path.basename(absPath, ".md");
-  let when = "";
-  let pathsRaw = "";
-
-  for (const line of lines) {
-    if (line.startsWith("# ") && title === path.basename(absPath, ".md")) title = line.slice(2).trim();
-    const w = line.match(/^>\s*\*\*读取时机\*\*[：:]\s*(.+)$/);
-    if (w) when = w[1].trim();
-    const p = line.match(/^>\s*\*\*适用路径\*\*[：:]\s*(.+)$/);
-    if (p) pathsRaw = p[1].trim();
-  }
-  if (!when && !pathsRaw) return null;
-
-  const patterns = [];
-  for (const m of pathsRaw.matchAll(/`([^`]+)`/g)) {
-    for (const part of m[1].split(",")) {
-      const s = part.trim();
-      if (s && !s.startsWith("<")) patterns.push(s);
+  const meta = {};
+  let inPaths = false;
+  for (const raw of lines.slice(1, endIdx)) {
+    const line = raw.trimEnd();
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    const kv = line.match(/^([a-zA-Z0-9_-]+)\s*:(.*)$/);
+    if (kv) {
+      const key = kv[1].trim();
+      const val = kv[2].trim().replace(/^["']|["']$/g, "");
+      if (key === "paths") {
+        meta.paths = [];
+        inPaths = true;
+        if (val.startsWith("[") && val.endsWith("]")) {
+          const items = val
+            .slice(1, -1)
+            .split(",")
+            .map((s) => s.trim().replace(/^["']|["']$/g, ""))
+            .filter(Boolean);
+          meta.paths.push(...items);
+          inPaths = false;
+        }
+      } else {
+        inPaths = false;
+        meta[key] = val;
+      }
+    } else if (inPaths && line.trimStart().startsWith("- ")) {
+      const item = line.trimStart().slice(2).trim().replace(/^["']|["']$/g, "");
+      if (item) meta.paths.push(item);
     }
   }
-  return { relPath, title, when, patterns };
+  return meta;
 }
 
-function globToRe(glob) {
-  const g = glob.trim().replace(/^\.\//, "");
-  let re = "^";
-  for (let i = 0; i < g.length; i++) {
-    const c = g[i];
+function globToRegex(pattern) {
+  const pat = pattern.replace(/\\/g, "/").replace(/^\.\//, "");
+  let out = "^";
+  for (let i = 0; i < pat.length; ) {
+    const c = pat[i];
     if (c === "*") {
-      if (g[i + 1] === "*") {
-        if (g[i + 2] === "/") { re += "(?:.*/)?"; i += 2; }
-        else { re += ".*"; i += 1; }
-      } else re += "[^/]*";
-    } else if (c === "?") re += "[^/]";
-    else if ("+.^$|()[]\\{}".includes(c)) re += "\\" + c;
-    else re += c;
+      if (pat[i + 1] === "*") {
+        if (pat[i + 2] === "/") {
+          out += "(?:.*/)?";
+          i += 3;
+        } else {
+          out += ".*";
+          i += 2;
+        }
+      } else {
+        out += "[^/]*";
+        i += 1;
+      }
+    } else if (c === "?") {
+      out += "[^/]";
+      i += 1;
+    } else {
+      out += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      i += 1;
+    }
   }
-  return new RegExp(re + "$");
+  out += "$";
+  return new RegExp(out);
 }
 
-function collect() {
-  return SCAN_DIRS.flatMap((d) => walkMd(path.join(ROOT, d)))
-    .map(parseRule)
-    .filter(Boolean)
-    .sort((a, b) => a.relPath.localeCompare(b.relPath));
+function matchPath(target, pattern) {
+  const normTarget = target.replace(/\\/g, "/").replace(/^\.\//, "");
+  const normPat = pattern.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (normPat.endsWith("/**") && normTarget === normPat.slice(0, -3)) return true;
+  if (!normPat.includes("/")) {
+    const base = normTarget.split("/").pop();
+    if (globToRegex(normPat).test(base)) return true;
+  }
+  return globToRegex(normPat).test(normTarget);
 }
 
-function render(rules) {
-  const rows = rules.map((r) => {
-    const link = path.relative(path.dirname(INDEX_PATH), path.join(ROOT, r.relPath)).split(path.sep).join("/");
-    const pats = r.patterns.length ? r.patterns.map((p) => "`" + p + "`").join("<br>") : "按主题";
-    return `| [${r.title}](${link}) | ${r.when || "-"} | ${pats} |`;
-  });
-  return [
-    "# 规则索引",
-    "",
-    "> 由 `node scripts/rule-index.mjs write` 生成，勿手改。改动前运行 `node scripts/rule-index.mjs for <路径…>`。",
-    "",
-    "| 规则 | 读取时机 | 适用路径 |",
-    "| --- | --- | --- |",
-    ...rows,
-    "",
-  ].join("\n");
+function walkMarkdown(dir) {
+  if (!fs.existsSync(dir)) return [];
+  const res = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) res.push(...walkMarkdown(full));
+    else if (entry.isFile() && entry.name.endsWith(".md")) res.push(full);
+  }
+  return res.sort();
 }
 
-const [, , cmd, ...args] = process.argv;
-const rules = collect();
+function buildIndex(rulesDir, root) {
+  const entries = [];
+  const files = walkMarkdown(rulesDir);
+  if (rulesDir === DEFAULT_RULES_DIR) files.push(...walkMarkdown("docs/architecture"));
+  for (const file of files) {
+    const rel = path.relative(root, file).replace(/\\/g, "/");
+    const meta = parseFrontmatter(fs.readFileSync(file, "utf8"));
+    if (rel.startsWith("docs/rules/") && (!meta.title || !meta.paths)) {
+      throw new Error(`Expected title and paths in ${rel}`);
+    }
+    if (!meta.paths) continue;
+    entries.push({
+      file: rel,
+      title: meta.title || path.basename(file, ".md"),
+      paths: meta.paths,
+    });
+  }
+  return entries;
+}
 
-if (cmd === "write") {
-  fs.mkdirSync(path.dirname(INDEX_PATH), { recursive: true });
-  fs.writeFileSync(INDEX_PATH, render(rules), "utf8");
-  console.log(`Updated docs/rules/rule-index.md (${rules.length} rules).`);
-} else if (cmd === "check") {
-  const cur = fs.existsSync(INDEX_PATH) ? fs.readFileSync(INDEX_PATH, "utf8") : "";
-  if (cur !== render(rules)) {
-    console.error("docs/rules/rule-index.md out of date. Run: node scripts/rule-index.mjs write");
-    process.exit(1);
+function main() {
+  const root = process.cwd();
+  let args = process.argv.slice(2);
+  let rulesDir = DEFAULT_RULES_DIR;
+  if (args[0] === "--rules-dir" && args[1]) {
+    rulesDir = args[1];
+    args = args.slice(2);
   }
-  console.log(`OK (${rules.length} rules).`);
-} else if (cmd === "for" && args.length) {
-  const norm = args.map((p) => p.replace(/^\.\//, "").split(path.sep).join("/"));
-  const hit = rules.filter((r) => r.patterns.some((pat) => norm.some((fp) => globToRe(pat).test(fp))));
-  const topic = rules.filter((r) => r.patterns.length === 0);
-  for (const r of hit) console.log(`- ${r.relPath} (${r.when})`);
-  if (!hit.length) console.log("No path-scoped rules matched.");
-  if (topic.length) {
-    console.log("Topic rules:");
-    for (const r of topic) console.log(`- ${r.relPath} (${r.when})`);
+  const indexFile = path.join(rulesDir, "INDEX.json");
+  const cmd = args[0];
+
+  if (!cmd) {
+    console.error("Usage: rule-index.mjs [--rules-dir DIR] <write|check|for> [paths...]");
+    process.exit(2);
   }
-} else {
-  console.error("Usage: node scripts/rule-index.mjs <write|check|for <paths...>>");
+
+  if (cmd === "write") {
+    const entries = buildIndex(rulesDir, root);
+    fs.mkdirSync(path.dirname(indexFile), { recursive: true });
+    fs.writeFileSync(indexFile, JSON.stringify(entries, null, 2) + "\n", "utf8");
+    console.log(`Wrote ${entries.length} rule entries to ${indexFile}`);
+    return;
+  }
+
+  if (cmd === "check") {
+    const expected = JSON.stringify(buildIndex(rulesDir, root), null, 2) + "\n";
+    if (!fs.existsSync(indexFile)) {
+      console.error(`Missing index file: ${indexFile}`);
+      process.exit(1);
+    }
+    const actual = fs.readFileSync(indexFile, "utf8").replace(/\r\n/g, "\n");
+    if (actual !== expected) {
+      console.error(`Index out of date: ${indexFile}. Run \`rule-index.mjs write\`.`);
+      process.exit(1);
+    }
+    console.log(`OK: ${indexFile} is up to date.`);
+    return;
+  }
+
+  if (cmd === "for") {
+    const targets = args.slice(1);
+    if (!targets.length) {
+      console.error("Usage: rule-index.mjs for <path> [<path> ...]");
+      process.exit(2);
+    }
+    const entries = fs.existsSync(indexFile)
+      ? JSON.parse(fs.readFileSync(indexFile, "utf8"))
+      : buildIndex(rulesDir, root);
+    const topics = entries.filter((entry) => !entry.paths.length);
+    const matched = [];
+    for (const entry of entries) {
+      if (targets.some((t) => entry.paths.some((p) => matchPath(t, p)))) {
+        matched.push(entry);
+      }
+    }
+    if (!matched.length) {
+      console.log("No matching rules.");
+    }
+    for (const item of matched) console.log(`- ${item.file} (${item.title})`);
+    if (topics.length) console.log("Topic rules:");
+    for (const item of topics) console.log(`- ${item.file} (${item.title})`);
+    return;
+  }
+
+  console.error(`Unknown command: ${cmd}`);
   process.exit(2);
 }
+
+main();

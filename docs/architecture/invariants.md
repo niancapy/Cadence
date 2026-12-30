@@ -1,9 +1,24 @@
+---
+title: 架构不变量
+paths:
+  - "server/**"
+  - "client/**"
+  - "plugins-repo/**"
+  - "protocol/**"
+---
+
 # 架构不变量
 
 > **读取时机**：修改模块依赖边界、核心状态真源、高风险模块或跨模块重构前
-> **适用路径**：`server/**, client/**, plugins-repo/**, protocol/**`
 
 只记静态检查拦不住的边界与真源；只写文件路径与符号名，不抄实现代码。
+
+## 项目目标与量化护栏
+- **首要目标**是让独看无需中转服，切换双人或多人模式时复用播放器，保持播放连续并隔离各房间的凭证与进度。
+- 以下为 2026-12-30 在 Windows amd64、Go 1.27.3、Node 26.13.1、Flutter 3.50.4、`GOMAXPROCS=2` 下的单次实测，使用本机已有缓存。评估回退时在同等环境复测，记录差异与原因。
+  - **构建**。从仓库根目录执行 `go -C server build -o <临时目录>/cadence-server.exe ./cmd/cadence-server` 耗时 0.65 秒，未压缩产物 10,976,768 字节。
+  - **全量验证**。根目录 `make verify` 耗时 279.85 秒，其中 `flutter test --no-pub` 用时 3 分 51 秒，1,646 个测试通过。
+  - **核心指标**。双端同步播放位置偏差 P95 为 `<FILL>` ms，待在相同设备与网络条件下实测。下文的 350 ms 是防回环冷却时间。
 
 ## 模块边界与依赖方向
 - **本地优先**：[LocalPlayerController](../../client/lib/core/player/local_player_controller.dart) 独立于 `WsClient`。`SessionMode.solo` 搜片播放无需登录、配置中转服或建房。[SyncSessionController](../../client/lib/core/sync/sync_session_controller.dart) 挂载或退出时复用原 `Player`。

@@ -1,7 +1,13 @@
+---
+title: 同步服务与协议
+paths:
+  - "server/**"
+  - "protocol/**"
+---
+
 # 同步服务与协议
 
 > **读取时机**：修改空间、票据、权限、同步信令或缓冲屏障前
-> **适用路径**：`server/**, protocol/**`
 
 ## 空间与身份
 [HTTP 入口](../../../server/cmd/cadence-server/main.go)将成员资格、票据和共享续播交给 [SpaceStore](../../../server/internal/hub/store.go)。`GET /healthz` 用于验活。以下接口均为 POST，时间戳和播放位置以毫秒计。

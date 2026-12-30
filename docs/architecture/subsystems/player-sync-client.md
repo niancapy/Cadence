@@ -1,7 +1,13 @@
+---
+title: 客户端播放与同步
+paths:
+  - "client/lib/core/player/**"
+  - "client/lib/core/sync/**"
+---
+
 # 客户端播放与同步
 
 > **读取时机**：修改播放器生命周期、会话切换、对时或进度校正时
-> **适用路径**：`client/lib/core/player/**, client/lib/core/sync/**`
 
 ## 播放器与会话
 - [LocalPlayerController](../../../client/lib/core/player/local_player_controller.dart) 复用调用方持有并最终释放的 `media_kit` 播放器。独看通过 `openAndPlaySolo` 使用原有 `ResolveStreamCallback`，或通过 `playResolvedMedia(descriptor, repository: repository)` 调用本机[插件服务](plugin-sdk.md)，将地址和原始请求头交给 `Media`。插件播放成功后立即保存逻辑坐标，包括零进度首播。首次从零播放允许时长未知，续播定位和同步准备需要可用时长。

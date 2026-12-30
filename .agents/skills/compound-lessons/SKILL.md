@@ -1,13 +1,14 @@
 ---
 name: compound-lessons
-description: Review recent fix/revert commits, update LESSONS.md Seen counts, and promote repeated patterns (>=3 days) into invariants or automated checks.
+description: 每轮修复或阶段合入收口时由主控复盘候选错题，执行 no-prose 下沉、验证命令收紧与僵尸规则清理。
 ---
 
 # Compound Lessons
 
-1. 扫近期 `git log` 中的 fix / revert / hotfix 及重复返工模块。
-2. 只提取未来会再犯的系统性根因，忽略一次性需求改动。
-3. 更新 `LESSONS.md`：已有条目补证据并递增 `Seen N×`；新模式按模板新增。
-4. `Seen ≥ 3×` 或 P0 事故优先固化为 lint/单测，无法静态检查的迁入 `docs/architecture/invariants.md`，随后从 `LESSONS.md` 移除；过时条目清理或标 `stale`。
-5. 新增正式门禁、补齐测试或清零历史告警后，对照实际验证入口和 CI，检查并收紧 `AGENTS.md`「环境与验证」中的旧宽容命令。
-6. 汇报新增错题、晋升条目与建议补上的门禁。
+1. 对照近期 `git log` 的 fix / revert / hotfix、重复返工模块、PR、方案回执与 Worker 汇报，提取会复发的系统性根因，忽略一次性需求调整。
+2. 按根因核对 [错题本](../../../LESSONS.md) 的证据。同一日期只计一次，同一修复的多份报告去重。按模板补充复现步骤、提交和 `Seen` 日期，活跃清单上限 20 条，超限先复核旧项。
+3. 执行 **no-prose**。不同日期累计 `Seen >= 3×` 或 P0 优先下沉，同时检查 `AGENTS.md` 的重复文字。用类型、lint、静态脚本或最小回归测试拦截，在隔离环境证明原错误会失败、修复后通过，再接入实际门禁并立即删除对应文字。仅将机器无法判断的原则浓缩为一句话迁入 [架构不变量](../../../docs/architecture/invariants.md)，随即移除原条目。
+4. 检查 60 天未触发或主力模型换代后可能失效的僵尸规则。核验证据、现有覆盖与适用范围，清理已失效或重复项，存疑项标 `stale` 并列出理由。未经授权的变更只列建议。
+5. 对照 `Makefile`、`.github/workflows/ci.yml` 和 `AGENTS.md`。新增正式门禁、补齐测试或清零历史告警后，同步收紧过时命令，保留 Go `-race`、严格 Flutter 分析及真实回环联调。规则变更先运行 `node scripts/rule-index.mjs write` 和 `node scripts/rule-index.mjs check`，再实跑根目录 `make verify`。
+
+汇报新增、合并、下沉并删除原文的条数，附拦截证据、命令收紧情况、未验证项及建议淘汰清单。常规实现 Worker 只通过方案或汇报提交候选证据。

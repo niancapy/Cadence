@@ -1,7 +1,13 @@
+---
+title: QuickJS 插件 SDK
+paths:
+  - "client/lib/core/plugin/**"
+  - "plugins-repo/**"
+---
+
 # QuickJS 插件 SDK
 
 > **读取时机**：更改插件导出、宿主能力、仓库订阅或媒体坐标时
-> **适用路径**：`client/lib/core/plugin/**, plugins-repo/**`
 
 ## 宿主与沙箱
 [JsPluginRuntime](../../../client/lib/core/plugin/js_plugin_runtime.dart) 每次加载单文件脚本时重建 QuickJS 上下文，禁用内置 XHR，将 `cadence_host` 封装在 `globalThis.sdk` 内。宿主和仓库服务接受可选的 `dio` 与 `storage`（`SharedPreferencesAsync`）适配器。注入的 Dio 专供插件使用，调用者负责释放。插件只负责本地媒体解析，房间与成员由[同步会话](player-sync-client.md)管理。

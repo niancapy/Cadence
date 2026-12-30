@@ -1,0 +1,134 @@
+[
+  {
+    "file": "docs/rules/orca-orchestration.md",
+    "title": "Orca 多 Worker 协作契约",
+    "paths": [
+      "AGENTS.md",
+      "LESSONS.md",
+      "REVIEW.md",
+      "docs/plans/**",
+      "docs/architecture/invariants.md",
+      ".agents/skills/**",
+      ".github/PULL_REQUEST_TEMPLATE.md"
+    ]
+  },
+  {
+    "file": "docs/rules/rule-index.md",
+    "title": "规则索引维护",
+    "paths": [
+      "docs/rules/**",
+      "docs/architecture/**",
+      "scripts/rule-index.mjs",
+      "scripts/rule-index.test.mjs"
+    ]
+  },
+  {
+    "file": "docs/rules/test-standards.md",
+    "title": "测试规范",
+    "paths": [
+      "**/*_test.go",
+      "client/test/**/*_test.dart",
+      "plugins-repo/**/*.js",
+      "plugins-repo/index.json",
+      "protocol/**",
+      "**/*.test.*",
+      "**/*.spec.*",
+      "**/tests/**",
+      "**/__tests__/**",
+      "plugins/test/**",
+      "shared/protocol/**"
+    ]
+  },
+  {
+    "file": "docs/architecture/invariants.md",
+    "title": "架构不变量",
+    "paths": [
+      "server/**",
+      "client/**",
+      "plugins-repo/**",
+      "protocol/**"
+    ]
+  },
+  {
+    "file": "docs/architecture/oss-references.md",
+    "title": "开源参考与选型",
+    "paths": []
+  },
+  {
+    "file": "docs/architecture/subsystems/README.md",
+    "title": "子系统设计索引",
+    "paths": [
+      "server/**",
+      "client/lib/**",
+      "plugins-repo/**",
+      "protocol/**",
+      "docs/design/**"
+    ]
+  },
+  {
+    "file": "docs/architecture/subsystems/comic-reader-sync.md",
+    "title": "漫画阅读与同步",
+    "paths": [
+      "client/lib/core/comic/**",
+      "client/lib/features/comic/**",
+      "client/lib/core/plugin/**",
+      "client/lib/core/sync/**",
+      "client/lib/core/protocol/**",
+      "client/lib/features/home/**",
+      "client/test/core/comic/**",
+      "client/test/features/comic/**",
+      "plugins-repo/**",
+      "plugins/**",
+      "protocol/**",
+      "shared/protocol/**",
+      "client/lib/main.dart",
+      "client/test/e2e_comic_sync_wiring_test.dart",
+      "server/internal/hub/**",
+      "server/cmd/cadence-server/**"
+    ]
+  },
+  {
+    "file": "docs/architecture/subsystems/extension-spec-v2.md",
+    "title": "统一扩展规范（Extension Spec v2）",
+    "paths": [
+      "client/lib/core/plugin/**",
+      "client/lib/features/plugins/**",
+      "plugins/**",
+      "plugins-repo/**",
+      "tools/keiyoushi-converter/**",
+      "shared/protocol/**"
+    ]
+  },
+  {
+    "file": "docs/architecture/subsystems/player-sync-client.md",
+    "title": "客户端播放与同步",
+    "paths": [
+      "client/lib/core/player/**",
+      "client/lib/core/sync/**"
+    ]
+  },
+  {
+    "file": "docs/architecture/subsystems/plugin-sdk.md",
+    "title": "QuickJS 插件 SDK",
+    "paths": [
+      "client/lib/core/plugin/**",
+      "plugins-repo/**"
+    ]
+  },
+  {
+    "file": "docs/architecture/subsystems/sync-server.md",
+    "title": "同步服务与协议",
+    "paths": [
+      "server/**",
+      "protocol/**"
+    ]
+  },
+  {
+    "file": "docs/architecture/subsystems/ui-design.md",
+    "title": "界面设计与交互",
+    "paths": [
+      "client/lib/features/**",
+      "docs/design/**"
+    ]
+  }
+]
