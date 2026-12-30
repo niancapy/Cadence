@@ -165,6 +165,8 @@ PluginHubController createPluginHub(
       pluginId: plugin.id,
     ),
     onClearSourceCache: (plugin) async {
+      await repository.archiveService
+          .clearSourcePartition(plugin.repoUrl, plugin.id);
       if (localComic != null) {
         await localComic.clearSourceCache(plugin.repoUrl, plugin.id);
       }

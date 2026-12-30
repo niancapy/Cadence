@@ -182,13 +182,17 @@ Future<Map<String, dynamic>> audit(
             index: page.index);
       }
       step = 'image';
-      final bytes = await pluginImageBytes(page.url, page.headers,
-          repoUrl: registration.repoUrl,
-          pluginId: registration.id,
-          cookieJar: jar,
-          rateLimiter: limiter,
-          requestMethod: page.requestMethod,
-          requestBody: page.requestBody);
+      final bytes = page.archiveEntry != null
+          ? await runtime.archives.extract(
+              registration, Uri.parse(page.url), page.archiveEntry!,
+              headers: page.headers)
+          : await pluginImageBytes(page.url, page.headers,
+              repoUrl: registration.repoUrl,
+              pluginId: registration.id,
+              cookieJar: jar,
+              rateLimiter: limiter,
+              requestMethod: page.requestMethod,
+              requestBody: page.requestBody);
       step = 'decode';
       final image = await decodeAndTransformPluginImage(bytes,
           transform: page.imageTransform);

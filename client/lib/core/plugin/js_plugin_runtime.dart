@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -15,6 +16,9 @@ import '../comic/comic_models.dart' as comic;
 import 'guoapp_isolate_engine.dart';
 import 'guoapp_models.dart';
 import 'guoapp_network_guard.dart';
+import 'plugin_archive_service.dart';
+import 'plugin_ssrf_guard.dart';
+import 'plugin_zip_core.dart';
 import 'plugin_cookie_jar.dart';
 import 'plugin_rate_limiter.dart';
 import 'plugin_source_settings_store.dart';
@@ -22,6 +26,121 @@ import 'plugin_crypto.dart';
 import 'plugin_html.dart';
 import 'plugin_http.dart';
 import 'plugin_models.dart';
+
+// Fetchers are shared across sources. Keep each operation's identity and
+// cancellation local to its async chain, even for concurrent page ranges.
+typedef _ArchiveRequest = ({PluginManifest plugin, CancelToken token});
+
+class PluginArchiveHost {
+  late final PluginArchiveService service;
+
+  PluginArchiveHost(Dio dio, PluginCookieJar jar, PluginHostRateLimiter limiter,
+      {PluginArchiveService? service,
+      String? userAgentOverride,
+      @visibleForTesting bool allowLoopbackForTest = false,
+      GuoappHostLookup? hostLookup}) {
+    this.service = service ??
+        PluginArchiveService(rangeFetcher: (
+            {required uri,
+            required rangeHeader,
+            required headers,
+            required maxBytes,
+            required timeout}) async {
+          final (:plugin, :token) =
+              Zone.current[_ArchiveRequest] as _ArchiveRequest;
+          final response = await pluginRangeBytes(dio, plugin, uri.toString(),
+              rangeHeader: rangeHeader,
+              maxBytes: maxBytes,
+              headers: headers,
+              cookieJar: jar,
+              sourceScope: jsonEncode([plugin.repoUrl, plugin.id]),
+              rateLimiter: limiter,
+              userAgentOverride: userAgentOverride,
+              cancelToken: token,
+              // Forwarded only from the test constructor.
+              // ignore: invalid_use_of_visible_for_testing_member
+              allowLoopbackForTest: allowLoopbackForTest,
+              hostLookup: hostLookup);
+          return ArchiveRangeResult(
+              statusCode: response.statusCode,
+              bytes: response.bytes,
+              contentRange: response.contentRange,
+              totalLength: response.totalLength,
+              truncated: response.truncated);
+        }, streamFetcher: (
+            {required uri,
+            required headers,
+            required maxBytes,
+            required timeout,
+            required onChunk}) {
+          final (:plugin, :token) =
+              Zone.current[_ArchiveRequest] as _ArchiveRequest;
+          return pluginStreamPublicBytes(dio, plugin, uri.toString(),
+              onChunk: onChunk,
+              maxBytes: maxBytes,
+              headers: headers,
+              cookieJar: jar,
+              sourceScope: jsonEncode([plugin.repoUrl, plugin.id]),
+              rateLimiter: limiter,
+              userAgentOverride: userAgentOverride,
+              cancelToken: token,
+              // Forwarded only from the test constructor.
+              // ignore: invalid_use_of_visible_for_testing_member
+              allowLoopbackForTest: allowLoopbackForTest,
+              hostLookup: hostLookup);
+        });
+  }
+
+  Future<T> _run<T>(PluginManifest plugin, CancelToken? parent,
+      Duration timeout, Future<T> Function() action) async {
+    if (parent?.isCancelled == true) throw parent!.cancelError!;
+    final token = CancelToken();
+    final cancellation =
+        parent?.whenCancel.asStream().listen((_) => token.cancel());
+    final timer = Timer(timeout, () => token.cancel('HTTP timeout'));
+    try {
+      // DNS lookup may still be pending when Dio receives cancellation.
+      return await Future.any<T>([
+        runZoned(action,
+            zoneValues: {_ArchiveRequest: (plugin: plugin, token: token)}),
+        token.whenCancel.then<T>((error) => throw error),
+      ]);
+    } catch (_) {
+      token.cancel();
+      rethrow;
+    } finally {
+      timer.cancel();
+      await cancellation?.cancel();
+    }
+  }
+
+  Future<List<PluginZipEntry>> list(PluginManifest plugin, Uri uri,
+          Map<String, String> headers, Duration timeout, CancelToken? token) =>
+      _run(
+          plugin,
+          token,
+          timeout,
+          () => service.listRemoteEntries(
+              repoUrl: plugin.repoUrl,
+              pluginId: plugin.id,
+              uri: uri,
+              headers: headers,
+              timeout: timeout));
+
+  Future<Uint8List> extract(
+          PluginManifest plugin, Uri uri, PluginArchiveEntry entry,
+          {Map<String, String> headers = const {}, CancelToken? cancelToken}) =>
+      _run(
+          plugin,
+          cancelToken,
+          const Duration(seconds: 15),
+          () => service.extractPageBytes(
+              repoUrl: plugin.repoUrl,
+              pluginId: plugin.id,
+              uri: uri,
+              headers: headers,
+              entry: PluginZipEntry.fromJson(entry.toJson())));
+}
 
 class PluginCallError extends StateError {
   final PluginFailure failure;
@@ -41,6 +160,17 @@ class JsPluginRuntime {
   GuoappIsolateEngine? _guoappEngine;
   PluginHtml? _html;
   final bool Function()? isAuthorized;
+  final Future<void> Function(Future<void> Function())? serializeStorageWrite;
+  final bool _allowLoopbackForTest;
+  final GuoappHostLookup? _hostLookup;
+  final String? userAgentOverride;
+  final PluginArchiveHost? _sharedArchives;
+  late final archives = _sharedArchives ??
+      PluginArchiveHost(_dio, cookieJar, rateLimiter,
+          userAgentOverride: userAgentOverride,
+          // ignore: invalid_use_of_visible_for_testing_member
+          allowLoopbackForTest: _allowLoopbackForTest,
+          hostLookup: _hostLookup);
   final GuoappHostLookup? _guoappHostLookup;
   final bool _allowGuoappLoopbackForTest;
   final Duration _guoappCallTimeout;
@@ -69,6 +199,11 @@ class JsPluginRuntime {
     Dio? dio,
     SharedPreferencesAsync? storage,
     this.isAuthorized,
+    this.serializeStorageWrite,
+    this.userAgentOverride,
+    PluginArchiveHost? archives,
+    @visibleForTesting bool allowLoopbackForTest = false,
+    GuoappHostLookup? hostLookup,
     PluginCookieJar? cookieJar,
     PluginHostRateLimiter? rateLimiter,
     PluginSourceSettingsStore? settingsStore,
@@ -77,6 +212,9 @@ class JsPluginRuntime {
     @visibleForTesting Duration guoappCallTimeout = const Duration(seconds: 30),
   })  : _storage = storage ?? SharedPreferencesAsync(),
         _ownsDio = dio == null,
+        _sharedArchives = archives,
+        _hostLookup = hostLookup,
+        _allowLoopbackForTest = allowLoopbackForTest,
         cookieJar = cookieJar ?? PluginCookieJar(storage),
         rateLimiter = rateLimiter ?? PluginHostRateLimiter(),
         _settings = settingsStore,
@@ -300,7 +438,9 @@ class JsPluginRuntime {
       reply = jsonEncode({'value': value});
     } on Exception catch (error) {
       record(switch (method) {
-        'http.request' => PluginFailure.httpError(error),
+        'http.request' ||
+        'archive.listZipEntries' =>
+          PluginFailure.httpError(error),
         'html.query' || 'html.xpath' => PluginFailure.selector,
         _ => PluginFailure.script,
       });
@@ -359,7 +499,22 @@ class JsPluginRuntime {
             cookieJar: cookieJar,
             rateLimiter: rateLimiter,
             sourceScope: _scope,
+            userAgentOverride: userAgentOverride,
+            // ignore: invalid_use_of_visible_for_testing_member
+            allowLoopbackForTest: _allowLoopbackForTest,
+            hostLookup: _hostLookup,
             cancelToken: cancelToken);
+      case 'archive.listZipEntries':
+        final uri = pluginHttpUri(params['url']);
+        PluginSsrfGuard.rejectRawAuthority(params['url'] as String);
+        final ms = params['timeoutMs'] ?? 15000;
+        if (ms is! int || ms <= 0) {
+          throw const FormatException('Invalid timeout');
+        }
+        final headers = pluginHeaders(params['headers']);
+        _configureHost(uri.host);
+        return archives.list(_manifest!, uri, headers,
+            Duration(milliseconds: ms.clamp(1, 15000)), cancelToken);
       case 'html.parse':
         return _html!.parse(params);
       case 'html.query':
@@ -406,15 +561,25 @@ class JsPluginRuntime {
       case 'storage.set':
         final key = jsonEncode([..._storageScope, params['key'] as String]);
         if (method == 'storage.get') return await _storage.getString(key) ?? '';
-        if (method == 'storage.remove') {
-          await _storage.remove(key);
-        } else {
-          await _storage.setString(key, params['value'] as String);
-        }
+        await _writeStorage(key,
+            method == 'storage.remove' ? null : params['value'] as String);
         return 'ok';
       default:
         throw UnsupportedError('Unknown SDK method');
     }
+  }
+
+  // Keep the runtime out of the closure context sent to Isolate.run in _handle.
+  Future<void> _writeStorage(String key, String? value) {
+    Future<void> write() {
+      if (isAuthorized?.call() == false) throw StateError('Plugin revoked');
+      return value == null
+          ? _storage.remove(key)
+          : _storage.setString(key, value);
+    }
+
+    // Revocation must enumerate keys after previously accepted writes.
+    return serializeStorageWrite?.call(write) ?? write();
   }
 
   bool get _v2 => _manifest?.schemaVersion == 2;
@@ -522,9 +687,17 @@ class JsPluginRuntime {
     // A one-argument SDK export uses a globally unique chapter ID.
     final chapterOnly = !_v2 &&
         _evaluate('globalThis.getChapterPages.length').stringResult == '1';
-    return _call('getChapterPages', chapterOnly ? [chapterId] : ids,
-        (data) => ComicPage.parsePages(data, pluginId: plugin.id),
-        cancelToken: cancelToken);
+    return _call('getChapterPages', chapterOnly ? [chapterId] : ids, (data) {
+      final pages = ComicPage.parsePages(data, pluginId: plugin.id);
+      for (final page in pages) {
+        if (page.archiveEntry == null) continue;
+        if (page.isLazy || page.requestMethod == 'POST') {
+          throw const FormatException('Invalid archive page request');
+        }
+        PluginSsrfGuard.rejectRawAuthority(page.url);
+      }
+      return pages;
+    }, cancelToken: cancelToken);
   }
 
   Future<ComicPage> resolvePageUrl(
@@ -691,6 +864,7 @@ class JsPluginRuntime {
 
   void dispose() {
     _closeScript();
+    if (_sharedArchives == null) unawaited(archives.service.dispose());
     if (_ownsDio) _dio.close(force: true);
   }
 }
@@ -807,9 +981,12 @@ const _sdk = r'''
         throw Object.assign(new Error(message), {cadenceCode: code});
       },
       ...sdk,
+      archive: {listZipEntries: opts => call('archive.listZipEntries',opts)},
       http: {
         setRateLimit: opts => call('http.setRateLimit', {...opts}),
         request: sdk.http.request,
+        getBytes: (url, options) => call('http.request', {...options,url,method:'GET',responseType:'base64'}),
+        postBytes: (url, body, options) => call('http.request', {...options,url,body,method:'POST',responseType:'base64'}),
         get: (url, options) => call('http.request', {...options,url,method:'GET'}),
         post(url, body, options) {
           // Legacy options envelopes must contain an explicit payload and only option keys.

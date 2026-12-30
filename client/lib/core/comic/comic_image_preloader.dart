@@ -62,12 +62,22 @@ ComicPageSource comicPageSource(ComicPage page) => ComicPageSource(
     requestBody: page.requestBody,
     httpHeaders: page.httpHeaders,
     imageTransform: page.imageTransform,
+    archiveEntry: page.archiveEntry,
     width: page.width,
     height: page.height);
+
+typedef ArchivePageExtractor = Future<Uint8List> Function(
+    String repoUrl,
+    String pluginId,
+    Uri uri,
+    PluginArchiveEntry entry,
+    Map<String, String> headers,
+    CancelToken token);
 
 class ComicImagePreloader extends ChangeNotifier {
   ComicImagePreloader(
       {this.pageUrlResolver,
+      this.extractArchivePage,
       this.resolverForChapter,
       this.repoUrl,
       this.pluginId,
@@ -78,6 +88,7 @@ class ComicImagePreloader extends ChangeNotifier {
       : _load = load,
         _disk = disk ?? ComicDiskImageCache();
 
+  ArchivePageExtractor? extractArchivePage;
   final PageUrlResolver? pageUrlResolver;
   final PageUrlResolver Function(ComicMedia)? resolverForChapter;
   final String? repoUrl, pluginId;
@@ -172,8 +183,11 @@ class ComicImagePreloader extends ChangeNotifier {
       ..._visible,
       for (var i = 1; i <= _ahead && visible.last + i < pages.length; i++)
         pages[visible.last + i],
-      if (visible.first > 0) pages[visible.first - 1],
-      if ((_spread || visible.length == 2) && visible.first > 1)
+      if (visible.first > 0 && pages[visible.first - 1].archiveEntry == null)
+        pages[visible.first - 1],
+      if ((_spread || visible.length == 2) &&
+          visible.first > 1 &&
+          pages[visible.first - 2].archiveEntry == null)
         pages[visible.first - 2],
     };
     for (final page in _window.difference(window)) {
@@ -196,7 +210,7 @@ class ComicImagePreloader extends ChangeNotifier {
 
   void warmNext(ComicMedia media, List<ComicPageSource> pages) {
     _nextChapter = media;
-    _next.addAll(pages.take(2));
+    _next.addAll(pages.take(2).where((p) => p.archiveEntry == null));
     _queue(_next);
     _pump();
   }
@@ -424,22 +438,32 @@ class ComicImagePreloader extends ChangeNotifier {
     }
     if (bytes == null) {
       downloaded = true;
-      bytes = await pluginImageBytes(request.url, request.httpHeaders,
-          repoUrl: repo,
-          pluginId: source,
-          cookieJar: cookieJar,
-          rateLimiter: rateLimiter,
-          requestMethod: request.requestMethod,
-          requestBody: request.requestBody,
-          cancelToken: token,
-          onUncacheable: () => cacheable = false,
-          onProgress: (received, total) {
-            if (token.isCancelled || total <= 0) return;
-            final progress = (received / total).clamp(0.0, 1.0);
-            if (stateOf(page).progress == progress) return;
-            _phase(page, ComicPageLoadPhase.downloading, progress: progress);
-            onStateChanged?.call();
-          });
+      final entry = request.archiveEntry;
+      if (entry != null) {
+        final extract = extractArchivePage;
+        if (extract == null || repo == null || source == null) {
+          throw StateError('Archive source unavailable');
+        }
+        bytes = await extract(repo, source, pluginHttpUri(request.url), entry,
+            request.httpHeaders, token);
+      } else {
+        bytes = await pluginImageBytes(request.url, request.httpHeaders,
+            repoUrl: repo,
+            pluginId: source,
+            cookieJar: cookieJar,
+            rateLimiter: rateLimiter,
+            requestMethod: request.requestMethod,
+            requestBody: request.requestBody,
+            cancelToken: token,
+            onUncacheable: () => cacheable = false,
+            onProgress: (received, total) {
+              if (token.isCancelled || total <= 0) return;
+              final progress = (received / total).clamp(0.0, 1.0);
+              if (stateOf(page).progress == progress) return;
+              _phase(page, ComicPageLoadPhase.downloading, progress: progress);
+              onStateChanged?.call();
+            });
+      }
     }
     if (token.isCancelled) throw token.cancelError!;
     _phase(page, ComicPageLoadPhase.decoding);

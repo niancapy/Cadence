@@ -20,6 +20,8 @@ import 'guoapp_zip_reader.dart';
 import 'js_plugin_runtime.dart';
 import 'plugin_models.dart';
 import '../platform/site_webview_bridge.dart';
+import '../platform/secret_box_bridge.dart';
+import 'plugin_archive_service.dart';
 import 'plugin_cookie_jar.dart';
 import 'plugin_rate_limiter.dart';
 import 'plugin_source_settings_store.dart';
@@ -266,12 +268,16 @@ class PluginRepositoryService extends ChangeNotifier {
   final Duration _guoappCallTimeout;
 
   late final PluginCookieJar cookieJar;
+  late final PluginArchiveHost _archives;
+  PluginArchiveService get archiveService => _archives.service;
   final PluginHostRateLimiter rateLimiter;
   late final PluginSourceSettingsStore settingsStore;
   final SiteWebViewBridge siteWebViewBridge;
 
   PluginRepositoryService({
     PluginCookieJar? cookieJar,
+    PluginArchiveService? archiveService,
+    SecretBoxBridge secretBox = const SecretBoxBridge(),
     PluginHostRateLimiter? rateLimiter,
     PluginSourceSettingsStore? settingsStore,
     this.siteWebViewBridge = const SiteWebViewBridge(),
@@ -292,7 +298,10 @@ class PluginRepositoryService extends ChangeNotifier {
         _allowGuoappLoopbackForTest = allowGuoappLoopbackForTest,
         _guoappCallTimeout = guoappCallTimeout {
     this.cookieJar = cookieJar ?? PluginCookieJar(_storage);
-    this.settingsStore = settingsStore ?? _DeferredSettings(_storage);
+    this.settingsStore =
+        settingsStore ?? _DeferredSettings(_storage, secretBox);
+    _archives = PluginArchiveHost(_dio, this.cookieJar, this.rateLimiter,
+        service: archiveService);
   }
 
   static bool _shouldFallbackToMirror(Object error, CancelToken? cancelToken) {
@@ -2072,6 +2081,8 @@ class PluginRepositoryService extends ChangeNotifier {
       dio: _dio,
       storage: _storage,
       settingsStore: settingsStore,
+      archives: _archives,
+      serializeStorageWrite: _serialized,
       cookieJar: cookieJar,
       rateLimiter: rateLimiter,
       isAuthorized: () =>
@@ -2473,9 +2484,21 @@ class PluginRepositoryService extends ChangeNotifier {
   String _scope(PluginManifest source) =>
       jsonEncode([source.repoUrl, source.id]);
 
-  Future<void> _clearNetwork(PluginManifest source) {
+  Future<void> _clearPluginStorage(PluginManifest source) async {
+    final prefix = '[${jsonEncode(source.repoUrl)},${jsonEncode(source.id)},';
+    await Future.wait([
+      for (final key in await _storage.getKeys())
+        if (key.startsWith(prefix)) _storage.remove(key)
+    ]);
+  }
+
+  Future<void> _clearNetwork(PluginManifest source) async {
     rateLimiter.clearScope(_scope(source));
-    return cookieJar.clearAllForSource(source.repoUrl, source.id);
+    await Future.wait([
+      cookieJar.clearAllForSource(source.repoUrl, source.id),
+      _clearPluginStorage(source),
+      archiveService.clearSourcePartition(source.repoUrl, source.id),
+    ]);
   }
 
   Future<void> _clearSource(PluginManifest source) async {
@@ -2484,7 +2507,7 @@ class PluginRepositoryService extends ChangeNotifier {
   }
 
   Future<void> clearSourceCookies(PluginManifest manifest) async {
-    await cookieJar.clearAllForSource(manifest.repoUrl, manifest.id);
+    await _serialized(() => _clearNetwork(manifest));
     final domains = {manifest.baseUrl, ...manifest.mirrors}
         .where(isPluginHttpsUrl)
         .map((url) => Uri.parse(url).host)
@@ -2563,6 +2586,23 @@ class PluginRepositoryService extends ChangeNotifier {
           runtime.manifest!, comicId, chapterId, page.pageToken!,
           index: page.index, cancelToken: token);
     }, cancelToken: cancelToken);
+  }
+
+  Future<Uint8List> extractArchivePageBytes(
+      PluginManifest source, Uri uri, PluginArchiveEntry entry,
+      {Map<String, String> headers = const {}, CancelToken? cancelToken}) {
+    _checkVisibility(source);
+    final limit = source.rateLimit;
+    if (limit != null) {
+      final config = limit.hosts[uri.host] ?? limit;
+      rateLimiter.configure(
+          _scope(source), uri.host, config.permits, config.periodMs);
+    }
+    return _runWithTransferCancelToken(
+        _isAdultPlugin(source),
+        cancelToken,
+        (token) => _archives.extract(source, uri, entry,
+            headers: headers, cancelToken: token));
   }
 
   Future<List<ComicPage>> resolveComicChapterPages({
@@ -2727,6 +2767,7 @@ class PluginRepositoryService extends ChangeNotifier {
     for (final token in adultTokens) {
       if (!token.isCancelled) token.cancel('disposed');
     }
+    unawaited(archiveService.dispose());
     _roomInstalls.close();
     _enablementChanges.close();
     super.dispose();
@@ -2736,20 +2777,22 @@ class PluginRepositoryService extends ChangeNotifier {
 
 // Service construction is synchronous. Bind the legacy prefs coordinator on first use.
 class _DeferredSettings implements PluginSourceSettingsStore {
-  _DeferredSettings(this.storage);
+  _DeferredSettings(this.storage, this.secretBox);
+  final SecretBoxBridge secretBox;
   @override
   final SharedPreferencesAsync storage;
   @override
   late final SharedPreferences prefs;
   @override
-  SecretTransform? get encrypt => null;
+  SecretTransform get encrypt => secretBox.seal;
   @override
-  SecretTransform? get decrypt => null;
+  SecretTransform get decrypt => secretBox.unseal;
   Future<PluginSourceSettingsStore>? _binding;
   Future<PluginSourceSettingsStore> get _store =>
       _binding ??= SharedPreferences.getInstance().then((instance) {
         prefs = instance;
-        return PluginSourceSettingsStore(instance, storage: storage);
+        return PluginSourceSettingsStore(instance,
+            storage: storage, encrypt: encrypt, decrypt: decrypt);
       });
   @override
   Future<Map<String, dynamic>> redactedSnapshot(PluginManifest source) async =>

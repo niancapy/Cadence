@@ -39,6 +39,7 @@ ComicImageKey comicImageKey(
       media?.position.chapterId,
       page.index,
       page.url,
+      if (page.archiveEntry != null) page.archiveEntry!.toJson(),
       for (final name in names) [name, headers[name]],
     ]),
     transform: page.imageTransform,

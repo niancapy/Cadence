@@ -93,7 +93,13 @@ LocalComicController createLocalComic(PluginRepositoryService repository,
         );
         return pages.map(comicPageSource).toList();
       },
-    );
+    )..images.extractArchivePage =
+          (repo, id, uri, entry, headers, token) async {
+        final source = await repository.checkComicAuthorization(
+            repoUrl: repo, pluginId: id);
+        return repository.extractArchivePageBytes(source, uri, entry,
+            headers: headers, cancelToken: token);
+      };
 
 extension ComicSelection on ComicShelfEntry {
   ComicBookKey get book =>
