@@ -156,18 +156,29 @@ export function htmlPool(resolve) {
   };
 }
 
-export function fixtureHost(script, respond, documents = {}) {
+export function fixtureHost(script, respond, documents = {}, archiveFixtures) {
   const calls = [];
   async function request(url, options, body) {
+    if (options?.bodyEncoding === 'base64') bytes(body, 'base64');
     calls.push({ url, options, body });
     const data = await respond(new URL(url), body, options);
+    if (options?.responseType === 'base64') {
+      const response = data?.status ? data : { status: 200, body: data };
+      const raw = response.body;
+      const buffer = response.bodyEncoding === 'base64' ? bytes(raw, 'base64', 8 * 1024 * 1024) :
+        Buffer.from(typeof raw === 'string' || raw instanceof Uint8Array ? raw : JSON.stringify(raw));
+      return { url, headers: {}, ...response, body: buffer.toString('base64'), bodyEncoding: 'base64', byteLength: buffer.length };
+    }
     if (data?.status && typeof data.body === 'string') return { url, ...data };
     return { status: 200, url, body: typeof data === 'string' ? data : JSON.stringify(data) };
   }
   const host = { cadence: {
     crypto, html: htmlPool(key => documents[key]), storage: { get: async () => false },
     http: { get: request, post: (url, body, options) => request(url, options, body),
+      getBytes: (url, options) => request(url, { ...options, method: 'GET', responseType: 'base64' }),
+      postBytes: (url, body, options) => request(url, { ...options, method: 'POST', responseType: 'base64' }, body),
       request: ({ url, body, ...options }) => request(url, options, body) },
+    archive: { listZipEntries: async opts => archiveFixtures ? archiveFixtures(opts) : respond(new URL(opts.url), undefined, opts) },
   } };
   runInNewContext(script, host, { timeout: 500, contextCodeGeneration: { strings: false, wasm: false } });
   return { host, calls };

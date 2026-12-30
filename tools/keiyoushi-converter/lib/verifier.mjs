@@ -91,10 +91,19 @@ export function verifyPlugin(input) {
   for (const field of ['imageTransform', 'coverTransform']) {
     if (Object.hasOwn(manifest, field)) validateImageTransform(manifest[field]);
   }
-  if (source.includes('ownsHeaders') || /(?:image|cover)Transform["']?\s*:|function validateImageTransform\b/.test(source)) {
-    // Probe synchronous fixtures and the first requests only. No network or credentials.
+  if (source.includes('ownsHeaders') || /(?:image|cover)Transform["']?\s*:|function validateImageTransform\b/.test(source) ||
+      /\b(?:archiveEntry|listZipEntries|getBytes|postBytes|responseType|bodyEncoding)\b/.test(source)) {
     run('(' + probe.toString() + ')()');
-    const { requests, results, invalidTransform } = JSON.parse(run('JSON.stringify(globalThis.probeResult)'));
+    // Check entries in the VM before JSON serialization drops prototypes and undefined fields.
+    const { requests, results, invalidTransform } = JSON.parse(run(`{
+      const validateEntry = ${validateArchiveEntry};
+      for (const result of globalThis.probeResult.results) {
+        for (const page of result.pages ?? []) {
+          if (Object.hasOwn(page, 'archiveEntry')) validateEntry(page.archiveEntry);
+        }
+      }
+      JSON.stringify(globalThis.probeResult);
+    }`));
     if (invalidTransform) throw Error('Invalid image transform');
     const adultSwitch = /(?:adultStatus|isAdult|nsfw|suggestive)["']?\s*(?:=|:)\s*["']?(?:1|true)\b|adult_mode["']?\s*(?:=|:)\s*["']?all\b/i;
     if (!manifest.nsfw && requests.some(value => adultSwitch.test(value.replace(/\\"/g, '"')))) {
@@ -114,11 +123,18 @@ export function verifyPlugin(input) {
 function probe() {
   const requests = [], results = [];
   globalThis.probeResult = { requests, results };
-  const request = (...args) => {
+  const request = async (...args) => {
     requests.push(JSON.stringify(args));
+    const { url, responseType } = args[0];
+    if (responseType === 'base64') return { status: 200, url, body: '', bodyEncoding: 'base64', byteLength: 0, headers: {} };
+    if (responseType === 'text') return { status: 200, url, body: '', headers: {} };
     return new Promise(() => {});
   };
-  cadence.http = { get: request, post: request, request };
+  cadence.http = { get: request, post: request, request,
+    getBytes: (url, options) => request({ ...options, url, method: 'GET', responseType: 'base64' }),
+    postBytes: (url, body, options) => request({ ...options, url, method: 'POST', body, responseType: 'base64' }),
+  };
+  cadence.archive = { listZipEntries: async () => [] };
   cadence.storage.get = async () => false;
   cadence.crypto.base64UrlEncode = async () => 'LzE';
   cadence.crypto.base64UrlDecode = async () => '/1';
@@ -133,6 +149,22 @@ function probe() {
       if (error?.message === 'Invalid image transform') globalThis.probeResult.invalidTransform = true;
     });
   }
+}
+
+export function validateArchiveEntry(entry) {
+  const check = valid => { if (!valid) throw Error('Invalid archive entry'); };
+  const integer = (n, min, max) => Number.isSafeInteger(n) && n >= min && n <= max;
+  check(entry && typeof entry === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(entry)));
+  const fields = ['name', 'offset', 'compressedSize', 'uncompressedSize', 'method', 'crc32', 'lfhAllowance'];
+  check(Reflect.ownKeys(entry).length === fields.length && fields.every(key => Object.hasOwn(entry, key)));
+  const { name, offset, compressedSize, uncompressedSize, method, crc32, lfhAllowance } = entry;
+  check(typeof name === 'string' && !/[\x00-\x1f\x7f\\]|^\/|^[a-z]:|(?:^|\/)\.{1,2}(?:\/|$)/i.test(name) &&
+    /\.(?:jpe?g|png|webp|gif|avif|bmp)$/i.test(name));
+  check(integer(offset, 0, Number.MAX_SAFE_INTEGER));
+  check(integer(compressedSize, 1, 16 * 1024 * 1024) && integer(uncompressedSize, 1, 16 * 1024 * 1024));
+  check(method === 0 || method === 8);
+  check(integer(crc32, 0, 0xffffffff) && integer(lfhAllowance, 30, 65536));
+  return entry;
 }
 
 // Serialized into QuickJS as well. Never include values in validation errors.

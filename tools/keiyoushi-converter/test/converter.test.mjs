@@ -1203,6 +1203,84 @@ test('six transform types enforce encoding, bounds, permutations and cipher para
   }
 });
 
+const archivePlugin = `
+  globalThis.manifest = { schemaVersion: 2, mediaType: 'comic', id: 'kei.zh.archive', name: 'Archive',
+    version: '1', lang: 'zh', nsfw: false, baseUrl: 'https://library.example', capabilities: ['search', 'detail', 'pages'] };
+  globalThis.search = async () => ({ items: [] });
+  globalThis.getDetail = async () => ({});
+  globalThis.getChapterPages = async () => {
+    const url = 'https://library.example/book.cbz';
+`;
+const entry = { name: '卷一/01.JpG', offset: 0, compressedSize: 1, uncompressedSize: 1, method: 0, crc32: 0, lfhAllowance: 30 };
+
+test('binary HTTP and archive probe resumes page validation after all awaits', () => {
+  const source = archivePlugin + `
+    const results = [
+      await cadence.http.getBytes(url),
+      await cadence.http.postBytes(url, '/w==', { bodyEncoding: 'base64' }),
+      await cadence.http.request({ url, method: 'POST', body: 'test', bodyEncoding: 'utf8', responseType: 'base64' }),
+    ];
+    const text = await cadence.http.request({ url, responseType: 'text' });
+    const entries = await cadence.archive.listZipEntries({ url });
+    const ok = text.body === '' && Array.isArray(entries) && entries.length === 0 && results.every(r => r.status === 200 && r.url === url &&
+      r.body === '' && r.bodyEncoding === 'base64' && r.byteLength === 0 && Object.keys(r.headers).length === 0);
+    return { pages: [{ url, archiveEntry: ok ? ${JSON.stringify(entry)} : null }] };
+  };`;
+  assert.equal(verifyPlugin(source).id, 'kei.zh.archive');
+  assert.throws(() => verifyPlugin(source.replace('01.JpG', '01.txt')), { message: 'Invalid archive entry' });
+  assert.throws(() => verifyPlugin(source.replace('book.cbz', 'book.cbz?adult_mode=all')), /Invalid default adult/);
+});
+
+test('archiveEntry requires exactly seven fields, a relative image path and bounded integers', () => {
+  const verify = value => verifyPlugin(archivePlugin + `return { pages: [{ url }, { url, archiveEntry: ${value} }] }; };`);
+  const max = 16 * 1024 * 1024;
+  for (const ext of ['jpg', 'jpeg', 'PNG', 'webp', 'gif', 'avif', 'bmp']) {
+    assert.equal(verify(JSON.stringify({ name: 'a.' + ext, offset: Number.MAX_SAFE_INTEGER, compressedSize: max,
+      uncompressedSize: max, method: 8, crc32: 0xffffffff, lfhAllowance: 65536 })).id, 'kei.zh.archive');
+  }
+  const invalid = { message: 'Invalid archive entry' };
+  for (const [key, values] of Object.entries({
+    name: [0, '', '../a.jpg', 'dir/../a.jpg', './a.jpg', 'a/./b.jpg', '/a.jpg', 'C:/a.jpg', 'c:a.jpg',
+      'a\\b.jpg', 'a\x00.jpg', 'a\x1f.jpg', 'a\x7f.jpg', 'a.exe', 'a.txt'],
+    offset: [-1, 0.5, 2 ** 53], compressedSize: [0, 1.5, max + 1], uncompressedSize: [0, '1', max + 1],
+    method: [99, '8'], crc32: [-1, 1.5, 2 ** 32], lfhAllowance: [29, 30.5, 65537],
+  })) {
+    for (const value of [undefined, ...values]) {
+      assert.throws(() => verify(JSON.stringify({ ...entry, [key]: value })), invalid, key + '=' + value);
+    }
+  }
+  const valid = JSON.stringify(entry);
+  for (const value of ['null', 'undefined', '[]', '1', 'Object.assign(new Date(), ' + valid + ')',
+    '({ ...' + valid + ', extra: true })', '({ ...' + valid + ', extra: undefined })']) {
+    assert.throws(() => verify(value), invalid);
+  }
+});
+
+test('fixture host routes binary responses and ZIP entries without changing text requests', async () => {
+  const url = base + '/book.cbz';
+  const { host: { cadence }, calls } = fixtureHost('', route => {
+    if (route.pathname === '/book.cbz') return [entry];
+    if (route.pathname === '/raw') return Buffer.from([0, 255]);
+    if (route.pathname === '/encoded') return { status: 206, body: '/w==', bodyEncoding: 'base64', headers: { test: 'ok' } };
+    return '书';
+  });
+  assert.deepEqual(await cadence.http.getBytes(base + '/raw'), {
+    status: 200, url: base + '/raw', body: 'AP8=', bodyEncoding: 'base64', byteLength: 2, headers: {},
+  });
+  assert.deepEqual(await cadence.http.postBytes(base + '/encoded', 'AA==', { bodyEncoding: 'base64' }), {
+    status: 206, url: base + '/encoded', body: '/w==', bodyEncoding: 'base64', byteLength: 1, headers: { test: 'ok' },
+  });
+  assert.equal(calls[1].body, 'AA==');
+  assert.equal(calls[1].options.bodyEncoding, 'base64');
+  assert.equal(calls[1].options.responseType, 'base64');
+  await assert.rejects(cadence.http.postBytes(base, 'AA', { bodyEncoding: 'base64' }), /Invalid base64/);
+  assert.equal((await cadence.http.request({ url: base, responseType: 'base64' })).body, '5Lmm');
+  assert.deepEqual(await cadence.http.request({ url: base, responseType: 'text' }), { status: 200, url: base, body: '书' });
+  assert.deepEqual(await cadence.archive.listZipEntries({ url }), [entry]);
+  const { host } = fixtureHost('', undefined, {}, opts => opts.url === url ? [entry] : []);
+  assert.deepEqual(await host.cadence.archive.listZipEntries({ url }), [entry]);
+});
+
 test('runtime validates local page and cover transforms, strips foreign credentials and rejects raw control characters', async t => {
   const { script } = convert(t, { site: ['', fixture('parsed')] });
   const { sha256, ...manifest } = verifyPlugin(script('kei.en.site'));
