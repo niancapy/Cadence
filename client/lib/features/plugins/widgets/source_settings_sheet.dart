@@ -228,6 +228,7 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
   final Map<String, Object?> _values = <String, Object?>{};
   final Map<String, TextEditingController> _textControllers =
       <String, TextEditingController>{};
+  final Set<String> _secretKeys = <String>{};
   final Set<String> _dirtyTextKeys = <String>{};
   final Set<String> _revealedSecrets = <String>{};
   int _loadSeq = 0;
@@ -279,23 +280,52 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
   @override
   void dispose() {
     widget.pluginHub.removeListener(_onHubChanged);
-    _scrubSecretMemory();
+    _scrubSecretMemory(clearAllTextControllers: true);
     for (final ctrl in _textControllers.values) {
       ctrl.dispose();
     }
     _textControllers.clear();
+    _secretKeys.clear();
     super.dispose();
   }
 
-  void _scrubSecretMemory() {
-    for (final spec in _orderedPreferences) {
-      if (spec.type == 'secret') {
-        _textControllers[spec.key]?.clear();
-        _values.remove(spec.key);
+  void _scrubSecretMemory({
+    bool clearAllTextControllers = false,
+    bool resetDirtyTextToSaved = false,
+  }) {
+    _loadSeq++;
+    final secretKeys = <String>{
+      ..._secretKeys,
+      for (final spec in _orderedPreferences)
+        if (spec.type == 'secret') spec.key,
+    };
+    for (final key in secretKeys) {
+      _textControllers[key]?.clear();
+      _values.remove(key);
+    }
+    if (resetDirtyTextToSaved) {
+      for (final spec in _orderedPreferences) {
+        if (spec.type == 'text') {
+          final ctrl = _textControllers[spec.key];
+          if (ctrl != null) {
+            final saved = _values[spec.key] ?? spec.defaultValue;
+            ctrl.text = saved is String ? saved : '';
+          }
+        }
+      }
+    }
+    if (clearAllTextControllers) {
+      for (final ctrl in _textControllers.values) {
+        ctrl.clear();
       }
     }
     _revealedSecrets.clear();
     _dirtyTextKeys.clear();
+  }
+
+  void _handleClose() {
+    _scrubSecretMemory();
+    widget.onClose?.call();
   }
 
   void _syncControllers() {
@@ -303,6 +333,9 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
     for (final spec in _orderedPreferences) {
       if (spec.type == 'text' || spec.type == 'secret') {
         activeKeys.add(spec.key);
+        if (spec.type == 'secret') {
+          _secretKeys.add(spec.key);
+        }
         _textControllers.putIfAbsent(
           spec.key,
           () => TextEditingController(
@@ -315,7 +348,10 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
         .where((k) => !activeKeys.contains(k))
         .toList();
     for (final k in staleKeys) {
-      _textControllers.remove(k)?.dispose();
+      final stale = _textControllers.remove(k);
+      stale?.clear();
+      stale?.dispose();
+      _secretKeys.remove(k);
       _dirtyTextKeys.remove(k);
       _revealedSecrets.remove(k);
     }
@@ -383,26 +419,43 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
     } on StateError catch (e) {
       if (!mounted || seq != _loadSeq) return;
       setState(() => _loading = false);
-      _emitFeedback(_formatSettingsStateError(e), isError: true);
+      _emitFeedback(_formatSettingsError(e, isSecret: true), isError: true);
     } on Object catch (e) {
       if (!mounted || seq != _loadSeq) return;
       setState(() => _loading = false);
+      final hasSecret = _orderedPreferences.any((s) => s.type == 'secret');
       _emitFeedback(
-        '读取图源设置失败：${PluginHubController.formatPluginError(e)}',
+        hasSecret
+            ? _formatSettingsError(e, isSecret: true)
+            : '读取图源设置失败：${PluginHubController.formatPluginError(e)}',
         isError: true,
       );
     }
   }
 
-  static String _formatSettingsStateError(StateError error) {
-    final msg = error.message;
-    if (msg.contains('Secret storage unavailable')) {
-      return '当前设备未启用密文安全存储，暂无法读取或保存密文配置';
+  static String _formatSettingsError(
+    Object error, {
+    bool isSecret = false,
+    String? label,
+  }) {
+    if (error is StateError) {
+      final msg = error.message;
+      if (msg.contains('Secret storage unavailable')) {
+        return '当前设备未启用密文安全存储，暂无法读取或保存密文配置';
+      }
+      if (msg.contains('Secret storage failed')) {
+        return '密文安全存储加解密失败，请稍后重试';
+      }
+      return '图源设置操作失败，请稍后重试';
     }
-    if (msg.contains('Secret storage failed')) {
+    if (error is FormatException && error.message.contains('Invalid secret')) {
+      return '密文配置格式无效，请清除站点数据或重置设置后重试';
+    }
+    if (isSecret) {
       return '密文安全存储加解密失败，请稍后重试';
     }
-    return '图源设置操作失败，请稍后重试';
+    final prefix = label != null ? '保存「$label」失败：' : '图源设置操作失败：';
+    return '$prefix${PluginHubController.formatPluginError(error)}';
   }
 
   Future<void> _savePreference(PluginPreferenceSpec spec, Object value) async {
@@ -411,19 +464,24 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
     setState(() => _busy = true);
     try {
       await widget.pluginHub.saveSourceSetting(plugin, spec.key, value);
-      if (!mounted || !widget.pluginHub.isVisible(plugin)) return;
+      if (!mounted) return;
+      if (!widget.pluginHub.isVisible(plugin)) {
+        _scrubSecretMemory();
+        return;
+      }
       setState(() {
         _values[spec.key] = value;
         _dirtyTextKeys.remove(spec.key);
       });
       _emitFeedback('已保存「${_displayLabel(spec)}」');
-    } on StateError catch (e) {
-      if (!mounted) return;
-      _emitFeedback(_formatSettingsStateError(e), isError: true);
     } on Object catch (e) {
       if (!mounted) return;
       _emitFeedback(
-        '保存「${_displayLabel(spec)}」失败：${PluginHubController.formatPluginError(e)}',
+        _formatSettingsError(
+          e,
+          isSecret: spec.type == 'secret',
+          label: _displayLabel(spec),
+        ),
         isError: true,
       );
     } finally {
@@ -453,15 +511,20 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
         final text = _textControllers[spec.key]?.text ?? '';
         try {
           await widget.pluginHub.saveSourceSetting(plugin, spec.key, text);
-          if (!mounted || !widget.pluginHub.isVisible(plugin)) return;
+          if (!mounted) return;
+          if (!widget.pluginHub.isVisible(plugin)) {
+            _scrubSecretMemory();
+            return;
+          }
           _values[spec.key] = text;
           _dirtyTextKeys.remove(spec.key);
           savedCount++;
-        } on StateError catch (e) {
-          firstError ??= _formatSettingsStateError(e);
         } on Object catch (e) {
-          firstError ??=
-              '保存「${_displayLabel(spec)}」失败：${PluginHubController.formatPluginError(e)}';
+          firstError ??= _formatSettingsError(
+            e,
+            isSecret: spec.type == 'secret',
+            label: _displayLabel(spec),
+          );
         }
       }
       if (!mounted) return;
@@ -558,17 +621,20 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
   Future<void> _handleClearSiteData() async {
     final plugin = _activePlugin;
     if (_busy || !widget.pluginHub.isVisible(plugin)) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _scrubSecretMemory(resetDirtyTextToSaved: true);
+    });
     try {
       final result = await widget.pluginHub.clearSourceSiteData(plugin);
       if (!mounted) return;
       if (result.status == SiteWebViewStatus.error) {
         _emitFeedback(
-          '已清除本地 Cookie，内置浏览器数据清理返回异常（${result.errorCode ?? 'error'}）',
+          '已清除本地 Cookie、登录会话令牌与归档缓存分区，内置浏览器数据清理返回异常（${result.errorCode ?? 'error'}）',
           isError: true,
         );
       } else {
-        _emitFeedback('已清除「${plugin.name}」的站点 Cookie 与浏览器数据');
+        _emitFeedback('已清除「${plugin.name}」的站点 Cookie、登录会话令牌、内置浏览器数据与归档缓存分区');
       }
     } on Object catch (e) {
       if (!mounted) return;
@@ -584,7 +650,10 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
   Future<void> _handleResetSettings() async {
     final plugin = _activePlugin;
     if (_busy || !widget.pluginHub.isVisible(plugin)) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _scrubSecretMemory();
+    });
     try {
       await widget.pluginHub.resetSourceSettings(plugin);
       if (!mounted || !widget.pluginHub.isVisible(plugin)) return;
@@ -631,7 +700,9 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
     final cs = theme.colorScheme;
     final tokens = context.cadence;
     final plugin = _activePlugin;
-    final extraBottom = cadenceExtraBottomClearance(context);
+    final mq = MediaQuery.of(context);
+    final extraBottom =
+        mq.padding.bottom + cadenceExtraBottomClearance(context);
 
     if (!widget.pluginHub.isVisible(plugin)) {
       return KeyedSubtree(
@@ -644,7 +715,7 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
             description: '成人内容开关已关闭或该图源已被撤权，设置页已自动隐藏。',
             primaryAction: widget.onClose != null
                 ? OutlinedButton(
-                    onPressed: widget.onClose,
+                    onPressed: _handleClose,
                     child: const Text('关闭'),
                   )
                 : null,
@@ -747,7 +818,7 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
               key: const ValueKey('source_settings_actions_section'),
               header: '站点会话与数据',
               footer:
-                  '内置浏览器仅在原生隔离会话中保留站点状态，不会导出或传输 HttpOnly Cookie。',
+                  '内置浏览器仅在原生隔离会话中保留站点状态，不会导出或传输 HttpOnly Cookie。清除站点数据将同步清理 Cookie、登录会话令牌、内置浏览器数据与归档缓存分区，并清空当前页面内存中的密文输入。',
               dividerIndent: 56,
               children: [
                 AppleGroupedRow(
@@ -763,8 +834,8 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
                   key: const ValueKey('source_settings_clear_site_data_row'),
                   icon: Icons.cookie_outlined,
                   iconBackground: tokens.semanticWarning,
-                  title: '清除站点 Cookie 与浏览器数据',
-                  subtitle: '同步清空该图源的 Cookie 与内置浏览器会话',
+                  title: '清除站点数据',
+                  subtitle: '同步清空该图源的 Cookie、登录会话令牌、内置浏览器数据与归档缓存分区',
                   onTap: _busy ? null : () => unawaited(_handleClearSiteData()),
                 ),
                 AppleGroupedRow(
@@ -803,7 +874,7 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
                 compact: true,
               ),
               showGrabber: false,
-              onClose: widget.onClose,
+              onClose: widget.onClose != null ? _handleClose : null,
             ),
             Flexible(child: bodyScroll),
           ],
@@ -859,6 +930,7 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
           onSubmitted: (value) => unawaited(_savePreference(spec, value)),
         );
       case 'secret':
+        _secretKeys.add(spec.key);
         final ctrl = _textControllers.putIfAbsent(
           spec.key,
           () => TextEditingController(),
@@ -874,22 +946,29 @@ class _SourceSettingsSheetState extends State<SourceSettingsSheet> {
           obscureText: !revealed,
           suffixIcon: IconButton(
             key: ValueKey('source_pref_secret_toggle_${spec.key}'),
-            tooltip: revealed ? '隐藏内容' : '显示内容',
+            tooltip: revealed
+                ? '隐藏${_displayLabel(spec)}'
+                : '显示${_displayLabel(spec)}',
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-            onPressed: () => setState(() {
-              if (revealed) {
-                _revealedSecrets.remove(spec.key);
-              } else {
-                _revealedSecrets.add(spec.key);
-              }
-            }),
-            icon: Icon(
-              revealed
-                  ? Icons.visibility_off_outlined
-                  : Icons.visibility_outlined,
-              size: 19,
-              color: cs.onSurfaceVariant,
+            onPressed: _busy
+                ? null
+                : () => setState(() {
+                      if (revealed) {
+                        _revealedSecrets.remove(spec.key);
+                      } else {
+                        _revealedSecrets.add(spec.key);
+                      }
+                    }),
+            icon: Semantics(
+              toggled: revealed,
+              child: Icon(
+                revealed
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined,
+                size: 19,
+                color: cs.onSurfaceVariant,
+              ),
             ),
           ),
           onChanged: (_) => _dirtyTextKeys.add(spec.key),

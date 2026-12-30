@@ -71,9 +71,9 @@
 
 [模型](../../../client/lib/core/plugin/plugin_models.dart) 中 `ExtensionIndexEntry.manifest` 复用 `PluginManifest`。`effectivePreferences` 在有镜像时自动追加保留项 `_mirror`，按主站、镜像顺序去重并过滤非法地址。`resolveEffectiveBaseUrl` 只接受与清单主站或镜像完全相等的 HTTPS 地址，拒绝凭据、片段及任意自定义地址。
 
-[每源设置](../../../client/lib/core/plugin/plugin_source_settings_store.dart) 使用 `SharedPreferencesAsync`，分区键为 `plugin.prefs:` 加上 UTF-8 JSON 数组 `[repoUrl,pluginId]` 的 SHA-256 十六进制摘要。`read`、`readAll` 合并默认值，`write` 校验类型和选项。宿主注入 `encrypt`、`decrypt` 处理 secret，缺少对应回调时拒绝操作。诊断只用 `redactedSnapshot`，密文项显示 `***`。重置调用 `reset`，卸载调用 `removeSource`，关闭 `showNsfw` 前用完整源列表调用 `revokeNsfw`，删除对应源整个分区。
+[每源设置](../../../client/lib/core/plugin/plugin_source_settings_store.dart) 使用 `SharedPreferencesAsync`，分区键为 `plugin.prefs:` 加上 UTF-8 JSON 数组 `[repoUrl,pluginId]` 的 SHA-256 十六进制摘要。`read`、`readAll` 合并默认值，`write` 校验类型和选项。宿主注入 `encrypt`、`decrypt` 处理 `secret`（生产环境通过零依赖原生 `cadence/secret_box` 通道提供，见第 4.5 节），缺少对应回调时拒绝操作。诊断只用 `redactedSnapshot`，密文项显示 `***`。重置调用 `reset`，卸载调用 `removeSource`，关闭 `showNsfw` 前用完整源列表调用 `revokeNsfw`，删除对应源整个分区。
 
-懒页返回 `{"index":0,"lazy":true,"pageToken":"p1"}`，允许省略 URL 或传 null、空串。令牌非空、最长 2048、禁控制字符。宿主通过 `PageUrlResolver` 传递页面与可选取消信号，调用插件 `resolvePageUrl(comicId, chapterId, pageToken)`，将返回对象与原页序号组合后按静态页校验。静态页必填合法 `url`，可带 `httpHeaders`、`imageTransform`。两态的 `requestMethod` 可省略或为 null、GET、POST，`requestBody` 按 UTF-8 计最多 16 KiB。令牌、请求体及地址只驻留本机阅读管线，禁止写入同步消息、历史与书签。
+懒页返回 `{"index":0,"lazy":true,"pageToken":"p1"}`，允许省略 URL 或传 null、空串。令牌非空、最长 2048、禁控制字符。宿主通过 `PageUrlResolver` 传递页面与可选取消信号，调用插件 `resolvePageUrl(comicId, chapterId, pageToken)`，将返回对象与原页序号组合后按静态页校验。静态页必填合法 `url`，可带 `httpHeaders`、`imageTransform` 或本机归档按页懒解包描述符 `archiveEntry`（见第 4.4 节）。两态的 `requestMethod` 可省略或为 null、GET、POST，`requestBody` 按 UTF-8 计最多 16 KiB。令牌、请求体、归档描述符及地址只驻留本机阅读管线，禁止写入同步消息、历史与书签。
 
 `PluginStructuredError.code` 使用 `PluginFailureCode` 的 `lockedChapter`、`loginRequired`、`challengeRequired`、`rateLimited`、`emptyCatalog`、`networkError`、`parseError`，可选 `reason` 用于细分原因。`SiteSessionActions` 由宿主实现打开站点、清除 Cookie 和图片缓存。
 
@@ -152,7 +152,7 @@ Spec v2 为转换器及第三方网站插件确立统一的**确定性逻辑键�
 
 宿主向 QuickJS 注入 `globalThis.cadence` 作为 Spec v2 标准运行库，同时保留 `globalThis.sdk` 作为向后兼容的薄代理别名（所有现网 v1 插件零修改运行）。继续禁用内置 XHR、`console`、`setTimeout` 与原始 `sendMessage`。
 
-### 4.1 `cadence.http`（防泄漏 HTTP 客户端）
+### 4.1 `cadence.http`（防泄漏 HTTP 客户端与二进制桥接）
 
 ```ts
 interface HttpRequestOptions {
@@ -161,17 +161,22 @@ interface HttpRequestOptions {
   headers?: Record<string, string>;
   query?: Record<string, string | number | boolean>;
   body?: string | Record<string, unknown>; // 对象且未指定 Content-Type 时按 form-urlencoded 或 JSON 编码
+  bodyEncoding?: "utf8" | "base64";        // 向后兼容扩展（保持 schemaVersion: 2），默认 "utf8"；"base64" 要求严格标准 Base64 且解码 <= 2 MiB
+  responseType?: "text" | "base64";        // 向后兼容扩展，默认 "text"；"base64" 跳过 UTF-8 解码，以标准 Base64 返回原始字节
   timeoutMs?: number;                      // 上限 15000 ms
   followRedirects?: boolean;               // 默认 true（最多 5 跳），跨源自动剥离私有头
 }
 interface HttpResponse {
   status: number;
   url: string;                             // 最终响应 URL（用于 absUrl 基准）
-  body: string;                            // UTF-8 文本，响应体上限 8 MiB
-  headers: Record<string, string>;         // 小写键名
+  body: string;                            // text 模式为 UTF-8 文本；base64 模式为标准 Base64 字符串；响应体上限 8 MiB
+  bodyEncoding?: "utf8" | "base64";        // responseType === "base64" 时固定返回 "base64"
+  byteLength?: number;                     // responseType === "base64" 时返回原始响应字节数
+  headers: Record<string, string>;         // 小写键名（始终剥离 set-cookie / set-cookie2）
 }
 ```
-- 提供简写 `cadence.http.get(url, options?)`、`cadence.http.post(url, body, options?)`。双参数 POST 将 `{query, page}` 等业务对象完整写入正文。仅兼容同时含 `body` 和至少一个请求选项且无其他字段的旧式选项对象。正文恰与旧式对象同形时，显式传第三参 `{}`。
+- 提供简写 `cadence.http.get(url, options?)`、`cadence.http.post(url, body, options?)`，以及面向 Protobuf/二进制接口的向后兼容简写 `cadence.http.getBytes(url, options?)`、`cadence.http.postBytes(url, body?, options?)`（固定透传 `responseType: "base64"`）。双参数 POST 将 `{query, page}` 等业务对象完整写入正文。仅兼容同时含 `body` 和至少一个请求选项且无其他字段的旧式选项对象。正文恰与旧式对象同形时，显式传第三参 `{}`。
+- **二进制传输与公共 `PluginSsrfGuard` 护栏**：在 [plugin_http.dart](../../../client/lib/core/plugin/plugin_http.dart) 中，`responseType: "base64"`、`bodyEncoding: "base64"`、远程 Range 读取（`pluginRangeBytes`）与受控流式下载（`pluginStreamPublicBytes`）均复用完整 CookieJar、主机限流、默认浏览器 UA/Accept 与最多 5 跳跨源去私有头管线，并叠加公共 [PluginSsrfGuard](../../../client/lib/core/plugin/plugin_ssrf_guard.dart)（与 `GuoappNetworkGuard` 共用底层校验）：在 URI 解析前拒绝原始畸形 authority（空主机、`@` 凭据、`%` 编码主机、控制字符、`\`），对初始地址与每一跳重定向强制执行公网 IP 与 DNS 解析校验（拒绝回环、私网、CGNAT、link-local、IPv6 ULA/映射地址、非规范数字 IPv4、单标签/内部保留后缀与 DNS Rebinding），仅测试可通过 Dart-only `@visibleForTesting allowLoopbackForTest` 放行回环地址（严禁向 JS 暴露）。回归见 [plugin_http_binary_test.dart](../../../client/test/core/plugin/plugin_http_binary_test.dart)。
 - 请求地址、重定向目标和相对资源地址在 URI 解析前拒绝原始 ASCII 控制字符（`0x00–0x1F`、`0x7F`）。影视和漫画封面沿用插件 HTTP 的逐跳校验与跨源去头策略。详情替换封面 URL 时仅同源可继承列表的 `coverHeaders` 和 `coverTransform`。图片缓存键包含 URL、请求头与变换参数，下载、变换或解码失败时逐键驱逐，允许原请求重试。
 - **默认请求头**：若插件未显式传入 `User-Agent`，宿主自动填充标准现代浏览器 UA；若 `manifest.baseUrl` 存在且请求目标与 `baseUrl` **同源**，自动补充默认 `Referer: <baseUrl>/`（插件显式指定时可覆盖）。
 - **跨源重定向防泄漏保护（红线 6）**：宿主自行按步处理最多 5 次 `301/302/303/307/308` 重定向，每次跳转均经 `pluginHttpUri` 校验；一旦 `nextUri.origin != currentUri.origin`，宿主强制剥离 `Authorization`、`Cookie`、`Proxy-Authorization`、`X-Api-Key`、`X-Auth-Token` 及带鉴权语义的自定义头后再继续跳转，严禁私有头跨站泄漏。
@@ -258,6 +263,66 @@ const vals = await cadence.html.xpath(html: string, expr: string);
 - GCM 的可选 `aad` 为与该次 `inputEncoding` 同编码的字符串，默认空。加密先将 16 字节标签追加到密文，再整体编码。解密可传入该整体，或将纯密文与同编码的 `tag` 分开传入。宿主验证完整标签后才解密。其他模式仅提供加解密，无法认证密钥或内容。
 
 **失败语义**　参数类型、范围、编码、块长度、填充、认证或解压校验失败时，宿主抛出脱敏的 `FormatException`。脚本收到拒绝的 Promise，错误消息为 `crypto.<方法名> failed (FormatException)`，仅含方法和异常类型。实现与回归见 [宿主原语](../../../client/lib/core/plugin/plugin_crypto.dart)、[标准向量](../../../client/test/core/plugin/plugin_crypto_test.dart) 和 [QuickJS 联调](../../../client/test/core/plugin/extension_spec_v2_runtime_test.dart)。
+
+### 4.4 `cadence.archive` 与 `ComicPage.archiveEntry` 本地按页懒解包（保持 `schemaVersion: 2`）
+
+为在**零新增 `pub.dev` 依赖、零 Go 服务端协议变更**的前提下支持远程 ZIP/ZIP64/CBZ 漫画归档（如 `PandaChaika`），宿主在 `schemaVersion: 2` 中向后兼容扩展 `globalThis.cadence.archive.listZipEntries` 与本机只读页描述符 `ComicPage.archiveEntry`。
+
+```ts
+interface ZipEntryDescriptor {
+  name: string;              // 规范化安全相对图片路径（无路径穿越/控制字符，白名单图片后缀）
+  offset: number;            // Local File Header 绝对字节偏移 (>= 0)
+  compressedSize: number;    // 压缩后字节数 (1..16 MiB)
+  uncompressedSize: number;  // 解压后字节数 (1..16 MiB)
+  method: 0 | 8;             // 0 = STORED（须 compressedSize === uncompressedSize）, 8 = DEFLATE
+  crc32: number;             // 无符号 32 位 CRC-32 (0..0xffffffff)
+  lfhAllowance: number;      // LFH 预留字节数 (30..65536，须覆盖 30 + utf8(name).length)
+}
+
+cadence.archive.listZipEntries(opts: {
+  url: string;
+  headers?: Record<string, string>;
+  timeoutMs?: number;        // 上限 15000 ms
+}): Promise<ZipEntryDescriptor[]>;
+```
+
+- **七字段契约与严格模型校验**：`ComicPage.archiveEntry`（[plugin_models.dart](../../../client/lib/core/plugin/plugin_models.dart)）与 `ComicPageSource.archiveEntry`（[comic_models.dart](../../../client/lib/core/comic/comic_models.dart)）复用不可变 `PluginArchiveEntry`（与 [PluginZipEntry](../../../client/lib/core/plugin/plugin_zip_core.dart) 七字段逐一对齐：`name`、`offset`、`compressedSize`、`uncompressedSize`、`method`、`crc32`、`lfhAllowance`）。反序列化严格要求恰好 7 个合法键，缺失、空值、未知键或任一边界违规均抛出 `FormatException('Invalid archive entry')`。本地磁盘图片缓存键将 `archiveEntry` 元组纳入摘要计算，消除同一归档 URL 下不同页的缓存键冲突。
+- **Range 优先 + 受控分区缓存降级双轨管线**：[PluginArchiveService](../../../client/lib/core/plugin/plugin_archive_service.dart) 与共享纯 Dart ZIP/ZIP64 内核 [PluginZipCore](../../../client/lib/core/plugin/plugin_zip_core.dart) 协同执行：
+  1. **Range 优先（HTTP 206）**：`listRemoteEntries` 先发送尾部 `Range: bytes=-65558` 读取 EOCD / ZIP64 Locator 与 Central Directory（按需只补拉缺失段），不下载整包；阅读器预加载仅对当前可见页及前瞻窗口调用 `extractPageBytes`，通过单页 `Range` 精确拉取 LFH + 压缩载荷并复核目录条目后流式解压；
+  2. **分区缓存降级（HTTP 200）**：当远端忽略 `Range` 返回 HTTP 200 且整包 `<= 128 MiB` 时，经 `pluginStreamPublicBytes` 流式落盘至隔离分区 `<cacheRoot>/<sha256([repoUrl, pluginId])>/<sha256(url)>.zip`，后续单页提取直接经 `RandomAccessFile` 精确 `seek(offset)` 懒解压；全局归档缓存上限 `256 MiB` 按 LRU 驱逐（绝不驱逐在途临时文件）。
+- **硬性安全上限与防御矩阵**：
+
+| 安全维度 | 强制上限 / 规则 | 防御目标与失败语义 |
+| --- | --- | --- |
+| **依赖约束** | 纯 Dart + `dart:io` `ZLibDecoder(raw: true)`（与 [guoapp_zip_reader.dart](../../../client/lib/core/plugin/guoapp_zip_reader.dart) 共用内核） | 零新增 `pub.dev` 外部依赖 |
+| **整包降级与全局缓存** | 单归档 `<= 128 MiB`；全局 `PluginArchiveService` 分区缓存 `<= 256 MiB`（LRU） | 防止无 Range 支持的超大归档打满磁盘 |
+| **Central Directory 上限** | 单次目录读取 `<= 4 MiB`；单归档最大条目数 `<= 2048` | 防止畸形超大 CD 耗尽内存 |
+| **单页解压上限（防 Zip-Bomb）** | `compressedSize <= 16 MiB`、`uncompressedSize <= 16 MiB`；`ZLibDecoder` 按 16 KiB 分块流式累计超限立即中止；强制验证输出字节数 `== uncompressedSize` 与 CRC-32 | 杜绝高压缩比 Zip-Bomb 爆内存与截断/损坏流通过 |
+| **单归档总解压预算** | 目录声明的受支持图片总解压字节 `<= 512 MiB`（且始终仅按页懒解压，绝不整章展开） | 防止海量假条目耗尽资源 |
+| **路径与文件类型白名单** | 拒绝空路径、控制字符 `0x00–0x1F/0x7F–0x9F`、`\`、前导 `/`、盘符 `C:`、`.`/`..`、重复规范化路径；跳过目录与 `__MACOSX/`；**仅允许** `.jpg`/`.jpeg`/`.png`/`.webp`/`.gif`/`.avif`/`.bmp` | 杜绝 Zip-Slip 路径穿越与非图片载荷 |
+| **ZIP 结构完整性** | 拒绝多卷归档、加密条目、Unix 符号链接、非 `0/8` 压缩方式；提取前强制按可信 CD 元数据复核，校验 LFH 签名/方法/加密位/bit 3 对称性与文件名一致 | 杜绝 JS 伪造描述符、混淆加密项与损坏归档 |
+| **网络与 SSRF 护栏** | 逐跳强制 [PluginSsrfGuard](../../../client/lib/core/plugin/plugin_ssrf_guard.dart) 公网校验、最多 5 跳重定向、跨源剥离私有头、复用 `PluginCookieJar` 与 `PluginHostRateLimiter` | 防止恶意插件诱导读取内网/回环归档 |
+| **零外泄边界（红线 3）** | `archiveEntry` 与归档直链**仅驻留本机阅读管线**，**严禁**写入房间同步消息（`LOAD_MEDIA` / 书签 / 状态广播）、本地观看/阅读历史、书签或日志 | 保持控制流仅含逻辑键、零服务端协议改动 |
+
+- 实现与回归见 [plugin_zip_core.dart](../../../client/lib/core/plugin/plugin_zip_core.dart)、[plugin_archive_service.dart](../../../client/lib/core/plugin/plugin_archive_service.dart)、[plugin_archive_service_test.dart](../../../client/test/core/plugin/plugin_archive_service_test.dart) 与 [plugin_models_archive_test.dart](../../../client/test/core/plugin/plugin_models_archive_test.dart)。
+
+### 4.5 跨端零依赖 OS 密文通道（`cadence/secret_box`）与单所有权撤权清理链
+
+- **原生 OS 密文存储通道（`MethodChannel('cadence/secret_box')`）**：
+  - Dart 桥接 [SecretBoxBridge](../../../client/lib/core/platform/secret_box_bridge.dart) 提供 `seal(plaintext)` / `unseal(sealed)`（输出带版本前缀 `v1:<base64>`，限制明文 UTF-8 长度 `<= 65536` 字节并校验标准 Base64 往返一致），为 [PluginSourceSettingsStore](../../../client/lib/core/plugin/plugin_source_settings_store.dart) 的 `type: "secret"` 偏好项提供生产级加解密回调；
+  - 零外部依赖三端原生实现：
+    - **Android**：[SecretBoxHandler.kt](../../../client/android/app/src/main/kotlin/dev/cadence/cadence_client/SecretBoxHandler.kt)（系统 `AndroidKeyStore` 非导出 AES-256-GCM 密钥 + 随机 12 字节 IV）；
+    - **Windows**：[secret_box_channel.cpp](../../../client/windows/runner/secret_box_channel.cpp)（Win32 DPAPI `CryptProtectData` / `CryptUnprotectData`，启用 `CRYPTPROTECT_UI_FORBIDDEN` 与固定应用熵）；
+    - **macOS**：[SecretBoxChannel.swift](../../../client/macos/Runner/SecretBoxChannel.swift)（系统 Keychain 主密钥 + `CryptoKit` `AES.GCM`）；
+    - **Linux / 无原生通道环境**：`MissingPluginException` 收敛为 `StateError('Secret storage unavailable')`，所有平台加解密异常统一收敛为脱敏 `StateError('Secret storage failed')`，**严禁**在异常信息、界面反馈或日志中回显明文密码或密文；
+  - **界面内存擦除保障**：[SourceSettingsSheet](../../../client/lib/features/plugins/widgets/source_settings_sheet.dart) 采用 `AppleGroupedTextField` 遮罩渲染密文项并提供具备无障碍开关语义的显隐切换按钮；在点击「清除站点数据」、关闭设置页（`dispose` / `onClose`）或关闭 `showNsfw` / 扩展撤权时，立即清空内存中的密文 `TextEditingController` 文本后再释放，杜绝密码在控件树或控制器中残留。回归见 [secret_box_bridge_test.dart](../../../client/test/core/platform/secret_box_bridge_test.dart) 与 [remaining_6_settings_ui_test.dart](../../../client/test/features/plugins/remaining_6_settings_ui_test.dart)。
+- **单所有权撤权与全链路清理链（含 `cadence.storage` 与归档缓存分区）**：
+  - 严守 [LESSONS.md](../../../LESSONS.md) 确立的 [PluginRepositoryService](../../../client/lib/core/plugin/plugin_repository_service.dart) 单所有权清理与并发重入规则（在清状态与 `notifyListeners()` 前登记真实操作 `Future`，确保所有并发等待者收到同一删除结果且物理删除仅执行一次）；
+  - 当触发关闭 `showNsfw`（`true -> false`）、卸载插件、退订仓库、停用或用户在设置页点击「清除站点数据」时，按 `(repoUrl, pluginId)` 分区统一清理四类持久与临时状态：
+    1. `PluginSourceSettingsStore` 密文与每源偏好分区（`plugin.prefs:<sha256>`）；
+    2. `PluginCookieJar` 与原生 WebView 站点 Cookie；
+    3. `cadence.storage` 对应源隔离键分区（`["<repoUrl>","<pluginId>",...]`），即时清除账号源缓存的登录会话令牌（如 Bearer Token / JWT）；
+    4. `PluginArchiveService` 对应源归档缓存分区（`<cacheRoot>/<sha256([repoUrl, pluginId])>/`）并递增值代次中止在途归档读取，同时联动清理单源页图磁盘缓存。
 
 ---
 
