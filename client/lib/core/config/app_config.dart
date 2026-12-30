@@ -1,7 +1,7 @@
 class AppConfig {
   static const String appVersion = String.fromEnvironment(
     'CADENCE_APP_VERSION',
-    defaultValue: '0.5.0',
+    defaultValue: '0.5.1',
   );
   static String get displayVersion =>
       appVersion.startsWith('v') ? appVersion : 'v$appVersion';

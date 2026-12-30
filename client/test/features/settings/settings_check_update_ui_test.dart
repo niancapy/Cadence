@@ -14,14 +14,14 @@ import 'package:cadence_client/theme/material_compat.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-const _page = 'https://github.com/niancapy/Cadence/releases/tag/v0.5.1';
-const _apk = 'cadence-v0.5.1-android-universal.apk';
+const _page = 'https://github.com/niancapy/Cadence/releases/tag/v0.5.2';
+const _apk = 'cadence-v0.5.2-android-universal.apk';
 const _download =
-    'https://github.com/niancapy/Cadence/releases/download/v0.5.1/$_apk';
+    'https://github.com/niancapy/Cadence/releases/download/v0.5.2/$_apk';
 const _update = AppUpdateCheckResult(
   AppUpdateCheckStatus.updateAvailable,
   AppReleaseInfo(
-    tagName: 'v0.5.1',
+    tagName: 'v0.5.2',
     htmlUrl: _page,
     body: '修复播放问题',
     assets: [
@@ -137,7 +137,7 @@ void main() {
     await tester.tap(find.text('检查更新'));
     await tester.pumpAndSettle();
     expect(find.byType(AppUpdateSheet), findsOneWidget);
-    expect(find.text('${AppConfig.displayVersion} → v0.5.1'), findsOneWidget);
+    expect(find.text('${AppConfig.displayVersion} → v0.5.2'), findsOneWidget);
     expect(find.text('修复播放问题'), findsOneWidget);
     expect(find.text('$_apk · 1.5 MB'), findsOneWidget);
     await tester.tap(find.text('前往下载安装包'));

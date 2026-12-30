@@ -29,15 +29,15 @@ const _fullRawUrl = DefaultExtensionRepos.fullCatalogUrl;
 const _fullMirrorUrl =
     'https://cdn.jsdelivr.net/gh/niancapy/cadence-extensions@main/index.v2.json';
 const _videoRawUrl = DefaultExtensionRepos.videoOnlyUrl;
-const _currentVersion = 'v0.5.0';
+const _currentVersion = 'v0.5.1';
 const _releasePageUrl =
-    'https://github.com/niancapy/Cadence/releases/tag/v0.5.1';
-const _androidApkName = 'cadence-v0.5.1-android-universal.apk';
+    'https://github.com/niancapy/Cadence/releases/tag/v0.5.2';
+const _androidApkName = 'cadence-v0.5.2-android-universal.apk';
 const _androidApkUrl =
-    'https://github.com/niancapy/Cadence/releases/download/v0.5.1/$_androidApkName';
-const _windowsZipName = 'cadence-v0.5.1-windows-x64.zip';
+    'https://github.com/niancapy/Cadence/releases/download/v0.5.2/$_androidApkName';
+const _windowsZipName = 'cadence-v0.5.2-windows-x64.zip';
 const _windowsZipUrl =
-    'https://github.com/niancapy/Cadence/releases/download/v0.5.1/$_windowsZipName';
+    'https://github.com/niancapy/Cadence/releases/download/v0.5.2/$_windowsZipName';
 
 String _sha256Text(String value) => sha256.convert(utf8.encode(value)).toString();
 
@@ -157,7 +157,7 @@ Dio _createReleaseUpdateDio() {
           requestOptions: options,
           statusCode: 200,
           data: jsonEncode({
-            'tag_name': 'v0.5.1',
+            'tag_name': 'v0.5.2',
             'html_url': _releasePageUrl,
             'body': '修复表单裁切、内置源镜像与签名门禁',
             'assets': [
@@ -288,7 +288,7 @@ void main() {
     );
 
     testWidgets(
-      '2a. Settings shows $_currentVersion, checks update v0.5.1 on Android, matches APK and opens HTTPS URL via cadence/external_url',
+      '2a. Settings shows $_currentVersion, checks update v0.5.2 on Android, matches APK and opens HTTPS URL via cadence/external_url',
       (tester) async {
         _setViewport(tester, const Size(390, 844));
         const channel = MethodChannel('cadence/external_url');
@@ -346,7 +346,7 @@ void main() {
         await tester.tap(find.text('检查更新'));
         await tester.pumpAndSettle();
         expect(find.byType(AppUpdateSheet), findsOneWidget);
-        expect(find.text('$_currentVersion → v0.5.1'), findsOneWidget);
+        expect(find.text('$_currentVersion → v0.5.2'), findsOneWidget);
         expect(find.textContaining(_androidApkName), findsOneWidget);
         expect(find.textContaining(_windowsZipName), findsNothing);
 
@@ -359,7 +359,7 @@ void main() {
     );
 
     testWidgets(
-      '2b. Settings checks update v0.5.1 on Windows, matches ZIP and opens HTTPS URL via cadence/external_url',
+      '2b. Settings checks update v0.5.2 on Windows, matches ZIP and opens HTTPS URL via cadence/external_url',
       (tester) async {
         _setViewport(tester, const Size(1280, 800));
         const channel = MethodChannel('cadence/external_url');
@@ -413,7 +413,7 @@ void main() {
         await tester.tap(find.text('检查更新'));
         await tester.pumpAndSettle();
         expect(find.byType(AppUpdateSheet), findsOneWidget);
-        expect(find.text('$_currentVersion → v0.5.1'), findsOneWidget);
+        expect(find.text('$_currentVersion → v0.5.2'), findsOneWidget);
         expect(find.textContaining(_windowsZipName), findsOneWidget);
         expect(find.textContaining(_androidApkName), findsNothing);
 
