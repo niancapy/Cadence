@@ -4,12 +4,15 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'plugin_cookie_jar.dart';
+import 'plugin_crypto.dart' show cryptoFieldBytes;
 import 'plugin_rate_limiter.dart';
 import 'plugin_image_transform.dart' show maxPluginImageBytes;
 import 'plugin_models.dart';
+import 'plugin_ssrf_guard.dart';
 
 const _maxBytes = 8 * 1024 * 1024;
 
@@ -79,26 +82,50 @@ enum PluginFailure {
   }
 }
 
-Future<Uint8List> _body(Object? data, int maxBytes,
-    {ProgressCallback? onProgress, int total = -1}) async {
+// A null result means the server ignored Range and the full body is too large.
+Future<Uint8List?> _body(Object? data, int maxBytes, CancelToken token,
+    {ProgressCallback? onProgress,
+    int total = -1,
+    bool ignoredRange = false,
+    bool discard = false,
+    Future<void> Function(List<int>)? onChunk}) async {
   final bytes = BytesBuilder(copy: false);
-  if (data is ResponseBody) {
-    await for (final chunk in data.stream) {
-      bytes.add(chunk);
-      if (bytes.length > maxBytes) {
-        throw const FormatException('HTTP response too large');
-      }
-      onProgress?.call(bytes.length, total);
-    }
-  } else if (data != null) {
-    bytes.add(data is String ? utf8.encode(data) : data as List<int>);
-    if (bytes.length > maxBytes) {
+  final stream = data is ResponseBody
+      ? data.stream
+      : Stream<List<int>>.fromIterable([
+          if (data != null)
+            data is String ? utf8.encode(data) : data as List<int>
+        ]);
+  if ((ignoredRange || onChunk != null) && total > maxBytes) {
+    token.cancel('HTTP response too large');
+    await stream.listen(null).cancel();
+    if (ignoredRange) return null;
+    throw const FormatException('HTTP response too large');
+  }
+  var count = 0;
+  await for (final chunk in stream) {
+    count += chunk.length;
+    if (count > maxBytes) {
+      token.cancel('HTTP response too large');
+      if (ignoredRange) return null;
       throw const FormatException('HTTP response too large');
     }
-    onProgress?.call(bytes.length, total);
+    if (discard) continue;
+    if (onChunk == null) {
+      bytes.add(chunk);
+    } else {
+      await onChunk(chunk);
+    }
+    onProgress?.call(count, total);
   }
   return bytes.takeBytes();
 }
+
+Map<String, String> _responseHeaders(Headers headers) => {
+      for (final h in headers.map.entries)
+        if (!const {'set-cookie', 'set-cookie2'}.contains(h.key.toLowerCase()))
+          h.key.toLowerCase(): h.value.join(',')
+    };
 
 Future<Map<String, Object?>> pluginRequest(
     Dio dio, PluginManifest plugin, Map<String, dynamic> params,
@@ -107,8 +134,36 @@ Future<Map<String, Object?>> pluginRequest(
     PluginHostRateLimiter? rateLimiter,
     String? userAgentOverride,
     void Function(Uri)? challengeDetectedCallback,
-    CancelToken? cancelToken}) async {
+    CancelToken? cancelToken,
+    String responseType = 'text',
+    String bodyEncoding = 'utf8',
+    @visibleForTesting bool allowLoopbackForTest = false,
+    Future<List<InternetAddress>> Function(String host)? hostLookup}) async {
+  // QuickJS supplies options in params. Test-only controls stay Dart-only.
+  final type = params.containsKey('responseType')
+      ? params['responseType']
+      : responseType;
+  final encoding = params.containsKey('bodyEncoding')
+      ? params['bodyEncoding']
+      : bodyEncoding;
+  if (type != 'text' && type != 'base64') {
+    throw ArgumentError('Invalid responseType');
+  }
+  if (encoding != 'utf8' && encoding != 'base64') {
+    throw ArgumentError('Invalid bodyEncoding');
+  }
+  final binary = type == 'base64' || encoding == 'base64';
   var uri = pluginHttpUri(params['url']);
+  if (binary) PluginSsrfGuard.rejectRawAuthority(params['url'] as String);
+  Object? body = params['body'];
+  if (encoding == 'base64') {
+    final decoded = cryptoFieldBytes(
+        {'body': body, 'bodyEncoding': 'base64'}, 'body', 2 * 1024 * 1024);
+    if (base64Encode(decoded) != body) {
+      throw const FormatException('Invalid Base64 body');
+    }
+    body = decoded;
+  }
   final query = params['query'] as Map<String, dynamic>?;
   if (query != null && query.isNotEmpty) {
     uri = uri.replace(queryParameters: {
@@ -132,7 +187,7 @@ Future<Map<String, Object?>> pluginRequest(
       pluginHttpUri(plugin.baseUrl).origin == uri.origin) {
     headers['Referer'] = '${plugin.baseUrl.replaceFirst(RegExp(r'/+$'), '')}/';
   }
-  final (response, bytes, failure) = await _send(dio, uri, headers,
+  final (response, bytes, failure, _) = await _send(dio, uri, headers,
       repoUrl: plugin.repoUrl,
       pluginId: plugin.id,
       cookieJar: cookieJar,
@@ -142,7 +197,10 @@ Future<Map<String, Object?>> pluginRequest(
       challengeDetectedCallback: challengeDetectedCallback,
       cancelToken: cancelToken,
       method: method,
-      body: params['body'],
+      body: body,
+      publicOnly: binary,
+      allowLoopbackForTest: allowLoopbackForTest,
+      hostLookup: hostLookup,
       duration: duration,
       follow: follow);
   final status = response.statusCode;
@@ -150,14 +208,116 @@ Future<Map<String, Object?>> pluginRequest(
     'status': status,
     if (failure != null) 'failure': failure.name,
     'url': response.requestOptions.uri.toString(),
-    'body': utf8.decode(bytes,
-        allowMalformed: status != null && (status < 200 || status >= 300)),
-    'headers': {
-      for (final h in response.headers.map.entries)
-        if (!const {'set-cookie', 'set-cookie2'}.contains(h.key.toLowerCase()))
-          h.key.toLowerCase(): h.value.join(',')
-    },
+    if (type == 'base64') ...{
+      'body': base64Encode(bytes),
+      'bodyEncoding': 'base64',
+      'byteLength': bytes.length,
+    } else
+      'body': utf8.decode(bytes,
+          allowMalformed: status != null && (status < 200 || status >= 300)),
+    'headers': _responseHeaders(response.headers),
   };
+}
+
+class PluginRangeResponse {
+  const PluginRangeResponse({
+    required this.statusCode,
+    required this.bytes,
+    required this.headers,
+    required this.contentRange,
+    required this.totalLength,
+    required this.truncated,
+  });
+
+  final int statusCode;
+  final Uint8List bytes;
+  final Map<String, String> headers;
+  final String? contentRange;
+  final int? totalLength;
+  bool get rangeUnsupported => statusCode == 200;
+  final bool truncated;
+}
+
+Future<PluginRangeResponse> pluginRangeBytes(
+  Dio dio,
+  PluginManifest plugin,
+  String url, {
+  required String rangeHeader,
+  required int maxBytes,
+  Map<String, String> headers = const {},
+  PluginCookieJar? cookieJar,
+  String? sourceScope,
+  PluginHostRateLimiter? rateLimiter,
+  String? userAgentOverride,
+  CancelToken? cancelToken,
+  @visibleForTesting bool allowLoopbackForTest = false,
+  Future<List<InternetAddress>> Function(String host)? hostLookup,
+}) async {
+  PluginSsrfGuard.rejectRawAuthority(url);
+  final (response, bytes, _, truncated) = await _send(
+      dio, pluginHttpUri(url), headers,
+      repoUrl: plugin.repoUrl,
+      pluginId: plugin.id,
+      cookieJar: cookieJar,
+      sourceScope: sourceScope,
+      rateLimiter: rateLimiter,
+      userAgentOverride: userAgentOverride,
+      maxBytes: maxBytes,
+      cancelToken: cancelToken,
+      rangeHeader: rangeHeader,
+      publicOnly: true,
+      allowLoopbackForTest: allowLoopbackForTest,
+      hostLookup: hostLookup);
+  final fields = _responseHeaders(response.headers);
+  final range = fields['content-range'];
+  final total = RegExp(r'^bytes (?:\d+-\d+|\*)/(\d+)$', caseSensitive: false)
+      .firstMatch(range ?? '')
+      ?.group(1);
+  return PluginRangeResponse(
+      statusCode: response.statusCode!,
+      bytes: bytes,
+      headers: fields,
+      contentRange: range,
+      totalLength: response.statusCode == 200
+          ? int.tryParse(fields['content-length'] ?? '') ??
+              (truncated ? null : bytes.length)
+          : int.tryParse(total ?? ''),
+      truncated: truncated);
+}
+
+/// Only a complete HTTP 200 is a successful download. Discard partial writes on error.
+Future<int> pluginStreamPublicBytes(
+  Dio dio,
+  PluginManifest plugin,
+  String url, {
+  required Future<void> Function(List<int> chunk) onChunk,
+  int maxBytes = 128 * 1024 * 1024,
+  Map<String, String> headers = const {},
+  PluginCookieJar? cookieJar,
+  String? sourceScope,
+  PluginHostRateLimiter? rateLimiter,
+  String? userAgentOverride,
+  CancelToken? cancelToken,
+  @visibleForTesting bool allowLoopbackForTest = false,
+  Future<List<InternetAddress>> Function(String host)? hostLookup,
+}) async {
+  PluginSsrfGuard.rejectRawAuthority(url);
+  var count = 0;
+  await _send(dio, pluginHttpUri(url), headers,
+      repoUrl: plugin.repoUrl,
+      pluginId: plugin.id,
+      cookieJar: cookieJar,
+      sourceScope: sourceScope,
+      rateLimiter: rateLimiter,
+      userAgentOverride: userAgentOverride,
+      maxBytes: maxBytes,
+      cancelToken: cancelToken,
+      publicOnly: true,
+      allowLoopbackForTest: allowLoopbackForTest,
+      hostLookup: hostLookup,
+      onChunk: onChunk,
+      onProgress: (received, _) => count = received);
+  return count;
 }
 
 const _publicHeaders = {
@@ -217,7 +377,7 @@ Future<Uint8List> pluginImageBytes(
     throw const FormatException('Invalid image request');
   }
   try {
-    final (response, bytes, failure) = await _send(
+    final (response, bytes, failure, _) = await _send(
         _imageClient, pluginHttpUri(url), pluginHeaders(headers),
         image: true,
         method: verb,
@@ -267,7 +427,7 @@ PluginFailure? _classify(int? status, Headers headers, Uint8List bytes) {
   return PluginFailure.httpStatus(status);
 }
 
-Future<(Response<dynamic>, Uint8List, PluginFailure?)> _send(
+Future<(Response<dynamic>, Uint8List, PluginFailure?, bool)> _send(
     Dio dio, Uri uri, Map<String, String> headers,
     {required String repoUrl,
     required String pluginId,
@@ -284,7 +444,13 @@ Future<(Response<dynamic>, Uint8List, PluginFailure?)> _send(
     CancelToken? cancelToken,
     ProgressCallback? onProgress,
     void Function()? onUncacheable,
+    bool publicOnly = false,
+    bool allowLoopbackForTest = false,
+    Future<List<InternetAddress>> Function(String host)? hostLookup,
+    String? rangeHeader,
+    Future<void> Function(List<int>)? onChunk,
     bool follow = true}) async {
+  if (maxBytes < 0) throw ArgumentError('Invalid maxBytes');
   var crossedOrigin = false;
   final scope = sourceScope ?? jsonEncode([repoUrl, pluginId]);
   final supplied = {
@@ -302,8 +468,36 @@ Future<(Response<dynamic>, Uint8List, PluginFailure?)> _send(
   final cancellation =
       cancelToken?.whenCancel.asStream().listen((_) => token.cancel());
   final timer = Timer(duration, () => token.cancel('HTTP timeout'));
+  // Use the verified address for the socket, keeping the original TLS hostname.
+  InternetAddress? address;
+  Dio? pinned;
+  if (publicOnly && dio.httpClientAdapter is IOHttpClientAdapter) {
+    pinned = dio.clone(
+        httpClientAdapter: IOHttpClientAdapter(
+            createHttpClient: () => HttpClient()
+              ..findProxy = ((_) => 'DIRECT')
+              ..connectionFactory = (target, proxyHost, proxyPort) async {
+                final task = await Socket.startConnect(address!, target.port);
+                if (target.scheme == 'http') return task;
+                return ConnectionTask.fromSocket(
+                    task.socket
+                        .then((s) => SecureSocket.secure(s, host: target.host)),
+                    task.cancel);
+              }));
+  }
   try {
     for (var hop = 0;; hop++) {
+      if (publicOnly) {
+        address = InternetAddress.tryParse(
+            PluginSsrfGuard.normalizeHostForCheck(uri.host));
+        await PluginSsrfGuard.verifyPublicUri(uri,
+            allowLoopbackForTest: allowLoopbackForTest,
+            hostLookup: (host) async {
+          final ips = await (hostLookup ?? InternetAddress.lookup)(host);
+          address = ips.firstOrNull;
+          return ips;
+        }).timeout(duration);
+      }
       await rateLimiter?.acquire(scope, uri.host, cancelToken: token);
       final hopHeaders = {...supplied};
       if (!crossedOrigin) {
@@ -338,7 +532,14 @@ Future<(Response<dynamic>, Uint8List, PluginFailure?)> _send(
             (name, _) => !_publicHeaders.contains(name.toLowerCase()));
         request.queryParameters.clear();
       }
-      final response = await dio.fetch<dynamic>(request);
+      if (rangeHeader != null || onChunk != null) {
+        request.headers.remove('range');
+        request.headers['accept-encoding'] = 'identity';
+        if (rangeHeader != null) {
+          request.headers.addAll(pluginHeaders({'range': rangeHeader}));
+        }
+      }
+      final response = await (pinned ?? dio).fetch<dynamic>(request);
       final status = response.statusCode;
       final location = response.headers.value('location');
       final current = response.requestOptions.uri;
@@ -359,21 +560,40 @@ Future<(Response<dynamic>, Uint8List, PluginFailure?)> _send(
                       .hasMatch(value)))) {
         onUncacheable();
       }
-      final bytes = await _body(response.data, maxBytes,
+      final redirect = follow &&
+          location != null &&
+          const [301, 302, 303, 307, 308].contains(status);
+      if (onChunk != null && !redirect) {
+        if (status != 200) throw StateError('Download HTTP $status');
+        final failure = _classify(status, response.headers, Uint8List(0));
+        if (failure != null) throw StateError(failure.message);
+      }
+      final data = await _body(response.data, maxBytes, token,
+          ignoredRange: rangeHeader != null && status == 200,
+          discard: redirect && (rangeHeader != null || onChunk != null),
+          onChunk: status == 200 ? onChunk : null,
           onProgress: status == 200 ? onProgress : null,
           total: int.tryParse(response.headers.value('content-length') ?? '') ??
               -1);
+      final bytes = data ?? Uint8List(0);
       final failure = _classify(status, response.headers, bytes);
       if (failure == PluginFailure.challengeRequired) {
         challengeDetectedCallback?.call(current);
       }
-      if (failure != null ||
-          !follow ||
-          location == null ||
-          !const [301, 302, 303, 307, 308].contains(status)) {
-        return (response, bytes, failure);
+      if (failure != null || !redirect) {
+        if (onChunk != null && failure != null) {
+          throw StateError(failure.message);
+        }
+        return (response, bytes, failure, data == null);
       }
       if (hop == 5) throw StateError('Too many redirects');
+      if (publicOnly) {
+        if (location.startsWith('//')) {
+          PluginSsrfGuard.rejectRawAuthority('${current.scheme}:$location');
+        } else if (Uri.parse(location).hasScheme) {
+          PluginSsrfGuard.rejectRawAuthority(location);
+        }
+      }
       uri = pluginHttpUri(location, base: current);
       if (uri.origin != current.origin) {
         if (image && method == 'POST') {
@@ -390,7 +610,11 @@ Future<(Response<dynamic>, Uint8List, PluginFailure?)> _send(
             .removeWhere((key, _) => key.toLowerCase().startsWith('content-'));
       }
     }
+  } catch (_) {
+    token.cancel();
+    rethrow;
   } finally {
+    pinned?.close(force: true);
     timer.cancel();
     unawaited(cancellation?.cancel());
   }
