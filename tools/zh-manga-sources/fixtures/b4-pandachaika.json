@@ -1,0 +1,60 @@
+{
+  "list": {
+    "archives": [
+      {
+        "id": 12,
+        "title": "测试 & 示例",
+        "thumbnail": "https://img.example/cover.jpg",
+        "tags": [
+          "chinese"
+        ],
+        "filecount": 2,
+        "posted": 1700000000,
+        "public_date": 1700000001,
+        "filesize": 250,
+        "title_jpn": null,
+        "uploader": null
+      },
+      {
+        "id": 34,
+        "title": "测试 & 示例",
+        "thumbnail": "https://img.example/cover.jpg",
+        "tags": [
+          "chinese"
+        ],
+        "filecount": 2,
+        "posted": 1700000000,
+        "public_date": 1700000001,
+        "filesize": 250,
+        "title_jpn": null,
+        "uploader": null
+      }
+    ],
+    "has_next": true
+  },
+  "detail": {
+    "download": "/archive/34/abc/download/",
+    "posted": 1700000000,
+    "title": "测试 & 示例"
+  },
+  "entries": [
+    {
+      "name": "001.jpg",
+      "offset": 0,
+      "compressedSize": 100,
+      "uncompressedSize": 100,
+      "method": 0,
+      "crc32": 305419896,
+      "lfhAllowance": 560
+    },
+    {
+      "name": "002.png",
+      "offset": 800,
+      "compressedSize": 150,
+      "uncompressedSize": 200,
+      "method": 8,
+      "crc32": 123456789,
+      "lfhAllowance": 560
+    }
+  ]
+}

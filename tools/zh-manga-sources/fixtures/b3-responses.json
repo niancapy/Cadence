@@ -43,10 +43,5 @@
   },
   "xkcd": { "1": { "id": 1, "title": "漫画" } },
   "yaoime": [{ "label": "第一话", "variants": [{ "id": 1, "s": 2, "lang": "zh" }, { "id": 3, "s": 4, "lang": "en" }] }],
-  "hostLimited": {
-    "5892305961700928875": "Manga Million zh-TW requires binary Protobuf responses",
-    "1593100200301948195": "Manga Million zh-CN requires binary Protobuf responses",
-    "4931345632004567033": "Manga Million zh-HK requires binary Protobuf responses",
-    "7139811400769884559": "PandaChaika zh requires ZIP range reads and image extraction"
-  }
+  "hostLimited": {}
 }

@@ -22,14 +22,21 @@ for (const file of globSync('b3-*.js', { cwd: new URL('../sources/', import.meta
   sources.set(entry.id, { entry, script });
 }
 
-test('29 handwritten variants with unique Chinese IDs and four explicit binary host gaps', () => {
+const handwritten = new Set(sources.keys());
+for (const file of globSync('b4-{mangamillion-*,pandachaika}.js', { cwd: new URL('../sources/', import.meta.url) })) {
+  const { manifest } = await import('../sources/' + file);
+  handwritten.add(manifest.id);
+}
+
+test('33 handwritten src/all variants with no binary host gaps', () => {
   assert.equal(sources.size, 29);
-  assert.equal(Object.keys(fixture.hostLimited).length, 4);
+  assert.equal(handwritten.size, 33);
+  assert.deepEqual(fixture.hostLimited, {});
 });
 
 const { CADENCE_ZH_UPSTREAM: root, CADENCE_ZH_INDEX_PB: indexPb } = process.env;
 if (root && indexPb) {
-  test('account for every Chinese upstream variant including binary host gaps', t => {
+  test('cover all 61 Chinese src/all variants', t => {
     const out = mkdtempSync(join(tmpdir(), 'cadence-b3-'));
     t.after(() => rmSync(out, { recursive: true, force: true }));
     const index = parseIndexPb(readFileSync(indexPb));
@@ -42,14 +49,14 @@ if (root && indexPb) {
     const limited = [];
     for (const row of all) {
       const id = row.id || 'kei.' + row.lang.toLowerCase() + '.' + row.dir.slice(8) + '.' + row.sourceId;
-      const kind = sources.has(id) ? 'handwritten' : row.status === 'passed' ? 'automatic' : 'host limited';
+      const kind = handwritten.has(id) ? 'handwritten' : row.status === 'passed' ? 'automatic' : 'host limited';
       t.diagnostic(id + ' ' + kind);
       if (kind === 'host limited') limited.push(row.sourceId);
       else covered.add(id);
     }
     assert.deepEqual(limited.sort(), Object.keys(fixture.hostLimited).sort());
-    assert.equal(covered.size, 57);
-    for (const id of sources.keys()) assert.ok(covered.has(id), id);
+    assert.equal(covered.size, 61);
+    for (const id of handwritten) assert.ok(covered.has(id), id);
   });
 }
 
