@@ -17,7 +17,11 @@
 - **报告重建**：`5e25bfc` 修复重建时刷新历史验收信息的问题。`verify-live --record-only` 只从已有记录渲染 Markdown，不能用当前时间或命令行参数改写 `verified.at`、`region`。[回归测试](tools/zh-manga-sources/test/zh-sources.test.mjs)逐字节核对原始报告、索引和脚本。
 - **原生文案**：`a6d9c7b` 修复中文变为 `??` 的问题。Android Kotlin、macOS Swift、Windows C++ 源文件统一用 UTF-8 写入，[源码测试](client/test/core/platform/site_webview_bridge_test.dart)直接比对中文字符串字面量。
 - **漫画请求与阅读**：`65d7247`、`bc96a67`、`c365699` 将插件和图片请求接入共享、按来源分区的 RFC 6265 CookieJar，统一浏览器 UA 和 Accept，避免图片回落到 `Dart/3.14`。长章节一次解析全部图片会触发 30 秒超时，改用 [`resolvePageUrl` 按页懒解析](client/test/core/comic/comic_lazy_page_resolution_test.dart)，并发上限为 2。发布中文目录时运行 `--verify-only --zh-only`，拒绝混入非中文漫画源。
-- **计数**：以上各 Seen 1× (2026-12-28) | 状态：active
+- **撤权分区**：Item 85（`4056ff3`）由 `PluginRepositoryService` 统一按仓库和插件清理设置、Cookie、`cadence.storage` 分区键和 `PluginArchiveCache` 归档分区，避免登录令牌和归档残留。[并发撤权回归](client/test/core/plugin/remaining_6_host_wiring_test.dart)核对只删一次、撤权后重新取档、同前缀的其他源仍命中缓存。
+- **页图身份**：`0877cfc` 扩展归档页时保留 `ComicPageSource` 的对象身份。按 URL 或字段判等会让 `ComicImagePreloader` 复用 `no-store` 请求或漏掉同 URL 的跨章预取。[回归](client/test/core/plugin/plugin_models_archive_test.dart)用内容相同的两个实例验证请求独立。
+- **密文设置**：`0877cfc`、`4056ff3` 将生产环境 `PluginSourceSettingsStore` 的加解密接入原生 `cadence/secret_box`，否则 `type: "secret"` 表单在真机上无法保存。用[默认通道](client/test/core/platform/secret_box_bridge_test.dart)和默认仓库服务验证密文落盘、读回及通道缺失时报错。
+- **搜索过滤**：`3d4f4ff` 修复直接查 ID 和 `redirect_aid` 跳转绕过 `blockGenres` 的问题。列表和单项返回前共用 `isBlockedItem`，用[同一屏蔽词](tools/zh-manga-sources/test/batch4-zh.test.mjs)覆盖三条路径。
+- **计数**：成人源撤权 Seen 2× (2026-12-28, 2026-12-30)，报告重建、原生文案与漫画请求各 Seen 1× (2026-12-28)，页图身份、密文设置与搜索过滤各 Seen 1× (2026-12-30) | 状态：active
 
 ### 串行队列空闲时清除队尾 Future，避免跨 Zone 等待
 - **证据**：[GuoappIsolateEngine](client/lib/core/plugin/guoapp_isolate_engine.dart) 在 Linux 等 POSIX 平台串行启动测试 worker。组件导入完成后若仍保留队尾，一次紧接着的 `runAsync` 浏览就会在 `await prev` 时把续体排到已暂停的 `FakeAsync` Zone，导致 Ubuntu CI 一直等到超时（`06361b0` 修复）。
