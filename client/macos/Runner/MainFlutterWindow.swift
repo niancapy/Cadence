@@ -30,6 +30,11 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
     chrome.setMethodCallHandler { [weak self] call, result in
       self?.handle(call, result: result)
     }
+    FlutterMethodChannel(name: "cadence/secret_box",
+                         binaryMessenger: flutterViewController.engine.binaryMessenger)
+      .setMethodCallHandler { call, result in
+        SecretBoxChannel.handle(call, result)
+      }
     FlutterMethodChannel(name: "cadence/site_webview",
                          binaryMessenger: flutterViewController.engine.binaryMessenger)
       .setMethodCallHandler { [weak self] call, result in

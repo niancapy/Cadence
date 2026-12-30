@@ -35,6 +35,8 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cadence/secret_box")
+            .setMethodCallHandler(SecretBoxHandler)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cadence/site_webview")
             .setMethodCallHandler { call, result ->
                 val clear = call.method == "clearSiteWebViewCookies"

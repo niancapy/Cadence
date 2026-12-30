@@ -1,4 +1,5 @@
 #include "flutter_window.h"
+#include "secret_box_channel.h"
 #include "site_webview_window.h"
 
 #include <flutter/standard_method_codec.h>
@@ -116,6 +117,7 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   RegisterWindowChrome();
+  RegisterSecretBox(flutter_controller_->engine()->messenger());
   RegisterSiteWebView(GetHandle(), flutter_controller_->engine()->messenger());
   flutter::MethodChannel<EncodableValue> external_url(
       flutter_controller_->engine()->messenger(), "cadence/external_url",

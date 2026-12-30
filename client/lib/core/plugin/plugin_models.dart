@@ -794,6 +794,87 @@ class ComicDetail {
   }
 }
 
+@immutable
+final class PluginArchiveEntry {
+  final String name;
+  final int offset;
+  final int compressedSize;
+  final int uncompressedSize;
+  final int method;
+  final int crc32;
+  final int lfhAllowance;
+
+  const PluginArchiveEntry._(this.name, this.offset, this.compressedSize,
+      this.uncompressedSize, this.method, this.crc32, this.lfhAllowance);
+
+  static final _unsafe = RegExp(r'[\\\x00-\x1f\x7f-\x9f]|(?:^|/)[a-zA-Z]:');
+  static final _image =
+      RegExp(r'\.(jpe?g|png|webp|gif|avif|bmp)$', caseSensitive: false);
+
+  factory PluginArchiveEntry.fromJson(Object? raw) {
+    const invalid = FormatException('Invalid archive entry');
+    if (raw is! Map || raw.length != 7) throw invalid;
+    final name = raw['name'];
+    final offset = raw['offset'];
+    final compressed = raw['compressedSize'];
+    final uncompressed = raw['uncompressedSize'];
+    final method = raw['method'];
+    final crc32 = raw['crc32'];
+    final allowance = raw['lfhAllowance'];
+    if (name is! String ||
+        _unsafe.hasMatch(name) ||
+        !_image.hasMatch(name) ||
+        name
+            .split('/')
+            .any((part) => part.isEmpty || part == '.' || part == '..') ||
+        offset is! int ||
+        offset < 0 ||
+        compressed is! int ||
+        compressed <= 0 ||
+        compressed > maxPluginImageBytes ||
+        uncompressed is! int ||
+        uncompressed <= 0 ||
+        uncompressed > maxPluginImageBytes ||
+        method is! int ||
+        (method != 0 && method != 8) ||
+        crc32 is! int ||
+        crc32 < 0 ||
+        crc32 > 0xffffffff ||
+        allowance is! int ||
+        allowance < 30 ||
+        allowance > 65536) {
+      throw invalid;
+    }
+    return PluginArchiveEntry._(
+        name, offset, compressed, uncompressed, method, crc32, allowance);
+  }
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'offset': offset,
+        'compressedSize': compressedSize,
+        'uncompressedSize': uncompressedSize,
+        'method': method,
+        'crc32': crc32,
+        'lfhAllowance': lfhAllowance,
+      };
+
+  @override
+  bool operator ==(Object other) =>
+      other is PluginArchiveEntry &&
+      name == other.name &&
+      offset == other.offset &&
+      compressedSize == other.compressedSize &&
+      uncompressedSize == other.uncompressedSize &&
+      method == other.method &&
+      crc32 == other.crc32 &&
+      lfhAllowance == other.lfhAllowance;
+
+  @override
+  int get hashCode => Object.hash(name, offset, compressedSize,
+      uncompressedSize, method, crc32, lfhAllowance);
+}
+
 /// Local image request only. Never serialize this into room or history data.
 class ComicPage {
   final bool isLazy;
@@ -803,6 +884,7 @@ class ComicPage {
   final String url;
   final Map<String, String> httpHeaders;
   final PluginImageTransform? imageTransform;
+  final PluginArchiveEntry? archiveEntry;
   final int? width;
   final int? height;
 
@@ -817,6 +899,7 @@ class ComicPage {
     this.requestBody,
     this.httpHeaders = const {},
     this.imageTransform,
+    this.archiveEntry,
     this.width,
     this.height,
   });
@@ -911,10 +994,26 @@ class ComicPage {
       imageTransform: json.containsKey('imageTransform')
           ? PluginImageTransform.fromJson(json['imageTransform'])
           : null,
+      archiveEntry: json.containsKey('archiveEntry')
+          ? PluginArchiveEntry.fromJson(json['archiveEntry'])
+          : null,
       width: width as int?,
       height: height as int?,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'index': index,
+        if (url.isNotEmpty) 'url': url,
+        if (isLazy) 'lazy': true,
+        if (pageToken != null) 'pageToken': pageToken,
+        if (requestMethod != null) 'requestMethod': requestMethod,
+        if (requestBody != null) 'requestBody': requestBody,
+        if (httpHeaders.isNotEmpty) 'httpHeaders': httpHeaders,
+        if (archiveEntry != null) 'archiveEntry': archiveEntry!.toJson(),
+        if (width != null) 'width': width,
+        if (height != null) 'height': height,
+      };
 }
 
 class EpisodeItem {
