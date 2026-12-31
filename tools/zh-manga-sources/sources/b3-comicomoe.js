@@ -1,5 +1,5 @@
 export const manifest = {
-  schemaVersion: 2, mediaType: 'comic', name: 'Comico.moe', version: '2.0.0',
+  schemaVersion: 2, mediaType: 'comic', name: 'Comico.moe', version: '2.0.1',
   id: 'kei.zh-hans.comicomoe.3362126562887981589', lang: 'zh-Hans',
   baseUrl: 'https://comico.moe', nsfw: false, contentWarning: 'mixed',
   capabilities: ['popular', 'latest', 'search', 'detail', 'pages'],
@@ -9,16 +9,18 @@ export const manifest = {
 
 export function install() {
   const lang = globalThis.manifest.lang === 'zh-Hans' ? 'zh' : 'zh-hk';
-  async function api(path, body, referer) {
-    const url = cadence.source.baseUrl + '/api' + path;
-    const response = body ? await cadence.http.post(url, JSON.stringify(body), {
-      headers: { 'Content-Type': 'application/json', Referer: cadence.source.baseUrl + referer },
-    }) : await cadence.http.get(url);
+  function json(response, proxy = false) {
     if (/cf-chl-|Just a moment/.test(response.body)) throw cadence.error('challengeRequired');
     if (response.status === 401) throw cadence.error('loginRequired');
     if ([402, 403].includes(response.status)) throw cadence.error('lockedChapter');
+    if (proxy && [500, 502, 503, 504].includes(response.status)) return null;
     if (response.status !== 200) throw cadence.error('networkError', String(response.status));
-    return JSON.parse(response.body);
+    const data = JSON.parse(response.body);
+    if (data === null) throw cadence.error('parseError');
+    return data;
+  }
+  async function api(path) {
+    return json(await cadence.http.get(cadence.source.baseUrl + '/api' + path));
   }
   const card = item => ({ mediaId: String(item.id), title: item.title, cover: item.coverUrl });
   async function list(page, route, latest = false) {
@@ -56,8 +58,28 @@ export function install() {
     if (!match) throw cadence.error('parseError');
     const [, readerSourceId, id] = match;
     const { token } = await api('/reader/access/' + id);
-    const result = await api('/reader/chapters/' + id + '/open?d=' + encodeURIComponent(token),
-      { proxyMethod: 'all', readerSourceId }, '/reader/' + id);
+    const url = cadence.source.baseUrl + '/api/reader/chapters/' + id + '/open?d=' + encodeURIComponent(token);
+    const open = proxyMethod => cadence.http.post(url, JSON.stringify({ proxyMethod, readerSourceId }), {
+      headers: { 'Content-Type': 'application/json', Referer: cadence.source.baseUrl + '/reader/' + id },
+    });
+    const response = await open('all');
+    const result = json(response, true);
+    if (result === null) {
+      const direct = json(await open('direct'));
+      const atsu = direct.browserSources.find(s => s.readerSourceId === 'atsu');
+      if (!atsu) throw cadence.error('networkError', String(response.status));
+      const ids = /^([^:]+):([^:]+)$/.exec(atsu.externalChapterId);
+      if (!ids) throw cadence.error('parseError');
+      const { readChapter } = json(await cadence.http.get('https://atsu.moe/api/read/chapter?mangaId=' +
+        encodeURIComponent(ids[1]) + '&chapterId=' + encodeURIComponent(ids[2])));
+      const pages = readChapter.pages.sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
+      return { pages: pages.map(({ image }, index) => {
+        const path = image.replace(/^https:\/\/cdn\.atsu\.moe\//, '/');
+        if (!path || /^(?:\/\/|[a-z][\w+.-]*:)|[\\\x00-\x1f]/i.test(path)) throw cadence.error('parseError');
+        const url = 'https://cdn.atsu.moe' + (path.startsWith('/') ? path : '/static/' + path);
+        return { index, url, httpHeaders: { Referer: 'https://atsu.moe/' } };
+      }) };
+    }
     return { pages: result.pages.map((path, index) => {
       const url = path.startsWith('/') ? cadence.source.baseUrl + path : path;
       const strips = result.drmData?.[index];

@@ -166,6 +166,33 @@ for (const [id, source] of sources) {
       const [page] = (await app.getChapterPages(item.mediaId, chapter.chapter_id)).pages;
       assert.equal(page.url, base + '/img/one.jpg');
       assert.equal(validateImageTransform(page.imageTransform).type, 'stripMap');
+      const read = () => app.getChapterPages(item.mediaId, chapter.chapter_id);
+      const access = { token: 'fixture' };
+      const direct = { browserSources: [{ readerSourceId: 'atsu', externalChapterId: 'm+1:c/2' }] };
+      responses.push(access, { statusCode: 502 }, direct, { readChapter: { pages: [
+        { number: 2, image: '/static/two.jpg' }, { number: 1, image: 'one.jpg' },
+        { number: 3, image: 'https://cdn.atsu.moe/static/three.jpg' },
+      ] } });
+      const { pages } = await read();
+      assert.equal(JSON.parse(requests.at(-2).body).proxyMethod, 'direct');
+      assert.equal(requests.at(-1).url, 'https://atsu.moe/api/read/chapter?mangaId=m%2B1&chapterId=c%2F2');
+      assert.deepEqual(Array.from(pages, p => [p.index, p.url, p.httpHeaders.Referer]), [
+        [0, 'https://cdn.atsu.moe/static/one.jpg', 'https://atsu.moe/'],
+        [1, 'https://cdn.atsu.moe/static/two.jpg', 'https://atsu.moe/'],
+        [2, 'https://cdn.atsu.moe/static/three.jpg', 'https://atsu.moe/'],
+      ]);
+      for (const [response, code] of [
+        [{ statusCode: 401 }, 'loginRequired'], [{ statusCode: 402 }, 'lockedChapter'],
+        [{ statusCode: 403 }, 'lockedChapter'], [{ statusCode: 503, body: 'cf-chl-' }, 'challengeRequired'],
+        ['null', 'parseError'], [{ pages: ['/img/one.jpg'], drmData: ['protected'] }, 'lockedChapter'],
+      ]) {
+        responses.push(access, response);
+        await assert.rejects(read(), failure(code));
+      }
+      responses.push(access, { statusCode: 502 }, { browserSources: [] });
+      await assert.rejects(read(), failure('networkError'));
+      responses.push(access, { statusCode: 502 }, direct, { readChapter: { pages: [{ image: 'https://other.example/a' }] } });
+      await assert.rejects(read(), failure('parseError'));
     } else if (slug === 'bomtoon') {
       const data = fixture.bomtoon;
       responses.push({ data: [1] }, { data: [data] }, { data }, { data }, { data });

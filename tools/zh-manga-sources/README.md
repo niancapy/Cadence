@@ -32,6 +32,8 @@ export function install() {
 - 每个手写模块配套 `fixtures/<id>.json` 和离线测试。夹具使用相对路径、匿名 HTML 或 JSON 响应、预期卡片、章节和页表。删除账号、Cookie、令牌、签名、个人信息及真实图片。测试覆盖正常流程与异常边界。
 - 执行 `node --test tools/keiyoushi-converter/test/*.test.mjs tools/zh-manga-sources/test/*.test.mjs`。同时设置 CADENCE_ZH_UPSTREAM 和 CADENCE_ZH_INDEX_PB 可对 b7e8d357b1ed 快照逐包核对 139 包、157 源。
 
+Comico.moe 简繁体共用页表逻辑。仅当站点代理返回 500、502、503 或 504，且站点明确提供 Atsu 公开章节时，才向 Atsu 请求页表。图片 Referer 仅用于 `cdn.atsu.moe`。登录、锁章、站点挑战和受保护页表均不触发切换。
+
 ## 真实宿主验收
 
 在 client/ 准备好 Flutter 依赖和 QuickJS 测试环境后，从根目录运行：
