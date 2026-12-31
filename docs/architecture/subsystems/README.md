@@ -25,3 +25,16 @@ paths:
 - 改动接口、状态机、兼容性或失败语义时同提交更新；纯内部重构不改。
 - 只链接源码路径与符号名，不复制易过期的代码细节。
 - 进行中跨模块升级方案：[房间体系升级与设置分类拆分施工计划](../../plans/2026-12-23-cadence-rooms-and-settings-plan.md)、[Spec v2 与 Keiyoushi 通用转换器施工计划](../../plans/2026-12-23-extension-spec-v2-and-keiyoushi-converter-plan.md)。
+
+## 文件头示例
+
+新建子系统文档时可用 `applies_to` 或 `paths` 指定路径，两者并存时合并去重。未声明任一字段的架构文档不入索引。保存后运行 `node scripts/rule-index.mjs write` 和 `node scripts/rule-index.mjs check`。
+
+```yaml
+---
+title: 插件宿主
+applies_to: ["client/lib/core/plugin/**"]
+paths:
+  - "plugins-repo/**"
+---
+```

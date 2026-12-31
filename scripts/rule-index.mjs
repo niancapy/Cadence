@@ -2,6 +2,7 @@
 /**
  * Zero-dependency Node.js path & filename-suffix rule router (write / check / for).
  */
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -28,8 +29,8 @@ function parseFrontmatter(text) {
     if (kv) {
       const key = kv[1].trim();
       const val = kv[2].trim().replace(/^["']|["']$/g, "");
-      if (key === "paths") {
-        meta.paths = [];
+      if (key === "paths" || key === "applies_to") {
+        meta.paths ??= [];
         inPaths = true;
         if (val.startsWith("[") && val.endsWith("]")) {
           const items = val
@@ -42,13 +43,14 @@ function parseFrontmatter(text) {
         }
       } else {
         inPaths = false;
-        meta[key] = val;
+        if (key === "title") meta.title = val;
       }
     } else if (inPaths && line.trimStart().startsWith("- ")) {
       const item = line.trimStart().slice(2).trim().replace(/^["']|["']$/g, "");
       if (item) meta.paths.push(item);
     }
   }
+  if (meta.paths) meta.paths = [...new Set(meta.paths)];
   return meta;
 }
 
@@ -79,7 +81,7 @@ function globToRegex(pattern) {
     }
   }
   out += "$";
-  return new RegExp(out);
+  return new RegExp(out, "u");
 }
 
 function matchPath(target, pattern) {
@@ -101,18 +103,18 @@ function walkMarkdown(dir) {
     if (entry.isDirectory()) res.push(...walkMarkdown(full));
     else if (entry.isFile() && entry.name.endsWith(".md")) res.push(full);
   }
-  return res.sort();
+  return res;
 }
 
 function buildIndex(rulesDir, root) {
   const entries = [];
   const files = walkMarkdown(rulesDir);
-  if (rulesDir === DEFAULT_RULES_DIR) files.push(...walkMarkdown("docs/architecture"));
+  if (path.resolve(rulesDir) === path.resolve(DEFAULT_RULES_DIR)) files.push(...walkMarkdown("docs/architecture"));
   for (const file of files) {
     const rel = path.relative(root, file).replace(/\\/g, "/");
     const meta = parseFrontmatter(fs.readFileSync(file, "utf8"));
     if (rel.startsWith("docs/rules/") && (!meta.title || !meta.paths)) {
-      throw new Error(`Expected title and paths in ${rel}`);
+      throw new Error(`Expected title and paths or applies_to in ${rel}`);
     }
     if (!meta.paths) continue;
     entries.push({
@@ -121,7 +123,7 @@ function buildIndex(rulesDir, root) {
       paths: meta.paths,
     });
   }
-  return entries;
+  return entries.sort((a, b) => Buffer.compare(Buffer.from(a.file), Buffer.from(b.file)));
 }
 
 function main() {
@@ -164,10 +166,34 @@ function main() {
   }
 
   if (cmd === "for") {
-    const targets = args.slice(1);
-    if (!targets.length) {
-      console.error("Usage: rule-index.mjs for <path> [<path> ...]");
+    let targets = args.slice(1);
+    if (!targets.length || (targets.includes("--diff") &&
+        (targets[0] !== "--diff" || targets.length > 2 || targets[1]?.startsWith("-")))) {
+      console.error("Usage: rule-index.mjs for <path> ... | for --diff [base-ref]");
       process.exit(2);
+    }
+    if (targets[0] === "--diff") {
+      const diff = ["diff", "-z", "--name-only", "--diff-filter=ACMRTUXB"];
+      const gitPaths = (...args) =>
+        execFileSync("git", args, { encoding: "utf8", maxBuffer: Infinity }).split("\0").filter(Boolean);
+      try {
+        if (targets.length === 2) {
+          targets = gitPaths(...diff, targets[1] + "...HEAD", "--");
+        } else {
+          const files = new Set([
+            ...gitPaths(...diff, "--cached"),
+            ...gitPaths(...diff),
+            ...gitPaths("ls-files", "-z", "--others", "--exclude-standard"),
+          ]);
+          // A staged modification can still be deleted in the working tree.
+          for (const file of gitPaths("ls-files", "-z", "--deleted")) files.delete(file);
+          targets = [...files];
+        }
+      } catch (error) {
+        console.error(error.message);
+        process.exit(1);
+      }
+      if (!targets.length) return;
     }
     const entries = fs.existsSync(indexFile)
       ? JSON.parse(fs.readFileSync(indexFile, "utf8"))

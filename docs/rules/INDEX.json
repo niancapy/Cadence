@@ -1,45 +1,5 @@
 [
   {
-    "file": "docs/rules/orca-orchestration.md",
-    "title": "Orca 多 Worker 协作契约",
-    "paths": [
-      "AGENTS.md",
-      "LESSONS.md",
-      "REVIEW.md",
-      "docs/plans/**",
-      "docs/architecture/invariants.md",
-      ".agents/skills/**",
-      ".github/PULL_REQUEST_TEMPLATE.md"
-    ]
-  },
-  {
-    "file": "docs/rules/rule-index.md",
-    "title": "规则索引维护",
-    "paths": [
-      "docs/rules/**",
-      "docs/architecture/**",
-      "scripts/rule-index.mjs",
-      "scripts/rule-index.test.mjs"
-    ]
-  },
-  {
-    "file": "docs/rules/test-standards.md",
-    "title": "测试规范",
-    "paths": [
-      "**/*_test.go",
-      "client/test/**/*_test.dart",
-      "plugins-repo/**/*.js",
-      "plugins-repo/index.json",
-      "protocol/**",
-      "**/*.test.*",
-      "**/*.spec.*",
-      "**/tests/**",
-      "**/__tests__/**",
-      "plugins/test/**",
-      "shared/protocol/**"
-    ]
-  },
-  {
     "file": "docs/architecture/invariants.md",
     "title": "架构不变量",
     "paths": [
@@ -129,6 +89,46 @@
     "paths": [
       "client/lib/features/**",
       "docs/design/**"
+    ]
+  },
+  {
+    "file": "docs/rules/orca-orchestration.md",
+    "title": "Orca 多 Worker 协作契约",
+    "paths": [
+      "AGENTS.md",
+      "LESSONS.md",
+      "REVIEW.md",
+      "docs/plans/**",
+      "docs/architecture/invariants.md",
+      ".agents/skills/**",
+      ".github/PULL_REQUEST_TEMPLATE.md"
+    ]
+  },
+  {
+    "file": "docs/rules/rule-index.md",
+    "title": "规则索引维护",
+    "paths": [
+      "docs/rules/**",
+      "docs/architecture/**",
+      "scripts/rule-index.mjs",
+      "scripts/rule-index.test.mjs"
+    ]
+  },
+  {
+    "file": "docs/rules/test-standards.md",
+    "title": "测试规范",
+    "paths": [
+      "**/*_test.go",
+      "client/test/**/*_test.dart",
+      "plugins-repo/**/*.js",
+      "plugins-repo/index.json",
+      "protocol/**",
+      "**/*.test.*",
+      "**/*.spec.*",
+      "**/tests/**",
+      "**/__tests__/**",
+      "plugins/test/**",
+      "shared/protocol/**"
     ]
   }
 ]
